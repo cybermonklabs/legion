@@ -242,7 +242,6 @@ func (s *session) resume() error {
 	if err := s.loadInheritedHooks(loaded); err != nil {
 		return err
 	}
-	s.setup()
 	var floor int64
 	var baseFacts facts
 	if loaded.Checkpoint != nil {
@@ -267,6 +266,7 @@ func (s *session) resume() error {
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
+	s.setup()
 	for i := range s.window.Events {
 		s.window.Events[i].Raw = nil
 	}
@@ -291,12 +291,13 @@ func (s *session) resume() error {
 			}
 			if ev.Kind == event.KindCheckpoint {
 				var cp struct {
+					Method     event.Method            `json:"method"`
 					Definition *event.WindowDefinition `json:"definition"`
 				}
 				if err := json.Unmarshal(ev.Body, &cp); err != nil {
 					return err
 				}
-				if cp.Definition != nil {
+				if cp.Definition != nil && cp.Method != event.MethodOpen {
 					frontier = ev.Seq
 					break
 				}
@@ -337,16 +338,8 @@ func (s *session) resume() error {
 			return err
 		}
 	}
-	if loaded.Checkpoint == nil {
-		// The session's first decision: the checkpoint that opens its first window with the head
-		// every request of the window keeps.
-		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
-		if err != nil {
-			return err
-		}
-		if err := s.commitWindow(open, s); err != nil {
-			return err
-		}
+	if err := s.openWindow(); err != nil {
+		return err
 	}
 	// A holder that lost its lease before recording the cancellation left only its spend.
 	s.stopAtCostLimit()
@@ -356,6 +349,37 @@ func (s *session) resume() error {
 		return s.closeChildren()
 	}
 	return nil
+}
+
+// openWindow writes the first window, or its first usable definition after a failed setup.
+// When there is already a checkpoint, keep its coverage and retained history.
+func (s *session) openWindow() error {
+	cp := s.window.Checkpoint
+	if cp != nil && (s.head.DefinitionDigest != "" || cp.Definition != nil || !s.canRecordDefinition() || s.head.State == sessionlog.StateEnded) {
+		return nil
+	}
+	head := s.newWindowHead()
+	if cp == nil {
+		open, err := reqctx.Open(head, core.EncodeState(s.origin.state))
+		if err != nil {
+			return err
+		}
+		return s.commitWindow(open, s, true)
+	}
+	open := *cp
+	open.Method, open.WindowHead = event.MethodOpen, &head
+	open.Usage, open.Attempts = event.Usage{}, nil
+	ev, err := event.New(event.KindCheckpoint, event.AuthorDriver, open)
+	if err != nil {
+		return err
+	}
+	return s.commitWindow(ev, s, true)
+}
+
+func (s *session) canRecordDefinition() bool {
+	spec := s.head.Spec
+	return spec.AgentDigest == "" && !spec.HasClientDefinition() && s.def.Path != "" &&
+		s.setupErr == nil && s.extensionErr == nil
 }
 
 // setup reads the session's agent definition: its routes, the head of its requests, its tools and
@@ -446,6 +470,9 @@ func (s *session) definition() (agentdef.Definition, error) {
 // when a new lease starts. Old checkpoints did not necessarily store the body.
 func (s *session) activeDefinition() (agentdef.Definition, error) {
 	h := s.head
+	if cp := s.window.Checkpoint; h.DefinitionDigest == "" && cp != nil && cp.Definition != nil {
+		h.DefinitionOrigin, h.DefinitionDigest = cp.Definition.Origin, cp.Definition.Digest
+	}
 	if h.Spec.AgentDigest != "" || h.DefinitionDigest == "" || h.CheckpointSeq == 0 {
 		return s.definition()
 	}
@@ -509,13 +536,12 @@ func (s *session) warnDefinitionReload(err error) {
 	s.d.cfg.Logger.Warn("driver: keeping active window definition", "session", s.id, "agent", s.head.Spec.Agent, "error", err)
 }
 
-func (s *session) commitWindow(ev event.Event, next *session) error {
-	def := next.def
+func (s *session) commitWindow(ev event.Event, next *session, opening bool) error {
 	var revision *event.WindowDefinition
-	if s.head.Spec.AgentDigest == "" && !s.head.Spec.HasClientDefinition() && def.Path != "" &&
-		next.setupErr == nil && next.extensionErr == nil {
+	if (opening || next != s) && next.canRecordDefinition() {
+		def := next.def
 		digest := definitionDigest(def.Raw)
-		if s.window.Checkpoint == nil || next != s && (digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin) {
+		if digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin {
 			stored, err := s.log().PutAgentDefinition(s.ctx(), s.head.Spec.Agent, def.Raw)
 			if err != nil {
 				return err

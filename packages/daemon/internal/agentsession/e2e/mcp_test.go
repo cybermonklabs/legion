@@ -561,6 +561,55 @@ func releaseMCP(t *testing.T, server testserver.Line) {
 	}
 }
 
+func TestDefinitionRecordedAfterSetupRecovers(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		const body = "---\nmodel: mock/mock-model\ntools: [\"read\"]\n---\nThe repaired definition.\n"
+		broken := strings.Replace(body, `tools: ["read"]`, "skills: [missing-skill]\ntools: [\"bash\"]", 1)
+		path := r.file("agents/worker.md", broken)
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second); end.Code != "provider_error" {
+			t.Fatalf("first setup did not fail: %+v", end)
+		}
+		failed := r.waitEvent(sid, "the setup failure", event.KindModelReply, nil)
+		if fault := decode[event.ModelReply](t, failed).Fault; fault == nil || !strings.Contains(fault.Detail, "missing-skill") {
+			t.Fatalf("first setup failed for the wrong reason: %+v", fault)
+		}
+		mcpRequests(t, r, "definition-source", 0)
+		testwait.Eventually(t, "the failed setup lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		if h := r.auditHead(sid); h.CheckpointSeq == 0 || h.DefinitionDigest != "" {
+			t.Fatalf("failed setup did not leave an unrecorded opening checkpoint: %+v", h)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second); end.Code != "done" {
+			t.Fatalf("repaired setup did not call the model: %+v", end)
+		}
+		req := mcpRequests(t, r, "definition-source", 1)[0]
+		reply := r.waitEvent(sid, "the first real model reply", event.KindModelReply, func(e event.Event) bool {
+			return decode[event.ModelReply](t, e).Fault == nil
+		})
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+		requestSeq := decode[event.ModelReply](t, reply).RequestSeq
+		published := slices.ContainsFunc(ofKind(r.events(sid), event.KindCheckpoint), func(e event.Event) bool {
+			cp := decode[event.Checkpoint](t, e)
+			return e.Seq > failed.Seq && e.Seq <= requestSeq && e.Epoch == reply.Epoch && cp.Definition != nil &&
+				cp.Definition.Origin == path && cp.Definition.Digest == digest
+		})
+		if h := r.auditHead(sid); !published || reply.Epoch <= failed.Epoch || h.DefinitionOrigin != path || h.DefinitionDigest != digest {
+			t.Fatalf("recovered setup called the model without recording its definition in %s: request seq=%d, head provenance=%q %q",
+				t.Name(), requestSeq, h.DefinitionOrigin, h.DefinitionDigest)
+		}
+		if _, names := modelTools(t, req); !slices.Contains(names, "read") || slices.Contains(names, "bash") {
+			t.Fatalf("the recovered window offered the failed setup's tools: %v", names)
+		}
+	})
+}
+
 func TestBusyLegacyWindowDoesNotRecordDefinition(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)

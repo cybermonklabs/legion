@@ -389,8 +389,8 @@ type ProviderRef struct {
 	Betas       []string `json:"betas"`
 }
 
-// Method is how a checkpoint was written: MethodOpen once at a session's start (covering seq 0),
-// else the compaction method that wrote it.
+// Method is how a checkpoint was written: MethodOpen opens a session's first window or
+// records its first usable definition without changing coverage; others are compaction methods.
 type Method string
 
 const (

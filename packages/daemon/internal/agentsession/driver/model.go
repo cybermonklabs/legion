@@ -318,7 +318,7 @@ func (s *session) compact(e core.Compact) error {
 		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
 			return err
 		}
-		return s.commitWindow(ev, next)
+		return s.commitWindow(ev, next, false)
 	}
 	if order == nil {
 		order = []event.Method{}
