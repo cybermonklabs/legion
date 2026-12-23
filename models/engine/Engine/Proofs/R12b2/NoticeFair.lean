@@ -654,8 +654,11 @@ private theorem noticeSharedStates (merge : OpaqueMerge.State) (n : Nat) (early 
     · have bound : n ≤ 20 := by omega
       have receipt := WorkStop.appendReceiptFrame .original (noticeRefusalPrefix merge) (.parent overdue)
         .parentRefused (by intro id h; cases h) (by intro h; cases h) rfl rfl rfl rfl rfl bound
-      exact ⟨receipt.1.trans (appendNativeState _ _ _ (show n ≤ 19 from by omega)),
-        receipt.2.trans (appendNativeSender _ _ _ (show n ≤ 19 from by omega))⟩
+      have frame : n ≤ 19 := by omega
+      have allowed : RuleRunner.NativeUrgency.permits Original ((noticeAfterShutdown false merge).state 19)
+          (.fleet refusalLabel) := Or.inr (Or.inl trivial)
+      exact ⟨receipt.1.trans (appendNativeState (noticeAfterShutdown false merge) (refusalStep merge) allowed frame),
+        receipt.2.trans (appendNativeSender (noticeAfterShutdown false merge) (refusalStep merge) allowed frame)⟩
     · unfold settledNotice noticeMutantSettledPrefix
       constructor
       · refine (appendNativeState _ _ _ (show n ≤ 22 from by omega)).trans ?_
