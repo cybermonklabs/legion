@@ -147,11 +147,7 @@ func (s *HTTPServer) readLoop(scanner *bufio.Scanner) {
 		eventType, data, err := readSSEEvent(scanner)
 		if err != nil {
 			s.state.Store(int32(StateDead))
-			if s.stopped.Load() {
-				s.exitCh <- nil
-			} else {
-				s.exitCh <- err
-			}
+			s.exitCh <- nil
 			return
 		}
 		if eventType == "message" && len(data) > 0 {

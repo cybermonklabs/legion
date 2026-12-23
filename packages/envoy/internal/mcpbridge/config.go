@@ -106,9 +106,6 @@ func (s *ServerConfig) validate() error {
 		}
 	}
 	placeholders := extractPlaceholders(s.TopicTemplate)
-	if len(placeholders) == 0 {
-		return fmt.Errorf("topic_template has no {placeholder} variables")
-	}
 	for _, ph := range placeholders {
 		if !groups[ph] {
 			return fmt.Errorf("topic_template placeholder {%s} has no matching named capture group in uri_pattern", ph)
