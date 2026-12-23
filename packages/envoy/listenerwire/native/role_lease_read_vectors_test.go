@@ -13,9 +13,9 @@ import (
 )
 
 // Each valid lease read request decodes to its role mailbox and encodes back to its exact text;
-// each refused request is refused, a missing or unknown field, a role or project
-// RoleMailboxSubject refuses, a field twice and every text but the encoder's among them; and the
-// encoder refuses a request the decoder refuses.
+// each refused request is refused, a body that is not UTF-8, a missing or unknown field, a role or
+// project RoleMailboxSubject refuses, a field twice and every text but the encoder's among them;
+// and the encoder refuses a request the decoder refuses.
 func TestRoleLeaseReadRequestVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -25,13 +25,14 @@ func TestRoleLeaseReadRequestVectors(t *testing.T) {
 			MailboxSubject string                       `json:"mailbox_subject"`
 			Decoded        *native.RoleLeaseReadRequest `json:"decoded"`
 			Refused        bool                         `json:"refused"`
+			Splice         *byteSplice                  `json:"splice"`
 		} `json:"requests"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease read requests", len(vectors.Requests), 25)
+	atLeast(t, "lease read requests", len(vectors.Requests), 26)
 	for _, vector := range vectors.Requests {
 		t.Run(vector.Name, func(t *testing.T) {
-			request, err := native.DecodeRoleLeaseReadRequest([]byte(vector.Request))
+			request, err := native.DecodeRoleLeaseReadRequest(spliced(vector.Request, vector.Splice))
 			if vector.Refused {
 				if err == nil {
 					t.Fatalf("taken as %+v, want refused", request)
@@ -68,11 +69,11 @@ func TestRoleLeaseReadRequestVectors(t *testing.T) {
 }
 
 // Each valid read decodes to its fields and encodes back to its exact text; each refused read is
-// refused, a missing or unknown result, holder state or serving side, a holder that is no object
-// or holds a missing, unknown or malformed field (client_instance_id among them), a no_lease
-// answer that carries a holder, an epoch pair or a serving side, a field twice and every text but
-// the encoder's among them; and the encoder refuses a read that sets a field its result does not
-// carry.
+// refused, a body that is not UTF-8, a missing or unknown result, holder state or serving side, a
+// holder that is no object or holds a missing, unknown or malformed field (client_instance_id
+// among them), a no_lease answer that carries a holder, an epoch pair or a serving side, a field
+// twice and every text but the encoder's among them; and the encoder refuses a read that sets a
+// field its result does not carry.
 func TestRoleLeaseReadVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -90,14 +91,15 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 				HolderEpoch      uint64             `json:"holder_epoch"`
 				ServingSide      native.ServingSide `json:"serving_side"`
 			} `json:"decoded"`
-			Refused bool `json:"refused"`
+			Refused bool        `json:"refused"`
+			Splice  *byteSplice `json:"splice"`
 		} `json:"reads"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease reads", len(vectors.Reads), 63)
+	atLeast(t, "lease reads", len(vectors.Reads), 64)
 	for _, vector := range vectors.Reads {
 		t.Run(vector.Name, func(t *testing.T) {
-			read, err := native.DecodeRoleLeaseRead([]byte(vector.Read))
+			read, err := native.DecodeRoleLeaseRead(spliced(vector.Read, vector.Splice))
 			if vector.Refused {
 				if err == nil {
 					t.Fatalf("taken as %+v (holder %+v), want refused", read, read.Holder)
