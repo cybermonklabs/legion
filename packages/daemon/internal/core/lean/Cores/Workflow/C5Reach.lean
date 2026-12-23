@@ -453,8 +453,8 @@ theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning :=
   unfold doneState
   split <;> decide
 
-theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n).2.s.tasks := by
+theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n reason).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -475,7 +475,7 @@ theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : Str
 set_option backward.split false in
 theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Waits s r x.s.tasks) :
-    Waits s r (enterReady x t step claim mb c reason n fromAgent failed).s.tasks := by
+    Waits s r (enterReady x t step claim mb c reason n fromAgent failed fresh).s.tasks := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -485,13 +485,13 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
 
-theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n).s.tasks := by
-  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n fresh).s.tasks := by
+  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n reason).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c n reason = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -647,7 +647,8 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
   unfold returnInputStep
   dsimp only
   split
-  · exact h
+  · rw [shareFailedInput_tasks]
+    exact h
   · have hw := returnedInput_wait p.s id
     generalize returnedInput p.s id = mv at hw ⊢
     have hqt := leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
@@ -697,9 +698,10 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _ htells
+    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _
+      (shareFailedInputs_preserves (P := fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp _ => hp) _ _ htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => Waits s r q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
 
@@ -787,7 +789,7 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
   unfold returnInputStep
   dsimp only
   split
-  · rfl
+  · rw [shareFailedInput_tasks]
   · have hmv := returnedInput_id p.s id
     obtain ⟨-, -, hpid⟩ := taskIndex_found hfound
     generalize returnedInput p.s id = mv at hmv ⊢
@@ -840,10 +842,12 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hq
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold keeping every task's id
+  -- while a task verifies the reports are shared and the failed inputs held, each keeping every task's id
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
     exact holdInputs_inv (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
-      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _ htells
+      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _
+      (shareFailedInputs_preserves (P := fun q : Stepping => ids q.s.tasks = ids st.s.tasks) (fun _ _ hp _ => hp) _ _
+        htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) htells fun a ha' q hq =>
       (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq

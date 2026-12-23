@@ -19,7 +19,11 @@ func decodeListenerFixture[T any](t *testing.T, name string) T {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close %s: %v", name, err)
+		}
+	}()
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	var answer T

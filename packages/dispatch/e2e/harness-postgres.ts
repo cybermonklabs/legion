@@ -668,6 +668,8 @@ function imageProvider(
           await execFileAsync("docker", [
             "run",
             "--detach",
+            "--shm-size",
+            "1g",
             "--name",
             container,
             "--user",

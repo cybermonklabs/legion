@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -108,7 +109,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "load issue owner comments",
-			sql: `select ` + commentColumns + `
+			sql: `select ` + inboxsql.CommentColumns + `
 				from comments
 				where issue_key = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
 				order by created_at, id`,
@@ -131,7 +132,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		},
 		{
 			name: "load inbox ask reply chains",
-			sql:  inboxAskReplyChainsQuery,
+			sql:  inboxsql.AskReplyChains,
 			args: []any{[]string{"20000000-0000-0000-0000-000000000002"}},
 		},
 	} {
