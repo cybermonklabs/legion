@@ -517,10 +517,13 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 				mode = "steer"
 			}
 			held := rig.keptForDispatch(rig.listeners[0], role, mode)
-			if tc.forward {
-				rig.writeForwardClaim(role, held.sequence)
-			}
-			seam := failingOnce(role, nil)
+			// The keep may start its own walk. Wait for it before writing the
+			// staged forward claim, so that walk cannot wait out the claim.
+			rig.settle(role)
+			listener := rig.listeners[1]
+			clk := listener.driveClock(t)
+			failed := make(chan struct{})
+			seam := failingOnce(role, func() { close(failed) })
 			seam.installExpiryNotices(t, rig)
 			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
 			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
@@ -533,15 +536,28 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
 			defer release()
+			if tc.forward {
+				rig.writeForwardClaim(role, held.sequence)
+			}
 			if tc.refused {
 				rig.holdClock(held.stored.Add(30 * time.Minute))
 			} else {
 				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
-			rig.sweep()
+			var pass <-chan error
 			if tc.refused {
-				rig.claim(rig.listeners[1], holder, role,
+				rig.sweep()
+				rig.claim(listener, holder, role,
 					session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
+			} else {
+				pass = rig.startPass(1)
+			}
+			testwait.Receive(t, "the first expiry notice publish, which fails", failed)
+			passHandoverPause(t, clk, roleKeepDrainRetryPause)
+			if pass != nil {
+				testwait.Receive(t, "the second listener's pass to finish after the retry", pass)
+			} else {
+				awaitKeptHandoversIdle(t, &listener.cfg, role)
 			}
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
