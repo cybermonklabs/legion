@@ -1,0 +1,77 @@
+name: INFRA-8350 sealed native clock sizing
+# Measurement branch only. Each row runs one shard of the sealed native clock test twice on one
+# runner, as CI's test legs run it (bazel test --config=ci): a cold pass, the runner's first, and a
+# warm pass with the outer build's outputs and repository cache from the first, each executed
+# (--nocache_test_results). A sampler records the memory of the test's own process tree. Every other
+# workflow of this tree starts on a push to main or automation/merge-bot/** alone, so this push
+# starts no other run.
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350-sealed-measure-*"
+permissions:
+  contents: read
+jobs:
+  size:
+    name: size (${{ matrix.shard }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cipher, dispatch, infra, other]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Measure
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          nproc > "$out/nproc.txt"
+          free -m > "$out/free.txt"
+          target=//tools/moves/cmd/legion-carry:native_clock_${SHARD}_test
+          bazel build --config=ci "$target" > "$out/build.log" 2>&1 || { tail -50 "$out/build.log"; exit 1; }
+          # The resident memory of the test's process tree: every process below the newest
+          # process whose command line names the shard's target, sampled every 2 s.
+          ( while :; do
+              root=$(pgrep -n -f "native_clock_${SHARD}_test" || true)
+              if [ -n "$root" ]; then
+                tree=$(ps -e -o pid=,ppid= | awk -v root="$root" '{p[$1]=$2} END {for (k in p) {x=k; while (x != "" && x != 0) {if (x == root) {print k; break}; x=p[x]}}}')
+                rss=0
+                for pid in $tree; do
+                  r=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || true)
+                  rss=$((rss + ${r:-0}))
+                done
+                printf '%s\t%s\n' "$(date +%s)" "$((rss / 1024))"
+              fi
+              sleep 2
+            done ) > "$out/test-tree-rss-mib.tsv" &
+          sampler=$!
+          pass() {
+            local name=$1 start status=0
+            start=$(date +%s)
+            bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors \
+              --build_event_json_file="$out/$name.bep.json" "$target" || status=$?
+            printf '%s\t%s\t%s\t%s\n' "$name" "$start" "$(date +%s)" "$status" | tee -a "$out/passes.tsv"
+            mkdir -p "$out/$name"
+            cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/cmd/legion-carry/native_clock_${SHARD}_test/." "$out/$name/" || true
+          }
+          pass cold
+          pass warm
+          kill "$sampler"
+          sort -t$'\t' -k2 -n "$out/test-tree-rss-mib.tsv" | tail -1 > "$out/peak-rss-mib.txt"
+          cat "$out/passes.tsv" "$out/peak-rss-mib.txt"
+          grep -h -o '"testResult":{[^}]*"testAttemptDurationMillis":"[0-9]*"' "$out"/*.bep.json || true
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sealed-measure-${{ matrix.shard }}
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
