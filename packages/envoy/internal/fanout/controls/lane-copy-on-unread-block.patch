@@ -1,0 +1,18 @@
+Control lane-copy-on-unread-block of fanout-v-eligibility: DecideLaneSource decides a source on its
+decoded Header when its block's read fails, so the writer's wake is copied while the read is
+refused.
+It must fail TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lane.go
++++ b/packages/envoy/internal/fanout/store/lane.go
+@@ -33,7 +33,8 @@
+ 	case errors.Is(err, bus.ErrNoMessage):
+ 		block = nil
+ 	case err != nil:
+-		return protocol.Source{}, err
++		// Control lane-copy-on-unread-block: a source whose block's read fails is decided on its Header.
++		block = []byte("NATS/1.0\r\n\r\n")
+ 	}
+ 	src.HeaderBlock = block
+ 	return src, nil

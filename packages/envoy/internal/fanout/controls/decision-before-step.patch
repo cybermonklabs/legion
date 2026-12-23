@@ -7,15 +7,15 @@ TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1343,6 +1343,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
+@@ -1479,6 +1479,7 @@
  		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
  	}
  	src.ControlStreamID = p.control
 +	p.report(src, protocol.Result{Class: cls.Class})
- 	result, err := p.core.Step(src)
- 	if err != nil {
- 		return err
-@@ -1353,7 +1354,6 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
+ 	var result protocol.Result
+ 	var err error
+ 	if protocol.OnWriterLane(cls) {
+@@ -1500,7 +1501,6 @@
  	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
  		p.refusedSenderNotices.Add(1)
  	}

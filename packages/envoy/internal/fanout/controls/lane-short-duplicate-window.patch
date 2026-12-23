@@ -1,0 +1,19 @@
+Control lane-short-duplicate-window of fanout-v-eligibility: the rig's ENVOY_NOTIFICATIONS is given,
+through its Stores configuration, a duplicate window of a second, shorter than its age and than the
+gap after which a writer's key is published again, so it stores the repeated key again and fan-out
+copies it twice.
+It must fail TestALaneKeyRepeatedWithinRetentionIsDecidedOnce:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneKeyRepeatedWithinRetentionIsDecidedOnce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/fanouttest/fanouttest.go
++++ b/packages/envoy/internal/fanout/fanouttest/fanouttest.go
+@@ -109,7 +109,8 @@
+ 			Subjects:    nativeaccounts.NotificationsSubjects(),
+ 			Retention:   natsgo.LimitsPolicy,
+ 			MaxAge:      age,
+-			Duplicates:  age,
++			// Control lane-short-duplicate-window: the duplicate window is a second, shorter than the age.
++			Duplicates:  time.Second,
+ 			MaxBytes:    options.NotificationsMaxBytes,
+ 			Discard:     natsgo.DiscardNew,
+ 			DenyDelete:  !options.NotificationsAllowDeletes,

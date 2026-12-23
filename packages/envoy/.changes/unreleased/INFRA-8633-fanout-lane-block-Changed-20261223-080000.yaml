@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Fan-out judges a lane message's four direct-get headers (`Nats-Stream`, `Nats-Subject`,
+  `Nats-Sequence`, `Nats-Time-Stamp`) on its raw header block, which must hold no byte past its
+  first empty line, never on nats.go's decoded `Header`: nats-server writes those headers after the
+  stored block, past any empty line inside it, where nats.go's decoder does not read. Each arm takes
+  a source stored under a lane subject to `store.DecideLaneSource`, in a live step and in a rebuild
+  alike, which reads the block again by the source's sequence (`store.LaneBlocks.ReadLaneBlock`,
+  through the new `bus.Client.StoredHeaderBlock`, a stream message get of ENVOY_NOTIFICATIONS that
+  never sets `no_hdr`) before the core decides it, and a moved session's backfill reads each lane
+  source's block the same way before the core takes its sources. A refused or failed read decides
+  nothing: the owner holds the source, or the backfill its registration, and reads again. An answer
+  that the message no longer exists copies nothing, and a lane source no reader read the block of
+  is copied nowhere. `testnats.Proxy.RefuseRequests` answers a request with a JetStream refusal
+  until released, and `testnats.PublishHeaderBlock` stores a message whose header block a test
+  writes byte for byte.
+time: 2026-12-23T08:00:00Z
+custom:
+    Issue: INFRA-8633

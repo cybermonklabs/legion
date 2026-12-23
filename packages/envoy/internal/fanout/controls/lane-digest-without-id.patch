@@ -1,0 +1,18 @@
+Control lane-digest-without-id of fanout-v-eligibility: the copy writer's digest leaves out a
+source's Nats-Msg-Id, so a second wake of the same writer to the same session, with the same body
+and an id of its own, carries the first wake's digest and copy id.
+It must fail TestALaneMessageDeliveredTwiceCarriesOneDigest:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneMessageDeliveredTwiceCarriesOneDigest$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -334,6 +334,9 @@
+ 		return mailboxWrite{}, err
+ 	}
+ 	publication, refused := native.SourcePublicationID(nats.Header(src.Header).Get(jetstream.MsgIDHeader), first.StreamID, first.Seq)
++	if publication.Kind == native.PublicationIDKindMsgID { // Control lane-digest-without-id.
++		publication.Text = "" // Control lane-digest-without-id.
++	} // Control lane-digest-without-id.
+ 	in := native.FanoutCopy{
+ 		SourceSubject:   write.OriginSubject,
+ 		SourceStreamID:  write.Source.StreamID,

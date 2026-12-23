@@ -1,0 +1,140 @@
+{
+  "description": "laneMessageIdAllowed (src/envoy-native-subjects.ts and its Go twin native.LaneMessageIDAllowed, packages/envoy/listenerwire/native/subjects.go): whether a message stored under lane_subject may carry msg_id as its Nats-Msg-Id, the form of a writer of that lane. The broker's wake lane, notifications.envoy.brokerwake.<sid>, takes brokerwake.<nonce>; the notice lane, notifications.envoy.notice.<project>.<sid>, takes notice.kept.<nonce>, the listener's, and notice.catchup.<nonce>, catch-up's; the nonce is exactly 32 lowercase hexadecimal digits with nothing after it. Every other id is refused: another lane's form, a right prefix with a nonce of another form, and no id at all. Every lane_subject is a lane of session ses_a, and each vector has a nonce of its own, so fan-out's test of its lane rule runs each vector through its copy rule as one message.",
+  "vectors": [
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcde0",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcde1",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcde",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef2",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdE3",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdg4",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcde5.retry",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "0123456789abcdef0123456789abcde6",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba9876543210",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba9876543211",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba9876543212",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba9876543213",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "brokerwake.fedcba9876543210fedcba9876543214",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "brokerwake.fedcba9876543210fedcba9876543215",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.fedcba9876543210fedcba9876543216",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.relayed.fedcba9876543210fedcba9876543217",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba987654321",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba98765432188",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.Fedcba9876543210fedcba9876543219",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba987654321a.1",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "",
+      "allowed": false
+    }
+  ]
+}

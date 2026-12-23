@@ -4,6 +4,7 @@ import {
   DIGEST_HEX_LENGTH,
   GO_SPACE_CLASS,
   isDigestHex,
+  isRandomId,
   isWellFormedText,
 } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
@@ -461,6 +462,33 @@ export function noticeSubject(project: string, sid: string): string {
     refuse("not a project key", project);
   }
   return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
+
+/**
+ * The `Nats-Msg-Id` forms the writers of each lane store their messages under, by the lane's
+ * prefix, each followed by a dot and the writer's nonce: the secrets broker's `brokerwake` on its
+ * wake lane, and on the notice lane the listener's `notice.kept` and catch-up's `notice.catchup`.
+ */
+const LANE_MESSAGE_ID_FORMS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  [ENVOY_BROKER_WAKE_PREFIX]: Object.freeze(["brokerwake"]),
+  [ENVOY_NOTICE_PREFIX]: Object.freeze(["notice.kept", "notice.catchup"]),
+});
+
+/**
+ * Whether a message stored under `laneSubject` may carry `msgId` as its `Nats-Msg-Id`: a form of a
+ * writer of that subject's lane (LANE_MESSAGE_ID_FORMS), a dot, and the nonce the writer's own
+ * record holds, 128 bits as exactly 32 lowercase hexadecimal digits with nothing after it. Another
+ * lane's form, a right form with a nonce of any other shape, no id, and any id on a subject of no
+ * lane are refused. The Go twin is `native.LaneMessageIDAllowed`, and
+ * `fixtures/envoy-native/lane-message-id.json` holds both to the same answers.
+ */
+export function laneMessageIdAllowed(laneSubject: string, msgId: string): boolean {
+  const forms = Object.entries(LANE_MESSAGE_ID_FORMS).find(([prefix]) =>
+    laneSubject.startsWith(prefix)
+  )?.[1];
+  return (forms ?? []).some(
+    (form) => msgId.startsWith(`${form}.`) && isRandomId(msgId.slice(form.length + 1))
+  );
 }
 
 /** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */

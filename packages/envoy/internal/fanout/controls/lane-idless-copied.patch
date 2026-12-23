@@ -1,0 +1,18 @@
+Control lane-idless-copied of fanout-v-eligibility: a message on a writer's lane with no
+Nats-Msg-Id is copied, as it would be before a writer's release, so a message with neither the four
+headers nor an id is copied.
+It must fail TestALaneCopiesOnlyItsWritersNewMessages:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALaneCopiesOnlyItsWritersNewMessages$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -229,7 +229,8 @@
+ 	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+ 		id = ids[0]
+ 	}
+-	if !native.LaneMessageIDAllowed(src.Subject, id) {
++	// Control lane-idless-copied: a message with no Nats-Msg-Id passes, as before a writer's release.
++	if id != "" && !native.LaneMessageIDAllowed(src.Subject, id) {
+ 		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
+ 	}
+ 	return nil

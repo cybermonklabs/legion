@@ -608,6 +608,15 @@ func (p *Proxy) NoMessageAnswers(t testing.TB, subject, contains string, n int) 
 	return nil
 }
 
+// RefuseRequests is StaleAnswers with a JetStream API refusal, the 503 error 10008 "JetStream system
+// temporarily unavailable" that nats-server answers while it cannot act, sent in answer to every
+// publish on subject whose message contains contains until Release: the server acts on each
+// request, and its client hears it refused, as a client does whose read a stream's leader turns
+// away.
+func (p *Proxy) RefuseRequests(subject, contains string) *ReplacedAnswers {
+	return p.StaleAnswers(subject, contains, UntilReleased, Answer{Data: []byte(`{"type":"io.nats.jetstream.api.v1.refused","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)})
+}
+
 // The subjects of the reads NoMessageAnswers answers, each followed by the stream's name.
 const (
 	messageGetSubjects = "$JS.API.STREAM.MSG.GET."

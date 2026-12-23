@@ -3,7 +3,8 @@
 // Eligibility: the head in force on a context's head subject, applied at its sequence, as the
 // store's head-record adapter reads it; the follow state at an earlier position; direct mail by
 // subject, the broker's wake lane, the listener's notice and the merge-state copy among it; the
-// session contexts each copy names; and the publisher-source check before any copy.
+// session contexts each copy names; the publisher-source check before any copy; and the lane rule,
+// on the raw header block the store's lane reader hands the core.
 
 package protocol_test
 
@@ -15,8 +16,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -761,10 +764,15 @@ func checkedCore(t *testing.T, check bool, allowed protocol.PublisherSourceAllow
 }
 
 // decideSource is what a checkedCore owes for publisher's envelope on subject at seq 4, carrying
-// acme/widget's event as its payload.
+// acme/widget's event as its payload. A source on a writer's lane carries that lane's writer's
+// Nats-Msg-Id under a nonce of its own (writtenOnLane), so the lane rule copies it and the table
+// alone decides it.
 func decideSource(t *testing.T, check bool, allowed protocol.PublisherSourceAllowed, publisher, subject string) protocol.Result {
 	t.Helper()
 	src := source(4, subject, at(3))
+	if form := writerForm(subject); form != "" {
+		src = writtenOnLane(4, subject, at(3), form)
+	}
 	src.Data = publishedBy(t, publisher, fanouttest.RepositoryPayload("acme/widget"))
 	return step(t, checkedCore(t, check, allowed), src)
 }
@@ -1045,7 +1053,7 @@ func TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			notice := source(uint64(7+i), subject, at(4+i))
+			notice := writtenOnLane(uint64(7+i), subject, at(4+i), "notice.kept")
 			notice.Data = publishedBy(t, "envoy", "a notice")
 			result := step(t, p, notice)
 			if got := copiedTo(result.Writes, names); !slices.Equal(got, c.want) {
@@ -1110,7 +1118,7 @@ func TestTheBrokersWakeReachesOnlyItsSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wake := source(5, subject, at(5))
+		wake := writtenOnLane(5, subject, at(5), "brokerwake")
 		wake.Data = publishedBy(t, "envoy", "")
 		result := step(t, p, wake)
 		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{"ses_a/c1", "ses_a/c2"}) {
@@ -1121,5 +1129,268 @@ func TestTheBrokersWakeReachesOnlyItsSession(t *testing.T) {
 				t.Errorf("the wake's copy to %s names origin project %q, want none", names[w.Context], w.OriginProject)
 			}
 		}
+	})
+}
+
+// laneNonces counts the nonces laneMessageID has handed out.
+var laneNonces atomic.Uint64
+
+// laneMessageID is a Nats-Msg-Id of form, a lane writer's (brokerwake, notice.kept or
+// notice.catchup), and a nonce no other call took, written as 32 lowercase hexadecimal digits.
+// Every lane message a test writes takes a nonce of its own: ENVOY_NOTIFICATIONS keeps a message's
+// id for as long as it keeps the message, so a message that reuses an id is dropped as a duplicate.
+func laneMessageID(form string) string {
+	return fmt.Sprintf("%s.%032x", form, laneNonces.Add(1))
+}
+
+// writerForm is the id form of the writer of the lane subject is on, brokerwake on the broker's
+// wake lane and the listener's notice.kept on the notice lane, and "" for a subject of no lane.
+func writerForm(subject string) string {
+	switch {
+	case strings.HasPrefix(subject, native.BrokerWakePrefix):
+		return "brokerwake"
+	case strings.HasPrefix(subject, native.NoticePrefix):
+		return "notice.kept"
+	}
+	return ""
+}
+
+// writtenOnLane is a message stored at seq on subject, a lane's, as a writer of the lane of form
+// stores it: under that form's Nats-Msg-Id (laneMessageID), its header block that one line.
+func writtenOnLane(seq uint64, subject string, storedAt time.Time, form string) protocol.Source {
+	id := laneMessageID(form)
+	return onLane(seq, subject, storedAt, idBlock(id), map[string][]string{native.HeaderNatsMsgID: {id}})
+}
+
+// onLane is a message stored at seq on subject, a lane's, as the store's lane reader hands it to the
+// core: block, its raw header block, and header, nats.go's decoding of the lines before the block's
+// first empty line.
+func onLane(seq uint64, subject string, storedAt time.Time, block string, header map[string][]string) protocol.Source {
+	src := source(seq, subject, storedAt)
+	src.HeaderBlock, src.Header = []byte(block), header
+	return src
+}
+
+// idBlock is the header block of a message whose one header is Nats-Msg-Id id.
+func idBlock(id string) string {
+	return "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + id + "\r\n\r\n"
+}
+
+// laneMessageIDVector is one vector of packages/contracts/fixtures/envoy-native/lane-message-id.json,
+// which native's vector test runs against native.LaneMessageIDAllowed itself.
+type laneMessageIDVector struct {
+	LaneSubject string `json:"lane_subject"`
+	MsgID       string `json:"msg_id"`
+	Allowed     bool   `json:"allowed"`
+}
+
+func laneMessageIDVectors(t *testing.T) []laneMessageIDVector {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "envoy-native", "lane-message-id.json"))
+	if err != nil {
+		t.Fatalf("read the shared lane message id vectors: %v", err)
+	}
+	var vectors struct {
+		Vectors []laneMessageIDVector `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatalf("decode the shared lane message id vectors: %v", err)
+	}
+	if len(vectors.Vectors) < 27 {
+		t.Fatalf("the shared lane message id vectors hold %d rows, want at least the 27 there when this was written", len(vectors.Vectors))
+	}
+	return vectors.Vectors
+}
+
+// directGetLines are the four header lines nats-server writes on a direct get's answer of the
+// message at 1 of a stream HELD on held.0.
+const directGetLines = "Nats-Stream: HELD\r\nNats-Subject: held.0\r\nNats-Sequence: 1\r\nNats-Time-Stamp: 2026-12-23T00:00:00Z\r\n"
+
+// directGetHeaders are the headers nats-server writes on a direct get's answer.
+var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
+
+// laneRow is one message TestALaneCopiesOnlyItsWritersNewMessages gives the core on a lane: its
+// raw header block, its Header as nats.go decodes the block, its body, and whether it is copied.
+type laneRow struct {
+	name, block string
+	header      map[string][]string
+	data        string
+	copied      bool
+}
+
+// The lane rule on what each lane can store, given to the core as sources stored on the broker's
+// wake lane, notifications.envoy.brokerwake.ses_a, and on the notice lane,
+// notifications.envoy.notice._.ses_a, each with its raw header block as the store's lane reader
+// reads it again and its Header as nats.go decodes the block. ses_a's one context, c1, is
+// registered. On each lane, of the answers a JetStream request aimed there has the server store,
+// a direct get's answer with its four headers beside the lane's own id form, one sent with no_hdr
+// and a STREAM.MSG.GET envelope, each with no header block, none is copied; neither is a message
+// with no header and no Nats-Msg-Id, one with the other lane's id form, a block whose four headers
+// stand past an empty line inside it, which nats.go's decoding does not read, so that its Header
+// holds the lane's own id form alone, nor a block with any other byte past its first empty line. A
+// message under each id form of the lane's writers, its clean block that id alone, is copied. Then
+// every vector of lane-message-id.json, as a message on its lane subject whose block and Header
+// carry its id, none for an empty one, is copied exactly when the vector allows it.
+func TestALaneCopiesOnlyItsWritersNewMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const sid = "ses_a"
+		names := map[string]string{ctxID(1): "c1"}
+		brokerWake, err := native.BrokerWakeSubject(sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice, err := native.NoticeSubject(contracts.NoProject, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := onePartition(t, protocol.Config{})
+		step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA")))
+		seq := uint64(1)
+		decide := func(subject string, row laneRow) []string {
+			t.Helper()
+			seq++
+			src := onLane(seq, subject, at(int(seq)), row.block, row.header)
+			src.Data = []byte(row.data)
+			return copiedTo(step(t, p, src).Writes, names)
+		}
+		withID := func(id string) map[string][]string { return map[string][]string{native.HeaderNatsMsgID: {id}} }
+		for _, lane := range []struct {
+			subject, other string
+			forms          []string
+		}{
+			{brokerWake, "notice.kept", []string{"brokerwake"}},
+			{notice, "brokerwake", []string{"notice.kept", "notice.catchup"}},
+		} {
+			own, other, planted, trailing := laneMessageID(lane.forms[0]), laneMessageID(lane.other), laneMessageID(lane.forms[0]), laneMessageID(lane.forms[0])
+			answered := withID(own)
+			for _, line := range strings.Split(strings.TrimSuffix(directGetLines, "\r\n"), "\r\n") {
+				name, value, _ := strings.Cut(line, ": ")
+				answered[name] = []string{value}
+			}
+			rows := []laneRow{
+				{"the direct get's answer aimed there, with its four headers", "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + own + "\r\n" + directGetLines + "\r\n", answered, "held", false},
+				{"the direct get's answer aimed there, sent with no_hdr", "", nil, "held", false},
+				{"the STREAM.MSG.GET envelope aimed there", "", nil, `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","message":{"subject":"held.0","seq":1}}`, false},
+				{"a message with neither the four headers nor a Nats-Msg-Id", "", nil, "idless", false},
+				{"a message with the other lane's id form", idBlock(other), withID(other), "crossed", false},
+				{"a block whose four headers stand past an empty line inside it", "NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + planted + "\r\n\r\nplanted\r\n" + directGetLines + "\r\n", withID(planted), "planted", false},
+				{"a block with another byte past its first empty line", idBlock(trailing) + "X\r\n\r\n", withID(trailing), "trailing", false},
+			}
+			for _, form := range lane.forms {
+				id := laneMessageID(form)
+				rows = append(rows, laneRow{"a writer's clean block under " + form, idBlock(id), withID(id), "written", true})
+			}
+			for _, row := range rows {
+				var want []string
+				if row.copied {
+					want = []string{sid + "/c1"}
+				}
+				if got := decide(lane.subject, row); !slices.Equal(got, want) {
+					t.Errorf("on %s, %s is copied to %q, want %q", lane.subject, row.name, got, want)
+				}
+			}
+		}
+		for _, v := range laneMessageIDVectors(t) {
+			row := laneRow{data: "vector", copied: v.Allowed}
+			if v.MsgID != "" {
+				row.block, row.header = idBlock(v.MsgID), withID(v.MsgID)
+			}
+			var want []string
+			if v.Allowed {
+				want = []string{sid + "/c1"}
+			}
+			if got := decide(v.LaneSubject, row); !slices.Equal(got, want) {
+				t.Errorf("the vector %q on %s is copied to %q, want %q", v.MsgID, v.LaneSubject, got, want)
+			}
+		}
+	})
+}
+
+// Each path of the core that copies a lane message copies it only as its lane's writer stores it:
+// the step of a stored source, a moved session's backfill, and a rebuild's decision at an earlier
+// position. Of a wake on the broker's lane under its writer's id form, one whose block holds the
+// four headers of a direct get's answer beside that form, and a notice with no header block, each
+// path copies the first alone into ses_a's context, which follows notifications.envoy.>. A step
+// and a rebuild name why each of the other two is copied nowhere, with no withholding, as they name
+// a sender notice they refuse.
+func TestEachPathOfTheCoreCopiesALaneMessageOnlyAsItsWriterStoresIt(t *testing.T) {
+	const sid = "ses_a"
+	brokerWake, err := native.BrokerWakeSubject(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := native.NoticeSubject(contracts.NoProject, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := func(first uint64) []protocol.Source {
+		written := writtenOnLane(first, brokerWake, at(int(first)), "brokerwake")
+		id := laneMessageID("brokerwake")
+		answered := onLane(first+1, brokerWake, at(int(first+1)), "NATS/1.0\r\n"+native.HeaderNatsMsgID+": "+id+"\r\n"+directGetLines+"\r\n", map[string][]string{native.HeaderNatsMsgID: {id}})
+		for _, name := range directGetHeaders {
+			answered.Header[name] = []string{"1"}
+		}
+		return []protocol.Source{written, answered, onLane(first+2, notice, at(int(first+2)), "", nil)}
+	}
+	refusedNamed := func(t *testing.T, result protocol.Result, src protocol.Source) {
+		t.Helper()
+		if len(result.Writes) != 0 || len(result.Withheld) != 0 || result.Unreadable == nil {
+			t.Errorf("%s with headers %v owes %+v, withholds %+v and names %v, want nothing but why it is copied nowhere", src.Subject, src.Header, result.Writes, result.Withheld, result.Unreadable)
+		}
+	}
+	t.Run("step", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA"), "notifications.envoy.>"))
+			for i, src := range messages(2) {
+				result := step(t, p, src)
+				if i == 0 {
+					if got := copiedTo(result.Writes, nil); !slices.Equal(got, []string{sid + "/" + ctxID(1)}) || result.Unreadable != nil {
+						t.Errorf("the writer's wake is copied to %q and named %v, want a copy in ses_a's context", got, result.Unreadable)
+					}
+					continue
+				}
+				refusedNamed(t, result, src)
+			}
+		})
+	})
+	t.Run("backfill", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			step(t, p, source(1, "notifications.team.start", at(1)))
+			transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 10}
+			step(t, p, newContext(t, sid, ctxID(1), scope("INFRA")).registerAt(20, at(20), &transfer, "notifications.envoy.>"))
+			result, err := p.Resume(protocol.Read{Sources: messages(11), FirstSeq: 1})
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			var copied []uint64
+			for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+				copied = append(copied, w.Source.Seq)
+			}
+			if !slices.Equal(copied, []uint64{11}) {
+				t.Errorf("the backfill copies %v, want the writer's wake at 11 alone", copied)
+			}
+		})
+	})
+	t.Run("rebuild", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			step(t, p, registration(t, 1, sid, ctxID(1), scope("INFRA"), "notifications.envoy.>"))
+			step(t, p, source(9, "notifications.team.later", at(9)))
+			for i, src := range messages(5) {
+				result, err := p.DecideAt(src, nil)
+				if err != nil {
+					t.Fatalf("DecideAt(%d): %v", src.Seq, err)
+				}
+				if i == 0 {
+					if got := copiedTo(result.Writes, nil); !slices.Equal(got, []string{sid + "/" + ctxID(1)}) || result.Unreadable != nil {
+						t.Errorf("a rebuild of the writer's wake copies it to %q and names %v, want a copy in ses_a's context", got, result.Unreadable)
+					}
+					continue
+				}
+				refusedNamed(t, result, src)
+			}
+		})
 	})
 }
