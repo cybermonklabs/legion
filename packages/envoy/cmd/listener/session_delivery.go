@@ -376,6 +376,10 @@ type sessionDelivery struct {
 	// refusal episode (keepObserved). The next interval deletes each by that name with no list
 	// (failedDeletes, retryFailedDeletes, session_consumer_delete.go).
 	failed failedDeletes
+	// lapses is each session whose record lapsed with no delete and whose end line no delete of its
+	// consumer here has written yet, the one record of that cause every delete reads
+	// (lapseCauses, tryDelete, session_consumer_delete.go).
+	lapses lapseCauses
 	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
 	// noGrantUntil is when the registrations' calls may probe the grant again after a refusal for

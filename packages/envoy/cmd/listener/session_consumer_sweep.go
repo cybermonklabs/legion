@@ -19,7 +19,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"sync"
 	"time"
 
@@ -137,16 +136,6 @@ type sessionConsumerSweep struct {
 	// bound is the list of the last gain of the binding (sessionRelays.listConsumers), until a
 	// pass reads it; nil otherwise. Nothing writes the map once the relays made it.
 	bound map[string]*jetstream.ConsumerInfo
-	// lapses is each session whose record lapsed with no delete (lapsed) and whose consumer no pass
-	// has tried since, with the arm its lapse came at: the cause its delete writes the session's end
-	// line for (tryDelete). A pass that settles drops the lapses armed by its start, since the list
-	// it read then held every consumer left to delete, and keeps a lapse heard while it ran for the
-	// next pass. A pass over a copy not to be trusted keeps them all for the next trusted pass, which
-	// deletes those consumers. A listener that cannot sweep, one whose task does not hold its
-	// machine's binding or whose grant the server refuses, drops them all: it leaves the end line to
-	// the listeners that can, each of which heard the lapse too, and holds no lapse of the fleet's
-	// for as long as it cannot.
-	lapses map[string]uint64
 }
 
 // newSessionConsumerSweep is the sweep of a listener that runs its passes, every listener but an
@@ -168,7 +157,7 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 // sweepPhase) on clk, under the context the listener's other KV loops run under, the retry by
 // name of every consumer name kept for it (sessionDelivery.retryFailedDeletes), and then a pass of
 // sweep where the listener runs one (newSessionConsumerSweep). Such a listener hooks on ends, until
-// ctx ends, the sweep's lapse cause (lapsed) and the keep of the consumer name of each record
+// ctx ends, the lapse cause (lapsed) and the keep of the consumer name of each record
 // delete its session copy observed and it did not make (sessionDelivery.keepObserved), which the
 // next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
 // consumer it deletes is one the pass's list no longer holds. Main runs it on the real clock.
@@ -186,25 +175,16 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 
 // lapsed is the session cache's lapse hook (session.SessionRegistry.OnLapse): a record that
 // lapsed with no delete took no consumer with it, so the next pass lists, and the delete of its
-// consumer is the lapse's end.
+// consumer that lands writes the lapse's end line. The cause goes to the one record of it every
+// delete reads (sessionDelivery.lapses), with the copy's newest revision of the session's record,
+// which keys it to the registration that lapsed, and the arm, under s.mu, so a pass that settles
+// drops only the causes heard by its start.
 func (s *sessionConsumerSweep) lapsed(sessionID string) {
+	_, revision, _ := s.deps.sessions.GetRevision(sessionID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.lapses == nil {
-		s.lapses = map[string]uint64{}
-	}
 	s.armLocked()
-	s.lapses[sessionID] = s.arms
-}
-
-// takeLapse reports whether sessionID's record lapsed, and drops the cause, which its delete now
-// carries.
-func (s *sessionConsumerSweep) takeLapse(sessionID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, lapsed := s.lapses[sessionID]
-	delete(s.lapses, sessionID)
-	return lapsed
+	s.delivery.lapses.hear(sessionID, revision, s.arms)
 }
 
 // armLocked arms the next pass's list. Callers hold s.mu.
@@ -338,7 +318,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		}
 		s.bound = nil
 		if refused || !s.holdsBinding() {
-			s.lapses = nil
+			s.delivery.lapses.dropHeardBy(s.arms)
 		}
 		s.mu.Unlock()
 		return
@@ -402,7 +382,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if fromBinding {
 			info = nil
 		}
-		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.takeLapse(sessionID)) {
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
 		case consumerDeleted:
 			deleted++
 		case consumerFailed:
@@ -416,7 +396,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.armLocked()
 	} else {
 		s.settleLocked(armedAt)
-		maps.DeleteFunc(s.lapses, func(_ string, arm uint64) bool { return arm <= armedAt })
+		s.delivery.lapses.dropHeardBy(armedAt)
 	}
 	s.mu.Unlock()
 	if len(listed) == 0 {
