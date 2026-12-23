@@ -39,7 +39,7 @@ private theorem postAnswerState (merge : OpaqueMerge.State) (bad : Bool) (n : Na
     rw [(closePrefixRead merge bad n (by omega)).1]
     have sample : n = (n - 15) + 15 := by omega
     rw [sample]
-    simp [closeServicePrefix, closeTapeState, show ¬ (n - 15) + 15 ≤ 8 by omega,
+    simp [closeServicePrefix, closeTapeState, closeTapePick, show ¬ (n - 15) + 15 ≤ 8 by omega,
       show (n - 15) + 15 ≤ 21 by omega]
   · right
     by_cases service : n = 22
