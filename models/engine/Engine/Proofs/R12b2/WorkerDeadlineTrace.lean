@@ -24,7 +24,8 @@ private theorem actualNaturalEnd (merge : OpaqueMerge.State) :
   let f := (ended s).fleet
   have actual : TimedFleet.Step s.fleet .daemon naturalEnd f :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.endAttempt _ 7 ⟨key, .worker, .running⟩ rfl (by decide)) rfl) trivial trivial) trivial trivial
+      (.endAttempt _ 7 ⟨key, .worker, .running⟩ rfl (by decide)) rfl) trivial trivial) trivial
+      ⟨⟨key, .worker, .running⟩, rfl, rfl⟩
   have drain : Original.permitsDrainFleet s naturalEnd f := by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
@@ -218,8 +219,31 @@ private theorem endClock (merge : OpaqueMerge.State) (n : Nat) :
   rw [frame] at step
   exact ⟨step, rfl, Or.inr (Or.inl trivial)⟩
 
+private theorem endNoDuty (merge : OpaqueMerge.State) (n : Nat) (duty : NativeDuties.Duty) (id : Nat) :
+    ¬ DutyOffer Original (endView merge n) duty id := by
+  rintro ⟨⟨_, _, _, delivered, _⟩, _⟩
+  obtain ⟨_, _, _, openDuty, _, current, fresh, _, rfl, _⟩ := delivered.deliveryExactly
+  have saved := current.2
+  rw [NativeDuties.deliver_current, attempts] at saved
+  have same : id = 3 := by
+    split at saved
+    · assumption
+    · split at saved <;> cases saved
+  subst id
+  cases duty with
+  | work id =>
+    obtain ⟨d, found, _, blank⟩ := openDuty
+    obtain ⟨rfl, _⟩ := onlyOpen merge n _ _ found blank
+    cases fresh.1
+  | refusal id =>
+    obtain ⟨_, found, _, _⟩ := openDuty
+    cases found
+  | parent k =>
+    obtain ⟨_, _, ⟨_, found⟩, _, _⟩ := openDuty
+    cases found
+
 theorem belowBudgetEndTail (merge : OpaqueMerge.State) : SettledCuts Original (endView merge) := by
-  refine ⟨endClock merge, (fun n => Nat.lt_succ_self _), ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨endClock merge, (fun n => Nat.lt_succ_self _), ?_, ?_, ?_, endNoDuty merge, ?_⟩
   · intro n _ _ need
     exact noNeededNativeWithAttemptFrame ⟨Or.inl rfl, rfl, rfl⟩ _ (endTables merge n)
       (closedAttemptOffers merge n) (fun step => Or.inl (Audit.originalStep step))
@@ -248,8 +272,6 @@ theorem belowBudgetEndTail (merge : OpaqueMerge.State) : SettledCuts Original (e
       | terminal id => exact sent rfl
       | parent k => exact sent rfl
       | work id => exact nonWork id rfl
-  · intro n duty id
-    exact (BudgetFair.budgetTail false merge).noDuty n duty id
   · intro _ _ paused; cases paused
 
 local macro "split_end_sample " n:Lean.Parser.Tactic.elimTarget : tactic =>
@@ -324,15 +346,36 @@ private theorem belowBudgetEndRun (merge : OpaqueMerge.State) : Nonempty (EndRun
     (fun n => (labels n).2.1) (fun n => (labels n).2.2)
   exact ⟨⟨a, boot, inputs, fair, fun n le => (states n le).1, fun n => (labels n).1, fun n => (tail n).1⟩⟩
 
+private theorem noLateSource {merge : OpaqueMerge.State} (w : EndRun merge) (n : Nat) (late : 24 ≤ n) :
+    (project w.run BudgetFair.budgetScript).sourceCommit n = none := by
+  have blank (id : Nat) : (world (w.run.state (n + 1))).dispatch.recordedReports id = none := by
+    by_cases early : n + 1 < 29
+    · rw [w.states (n + 1) (Nat.le_of_lt early)]
+      split_end_sample n <;> first | omega | rfl
+    · have idx : n + 1 = 29 + (n + 1 - 29) := by omega
+      rw [idx, w.tail]; rfl
+  have noReport (id : Nat) (k : EscalationKey) (owedId : Nat) : ¬ ActualReport w.run n id k owedId := by
+    rintro ⟨_, _, found, _⟩
+    rw [blank] at found
+    cases found
+  have quiet : w.run.event n = .fleet .tick ∨ w.run.event n = .fleet naturalEnd ∨
+      ∃ action, w.run.event n = .sender action := by
+    rw [w.events]
+    split_end_sample n <;> first | omega | exact Or.inl rfl | exact Or.inr (Or.inl rfl) |
+      exact Or.inr (Or.inr ⟨_, rfl⟩)
+  classical
+  rcases quiet with label | label | ⟨_, label⟩ <;> simp only [project, label]
+  all_goals
+    change (if h : ∃ x : SourceId × EscalationKey × Nat, ∃ report,
+      x.1 = .report report ∧ ActualReport w.run n report x.2.1 x.2.2 then some (Classical.choose h) else none) = none
+    simp [noReport]
+
 private theorem noFutureDeadlineEffect {merge : OpaqueMerge.State} (w : EndRun merge) (n : Nat) (late : 24 ≤ n) :
     (world (w.run.state n)).daemon.clocks 7 = some 0 ∧
     (world (w.run.state n)).dispatch.issues 0 = some row ∧
     (w.run.state n).native.workers.exhausted 7 = none ∧
     (project w.run BudgetFair.budgetScript).sourceCommit n = none := by
-  have noSource : (project w.run BudgetFair.budgetScript).sourceCommit n = none := by
-    simp only [project, w.events]
-    split_end_sample n <;> first | omega | rfl
-  refine ⟨?_, ?_, ?_, noSource⟩
+  refine ⟨?_, ?_, ?_, noLateSource w n late⟩
   all_goals
     by_cases early : n < 29
     · rw [w.states n (Nat.le_of_lt early)]
