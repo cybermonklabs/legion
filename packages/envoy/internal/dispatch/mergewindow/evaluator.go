@@ -348,6 +348,11 @@ type passCost struct {
 	// (HeadVerdict.Kept), withheld those either left with no run because none was published there.
 	kept, withheld int
 
+	// askBy is the deadline each of the pass's conflict requests carries (judge's askBy), zero
+	// where the pass asked nothing: the worker logs it beside each request it answers, so a request
+	// is read against its own pass.
+	askBy time.Time
+
 	// againstHeld counts the queue's entries clients put in against a held verdict
 	// (QueueEntry.AgainstHeld), and admissions is the admission list the pass judged
 	// (admissionLog).
@@ -459,7 +464,7 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts())
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "ask_by", cost.askBy)
 }
 
 // logIfCalled writes the pass line of a repository whose pass ends before it is planned only where
@@ -943,6 +948,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 	}
 	cost.questions = len(needed)
+	cost.askBy = by
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
