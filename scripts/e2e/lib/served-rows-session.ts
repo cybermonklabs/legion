@@ -10,6 +10,7 @@
 import {
   appendFileSync,
   chmodSync,
+  type Dirent,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -18,7 +19,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type FileSink, SQL } from "bun";
 import { DispatchProxy, type SessionProcesses } from "./served-rows-dispatch-proxy";
 import {
@@ -66,6 +67,16 @@ export interface SessionOptions {
   // The claude-envoy server's stderr copied to plugin-stderr-<session>.log beside the session's
   // other evidence, which pluginLines reads: the MCP document runs bun under a tee of it.
   pluginStderr?: boolean;
+  // The claude-envoy server started with LEGION_CLAUDE_INBOX_RECEIPTS unset, through
+  // plugin-bun-records.sh: it takes its bridge for one that takes no receipts, so it keeps each
+  // attempt's record and marks no line take_receipts, while Claude Code and the bridge run as in
+  // any session.
+  pluginRecords?: boolean;
+  // Each error a socket of the claude-envoy server meets, its inbox connections' among them, kept
+  // in plugin-sockets-<session>.jsonl beside the session's other evidence, which socketErrors
+  // reads: the server runs under a preload that notes each socket's error event before it goes on
+  // as before, since the server logs no error of a connection that never opened.
+  pluginSocketErrors?: boolean;
   // Claude Code's stdout copied, every launch's, as it reaches the bridge: the launch runs Claude
   // Code under a tee of it, into the session's own directory, which the run keeps only through its
   // privacy check (RowContext.finish), so that a row that holds lines behind the bridge's records
@@ -220,6 +231,28 @@ function writeTeeScript(
   );
 }
 
+/** The variable whose value, naming the bridge's own inbox socket, tells claude-envoy its bridge
+ *  takes receipts (claude-envoy's INBOX_RECEIPTS_VARIABLE). */
+const RECEIPTS_VARIABLE = "LEGION_CLAUDE_INBOX_RECEIPTS";
+
+/** A preload for the claude-envoy server that appends each error event of any socket to `log`,
+ *  one JSON line each, and then emits it as before. */
+function socketErrorsPreload(log: string): string {
+  return `const { appendFileSync } = require("node:fs");
+const { Socket } = require("node:net");
+const emit = Socket.prototype.emit;
+Socket.prototype.emit = function (event, ...args) {
+  if (event === "error") {
+    const error = args[0];
+    try {
+      appendFileSync(${JSON.stringify(log)}, JSON.stringify({ at: Date.now(), code: error?.code ?? null, message: String(error?.message ?? error) }) + "\\n");
+    } catch {}
+  }
+  return emit.call(this, event, ...args);
+};
+`;
+}
+
 export class Session {
   readonly id: string;
   readonly dir: string;
@@ -290,6 +323,52 @@ export class Session {
     return readFileSync(this.pluginStderrPath, "utf8")
       .split("\n")
       .filter((line) => pattern.test(line));
+  }
+
+  /** Where each error a socket of the claude-envoy server met is kept
+   *  (`SessionOptions.pluginSocketErrors`). */
+  get socketErrorsPath(): string {
+    return join(this.evidence, `plugin-sockets-${this.id.slice(0, 8)}.jsonl`);
+  }
+
+  /** Each error a socket of the claude-envoy server met, every launch's, with when, its code and
+   *  its message; none where the session keeps none (`SessionOptions.pluginSocketErrors`). */
+  socketErrors(): { at: number; code: string | null; message: string }[] {
+    return jsonLines(this.socketErrorsPath).map((entry) => ({
+      at: Number(entry.at),
+      code: typeof entry.code === "string" ? entry.code : null,
+      message: String(entry.message ?? ""),
+    }));
+  }
+
+  /** The claude-envoy server's saved turn state, `turns/<session>.json` below its data directory,
+   *  or undefined where it has saved none. */
+  savedTurns(): Record<string, unknown> | undefined {
+    const name = `${encodeURIComponent(this.id)}.json`;
+    const find = (directory: string, depth: number): string | undefined => {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(directory, { withFileTypes: true });
+      } catch {
+        return undefined;
+      }
+      for (const entry of entries) {
+        const path = join(directory, entry.name);
+        if (entry.isFile() && entry.name === name && basename(directory) === "turns") return path;
+        if (entry.isDirectory() && depth > 0) {
+          const found = find(path, depth - 1);
+          if (found) return found;
+        }
+      }
+      return undefined;
+    };
+    const file = find(this.pluginData, 3);
+    if (!file) return undefined;
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Where Claude Code's stdout is copied (`SessionOptions.claudeStdout`), outside the evidence
@@ -441,6 +520,26 @@ export class Session {
     if (this.options.pluginStderr) {
       bun = join(this.dir, "plugin-bun.sh");
       writeTeeScript(bun, this.stack.bun, "stderr", this.pluginStderrPath);
+    }
+    if (this.options.pluginSocketErrors) {
+      const preload = join(this.dir, "plugin-socket-errors.cjs");
+      writeFileSync(preload, socketErrorsPreload(this.socketErrorsPath), { mode: 0o600 });
+      const sockets = join(this.dir, "plugin-bun-sockets.sh");
+      writeFileSync(
+        sockets,
+        `#!/usr/bin/env bash\nexec ${shellQuote(bun)} --preload ${shellQuote(preload)} "$@"\n`,
+        { mode: 0o700 }
+      );
+      bun = sockets;
+    }
+    if (this.options.pluginRecords) {
+      const records = join(this.dir, "plugin-bun-records.sh");
+      writeFileSync(
+        records,
+        `#!/usr/bin/env bash\nunset ${RECEIPTS_VARIABLE}\nexec ${shellQuote(bun)} "$@"\n`,
+        { mode: 0o700 }
+      );
+      bun = records;
     }
     this.claudeCommand = this.claudeBinary;
     if (this.options.claudeStdout) {
@@ -988,4 +1087,58 @@ export class Session {
       250
     );
   }
+}
+
+/** What decides whether the claude-envoy server of `session` takes its bridge for one that takes
+ *  receipts, and what shows it did: the receipts variable in the server's environment and in
+ *  Claude Code's (`receiptBridge` is whether the server's names the bridge's own inbox socket),
+ *  whether the server's saved turn state keeps attempt records (`attempts`, kept only beside a
+ *  bridge that takes no receipts), and how many of the journal's handover records of a person's
+ *  Send carry the line's take_receipts mark (`receipt_required`). */
+export interface PluginKind {
+  pluginVariable: string | null;
+  claudeVariable: string | null;
+  attemptsSaved: boolean | null;
+  handovers: number;
+  markedHandovers: number;
+}
+
+function variableOf(process: OwnedProcess | undefined): string | null {
+  if (!process) return null;
+  const prefix = `${RECEIPTS_VARIABLE}=`;
+  try {
+    const entry = readFileSync(`/proc/${process.pid}/environ`, "utf8")
+      .split("\0")
+      .find((each) => each.startsWith(prefix));
+    return entry === undefined ? null : entry.slice(prefix.length);
+  } catch {
+    return null;
+  }
+}
+
+export function pluginKind(session: Session): PluginKind {
+  const turns = session.savedTurns();
+  const handovers = session
+    .journalFile()
+    .filter((record) => record.kind === "handover" && typeof record.message === "string");
+  return {
+    pluginVariable: variableOf(session.plugin()),
+    claudeVariable: variableOf(session.claude()),
+    attemptsSaved: turns === undefined ? null : Array.isArray(turns.attempts),
+    handovers: handovers.length,
+    markedHandovers: handovers.filter((record) => record.receipt_required === true).length,
+  };
+}
+
+/** Whether `kind` is that of a session whose plugin keeps records (`pluginRecords`) where
+ *  `records`, and else of one beside a bridge that takes receipts: in both, Claude Code's
+ *  environment names the bridge's receipts socket; the server's names it too only beside receipts,
+ *  and keeps attempt records and unmarked lines only where it keeps records. */
+export function pluginKindHolds(kind: PluginKind, records: boolean): boolean {
+  if (kind.claudeVariable === null || kind.handovers === 0) return false;
+  return records
+    ? kind.pluginVariable === null && kind.attemptsSaved === true && kind.markedHandovers === 0
+    : kind.pluginVariable === kind.claudeVariable &&
+        kind.attemptsSaved === false &&
+        kind.markedHandovers === kind.handovers;
 }

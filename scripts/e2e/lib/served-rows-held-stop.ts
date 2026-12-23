@@ -3,6 +3,8 @@
 // and undecided, the Sends behind it waiting in the bridge's queue (S1 to S4, Unlisted, Stale and
 // Stale-restart); and a Stop with F queued in Claude Code itself, behind Claude Code's own
 // background-task turn or behind the Stop hooks of a person's turn (S5a to S5f, and Stop-check).
+// Beside them, a Stop of two Sends of distinct words, the first started and the second behind it,
+// beside a bridge that takes receipts and in a session whose plugin keeps records.
 import { join } from "node:path";
 import { BEHIND_LINE, poisonReads, UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
@@ -14,6 +16,7 @@ import {
   ownTurnAhead,
   type PromptHook,
   promptHook,
+  proxyOf,
   queuedInClaude,
   resume,
   type SendSurface,
@@ -27,7 +30,7 @@ import {
 } from "./served-rows-held-kit";
 import type { Plan } from "./served-rows-provider";
 import type { RowContext } from "./served-rows-run";
-import type { Session, StderrLine } from "./served-rows-session";
+import { pluginKind, pluginKindHolds, type Session, type StderrLine } from "./served-rows-session";
 import { check, field, jsonLines, sleep, token, waitFor } from "./served-rows-stack";
 import type { Delivery, LiveView, RowState, SentMessage } from "./served-rows-view";
 import { alive, type OwnedProcess } from "./session-recovery-host";
@@ -1479,6 +1482,160 @@ export async function stopStartedFrame(ctx: RowContext): Promise<void> {
     );
   } finally {
     lift?.();
+  }
+}
+
+/** The write-receipts posts of attempt `attempt` of the message `id` that reached the session's
+ *  Dispatch proxy: the written receipt, or a taken one, of that attempt. */
+function writeReceiptPosts(session: Session, id: string, attempt: number | undefined) {
+  const path = `/api/v2/messages/${id}/deliveries/${attempt}/write-receipts`;
+  return proxyOf(session).exchanges.filter(
+    (exchange) => exchange.method === "POST" && exchange.path === path
+  );
+}
+
+/**
+ * Two Sends of distinct words and one Stop, beside a bridge that takes receipts: F's answer is
+ * held at the stand-in, so F has started, and the bridge takes it from its own evidence; G, sent
+ * then, waits behind it, in the bridge's queue or Claude Code's. The Stop removes G, by its cancel
+ * or from the bridge's queue, and leaves F, which no cancel of a started frame can remove: its
+ * answer names G alone, G never runs, and F gets one take and one receipt.
+ */
+export async function twoSendsStop(ctx: RowContext): Promise<void> {
+  await twoSends(ctx, false);
+}
+
+/** `twoSendsStop` in a session whose plugin keeps records (`pluginRecords`), whose setup the row
+ *  checks: the plugin's receiptBridge false, and no take_receipts mark on the bridge's lines. */
+export async function twoSendsStopRecords(ctx: RowContext): Promise<void> {
+  await twoSends(ctx, true);
+}
+
+async function twoSends(ctx: RowContext, records: boolean): Promise<void> {
+  const { session, view } = await ctx.anchored(records ? { pluginRecords: true } : {});
+  const row = `Two Sends, one Stop (${records ? "records" : "receipts"})`;
+  const f = await sendNamed(ctx, view, row, "F", { kind: "hold" });
+  try {
+    await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f.token), 60_000);
+    const fHandover = await waitFor(
+      "F's handover record",
+      () => handovers(session, f.id)[0],
+      30_000,
+      100
+    );
+    const fId = String(fHandover.id);
+    const fUuid = String(fHandover.uuid);
+    const fTakenAt = await waitFor("F's take", () => takenAt(session, fId), 30_000, 100).catch(
+      () => undefined
+    );
+    const g = await sendNamed(ctx, view, row, "G");
+    await waitFor(
+      "Dispatch to record G's accept",
+      async () => ((await ctx.dispatch.latest(g.id))?.accepted_at ? true : undefined),
+      30_000,
+      200
+    );
+    // The accept comes before the plugin hands G's line to the bridge.
+    await sleep(3_000);
+    await view.until("the view to offer Stop", () => view.stopOffered(), 10_000);
+    const gHandoverAtPress = handovers(session, g.id)[0];
+    const queuedAtPress = queuedInClaude(session);
+    const { pressedAt, reply } = pressStop(view);
+    const stop = await reply;
+    ctx.provider.release(f.token);
+    const fAttempt = await waitFor(
+      "F to read written",
+      async () => {
+        const attempt = await ctx.dispatch.latest(f.id);
+        return attempt?.write_receipt === "written" ? attempt : undefined;
+      },
+      60_000,
+      500
+    ).catch(() => undefined);
+    // Long enough for anything that runs after the stopped turn to reach the stand-in.
+    await sleep(10_000);
+    const fRequests = ctx.provider.carrying(f.token);
+    const gHandover = handovers(session, g.id)[0];
+    const gUuid = gHandover === undefined ? undefined : String(gHandover.uuid);
+    const journal = session.journalFile();
+    const attempts = {
+      f: fAttempt ?? (await ctx.dispatch.latest(f.id)),
+      g: await ctx.dispatch.latest(g.id),
+    };
+    const fReceipts = writeReceiptPosts(session, f.id, attempts.f?.attempt);
+    const kind = pluginKind(session);
+    const facts = {
+      kind,
+      f: {
+        handovers: handovers(session, f.id).length,
+        takes: journal.filter((record) => record.kind === "take" && record.uuid === fUuid).length,
+        takenAt: fTakenAt ?? null,
+        requests: fRequests.map((request) => ({ at: request.at, plan: request.plan ?? null })),
+        userRows: session.userRows(f.token).length,
+        receipts: fReceipts.map((post) => ({ at: post.at, status: post.status, body: post.body })),
+        attempt: attempts.f,
+      },
+      g: {
+        handoverAtPress: gHandoverAtPress ?? null,
+        handover: gHandover ?? null,
+        cancel: gUuid === undefined ? null : (cancelsOf(session, gUuid, pressedAt)[0] ?? null),
+        cancelAnswer:
+          gUuid === undefined ? null : (cancelAnswer(session, gUuid, pressedAt) ?? null),
+        withdrawals: withdrawals(session, g.id),
+        taken: gHandover === undefined ? null : (takenAt(session, String(gHandover.id)) ?? null),
+        userRows: session.userRows(g.token).length,
+        requests: ctx.provider.reaching(g.token).length,
+        attempt: attempts.g,
+      },
+      queuedAtPress,
+      pressedAt,
+      stop,
+      bridgeAnswer: bridgeAnswer(session, pressedAt) ?? null,
+    };
+    Object.assign(ctx.facts, facts);
+    check(
+      pluginKindHolds(kind, records),
+      records
+        ? "the session's plugin keeps records: its receiptBridge is false (no LEGION_CLAUDE_INBOX_RECEIPTS in its environment, while Claude Code's names the bridge's), it saves attempt records, and no line the bridge handed over carries take_receipts"
+        : "the session's plugin takes receipts: its environment names the bridge's LEGION_CLAUDE_INBOX_RECEIPTS, it saves no attempt records, and each line the bridge handed over carries take_receipts",
+      kind
+    );
+    check(
+      fRequests[0] !== undefined && fRequests[0].at < pressedAt,
+      "at the press F has started: the stand-in got F's model request before the Stop",
+      facts.f
+    );
+    check(
+      stoppedReply(stop) && namedBy(stop).length === 1 && namedBy(stop)[0] === g.id,
+      "the Stop answers stopped and names G alone, the Send it removed",
+      { stop, f: f.id, g: g.id }
+    );
+    check(
+      attempts.g?.withdrawn_at != null &&
+        facts.g.taken === null &&
+        facts.g.userRows === 0 &&
+        facts.g.requests === 0,
+      "G is withdrawn and never runs: no take, no transcript row and no model request of it",
+      facts.g
+    );
+    check(
+      facts.f.handovers === 1 &&
+        facts.f.takes === 1 &&
+        fRequests.length === 1 &&
+        facts.f.userRows === 1,
+      "F gets one take: one handover and one take record in the journal, one model request and one transcript row",
+      facts.f
+    );
+    check(
+      fReceipts.length === 1 &&
+        (fReceipts[0]?.status ?? 0) < 300 &&
+        attempts.f?.write_receipt === "written" &&
+        attempts.f.withdrawn_at == null,
+      "F gets one receipt: one write-receipts post of its attempt, and Dispatch reads it written, not withdrawn",
+      facts.f
+    );
+  } finally {
+    ctx.provider.release(f.token);
   }
 }
 

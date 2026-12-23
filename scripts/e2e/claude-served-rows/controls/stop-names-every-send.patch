@@ -1,0 +1,55 @@
+Control stop-names-every-send (rows two-sends-stop, two-sends-stop-records): the Stop's answer
+names every person's Send taken in the turn it stopped, as the attempt-order driver's bridge names
+every line it holds, so it names the started Send F beside G, the one Send it removed. It breaks
+the rule that a Stop names only the Sends it withdrew: answerStop adds each Send the turn took.
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+index c8aeb36a7e..f98431b58b 100644
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -238,6 +238,8 @@ type bridge struct {
+ 	toShim, toClaude *output
+ 	frames           *shimwire.Writer
+ 	encoded          lineCopy
++	// turnTaken is the Dispatch message of each person's Send taken in the turn running.
++	turnTaken []string
+ 	// native is the user UUIDs of this session's native transcript, read at the first delivery
+ 	// with a UUID, added to at each echo of one and by each later read, and nil until a read
+ 	// succeeds. A later read starts whenever a step ends without the echo of a delivery it sent
+@@ -1632,6 +1634,7 @@ func (b *bridge) beginRun(prompt string) {
+ 	var id [16]byte
+ 	_, _ = rand.Read(id[:]) // crypto/rand.Read always fills its buffer
+ 	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
++	b.turnTaken = nil
+ 	b.emit(shimwire.AgentStart{})
+ 	b.publishTurn()
+ }
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index 543cd0064f..dc61abedc8 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -627,6 +627,9 @@ func (b *bridge) decideTaken(uuid, evidence string) {
+ 	}
+ 	for _, d := range found {
+ 		b.log.Printf("Envoy delivery %s is taken: its %s", d.id, evidence)
++		if d.message != "" {
++			b.turnTaken = append(b.turnTaken, d.message)
++		}
+ 		b.answerTaken(d, evidence)
+ 	}
+ 	b.startQueued()
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index f773c51004..da4b4e3cef 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -1512,6 +1512,11 @@ func (b *bridge) answerStop(p *turnStop, outcome string, withdrawn []string, err
+ 		if withdrawn == nil {
+ 			withdrawn = []string{}
+ 		}
++		for _, message := range b.turnTaken {
++			if !slices.Contains(withdrawn, message) {
++				withdrawn = append(withdrawn, message)
++			}
++		}
+ 		answer.Withdrawn = &withdrawn
+ 	}
+ 	given := answer
