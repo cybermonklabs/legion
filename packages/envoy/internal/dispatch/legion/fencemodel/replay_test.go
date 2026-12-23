@@ -97,9 +97,10 @@ func replayDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// unavailable marks err, an error of the replay's own read or control of PostgreSQL, so that the
-// models command reads the run as no result: no fault of the fence's code makes such a call fail,
-// and a run it ends compared nothing at that state.
+// unavailable marks err, an error of a statement the replay itself sends PostgreSQL (a read of its
+// state, a row of its own tables, a cancel), so that the models command reads the run as no
+// result: no fault of the fence's code makes such a statement fail, and a run it ends compared
+// nothing at that state.
 func unavailable(err error) error { return fmt.Errorf("model replay unavailable: %w", err) }
 
 // modelBounds is the replay's seeds and traces per seed: the depth's that the models command
@@ -366,7 +367,7 @@ func (r *replay) open(epoch int64, w *write) error {
 	}
 	if _, err := tx.Exec(r.ctx, `insert into fence_model_writes (project_key, epoch) values ($1, $2)`, r.project, epoch); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return fmt.Errorf("the write at epoch %d writes its row: %w", epoch, err)
+		return unavailable(fmt.Errorf("the write at epoch %d writes its row: %w", epoch, err))
 	}
 	w.tx, w.phase = tx, "open"
 	return nil
@@ -758,7 +759,7 @@ func (r *replay) queueWrite(epoch int64) error {
 	}
 	if _, err := tx.Exec(r.ctx, `insert into fence_model_probes (project_key, epoch) values ($1, $2)`, r.project, epoch); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return fmt.Errorf("the probe's write at epoch %d writes its row: %w", epoch, err)
+		return unavailable(fmt.Errorf("the probe's write at epoch %d writes its row: %w", epoch, err))
 	}
 	r.queuedWrites = append(r.queuedWrites, q)
 	go func() { q.done <- tx.Commit(r.ctx) }()
