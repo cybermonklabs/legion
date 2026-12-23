@@ -437,8 +437,9 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
 `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
 target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
-`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload.
+`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs with the script's `--timeout`
+and the row-deadline preload. Bazel caps each stall target at 900 seconds and the newer-subject
+target at 300 seconds.
 `bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
 its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
