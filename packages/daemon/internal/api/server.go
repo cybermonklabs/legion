@@ -375,6 +375,12 @@ type Options struct {
 	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
 	// judges nothing before the write, and the fact's own handlers decide.
 	Acceptance AcceptanceJudge
+	// ClaimTasks is the workflow's half of POST /legion/v1/claims/task (workflow.Engine): the
+	// resume task a phase worker level with its entry, owing its phase and holding no task is
+	// answered, and the owner step an architect owing an open acceptance is answered (claimTask).
+	// Nil, a server built with no workflow, answers neither, and the route answers those claims no
+	// task.
+	ClaimTasks ClaimTaskReader
 	// Completions is the workflow core's runner, which decides what a phase worker's completion
 	// advances (workflowcore.Completion): the completion route applies the completion through it
 	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
@@ -554,6 +560,8 @@ type server struct {
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
 	acceptance AcceptanceJudge
+	// claimTasks is Options.ClaimTasks, nil for a server built with no workflow.
+	claimTasks ClaimTaskReader
 	// completions is Options.Completions, nil for a server built with no workflow.
 	completions workflowcore.CompletionRunner
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
@@ -674,6 +682,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -779,6 +788,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},

@@ -40,6 +40,7 @@ go_test(
         "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
+        "carried_test.go",
         "claudeout_test.go",
         "model_calls_test.go",
         "native_identity_test.go",

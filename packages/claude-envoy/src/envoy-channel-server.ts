@@ -280,6 +280,10 @@ export interface ChannelNotification {
   readonly dispatchMessageId?: string
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
+  /** The delivery id of a task the daemon answered the claim's own plugin, where this line is that
+   *  task's text (the phase hook's resend): the bridge names it in the turn-outcome report of the
+   *  turn the line starts or joins (claudebridge's InboxDelivery.Carried). */
+  readonly carried?: string
 }
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
@@ -2647,13 +2651,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text) => {
-                  await inbox.notification({ content: text })
+              : async (text, carried) => {
+                  await inbox.notification({
+                    content: text,
+                    ...(carried === undefined ? {} : { carried }),
+                  })
                 },
           publish: client.publish,
           env: process.env,

@@ -33,7 +33,6 @@ CODE_RULES = [
     "keyedwrite",
     "livecommits",
     "lockwaits",
-    "newestreview",
     "ownerlocks",
     "projectionwrites",
     "querykeys",

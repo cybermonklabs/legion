@@ -24,10 +24,10 @@ The dependent task rejoins their fixes before its tester continues.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
 A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.
-A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
-A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
+A task whose own pull request merged is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
+A request for changes on a linked pull request sends an implementing task back unless the task's own pull request has merged. In that case, Legion leaves the task unchanged and tells its reviewer once that the work was not sent back. A task with no implementation step fails its inputs, not itself. If every input that the review fails has merged, Legion does not apply the request for changes.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead. A pull request review that requests changes of only such tasks is not applied, and its reviewer is told the failure is main's.
+A test or review failure that names only merged work is refused. The worker passes its step instead. If a pull request review requests changes only to merged work, Legion does not apply that review and tells the reviewer that no work was sent back.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait
@@ -1701,7 +1701,9 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-No report of an architect names a later reminder, so the periodic pass tells the step once the silence bound passes, unless the architect's last report names background work of its own still running.
+The architect's own plugin asks for the step too: its boot and each of its settles arm a timer, at `resumeMs` (2 minutes by default) after a boot and at `reminderMs` (5 minutes) after a settle, that asks the daemon for the task it records for the architect (`POST /legion/v1/claims/task`) and sends that task into the session, uncounted.
+A timer that finds no task recorded asks again at `reminderMs` for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
+While a timer that will send is armed the architect's report names its time, which the periodic pass reads as a reason for the quiet, as it reads background work of the architect's own still running; a timer that only asks again reports no time, so the periodic pass tells the step when the silence bound passes.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.

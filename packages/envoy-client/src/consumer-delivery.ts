@@ -29,6 +29,25 @@ export function deliverSubject(sessionID: string): string {
 
 export type RelayReply = "received" | "progress" | "done" | "nak";
 
+type FirstHandlingReply = `first:v1:${string}`;
+
+function matchingFirstHandlingReply(
+  reply: string,
+  proof: string | undefined,
+  sessionID: string
+): boolean {
+  if (proof === undefined) return false;
+  const suffix = /\.([A-Z2-7]{26})\.[A-Z2-7]{26}$/.exec(reply);
+  if (!suffix) return false;
+  const prefix = reply.slice(0, suffix.index);
+  return prefix.endsWith(`.${sessionID}`) && proof === `${prefix}.first.${suffix[1]}`;
+}
+
+export interface FirstHandling {
+  readonly token: string;
+  readonly key: string;
+}
+
 const REFUSAL_CLASSES = [
   "busy",
   "switch",
@@ -53,10 +72,6 @@ export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
-function newEpoch(): string {
-  return crypto.randomUUID();
-}
-
 export interface ConsumerEpoch {
   readonly id: string;
   readonly startedAt: number;
@@ -80,6 +95,8 @@ export interface ConsumerFrame extends RelayFrame {
   done(): void;
   nak(refusal?: RefusalClass): void;
   release(): void;
+  /** Claim this frame once, immediately before the reserved attempt asks Dispatch to accept. */
+  claimFirstHandling?(): FirstHandling | undefined;
 }
 
 export interface ConsumerDeliveryHost {
@@ -91,7 +108,14 @@ export interface ConsumerDeliveryHost {
 export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
   readonly host: ConsumerDeliveryHost;
-  readonly publish: (reply: string, body: RelayReply | RefusedReply | RefusalSummary) => void;
+  /**
+   * Publishes a core NATS reply. A frame's reply takes receipt words and refusal details.
+   * The publication's proof subject takes only a claim of first handling.
+   */
+  readonly publish: (
+    reply: string,
+    body: RelayReply | RefusedReply | RefusalSummary | FirstHandlingReply
+  ) => void;
   readonly ledger: Pick<DeliveryLedger, "delivered" | "liveFailed">;
   readonly persist: (snapshot: ConsumerDeliverySnapshot) => boolean;
   readonly now?: () => number;
@@ -157,6 +181,8 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
+  /** The current frame reply to send `received` on after claiming the publication. */
+  firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
   placed: boolean;
@@ -185,7 +211,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const ownSubject = legacyAgentSubject(sessionID);
   const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
 
-  let currentEpoch: ConsumerEpoch = { id: newEpoch(), startedAt: now() };
+  // Keep the receiver prefix across reconnections without inheriting it on restart.
+  const receiver = `receipt-v1-${crypto.randomUUID()}.`;
+  let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
   let streamID: string | undefined;
   let held = new Map<number, string>();
@@ -214,8 +242,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
   const log = (message: string, error?: unknown) =>
     safely("log", () => host.log(`consumer delivery: ${message}`, error));
-  const send = (reply: string, body: RelayReply | RefusedReply | RefusalSummary) =>
-    safely(`reply ${body}`, () => options.publish(reply, body));
+  const send = (
+    reply: string,
+    body: RelayReply | RefusedReply | RefusalSummary | FirstHandlingReply
+  ) =>
+    safely(body.startsWith("first:v1:") ? "first handling reply" : `reply ${body}`, () =>
+      options.publish(reply, body)
+    );
   const tellGap = (kind: ConsumerGapNotice["kind"]) => {
     if (kind === "stream_recreated") replacedTold = true;
     safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
@@ -297,6 +330,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const placed = (entry: Entry) => {
     if (entry.settled || entry.placed) return;
     entry.placed = true;
+    if (entry.firstPending !== undefined) {
+      send(entry.firstPending, "received");
+      entry.firstPending = undefined;
+    }
     endEpisode("taken", entry.replies);
   };
 
@@ -381,6 +418,20 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       },
       release: () => release(entry),
     };
+    const proof = entry.frame.firstHandlingReply;
+    if (entry.firstPending !== undefined && proof !== undefined) {
+      handle.claimFirstHandling = () => {
+        const reply = entry.firstPending;
+        if (entry.settled || reply === undefined) {
+          return undefined;
+        }
+        entry.firstPending = undefined;
+        const key = crypto.randomUUID();
+        send(proof, `first:v1:${key}`);
+        send(reply, "received");
+        return { token: proof.slice(proof.lastIndexOf(".") + 1), key };
+      };
+    }
     blocking = entry;
     let result: void | Promise<void>;
     try {
@@ -443,7 +494,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "nak");
       return;
     }
-    send(frame.reply, "received");
+    const firstHandling =
+      frame.firstHandlingEpoch?.startsWith(receiver) === true &&
+      ownsSubject(frame.subject) &&
+      matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
+    if (!firstHandling) send(frame.reply, "received");
 
     if (frame.gap && !gapTold) tellGap("retention_gap");
     gapTold = false;
@@ -459,10 +514,36 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
     if (first !== undefined) {
+      if (
+        first.firstPending !== undefined &&
+        firstHandling &&
+        first.frame.firstHandlingEpoch === frame.firstHandlingEpoch &&
+        first.frame.firstHandlingReply === frame.firstHandlingReply &&
+        first.frame.storedAt === frame.storedAt &&
+        first.frame.subject === frame.subject &&
+        first.frame.data === frame.data
+      ) {
+        // A rewind can retire a token before the host reaches an unwritten entry. Use the
+        // replacement for the same publication, never an older reply seen out of order.
+        if (!first.replies.includes(frame.reply)) {
+          first.firstPending = frame.reply;
+          first.replies.push(frame.reply);
+        }
+        return;
+      }
+      if (firstHandling) send(frame.reply, "received");
       first.replies.push(frame.reply);
       return;
     }
 
+    const firstPending =
+      firstHandling &&
+      held.get(frame.streamSeq) !== frame.storedAt &&
+      !troubled.has(key) &&
+      (written === undefined || frame.streamSeq > written)
+        ? frame.reply
+        : undefined;
+    if (firstHandling && firstPending === undefined) send(frame.reply, "received");
     const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
@@ -485,12 +566,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       late,
       replies: [frame.reply],
       key,
+      firstPending,
       stopProgress: () => undefined,
       settled: false,
       placed: false,
     };
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;
+      // A progress reply can retire a paused probe's token just as received can.
+      if (entry.firstPending !== undefined) return;
       for (const reply of entry.replies) send(reply, "progress");
     });
     entries.set(key, entry);
@@ -525,7 +609,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     receive,
     epoch: () => currentEpoch,
     beginEpoch() {
-      currentEpoch = { id: newEpoch(), startedAt: now() };
+      currentEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
       return currentEpoch;
     },
     registration() {

@@ -46,6 +46,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/checkapply",
@@ -385,6 +386,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -589,6 +591,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -603,11 +607,9 @@ go_test_part(
         "postgres",
     ],
     shared = True,
-    size = "medium",
     tags = [
         "resources:memory:5500",
     ],
-    timeout = "moderate",
 )
 
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with

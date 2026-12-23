@@ -181,9 +181,7 @@ const (
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
-// retro reports unmet requirements with report_defect; a retro whose pull request merged into
-// another issue's branch sends its findings to the root architect. A topic that cannot be built
-// is a composition error, propagated by standingPart before the task is sent.
+// retro reports unmet requirements with report_defect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -259,30 +257,21 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-// pullRequestNotes is what a start of issue's task at phase at is told of its own pull request
-// after the line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
-// A stacked retro sends findings to the root architect; a topic that cannot be built is returned
-// to standingPart rather than silently omitting those findings.
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+// pullRequestNotes is what a start of a task at phase at is told of its own pull request after the
+// line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
-	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return text
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question
@@ -426,11 +415,19 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string
 // this fact (a ready's, claimReady), nil for none, which the step's reports are written from
 // (standingPart), so a ready that composes the resume task reads the rows once.
 func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
-	work, err := e.resumeTaskOn(ctx, tx, s, rows, taskPull{})
+	work, _, err := e.resumeTaskNamingFrom(ctx, tx, s, rows)
+	return work, err
+}
+
+// resumeTaskNamingFrom is resumeTaskFrom with the head the task names (resumeTaskNaming), which
+// a claim's ask for its task logs beside the task it is answered (PhaseWorkerTask).
+func (e *Engine) resumeTaskNamingFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, string, error) {
+	work, head, err := e.resumeTaskNaming(ctx, tx, s, rows, taskPull{})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	work, err = e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	return work, head, err
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
@@ -441,41 +438,51 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // caller read them, nil for none. The same read supplies the report summaries and the preceding
 // step's full handoff metadata; a resume never takes another task's report of the same role.
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, error) {
+	task, _, err := e.resumeTaskNaming(ctx, tx, s, rows, read)
+	return task, err
+}
+
+// resumeTaskNaming is resumeTaskOn with the head the task names: the commit of the report of the
+// step before it that the task carries (startReport's `Handoff commit:`), and "" where it names
+// none: a default step's resume, a task's first step, and a report that named no commit.
+func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		read, err := e.readTaskPull(ctx, tx, s, read)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		at.pull = pull
 		at.links = links
-		return resumeText(s.issue, at), nil
+		return resumeText(s.issue, at), "", nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())
 	hasPrevious := s.walk.Stored && found && place.Kind == record.PlaceStep && place.Position > 1
 	if hasPrevious && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	at, err := e.standingPart(ctx, tx, s, rows, read)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	var head string
 	if hasPrevious {
 		step := s.walk.Steps[place.Position-2]
 		report, _ := record.StepRowOf(rows, record.PlaceRole(record.PlaceStep, step), s.Task(), place.Position-1)
 		at.lines += startReport(s.issue, report, at.reports)
+		head = report.HandoffCommit
 	}
-	return resumeText(s.issue, at), nil
+	return resumeText(s.issue, at), head, nil
 }
 
 // baseMergeRun is the tester's rule for every round of a parent (dispatch://INFRA-3320 R12 and

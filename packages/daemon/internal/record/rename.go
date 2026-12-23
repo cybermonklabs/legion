@@ -86,7 +86,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
-	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -220,7 +220,7 @@ type RenameCollision struct {
 //
 // Each deletion is the one clear writer's, of the issue's row on the old name and that number
 // alone, in whatever state the row is (clearPullRequests): a merged row's merge is saved as the
-// issue's snapshot, unless it went into another issue's branch, and the row's clock is kept, so the
+// issue's snapshot, and the row's clock is kept, so the
 // evidence of the issue's merge outlives the row (MergeHistoryOf). The writes below then move both
 // to the new name.
 //

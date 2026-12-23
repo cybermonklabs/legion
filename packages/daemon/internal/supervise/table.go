@@ -1085,7 +1085,9 @@ type RequestExit struct {
 // producer could not read one, and Unprompted says the turn ran no prompt the daemon sent
 // (claim.TurnOutcomeRequest), which is the one kind of turn a report is judged for (turnOutcome).
 // Code is the class the producer gave the refusal, codeCyberPolicy or nothing (the route takes any
-// other word as none), which judges such a turn beside its status (unpromptedTurnEnded).
+// other word as none), which judges such a turn beside its status (unpromptedTurnEnded). Carried
+// is the delivery the producer said this turn carries (claim.TurnOutcomeRequest.Carried), whose
+// refused report alone takes that task back (askTakeBack).
 //
 // Neither is fenced. A report naming a generation the claim has left is not stale: it is a turn of
 // that generation, which belongs in its own place in the order the run is derived in, and the
@@ -1099,6 +1101,7 @@ type RequestTurnOutcome struct {
 	HTTPStatus int
 	Unprompted bool
 	Code       string
+	Carried    string
 }
 
 // RequestCompact takes the claim for a compaction of its Oh My Pi session, which is what a claim
@@ -2889,9 +2892,28 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // turn, and is in no doubt. A turn taken for the task ends the mark of its unanswered prompt,
 // except a turn taken for a send still out (turnBySend): that send's outcome reads the mark, and a
 // send that then fails before its prompt is written keeps the confirmation in doubt (refused).
+//
+// The mark an answered ask of the claim's own session leaves (Machine.asked, AskTask) binds only
+// the turn whose input is the answered text: a start that names the delivery, or a start the
+// session said beforehand carries that text (AskCarried). Such a turn is the task's in no doubt
+// (turnByAsk): it ends the wait for the result of a prompt of the task still outstanding, the one
+// no turn took, so the task is retired at this turn's end (settle, resultPending) and its
+// completion is taken at its run and entry (ServingAt), and it ends the mark. A start that names
+// no delivery while the mark stands and the session has said nothing is another input's turn: it
+// is taken for nothing, not even for the outstanding prompt's, so the task stays pending and
+// recoverable, and the mark stands through that turn, so that the session's word in it
+// (AskCarried) still confirms the task, until its end (turnEnded).
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
+	// A new turn ends the window in which a refusal report can be of the asked turn that retired
+	// a task (askRetired).
+	m.askRetired = nil
 	news, basis := m.turnAnswers(ctx)
+	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
+		basis = turnNone
+	} else {
+		m.asked = askedTask{}
+	}
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -2899,14 +2921,15 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	persist, task := m.persist, ""
 	if own {
 		confirm := m.confirmCarrying
-		if start.DeliveryID == "" {
-			switch basis {
-			case turnByQuestion:
-				confirm = m.confirmByQuestion
-			case turnByUnansweredPrompt:
-				confirm = func(ctx context.Context, news []byte) error {
-					return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
-				}
+		switch {
+		case basis == turnByAsk:
+			m.forgetOutstanding()
+			m.askConfirmed = p.ID
+		case start.DeliveryID == "" && basis == turnByQuestion:
+			confirm = m.confirmByQuestion
+		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
+			confirm = func(ctx context.Context, news []byte) error {
+				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
 			}
 		}
 		if basis != turnBySend {
@@ -3202,6 +3225,11 @@ func (m *Machine) busyTurnBegun(delivery string) {
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
+	// The mark of an answered ask binds the turn its text is the input of (beginTurn). A turn that
+	// ends with the mark still standing was another input's and no word of the session's said it
+	// carried the text, so the mark ends with it, and the daemon's own sends of the task, which the
+	// mark held (sendPendingBy), go on.
+	m.asked = askedTask{}
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is

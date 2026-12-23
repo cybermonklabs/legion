@@ -65,9 +65,8 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // handed to that role's live session; the rows are the same, since the start resumes either.
 // merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
 // move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
-// verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
-// leave reads (mergesOfRun, through carriedMerge), or the later merge that carries a stacked merge
-// on (openStackedChecks).
+// verifying and the end of a next change hand it (openChecksInVerifying), or a merge of the run a
+// leave reads (mergesOfRun).
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
@@ -185,19 +184,6 @@ func (e *Engine) mergeOf(issue record.Issue, pr record.PullRequest) record.Merge
 	return pr.MergeSnapshot()
 }
 
-// carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
-// carries issue's change into a base that is not another issue's branch, the default branch or a
-// base of the project's own (stackedCheckPath.carrier): the issue's merge of carrier (mergeOf)
-// where carrier is a pull request of the issue's set, the issue's own included, which merged into
-// such a base, and carrier's merge where a later merge of a base the issue merged into carried it
-// there.
-func (e *Engine) carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
-	if carrier.Issue == issue.Key {
-		return e.mergeOf(issue, carrier)
-	}
-	return carrier.MergeSnapshot()
-}
-
 // checksMerge says whether check is the check of merge: the same pull request of the same
 // repository, at the same merge commit where both name one. A check opened before the merge commit
 // was recorded names none, and is that pull request's merge's.
@@ -312,9 +298,7 @@ func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.
 
 // earlierRunsOpenChecks is each open check of issue of an earlier run (ranAgain). The new run's
 // merge can replace them. If the new run leaves without opening a replacement check,
-// closeCheckOfARunThatLeft closes them as not run. A merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) replaces them at the leave only where a later merge
-// already carried the change out of other issues' branches (checkPathsAtClose).
+// closeCheckOfARunThatLeft closes them as not run.
 func (e *Engine) earlierRunsOpenChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.ProductionCheck, error) {
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {

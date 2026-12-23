@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -511,6 +512,118 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 				t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
 			}
 			assertNothingAccepted(t, database, messageID, attempt, before)
+		})
+	}
+	t.Run("the stale receipt is separate from the ordinary guards", testAcceptDirectSendReceipt)
+}
+
+type acceptReceiptSeam struct {
+	AgentPublisher
+	read func(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+func (s acceptReceiptSeam) DirectSendReceivedAt(ctx context.Context, sessionID, messageID string, attempt int, key, token string) (time.Time, string, error) {
+	return s.read(ctx, sessionID, messageID, attempt, key, token)
+}
+
+func testAcceptDirectSendReceipt(t *testing.T) {
+	const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364"
+	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for _, row := range []struct {
+		name, code                       string
+		status, reads                    int
+		fresh, connectedOnly, v2, quoted bool
+		receiptAge                       time.Duration
+		change                           string
+	}{
+		{name: "fresh bypasses the bus", status: http.StatusOK, fresh: true},
+		{name: "stale with first handling", status: http.StatusOK, reads: 1},
+		{name: "v2 stale with first handling", status: http.StatusOK, reads: 1, v2: true},
+		{name: "stale with a quoted request key", status: http.StatusOK, reads: 1, quoted: true},
+		{name: "v2 stale with a quoted request key", status: http.StatusOK, reads: 1, v2: true, quoted: true},
+		{name: "old receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: 61 * time.Second},
+		{name: "future receipt", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, receiptAge: -time.Minute},
+		{name: "connected only stays expired", status: http.StatusConflict, code: "ACCEPT_STALE", connectedOnly: true},
+		{name: "failed during lookup", status: http.StatusConflict, code: "ACCEPT_FAILED", reads: 1, change: "failed"},
+		{name: "superseded during lookup", status: http.StatusConflict, code: "ACCEPT_SUPERSEDED", reads: 1, change: "superseded"},
+		{name: "different settled envelope", status: http.StatusConflict, code: "ACCEPT_STALE", reads: 1, change: "different"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var database *store.Store
+			var root model.Message
+			var readAt time.Time
+			var envelope string
+			reads := 0
+			seam := acceptReceiptSeam{
+				AgentPublisher: NewAgentPublishRecorder(),
+				read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
+					reads++
+					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
+						t.Error("Dispatch did not read proof for the exact accepted attempt and request")
+					}
+					// These writes take the same rows as accept. They must not wait for an open
+					// accept transaction, and its second pass must see their committed change.
+					switch row.change {
+					case "failed":
+						if _, err := database.Pool.Exec(ctx, `update message_deliveries set state = 'failed', error = 'test failure' where message_id = $1 and attempt = 1`, root.ID); err != nil {
+							t.Errorf("fail the attempt while Dispatch reads proof: %v", err)
+							return time.Time{}, "", err
+						}
+					case "superseded":
+						if _, err := database.Pool.Exec(ctx, `
+							with locked as (select id from messages where id = $1 for no key update)
+							insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+							select d.message_id, 2, 'steer', d.session_id, 'pending', d.requested_by
+							from message_deliveries d join locked on locked.id = d.message_id where d.attempt = 1
+						`, root.ID); err != nil {
+							t.Errorf("supersede the attempt while Dispatch reads proof: %v", err)
+							return time.Time{}, "", err
+						}
+					case "different":
+						return readAt, "another-publication", nil
+					}
+					return readAt.Add(-row.receiptAge), envelope, nil
+				},
+			}
+			handler, db, message, _, _ := directConversationOn(t, "alice", testServerOptions{agentPublisher: seam})
+			database, root = db, message
+			age := 61
+			if row.fresh {
+				age = 0
+			}
+			if err := database.Pool.QueryRow(t.Context(), `
+				update message_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
+				where message_id = $1 and attempt = 1 returning now(), envelope_id
+			`, root.ID, age, model.ConnectedOnlyColumn(row.connectedOnly)).Scan(&readAt, &envelope); err != nil {
+				t.Fatalf("prepare the pinned Send: %v", err)
+			}
+			body := map[string]any{"actor": map[string]string{"kind": "session", "id": "s1"}, "first_handling": token}
+			method, path := http.MethodPost, "/api/v1/messages/"+root.ID+"/deliveries/1/accept"
+			if row.v2 {
+				method, path = http.MethodPut, "/api/v2/messages/"+root.ID+"/deliveries/1/state"
+				body["state"] = "accepted"
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(method, path, bytes.NewReader(raw))
+			request.Header.Set("Authorization", "Bearer agent-token")
+			request.Header.Set("Content-Type", "application/json")
+			header := key
+			if row.quoted {
+				header = `"` + header + `"`
+			}
+			request.Header.Set(contracts.IdempotencyKeyHeader, header)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != row.status || responseCode(t, answer) != row.code || reads != row.reads {
+				t.Fatalf("accept = %d %s with %d proof reads; want %d %s with %d reads",
+					answer.Code, answer.Body.String(), reads, row.status, row.code, row.reads)
+			}
+			if row.status != http.StatusOK {
+				assertNothingAccepted(t, database, root.ID, 1, 0)
+			}
 		})
 	}
 }

@@ -6,12 +6,12 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // while the record held no pull request it moves on (none, or one open at another head than its
 // commit; a completion on a pull request closed without merging, or merged at another head, is
 // refused, attestationOf), so only a pull request that reaches the completion's commit and applies
-// it (appliesImplementation: open, or merged into any branch) moves the task on, and each one that
-// comes to stand open at another head is told to the owner. A completion is held only while its
-// pull request can still change: one that closes without merging (a reopen is a new pull request),
-// or merges, into any branch, at another head, ends the hold as the refusal the completion would have
-// had then (endHold); where the task's work is on main, it ends by applying the task's step as work
-// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// it (appliesImplementation: open or merged) moves the task on, and each one that comes to stand
+// open at another head is told to the owner. A completion is held only while its pull request can
+// still change: one that closes without merging (a reopen is a new pull request) ends the hold as
+// the refusal the completion would have had then (endHold); one that merges at another head, the
+// task's own merge, or closes while the task's work is on main, ends it by applying the task's step
+// as work on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
@@ -37,15 +37,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	}
 	pr := p.PullRequest
 	switch {
-	// A pull request that can change no more holds no completion: one closed without merging, or
-	// merged at another head, ends the hold as the refusal the completion would have had then. Where
-	// the task's work is on main, the hold ends by applying the task's step as work on main, so no
-	// task on main is sent back.
+	// A pull request that can change no more holds no completion: one closed without merging ends
+	// the hold as the refusal the completion would have had then. Where it merged at another head,
+	// the task's own merge, or the task's work is on main, the hold ends by applying the task's step
+	// as work on main, so no task on main is sent back.
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
 		if !s.Lingers {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
-			if onMain(t) || mergedToMain(pr) {
+			if onMain(t) || pr.State == PullRequestMerged {
 				word, _ := handoffOf(Implementing)
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked, mainHead(t, pr))
@@ -68,8 +68,8 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	return st.s, st.effects
 }
 
-// endHold ends the hold of the task at ti, not on main, whose held completion's pull request can
-// change no more and does not hold its commit (closed without merging, or merged at another head),
+// endHold ends the hold of the task at ti, not on main, whose held completion's pull request closed
+// without merging, so it can change no more and does not hold its commit,
 // as the refusal that completion would have had then (reason, the words of that refusal). The task,
 // its wait cleared and its pass count raised, enters its place again moved back, carrying no report,
 // since the refusal is of the one it held, so the start of its step is owed again with reason, and
@@ -84,17 +84,12 @@ func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// mergedToMain says whether pr merged to main: merged, and not into another issue's branch.
-func mergedToMain(pr PullRequest) bool {
-	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
-}
-
 // mainHead is the head that holds the work of t, a task whose work is on main, at its own pull
-// request's event pr: the merged head where pr merged to main, else the head of its own pull request
-// where that merged to main, else its passed head, which a person merged outside the pull request.
+// request's event pr: the merged head where pr merged, else the head of its own pull request where
+// that merged, else its passed head, which a person merged outside the pull request.
 func mainHead(t Task, pr PullRequest) string {
 	switch {
-	case mergedToMain(pr):
+	case pr.State == PullRequestMerged:
 		return pr.Head
 	case onMainByOwnPullRequest(t):
 		return t.PullHead
@@ -130,16 +125,9 @@ func (s State) OwnsPullRequest(pr PullRequest) bool {
 	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
-// letsImplementationMove is record.LetsImplementationMove: a pull request merged into another
-// issue's branch is no merge of the issue.
-func letsImplementationMove(pr PullRequest) bool {
-	return (pr.State == PullRequestOpen || pr.State == PullRequestMerged) && !pr.MergedIntoIssueBase
-}
-
-// appliesImplementation says whether a completion at the head pr stands at applies: pr lets an
-// implementation move, or it is merged, into any branch (a pull request that can change no more holds
-// no completion; one at its merged head applies, one at another head is refused,
-// implementsOnSettledPullRequest).
+// appliesImplementation says whether a completion at the head pr stands at applies: pr is open or
+// merged. A pull request that can change no more holds no completion; one at its merged head
+// applies, one at another head is refused (implementsOnSettledPullRequest).
 func appliesImplementation(pr PullRequest) bool {
-	return letsImplementationMove(pr) || pr.State == PullRequestMerged
+	return pr.State == PullRequestOpen || pr.State == PullRequestMerged
 }

@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
 	"github.com/sjawhar/envoy/internal/lint/lockwaits"
-	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
@@ -93,7 +92,6 @@ var Analyzers = []*analysis.Analyzer{
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
 	lockwaits.Analyzer,
-	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,

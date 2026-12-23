@@ -304,10 +304,7 @@ const (
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
 // work is this claim's (readyStepOf), its tree does not linger, and its phase's terminating fact
-// has not arrived —
-// a root whose pull request merged into another issue's branch stands in merging, since that
-// merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
-// merging again at every launch. A claim of another project's issue finds no record
+// has not arrived. A claim of another project's issue finds no record
 // here, as a claim of an issue nobody records finds none: the daemon's store reads no record of
 // another project (internal/daemon's projectRecords). A claim that holds a task is left alone: it
 // has work, and a second task would be a second prompt for work under way. So is a role a queued

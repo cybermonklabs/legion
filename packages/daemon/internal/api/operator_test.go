@@ -748,8 +748,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // (record.ReturnsPastImplementing) to the first step of its walk after implementing that stands at
 // or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
-	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
-		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
+	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait,"
 	for _, tc := range []struct {
 		role claim.Role
 		from phase.Phase
@@ -766,9 +765,8 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 
 			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict,
 				"LEGION-209 waits on its open children after the retry of its phase "+string(tc.from)+", so no phase of it was started for "+string(workerToken)+
-					": the retry moved it to awaiting_children, holding the start of "+string(tc.from)+
-					" (retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)), and "+tc.back+
-					" once no Dispatch child of LEGION-209 is open")
+					": the retry moved it to awaiting_children, holding the start of "+string(tc.from)+" (retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)), and "+
+					tc.back+" once no Dispatch child of LEGION-209 is open")
 			if applied := facts.recorded(); len(applied) != 1 {
 				t.Errorf("the retry applied %#v, want the held phase's retry alone", applied)
 			}

@@ -40,8 +40,8 @@ import (
 //   - the boot's read of the flag before any claim is restored, and its pass over the claims a
 //     restart finds live while paused (supervision.start, decision 18 and R5);
 //   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4);
-//   - the flag the Kubernetes runtime's repository cache sweep reads, which keeps no cache while
-//     the project is paused (pauseFlag, sandbox.Options.Paused).
+//   - the flag that stops the Kubernetes runtime's repository cache sweep during a project pause
+//     (pauseFlag, sandbox.Options.Paused).
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
 // claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
@@ -116,35 +116,26 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 		return nil, err
 	}
 	if flag != nil {
-		flag.bind(p.service.Paused)
+		flag.service = p.service
 	}
 	return p, nil
 }
 
-// pauseFlag is the seam between the Kubernetes runtime, which prepareSandbox builds before the
-// workflow opens, and the pause's flag (pause.Service.Paused), which exists only once the pause is
-// built with the workflow (newProjectPause): prepareSandbox makes one and hands its paused to the
-// runtime (sandbox.Options.Paused), whose repository cache sweep keeps no cache while the project
-// is paused, and the boot hands it to newProjectPause, which fills it the moment the pause is built
-// (plan.pauseFlag, daemon.run). A holder nothing filled reads the project as running, as a daemon
-// with no workflow, which has no pause, always runs.
+// pauseFlag lets prepareSandbox give the runtime its pause callback before the workflow builds
+// the pause service. A daemon with no workflow has no pause service and always reads as running.
 //
 // It is filled once, in the boot's own goroutine, before the runtime is built and so before any
 // sweep reads it: there is nothing to lock, and nothing ever replaces what was filled.
 type pauseFlag struct {
-	read func() (int64, bool)
+	service *pause.Service
 }
 
-// bind gives the holder the pause service's flag.
-func (f *pauseFlag) bind(read func() (int64, bool)) { f.read = read }
-
-// paused is the runtime's Options.Paused: the open pause and true while the project is paused, 0
-// and false while it runs or while nothing filled the holder.
-func (f *pauseFlag) paused() (int64, bool) {
-	if f.read == nil {
-		return 0, false
+func (f *pauseFlag) paused() bool {
+	if f.service == nil {
+		return false
 	}
-	return f.read()
+	_, paused := f.service.Paused()
+	return paused
 }
 
 // releaseBackstop is the idle release's backstop where the deployment releases pods

@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 
 mapfile -t rows < <("$check_py" --list | cut -f2)
 
-# report <path> <outcome of row 1> ... <outcome of row 4>: a Bun JUnit report, each outcome one of
+# report <path> <outcomes...>: a Bun JUnit report, each outcome one of
 # pass, skip, todo, fail, absent, twice (two passing entries) and elsewhere (a passing entry in
 # another file).
 report() {
@@ -105,28 +105,28 @@ run() {
 }
 
 echo "case: one skipped"
-report "$work/skip.xml" pass skip pass pass
+report "$work/skip.xml" pass skip pass
 run skip-ci true "$check_py" "$work/skip.xml"
 check "in CI the check fails with status 1" "$(is "$status" 1)"
 check "it names the skipped row as skipped" "$(contains "$out" "skipped, so it did not run: ${rows[1]}")"
 check "it names no other row" \
-  "$(is "$(count "$out" "${rows[0]}"):$(count "$out" "${rows[2]}"):$(count "$out" "${rows[3]}")" 0:0:0)"
+  "$(is "$(count "$out" "${rows[0]}"):$(count "$out" "${rows[2]}")" 0:0)"
 check "it names the variable the rows need" "$(contains "$out" "LEGION_E2E_DISPATCH_STACK=1")"
 run skip-local - "$check_py" "$work/skip.xml"
 check "outside CI the check passes" "$(is "$status" 0)"
 check "outside CI it names the skipped row" "$(contains "$out" "skipped, so it did not run: ${rows[1]}")"
-check "outside CI it counts three rows that ran" "$(contains "$out" "3 of the 4 rows")"
+check "outside CI it counts two rows that ran" "$(contains "$out" "2 of the 3 rows")"
 run skip-empty "" "$check_py" "$work/skip.xml"
 check "an empty CI is outside CI" "$(is "$status" 0)"
 
 echo "case: one to do"
-report "$work/todo.xml" pass pass pass todo
+report "$work/todo.xml" pass pass todo
 run todo-ci true "$check_py" "$work/todo.xml"
 check "in CI a to-do row fails, named" \
-  "$(is "$status:$(contains "$out" "to do, so it did not run: ${rows[3]}")" 1:true)"
+  "$(is "$status:$(contains "$out" "to do, so it did not run: ${rows[2]}")" 1:true)"
 
 echo "case: one absent"
-report "$work/absent.xml" absent pass pass pass
+report "$work/absent.xml" absent pass pass
 run absent-ci true "$check_py" "$work/absent.xml"
 check "in CI an absent row fails, named" \
   "$(is "$status:$(contains "$out" "absent from the report, so renamed or removed (write its name into ROWS again): ${rows[0]}")" 1:true)"
@@ -134,19 +134,19 @@ run absent-local - "$check_py" "$work/absent.xml"
 check "outside CI an absent row fails too" "$(is "$status" 1)"
 
 echo "case: one elsewhere"
-report "$work/elsewhere.xml" pass pass elsewhere pass
+report "$work/elsewhere.xml" pass pass elsewhere
 run elsewhere-ci true "$check_py" "$work/elsewhere.xml"
 check "a row's name in another file leaves the row absent" \
   "$(is "$status:$(contains "$out" "absent from the report, so renamed or removed (write its name into ROWS again): ${rows[2]}")" 1:true)"
 
 echo "case: one twice"
-report "$work/twice.xml" pass twice pass pass
+report "$work/twice.xml" pass twice pass
 run twice-ci true "$check_py" "$work/twice.xml"
 check "a row written twice fails, named" \
   "$(is "$status:$(contains "$out" "in the report 2 times (passed, passed): ${rows[1]}")" 1:true)"
 
 echo "case: one failed"
-report "$work/fail.xml" pass pass fail pass
+report "$work/fail.xml" pass pass fail
 run fail-local - "$check_py" "$work/fail.xml"
 check "outside CI a failed row fails, named" "$(is "$status:$(contains "$out" "failed: ${rows[2]}")" 1:true)"
 

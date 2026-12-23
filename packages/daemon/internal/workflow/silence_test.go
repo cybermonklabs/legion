@@ -74,6 +74,11 @@ type silenceRecord struct {
 	reported   time.Time
 	background bool
 	since      time.Time
+	// nextChangeHead, where set, puts the issue on a next change of its generation that starts
+	// from a merge whose pull request's final head it is (record.Issue.NextChange,
+	// NextChangeStart), so every start of the generation carries the start at the issue's branch
+	// (startAtOf).
+	nextChangeHead string
 }
 
 // aSilentTester is the record of a tester nothing will prompt: an issue in testing at work, a
@@ -112,6 +117,10 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
 	if rec.phase == phase.Held {
 		issue.Hold = &record.Hold{From: phase.Testing}
+	}
+	if rec.nextChangeHead != "" {
+		issue.NextChange = rec.generation
+		issue.NextChangeStart = record.Merge{Number: 7, Head: rec.nextChangeHead, Base: "main", Repo: "sjawhar/legion"}
 	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)

@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
+import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
+import type {
+  ActivityInput,
+  OwedInput,
+  TaskInput,
+  WaitNewsInput,
+} from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
@@ -93,9 +98,13 @@ export interface PhaseHookDeps {
   readonly firstTurnStarted: () => void
   readonly sessionStateDirectory: () => string
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
+  /** The task the daemon records for this session's claim's step (`LegionDaemonClient.task`),
+   * which a due timer sends (`PhaseReminderDeps.readTask`), aborted with `signal` once the task
+   * read's bound passes. */
+  readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
-  readonly inbox: ((text: string) => Promise<void>) | undefined
+  readonly inbox: ((text: string, carried?: string) => Promise<void>) | undefined
   readonly now?: () => number
   readonly unreportedTaskBoundMs?: number
   readonly unlistedTaskSafetyBoundMs?: number
@@ -292,7 +301,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   }
 
   let lastReminder: string | undefined
-  const writeToSession = async (text: string, what: string): Promise<void> => {
+  const writeToSession = async (text: string, what: string, carried?: string): Promise<void> => {
     const { inbox } = deps
     if (inbox === undefined) {
       deps.log.warn(`legion: ${what} has no way to reach this worker: this session has no inbox`, {
@@ -300,12 +309,16 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
       return
     }
-    await inbox(text)
+    await inbox(text, carried)
   }
 
-  const sendReminder = (text: string): Promise<void> => {
+  const sendReminder = (
+    text: string,
+    _failed: (error: unknown) => void,
+    deliveryId: string | undefined,
+  ): Promise<void> => {
     lastReminder = text
-    return writeToSession(text, "a phase reminder")
+    return writeToSession(text, "a phase reminder", deliveryId)
   }
 
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
@@ -365,6 +378,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveEntry: saveRecord,
     claim: deps.claim,
     readOwed: deps.readOwed,
+    readTask: deps.readTask,
     reportNews: deps.reportNews,
     wakeChanged: () => {
       const claim = deps.claim()
@@ -422,11 +436,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     void applyBounds(claim)
     armOwedBound()
     sendRecreatedNotice(claim.issue)
-    if (claim.role !== "architect") {
-      await reminder.armResumeReminder()
-      if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
-        await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
-      }
+    await reminder.armResumeReminder()
+    if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
+      await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     }
   })
 
@@ -457,7 +469,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     bridgeStopSettled(outcome) {
       if (outcome !== "stopped" || closed) return
       const claim = deps.claim()
-      if (claim === undefined || claim.role === "architect") return
+      if (claim === undefined) return
       const backgroundWork = retainBackgroundReading(claim)
       void reminder.settle({ kind: "refused", message: "" }).then(() => {
         if (!closed) return sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
@@ -488,7 +500,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         }
       }
       const claim = deps.claim()
-      if (claim === undefined || claim.role === "architect") return {}
+      if (claim === undefined) return {}
       turnEvents += 1
       switch (event.event) {
         case "Stop": {
@@ -565,7 +577,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, unreported })
             armOwedBound()
           }
-          if (prompt === lastReminder) return {}
+          // This endpoint's own line taking its turn: where it is a task the daemon answered with
+          // its delivery id, the daemon is told this turn carries it. Not awaited: Claude Code
+          // waits on this hook, and the word's read has a bound of its own.
+          if (prompt === lastReminder) {
+            void reminder.inputStarted(prompt)
+            return {}
+          }
           reminder.apply({ kind: "inbound" })
           return {}
         }

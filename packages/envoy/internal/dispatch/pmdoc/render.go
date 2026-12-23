@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 // RendererVersion numbers what this build writes of a document: its rendering (Render,
@@ -137,7 +137,7 @@ type BlockOffset struct {
 	Type       string
 	From       int
 	To         int
-	Attributes []model.BlockAttributeValue
+	Attributes []blockwire.BlockAttributeValue
 }
 
 // Render returns doc as canonical Markdown. A mark the rendering does not write

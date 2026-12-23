@@ -529,9 +529,8 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 //
 // Before the delete it locks those rows and saves, of each issue among them, the merge of one
 // merged row as the issue's snapshot (putMergeSnapshot): the row's number, repository, merge
-// commit, base, final head and merged_at. A row whose merge went into another issue's branch
-// (PullRequest.MergedIntoIssueBase) is no merge of the issue and is never saved: only its clock is
-// kept. Every row of the issue stands until the delete, and PutMergeSnapshot lets any merged row's
+// commit, base, final head and merged_at, onto whatever base the row merged. Every row of the
+// issue stands until the delete, and PutMergeSnapshot lets any merged row's
 // merge replace a snapshot of another, so a save of each would keep whichever the read gave last,
 // in an order nothing fixes. The one row saved is the same in any order (clearedMerge): the newest
 // merge of the issue's set, as the move into verifying takes the merge snapshot (workflow's
@@ -562,7 +561,7 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 // keeps its positive evidence (MergeHistoryOf).
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_into_issue_base, merged_as_own, `+pullRequestLinked+`,
+		merged_as_own, `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -580,12 +579,12 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		if pr.State != PullRequestMerged || pr.MergedIntoIssueBase {
+		if !IssueMerged(pr) {
 			continue
 		}
 		pr.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)

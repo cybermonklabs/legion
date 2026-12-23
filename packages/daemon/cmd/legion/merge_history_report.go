@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // unknownCount is what the report prints for a count it could not read. A read that failed and a
@@ -149,22 +148,13 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 // (daemon.ReadMergeCandidates), with the configuration's Dispatch and GitHub Apps, resuming from
 // and saving to the progress file, which it keeps private (0600). The file carries a header of what
 // it was read against (censusHeaderOf), and a resume refuses a file of another project, database or
-// selection (loadCensusProgress). It judges each merged candidate's base over the row's default
-// branch as the daemon's merge read does, with a workflow engine of the configuration's repository
-// renames (daemon.CensusRead.Engine) over the project's scope of the record (daemon.ProjectRecords),
-// as the daemon reads it, so a pull request of another project's issue is no pull request the judge
-// reads; a base whose name is another issue's Legion branch, of any project, is still another
-// issue's branch (workflow's Engine.OtherIssueBase). Its reads
-// take the record's rows as this release's schema holds them: on a database older than
-// 20261203030000_merged_into_issue_base, a merged candidate whose base is not that branch fails its
-// judgment, which ends the run with its lines UNKNOWN rather than a guess. It writes nothing to the
-// database: the reads take the database's one merge read slot, the judge reads in a read-only
-// transaction, and none applies a fact.
+// selection (loadCensusProgress). It writes nothing to the database: the reads take the database's
+// one merge read slot, and none applies a fact.
 func readMergeCandidates(ctx context.Context, cfg config.Config, project string, repos []string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
 	report := mergeCandidateReport{}
 	for _, row := range rows {
 		if row.Class != record.MergeHistoryAnswered {
-			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, DefaultBranch: row.DefaultBranch, Class: row.Class,
+			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, Class: row.Class,
 				Evidence: row.Evidence})
 		}
 	}
@@ -196,7 +186,6 @@ func readMergeCandidates(ctx context.Context, cfg config.Config, project string,
 		Tokens:    appauth.New(apps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
-		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil, daemon.CensusCore(pool)),
 		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
 		Save: func(progress daemon.CensusProgress) error {
@@ -223,9 +212,13 @@ type censusHeader struct {
 	Repos   []string `json:"repos"`
 }
 
+// The unversioned format kept answers rejected by destination as if they belonged to another issue.
+const censusProgressVersion = 1
+
 // censusProgressFile is the private file the candidate reads save and resume from: the header of
 // what it was read against, and the census's progress.
 type censusProgressFile struct {
+	Version  int                   `json:"version"`
 	Header   censusHeader          `json:"header"`
 	Progress daemon.CensusProgress `json:"progress"`
 }
@@ -285,8 +278,31 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
+	// Check the header before using or upgrading any saved answers.
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
+	}
+	switch file.Version {
+	case censusProgressVersion:
+	case 0:
+		for key, progress := range file.Progress.Issues {
+			reopened := false
+			for i := range progress.Candidates {
+				candidate := &progress.Candidates[i]
+				if candidate.Answer != nil && candidate.Answer.Merged && !candidate.Answer.Names {
+					candidate.Answer = nil
+					reopened = true
+				}
+			}
+			if reopened {
+				progress.State, progress.Failures, progress.Cause, progress.RetryAt = "", 0, "", time.Time{}
+				file.Progress.Issues[key] = progress
+			}
+		}
+	default:
+		// The reader cannot interpret saved answers of an unknown version.
+		// Read the selected issues again rather than using that progress.
+		return daemon.CensusProgress{}, nil
 	}
 	return file.Progress, nil
 }
@@ -294,7 +310,7 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 // saveCensusProgress writes header and progress over the progress file whole: to a private file
 // beside it, renamed over it, so a run stopped mid-write leaves the last progress it saved.
 func saveCensusProgress(path string, header censusHeader, progress daemon.CensusProgress) error {
-	data, err := json.Marshal(censusProgressFile{Header: header, Progress: progress})
+	data, err := json.Marshal(censusProgressFile{Version: censusProgressVersion, Header: header, Progress: progress})
 	if err != nil {
 		return err
 	}

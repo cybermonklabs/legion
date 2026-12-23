@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// The spec's R7 and R24: a task that merges and whose own pull request merged to main stands as merged
-// at its merge's gate, so its merge moves the issue to verifying also where the read of its own head
-// lacks an input; a merge into another issue's branch is no merge of the task's work.
+// A task whose own pull request merged stands as merged at its merge gate. The move into merging
+// takes that merge even if the read of the task's own head lacks an input.
 
 var (
 	mergedGateLacking = []Input{{Key: "head:m", Head: "h"}}
@@ -16,30 +15,30 @@ var (
 )
 
 // mergedGateM: m needs a, merges, and waits for attestation at the merge's gate with the record inputs,
-// its own pull request o/r#7 in state pull at h, merged into another issue's branch where intoBase. A
-// read of h, where inputs holds one, compared a@head-a.
-func mergedGateM(inputs []Input, pull string, intoBase bool) Task {
+// its own pull request o/r#7 in state pull at h. A read of h, where inputs holds one, compared
+// a@head-a.
+func mergedGateM(inputs []Input, pull string) Task {
 	return Task{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
-		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h", PullMergedIntoIssueBase: intoBase,
+		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h",
 		PullRepo: "o/r", PullNumber: 7, Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
 }
 
 // mergedGateShut: m at the merge's gate with no read of h, its own pull request in state pull, while o,
 // which implements, runs and keeps the gate shut.
 func mergedGateShut(pull string) State {
-	s := mergedGateAt(nil, pull, false, mergedGatePull(pull, false))
+	s := mergedGateAt(nil, pull, mergedGatePull(pull))
 	s.Tasks = append(s.Tasks, Task{ID: "o", Line: ownHeadReadStep, At: 1, State: TaskRunning})
 	return s
 }
 
 // mergedGatePull: m's own pull request #7 as the issue's.
-func mergedGatePull(pull string, intoBase bool) PullRequest {
-	return PullRequest{State: pull, Head: "h", Repo: "o/r", Number: 7, Task: "m", MergedIntoIssueBase: intoBase}
+func mergedGatePull(pull string) PullRequest {
+	return PullRequest{State: pull, Head: "h", Repo: "o/r", Number: 7, Task: "m"}
 }
 
-func mergedGateAt(inputs []Input, pull string, intoBase bool, issuePull PullRequest) State {
+func mergedGateAt(inputs []Input, pull string, issuePull PullRequest) State {
 	return State{Attests: true, Issue: "L-1", Generation: 1, Owner: "arch",
-		Tasks:       []Task{ownHeadReadA(), mergedGateM(inputs, pull, intoBase)},
+		Tasks:       []Task{ownHeadReadA(), mergedGateM(inputs, pull)},
 		PullRequest: issuePull,
 		Rows:        []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1, Commit: "h"}},
 		Runs:        []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}},
@@ -48,9 +47,7 @@ func mergedGateAt(inputs []Input, pull string, intoBase bool, issuePull PullRequ
 
 func TestMergedGateTable(t *testing.T) {
 	t.Parallel()
-	merged := mergedGatePull(PullRequestMerged, false)
-	cIssueBase := ownHeadReadPlan(ownHeadLacking, PullRequestMerged)
-	cIssueBase.Tasks[1].PullMergedIntoIssueBase = true
+	merged := mergedGatePull(PullRequestMerged)
 	for _, c := range []struct {
 		name   string
 		start  State
@@ -61,7 +58,7 @@ func TestMergedGateTable(t *testing.T) {
 		failed *FailedInput
 		also   func(t *testing.T, effects []Effect)
 	}{
-		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
@@ -69,28 +66,24 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("take_merge names #%d, task %s at %d; want #7, m at 2", e.Merge.Number, e.Step.Task, e.Step.Place)
 				}
 			}},
-		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, merged), task: 1,
 			want: Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "open_lacking_returns", task: 1,
-			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
-			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &mergedGateFailed},
-		{name: "issue_base_lacking_returns", task: 1,
-			start: mergedGateAt(mergedGateLacking, PullRequestMerged, true, mergedGatePull(PullRequestMerged, true)),
+			start: mergedGateAt(mergedGateLacking, PullRequestOpen, mergedGatePull(PullRequestOpen)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
 		// m's own pull request merged, so its gate asks no read of its head; its
 		// merge takes the merge already made.
-		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
+		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
-		// m's own pull request merged to main, no read of h, and o runs, so the gate
+		// m's own pull request merged, no read of h stands, and o runs, so the gate
 		// stays shut, and no read of h is asked: no read of its head can send merged work back.
 		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
-			want: mergedGateM(nil, PullRequestMerged, false), whole: true, kinds: []EffectKind{}},
+			want: mergedGateM(nil, PullRequestMerged), whole: true, kinds: []EffectKind{}},
 		// The control: m's pull request open: the read of h is asked.
 		{name: "open_gate_asks_read", start: mergedGateShut(PullRequestOpen), task: 1,
-			want: mergedGateM(nil, PullRequestOpen, false), whole: true, kinds: []EffectKind{EffectReadInputs},
+			want: mergedGateM(nil, PullRequestOpen), whole: true, kinds: []EffectKind{EffectReadInputs},
 			also: func(t *testing.T, effects []Effect) {
 				if want := (ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}); effects[0].Inputs != want {
 					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
@@ -98,7 +91,7 @@ func TestMergedGateTable(t *testing.T) {
 			}},
 		// No pull request loaded in the state for
 		// m at its merge gate; the move reads m's own pull request, so it still takes m's merge, #7.
-		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
+		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, PullRequest{}),
 			task: 1, want: Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
@@ -106,9 +99,6 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
-		{name: "issue_base_passed_returns", start: cIssueBase, task: 1,
-			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadCarried}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

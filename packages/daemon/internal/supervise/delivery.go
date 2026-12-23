@@ -1288,7 +1288,21 @@ func (c Claim) openRoundHoldsTask() bool {
 // dispatch://INFRA-3759's plan): while the project is paused, no task leaves for any role but the
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
+//
+// A task the claim's own session asked for and was answered (Machine.asked, AskTask) is held too:
+// the session's next turn is that task's, started by its plugin with the text the ask answered, so
+// the daemon sends no prompt of it meanwhile. The mark ends with that turn or with the process.
 func (m *Machine) sendPending(ctx context.Context) error {
+	return m.sendPendingBy(ctx, m.startSend, false)
+}
+
+// sendPendingBy is sendPending's decision, made once for both ways the pending task reaches the
+// agent: deliver is where it ends, startSend, which sends the prompt over the claim's connection,
+// or the render an ask of the claim's own session answers its plugin with (AskTask). asking says
+// the decision is that ask's, which an earlier ask's mark does not hold: every hold, drop and
+// rewrite of the send applies to the ask as it is written here, so the text an ask answers is the
+// one the daemon's next send of the task would carry, and nothing a send would hold is answered.
+func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -1316,6 +1330,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+		return nil
+	}
+	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
@@ -1487,7 +1504,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return m.startSend(ctx, conn)
+		return deliver(ctx, conn)
 	}
 	// The question a restart left — whether the turn the agent may be in is the pending
 	// delivery's — is asked once, here. Left armed, it would make the next task the running
@@ -1538,7 +1555,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.startSend(ctx, conn)
+	return deliver(ctx, conn)
 }
 
 // reviewTaskHeadUnread is the line of a reviewer's task whose read of the head its record holds
@@ -2425,6 +2442,15 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	// A task an asked turn confirmed is kept in memory past its retirement until the next turn
+	// starts, so a refusal report of that turn that arrives after its end can take it back
+	// (takeBackAsked). A retirement the store refused, or one refused for another delivery,
+	// returned above and leaves askConfirmed as it was, with the task still pending; one owed
+	// (below) is kept too, and a take-back ends that owed retirement.
+	if p.ID == m.askConfirmed {
+		kept := *p
+		m.askRetired, m.askConfirmed = &kept, ""
+	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -2549,7 +2575,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
-	prompt, carried := d.message(m.claim)
+	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
 	var workerEvent workerevent.Event
@@ -2557,8 +2583,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
 		workerEvent = m.promptEvent(d, prompted)
 	}
-	m.carried.abandoned = m.carried.abandoned || carried.abandoned
-	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
@@ -2613,6 +2637,20 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.finishGoroutine()
 	}()
 	return nil
+}
+
+// composePrompt is the text of the pending delivery d as a prompt of it carries it
+// (Delivery.message: the record's sentences of an abandoned session or of what a relaunch ended, a
+// task sent again, the out-of-memory note, then the task), and marks which of the claim's two
+// untold records that text carries the sentence of (Machine.carried), telling neither: the
+// confirmation of the turn that reads it tells them (confirmCarrying). startSend sends it, and an
+// ask of the claim's own session answers it (AskTask), so a text the agent reads is composed here
+// alone.
+func (m *Machine) composePrompt(d Delivery) string {
+	prompt, carried := d.message(m.claim)
+	m.carried.abandoned = m.carried.abandoned || carried.abandoned
+	m.carried.ended = m.carried.ended || carried.ended
+	return prompt
 }
 
 // errSendAnswered is the outcome of a send whose prompt was not written because an answer of the
@@ -2848,6 +2886,9 @@ const (
 	turnByUnansweredPrompt
 	// turnByQuestion is the question a restart left (askFirst), and nothing of this machine's own.
 	turnByQuestion
+	// turnByAsk is the turn the claim's own session starts with the text an ask of the pending task
+	// answered it (Machine.asked, AskTask).
+	turnByAsk
 )
 
 // turnAnswers is the one answer to which prompt of the pending task a turn that starts now
@@ -2857,6 +2898,13 @@ const (
 // where a restart's question finds the agent in a turn, so a new reason a turn is the task's is
 // written here once. In order:
 //
+//   - While an ask of the claim's own session for the pending task stands answered
+//     (Machine.asked, AskTask), the turn is taken for the task's (turnByAsk), and its confirmation
+//     credits the news the answered text carried, which the mark keeps. The session's plugin asked
+//     between turns and starts the session's next turn with that text, so the turn is the task's
+//     on the session's own word, in no doubt: the ask is the same attempt as the prompt it
+//     recovers, and no prompt's answer decides that turn any more (beginTurn). It comes first,
+//     before a prompt still outstanding, because that prompt is the one no turn took.
 //   - While a prompt of the task waits on its result (Machine.outstanding), acknowledged or held
 //     (awaitedPrompt), the turn is taken for the first of them's (turnByPrompt), and its
 //     confirmation credits that prompt's news. An acknowledged prompt is one Oh My Pi admitted,
@@ -2913,6 +2961,8 @@ const (
 func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis) {
 	p := m.claim.Pending
 	switch {
+	case p != nil && m.asked.delivery == p.ID:
+		return bytes.Clone(m.asked.news), turnByAsk
 	case m.awaitsResult():
 		return m.turnNews(), turnByPrompt
 	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
