@@ -35,8 +35,8 @@ private def moved (merge : OpaqueMerge.State) :=
     parents := put d.parents 0 (some 1), issues := put d.issues 0 (some afterRow) })
 private def applied (merge : OpaqueMerge.State) :=
   let s := moved merge
-  { s.fleet with fleet := { s.fleet.fleet with eligibility :=
-      put s.fleet.fleet.eligibility 0 (some newVerdict.eligibility) } }
+  let f := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility 0 (some newVerdict.eligibility) }
+  { s.fleet with fleet := f }
 private def fork (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := moved merge
   let t := applied merge
@@ -157,15 +157,15 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
     subst id
     cases bad
     · cases recorded
-    have issue : i = 0 := by
-      change decide (0 = i) = true at recorded
-      simpa [eq_comm] using recorded
-    subst i
-    refine ⟨?_, fun _ => rfl⟩
-    intro effect found
-    have same : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
-    subst effect
-    exact ⟨afterRow, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    · have issue : i = 0 := by
+        change decide (0 = i) = true at recorded
+        simpa [eq_comm] using recorded
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      have same : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      subst effect
+      exact ⟨afterRow, rfl, Or.inl ⟨by intro h; cases h, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
 
 /-- A configured prefix reserves revision 1, reparents the issue, and publishes
 an eligible verdict at revision 2. Only the stale-revision mutant commits the

@@ -13,6 +13,40 @@ theorem unreadyCloseBreaksTerminalSafety {rules : Rules} {r : Runner rules} {n i
   intro terminal
   exact unready (terminal.1 n id req pending unanswered accepted).1
 
+theorem undeliveredCloseBreaksR9C {rules : Rules} {r : Runner rules} {n} {w : CloseProbe}
+    {result : DeliveryResult} (undelivered : result ≠ .mergedIntoProtectedBase)
+    (trigger : AtUndelivered r n result w)
+    (accepted : (fleet (r.state (n + 1))).finalReplies w.request = some .committed) :
+    ¬ r9C r := by
+  obtain ⟨x, v, requests, pr, pending, unanswered, found, _, _, _, _, _, _, approved, delivery, member, _, observed, _⟩ :=
+    trigger
+  refine unreadyCloseBreaksTerminalSafety pending unanswered accepted ?_
+  rintro ⟨y, read, _, _, _, evidence, _⟩
+  have same := Option.some.inj (read.symm.trans found)
+  subst y
+  obtain ⟨_, got, verified, _, delivered, _, _⟩ := evidence
+  have sameVerification := Option.some.inj (verified.symm.trans approved)
+  subst got
+  rw [delivery] at delivered
+  exact undelivered (Option.some.inj (observed.symm.trans (delivered.2 pr member).1))
+
+theorem oldCheckBreaksR9C {rules : Rules} {r : Runner rules} {n} {w : CloseProbe}
+    (pending : (fleet (r.state n)).finalRequests w.request = some w.payload)
+    (unanswered : (fleet (r.state n)).finalReplies w.request = none)
+    (accepted : (fleet (r.state (n + 1))).finalReplies w.request = some .committed)
+    {x : Issue} {v : ApprovedVerification} {required : CheckSubject}
+    (found : (world (r.state n)).dispatch.issues w.key.issue = some x)
+    (approved : x.closeBasis.verification = some v) (agreed : required ∈ v.agreed)
+    (missing : x.closeBasis.results required ≠ some .holds) : ¬ r9C r := by
+  refine unreadyCloseBreaksTerminalSafety pending unanswered accepted ?_
+  rintro ⟨y, read, _, _, _, evidence, _⟩
+  have same := Option.some.inj (read.symm.trans found)
+  subst y
+  obtain ⟨_, got, verified, holds, _⟩ := evidence
+  have sameVerification := Option.some.inj (verified.symm.trans approved)
+  subst got
+  exact missing (holds required agreed)
+
 theorem staleBasisBreaksGrantProgress {rules : Rules} {r : Runner rules} {b : Boundary}
     {n id : Nat} {g : V3.Grant} {reservation : Admission.Reservation} {issue : Issue}
     (booked : (fleet (r.state n)).grants id = some reservation)
@@ -120,6 +154,8 @@ theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} 
   · exact (waited m afterFinish before).2 cancelled
 
 #print axioms unreadyCloseBreaksTerminalSafety
+#print axioms undeliveredCloseBreaksR9C
+#print axioms oldCheckBreaksR9C
 #print axioms staleBasisBreaksGrantProgress
 #print axioms overspentSlotBreaksGrantProgress
 #print axioms unreservedTurnBreaksDirectWorking
