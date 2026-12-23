@@ -199,13 +199,7 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		values (gen_random_uuid(), '{fingerprint}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a process: %v", err)
 	}
-	_, logger := testLogger(slog.LevelInfo)
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
+	service, fake := newTaskProgressServiceOn(t, database)
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
 	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}

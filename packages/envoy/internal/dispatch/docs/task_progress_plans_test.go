@@ -38,13 +38,6 @@ type explainedStatement struct {
 	plan explainedPlan
 }
 
-func tracedBounds(t *testing.T) *taskProgressBounds {
-	bounds := taskProgressLimits
-	bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
-	bounds.statement = bounds.transaction
-	return &bounds
-}
-
 func tracerControl(bounds *taskProgressBounds) map[string]bool {
 	return map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true}
 }
@@ -260,7 +253,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	keys := seedCountedIssues(t, database, 1000)
 	requireTaskOwed(t, database, "once the counted issues have committed,")
 
-	bounds := tracedBounds(t)
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
 	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
@@ -364,7 +357,7 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze task_progress_owed`); err != nil {
 		t.Fatalf("read the owed rows' statistics: %v", err)
 	}
-	bounds := tracedBounds(t)
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
 	tracer := &loopTracer{control: tracerControl(bounds)}
 	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
 	service.taskProgressTest = &taskProgressTest{bounds: bounds}
@@ -431,7 +424,7 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) from task_progress_owed`).Scan(&owed); err != nil || owed != 600 {
 		t.Fatalf("after the step %d issues are owed (%v), want the 600 a stamp of another rule vouches for", owed, err)
 	}
-	control := map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}
+	control := tracerControl(&taskProgressLimits)
 	var pages []loopStatement
 	for _, statement := range tracer.statements() {
 		if !control[statement.sql] {

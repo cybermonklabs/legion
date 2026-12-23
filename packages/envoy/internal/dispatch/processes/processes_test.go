@@ -191,12 +191,28 @@ func liveIDs(t *testing.T, database *store.Store) []string {
 // heartbeatAt is the row's heartbeat, as the database dates it.
 func heartbeatAt(t *testing.T, database *store.Store, id string) time.Time {
 	t.Helper()
-	var at time.Time
-	if err := database.Pool.QueryRow(context.Background(),
-		`select heartbeat_at from server_processes where instance = $1`, id).Scan(&at); err != nil {
-		t.Fatalf("read process %s's heartbeat: %v", id, err)
+	at := readHeartbeat(context.Background(), database, id)
+	if at.Err != nil {
+		t.Fatal(at.Err)
 	}
-	return at
+	return at.At
+}
+
+// heartbeatRead is one read of a row's heartbeat: the stamp, or the error the read answered
+// instead, which a wait's give-up prints. The fields are exported because testwait.Describe prints
+// no error behind an unexported field.
+type heartbeatRead struct {
+	At  time.Time
+	Err error
+}
+
+func readHeartbeat(ctx context.Context, database *store.Store, id string) heartbeatRead {
+	var read heartbeatRead
+	if err := database.Pool.QueryRow(ctx,
+		`select heartbeat_at from server_processes where instance = $1`, id).Scan(&read.At); err != nil {
+		read.Err = fmt.Errorf("read process %s's heartbeat: %w", id, err)
+	}
+	return read
 }
 
 // liveAt is the instance id of every process whose heartbeat is later than LiveWindow before at,
@@ -1366,11 +1382,12 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 
 	// Three heartbeats stamped after the peer was written.
 	last := heartbeatAt(t, database, registration.ID)
+	reading := testwait.ReadingContext(t)
 	for stamped := range 3 {
-		last = testwait.Until(t, fmt.Sprintf("beat %d after the peer was written to stamp the row", stamped+1), func() (time.Time, bool) {
-			at := heartbeatAt(t, database, registration.ID)
-			return at, at.After(last)
-		})
+		last = testwait.Until(t, fmt.Sprintf("beat %d after the peer was written to stamp the row", stamped+1), func() (heartbeatRead, bool) {
+			at := readHeartbeat(reading, database, registration.ID)
+			return at, at.Err == nil && at.At.After(last)
+		}).At
 	}
 	requireNotLost(t, registration, "a live process beside a disagreeing peer")
 }

@@ -373,7 +373,7 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	// about 330 MiB on the next, and a request then reused the dead pages, so its peak above idle
 	// read up to about 240 MiB low, and below zero (INFRA-3904). Most of that dead heap was the
 	// migrations' libpg_query parse, which a start no longer runs (pgmigrate.LoadBuilt).
-	if _, _, err := p.tryCollect(); err != nil {
+	if _, _, _, err := p.tryCollect(); err != nil {
 		return err
 	}
 	idle, err := p.tryResident("VmRSS")
@@ -765,15 +765,19 @@ func cpuBusyShare(start, end hostCPUTicks) float64 {
 }
 
 // tryCollect asks the server for a collection (collectOnSignal), waits until the server has
-// reported it, and returns it with the length of the server's output before the ask.
-func (p *memoryServer) tryCollect() (collection, int, error) {
-	offset := p.output.Len()
+// reported it, and returns it with two lengths of the server's output: before the ask, and up to
+// the end of its report.
+func (p *memoryServer) tryCollect() (collection, int, int, error) {
+	asked := p.output.Len()
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
-		return collection{}, 0, fmt.Errorf("ask the server for a collection: %w\n%s", err, p.outputTail())
+		return collection{}, 0, 0, fmt.Errorf("ask the server for a collection: %w\n%s", err, p.outputTail())
 	}
-	var reported collection
+	var (
+		reported collection
+		end      int
+	)
 	err := waitForMemory(p.waitCtx, p.testName, "the server to report the collection it was asked for (is "+memoryTestCollectEnv+"=1 set?)", func() (string, bool, error) {
-		logged := p.outputFrom(offset)
+		logged := p.outputFrom(asked)
 		if at := collectedLine.FindStringSubmatchIndex(logged); at != nil {
 			number, err := strconv.Atoi(logged[at[2]:at[3]])
 			if err != nil {
@@ -783,7 +787,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 			if err != nil {
 				return "", false, fmt.Errorf("read the collection's live heap %q: %w", logged[at[4]:at[5]], err)
 			}
-			reported = collection{number: number, live: live}
+			reported, end = collection{number: number, live: live}, asked+at[1]
 			return "", true, nil
 		}
 		select {
@@ -793,7 +797,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 		}
 		return "what the server wrote since the ask: " + tailOf(logged), false, nil
 	})
-	return reported, offset, err
+	return reported, asked, end, err
 }
 
 // tryResident reads one memory field of the server's status file.

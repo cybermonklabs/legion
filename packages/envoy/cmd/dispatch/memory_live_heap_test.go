@@ -99,20 +99,23 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 	// The window opens once the lease is held: measureWindow takes it before this runs
 	// (noBlockIndexPass).
 	opened := time.Now()
-	idle, offset, err := p.tryCollect()
+	idle, asked, reported, err := p.tryCollect()
 	if err != nil {
 		return 0, err
 	}
 	operationErr := during()
-	last, _, err := p.tryCollect()
+	last, _, _, err := p.tryCollect()
 	if err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
-	window := p.outputFrom(offset)
-	if err := noBlockIndexPass(window, opened); err != nil {
+	// The guard reads only what the server wrote after its idle report, as the trace cannot: a pass
+	// that ended before the lease can reach the output after the ask (the os/exec copier's lag), and
+	// its line can sit inside a trace line, where blockIndexPassIn cannot read its time=. The server
+	// wrote that report after the ask, so after the lease.
+	if err := noBlockIndexPass(p.outputFrom(reported), opened); err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
-	held, err := liveHeapFromTrace(idle, last, window)
+	held, err := liveHeapFromTrace(idle, last, p.outputFrom(asked))
 	return held, errors.Join(operationErr, err)
 }
 

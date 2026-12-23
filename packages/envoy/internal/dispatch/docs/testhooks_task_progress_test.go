@@ -297,12 +297,7 @@ func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *
 func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
+	service, _ := taskProgressService(t, database)
 	if _, err := service.ReadTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the read answered %v, want ErrTestHooksOff", err)
 	}

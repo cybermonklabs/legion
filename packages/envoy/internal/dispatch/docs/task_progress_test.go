@@ -530,7 +530,7 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, fake := newTaskProgressServiceOn(t, traced)
 		var waited, armed bool
-		service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff(), waiting: func(_ time.Time, ok bool) {
+		service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff(taskProgressLimits.transaction), waiting: func(_ time.Time, ok bool) {
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
 				return
 			}
@@ -780,7 +780,7 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	moved, kept := keys[0], keys[1]
 	rig := newLifetimeRig(t, database)
-	rig.test.bounds = publishBoundsOff()
+	rig.test.bounds = publishBoundsOff(taskProgressLimits.transaction)
 	count, nextCount := newParkOnce(t), newParkOnce(t)
 	calls := 0
 	rig.test.inCount = func(context.Context, []string) {
@@ -824,16 +824,19 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	requireCounted(t, database, kept, 2, 3, 1)
 }
 
-// publishBoundsOff is taskProgressLimits with the idle bound off and the statement bound at the
-// transaction bound, as in the bounds' own rows (task_progress_bounds_test.go), for a row that
+// publishBoundsOff is taskProgressLimits with the idle bound off and the statement and transaction
+// bounds at transaction, as in the bounds' own rows (task_progress_bounds_test.go), for a row that
 // needs a publish to commit and tests neither bound: at 500 ms and 1 s, a runner that stalls the
 // worker between a publish's statements, or stretches one, ends that publish, and its batch is
-// counted again before any publish has written. The transaction and lock bounds stay the
-// product's.
-func publishBoundsOff() *taskProgressBounds {
+// counted again before any publish has written. The lock bound stays the product's. A row passes
+// the product's transaction bound (taskProgressLimits.transaction), or the row's give-up
+// (testwait.UntilGiveUp) where a loopTracer explains each statement inside the pass's transaction:
+// the explains add to that transaction's time, and the batch's retry waits on Deps.Clock, which a
+// row on a fake clock does not move.
+func publishBoundsOff(transaction time.Duration) *taskProgressBounds {
 	bounds := taskProgressLimits
 	bounds.idle = 0
-	bounds.statement = bounds.transaction
+	bounds.transaction, bounds.statement = transaction, transaction
 	return &bounds
 }
 
@@ -870,7 +873,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
 		// The row wants exactly one publish, which must commit (publishBoundsOff).
-		bounds:  publishBoundsOff(),
+		bounds:  publishBoundsOff(taskProgressLimits.transaction),
 		inCount: func(context.Context, []string) { count.park(0) },
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase == "publish" {
