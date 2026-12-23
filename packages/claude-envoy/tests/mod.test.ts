@@ -689,12 +689,16 @@ function message(
 }
 
 /** What a request rejected with: the error's message and the write class it carries, which the
- *  server reads a failure of the mod's by. Read as the request is made, since a rejection nothing
+ *  server reads a failure of the mod's by. */
+interface Failure {
+  readonly message: string
+  readonly wrote: unknown
+}
+
+/** The `Failure` `request` rejects with, read as the request is made, since a rejection nothing
  *  is listening for yet fails the run on its own; a request that resolves fails the row with what
  *  it resolved with. */
-async function failure(
-  request: Promise<unknown>,
-): Promise<{ readonly message: string; readonly wrote: unknown }> {
+async function failure(request: Promise<unknown>): Promise<Failure> {
   const error = await request.then(
     (value) => {
       throw new Error(`the request resolved with ${JSON.stringify(value)}`)
@@ -932,17 +936,19 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({
-    as: "prompt",
-    deny: "a UserPromptSubmit hook blocked it",
-    wrote: "nothing",
-  })
+  const dropped = await prompting
 
   await until("the prompt at the row the dropped prompt left", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-dropped", 1)
+  // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 // The same row one tick later (INFRA-1026 review, round five): the prompt it was stored behind
@@ -966,11 +972,7 @@ test("a row stored behind a prompt dropped while that row was being stored is po
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({
-    as: "prompt",
-    deny: "a UserPromptSubmit hook blocked it",
-    wrote: "nothing",
-  })
+  const dropped = await prompting
   heldRow.resolve()
   expect((await storing).as).toBe("row")
 
@@ -979,6 +981,12 @@ test("a row stored behind a prompt dropped while that row was being stored is po
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-strand", 1)
+  // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 // An idle session takes the message as the prompt of a new turn and nothing else: an appended
@@ -1212,13 +1220,16 @@ test("a prompt the session took is recorded, so the resend of its event writes n
   const stored = appends.length
 
   // No uuid, because there is no row to name — and no `deny`, because the session has it.
-  expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt", record: "saved" })
+  const taken = await message(words, "evt-taken", "person")
   expect(submits[sent]).toEqual({ asUser: true, text: words })
 
-  expect(await message(words, "evt-taken")).toEqual({ as: "prompt", record: "saved" })
+  const resent = await message(words, "evt-taken")
   expect(submits.length).toBe(sent + 1)
   expect(appends.length).toBe(stored)
   await turn("turn-after-taken", 1)
+  // Read once the row's turn is over, so an answer of the wrong shape fails this row alone.
+  expect(taken).toEqual({ as: "prompt", record: "saved" })
+  expect(resent).toEqual({ as: "prompt", record: "saved" })
 })
 
 // The record of a write is saved after the write, and a store that refuses that save leaves the
@@ -1258,7 +1269,7 @@ test("a first copy whose record the store refuses to read is not written, its fa
     expect(refused.message).toContain(cause)
     expect(submits).toHaveLength(sent)
     expect(appends).toHaveLength(stored)
-    await waitUntil("the server's line of the refused read", () => linkWarnings.length > warned)
+    // The server says it as it reads the failure, before the request rejects.
     expect(linkWarnings.slice(warned).join("\n")).toContain(cause)
   } finally {
     await turn("turn-after-unread", 1)
@@ -1287,13 +1298,15 @@ test("a resend whose record the store refuses to read is not written a second ti
 // never by its words.
 test("a row the engine refuses to append is a refusal that wrote nothing", async () => {
   const stored = appends.length
+  let denied: ModCallResults["session.message"] | undefined
   await turn("turn-append-denied", 1, async () => {
     denyNextAppend = "another plugin's session.append hook refused the row"
-    expect(await message("a card another plugin refuses")).toEqual({
-      as: "row",
-      deny: "another plugin's session.append hook refused the row",
-      wrote: "nothing",
-    })
+    denied = await message("a card another plugin refuses")
+  })
+  expect(denied).toEqual({
+    as: "row",
+    deny: "another plugin's session.append hook refused the row",
+    wrote: "nothing",
   })
   expect(appends).toHaveLength(stored)
 })
@@ -1304,21 +1317,21 @@ test.each(["submit", "append"] as const)(
   async (call) => {
     const thrown = `Claude Code's ${call} failed`
     const sent = submits.length
-    const write = async (): Promise<void> => {
-      expect(await failure(message(`a card whose ${call} throws`))).toEqual({
-        message: `the mod could not session.message: ${thrown}`,
-        wrote: "maybe",
-      })
-    }
+    const write = () => failure(message(`a card whose ${call} throws`))
+    let failed: Failure | undefined
     if (call === "submit") {
       throwNextPrompt = new Error(thrown)
-      await write()
+      failed = await write()
     } else {
       await turn("turn-append-throws", 1, async () => {
         throwNextAppend = new Error(thrown)
-        await write()
+        failed = await write()
       })
     }
+    expect(failed).toEqual({
+      message: `the mod could not session.message: ${thrown}`,
+      wrote: "maybe",
+    })
     expect(submits).toHaveLength(sent)
   },
 )
@@ -1405,6 +1418,7 @@ test("a person's message past the bound of unread person rows is refused unwritt
   const past = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
   expect(await unread()).toEqual([])
+  let pastBound: ModCallResults["session.message"] | undefined
   await turn(turnId, 0, async () => {
     // These messages arrive before this turn's first model request.
     for (const n of held) expect(await deliver(n)).toBe(appendedRow(stored + n))
@@ -1419,11 +1433,7 @@ test("a person's message past the bound of unread person rows is refused unwritt
     expect(submits).toHaveLength(sent)
     expect(await unread()).toEqual(held.map(messageId))
     // The mod's own answer past the bound: a refusal made before any write.
-    expect(await message(text(past), undefined, "person")).toEqual({
-      as: "prompt",
-      deny: expect.stringContaining(String(WITHDRAWABLE_MESSAGE_LIMIT)),
-      wrote: "nothing",
-    })
+    pastBound = await message(text(past), undefined, "person")
     expect(appends).toHaveLength(stored + WITHDRAWABLE_MESSAGE_LIMIT)
 
     // The first request reads all admitted rows; turn.complete then has nothing to point at.
@@ -1439,6 +1449,12 @@ test("a person's message past the bound of unread person rows is refused unwritt
     interactive: true,
     idle: true,
     unread: [],
+  })
+  // Read once the row's turns are over, so a refusal of the wrong shape fails this row alone.
+  expect(pastBound).toEqual({
+    as: "prompt",
+    deny: expect.stringContaining(String(WITHDRAWABLE_MESSAGE_LIMIT)),
+    wrote: "nothing",
   })
 })
 
@@ -1721,11 +1737,7 @@ test.each(literalBodies)(
     const saved = { text: "Unsent draft", cursor: 5 }
     draft = saved
     dropNextPrompt = HOST_STOPPED
-    expect(await message(text, undefined, "person")).toEqual({
-      as: "prompt",
-      deny: HOST_STOPPED,
-      wrote: "nothing",
-    })
+    const stopped = await message(text, undefined, "person")
     expect(
       await server.request("composer.prepare", {
         token,
@@ -1794,6 +1806,8 @@ test.each(literalBodies)(
     expect(await message(text, undefined, "person")).toEqual({ as: "prompt" })
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
+    // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+    expect(stopped).toEqual({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" })
   },
 )
 
@@ -1990,13 +2004,13 @@ test("each prepare the mod refuses is a refusal that wrote nothing", async () =>
     text,
     messageId: MESSAGE,
   })
-  const nothing = (deny: string) => ({ deny, wrote: "nothing" })
+  const nothing = (deny: string) => ({ deny, wrote: "nothing" as const })
 
+  let busy: ModCallResults["composer.prepare"] | undefined
   await turn("turn-prepare-busy", 0, async () => {
-    expect(await prepare(prompt(marker()))).toEqual(
-      nothing("Claude Code is not idle at its composer"),
-    )
+    busy = await prepare(prompt(marker()))
   })
+  expect(busy).toEqual(nothing("Claude Code is not idle at its composer"))
   expect(await prepare(prompt(`${RECOVERY_MARKER_PREFIX}not-a-uuid`))).toEqual(
     nothing("the guarded Dispatch Send names no recovery marker"),
   )
