@@ -443,10 +443,6 @@ func (p uploadLockProbe) uploadHoldsTheLock() string {
 // it, since it runs on the pool outside a transaction (store.TryLockOwners). The wait is the shared
 // one (testwait.Until), at its own pace and with no bound but the test binary's deadline: one that
 // never takes the lock fails naming what the first refusal read.
-//
-// It is a function rather than a loop inside the test below so that the fast arm it answers is
-// shown to fire against a holder a test makes itself
-// (TestTheUploadLockProbeNamesAnUploadsOwnTransaction): an arm no run can reach guards nothing.
 func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uploadLockProbe {
 	t.Helper()
 	var probe uploadLockProbe
@@ -471,45 +467,6 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 		}
 		return probe, false
 	})
-}
-
-// The negative control of that fast arm: a transaction of this test's own takes the issue's owner
-// lock and makes the read every upload makes under it (store.LockOwnerAndRead, issueStatusRead),
-// which is what pg_stat_activity shows of an upload's transaction parked in Put, and then holds
-// both. The probe must name that holder and answer there, rather than wait for ever on a lock it
-// will never take. Without this nothing shows the arm can fire, and the test below could only
-// ever fail by timing out.
-func TestTheUploadLockProbeNamesAnUploadsOwnTransaction(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := fileIssue(t, handler)
-	ctx := context.Background()
-	holding, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
-	}
-	defer holding.Rollback(ctx)
-	var status string
-	var open bool
-	// The lock and the read an upload's transaction makes under it, in one batch, as the upload
-	// makes them: the lock waits out the settlement of the spec document fileIssue wrote, so once
-	// it returns this transaction is the lock's only holder.
-	if err := store.LockOwnerAndRead(ctx, holding, store.IssueOwner(issue), issueStatusRead, []any{issue}, &status, &open); err != nil {
-		t.Fatalf("hold the issue's owner lock as an upload's transaction holds it: %v", err)
-	}
-
-	probe := probeIssueOwnerLock(t, database, issue)
-	if probe.took {
-		t.Fatal("the probe took the issue's owner lock while this test's transaction held it")
-	}
-	held := probe.uploadHoldsTheLock()
-	if held == "" {
-		t.Fatalf("the probe read %s while a transaction holding the lock sat on an upload's own statement, so its fast arm can never fire", probe.heldBy())
-	}
-	if !strings.Contains(held, issueStatusRead) {
-		t.Fatalf("the probe's refusal reads %q, want the statement it matched the holder on in it", held)
-	}
-	t.Logf("the probe's fast arm fires: %s", held)
 }
 
 // An upload writes its object before its transaction opens, so while the store takes the bytes

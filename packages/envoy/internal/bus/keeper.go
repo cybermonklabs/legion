@@ -434,6 +434,9 @@ func restoredFields(deployed, kept *nats.StreamConfig) []string {
 	if kept.MaxConsumers != deployed.MaxConsumers {
 		restored = append(restored, fmt.Sprintf("max_consumers %d -> %d", deployed.MaxConsumers, kept.MaxConsumers))
 	}
+	if kept.AllowMsgTTL != deployed.AllowMsgTTL {
+		restored = append(restored, "allow_msg_ttl enabled")
+	}
 	if kept.MaxAge != deployed.MaxAge {
 		restored = append(restored, fmt.Sprintf("max_age %s -> %s", deployed.MaxAge, kept.MaxAge))
 	}

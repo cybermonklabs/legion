@@ -30,8 +30,9 @@ type coveredRepository struct {
 // coveredRepositoriesStatement is the route's one read: the distinct repositories of the stored
 // pull request heads, open, merged and closed alike (the CI reconcile's heads, and those whose CI
 // evidence still settles after a merge), and of the projects' default repositories (those
-// cireconcile.checkApp reads), each in lower case. A project with no default holds null, which
-// the comparison leaves out as it leaves out an empty one.
+// cireconcile.checkApp reads), each in lower case. A pull request of a fork's parent read through
+// the fork (read_via) is named by the parent, the repository its row is keyed under. A project
+// with no default holds null, which the comparison leaves out as it leaves out an empty one.
 const coveredRepositoriesStatement = `
 	select lower(repo) from pull_request_heads
 	union

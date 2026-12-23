@@ -398,20 +398,35 @@ func (c *specCase) query(at int, value string) tsbridge.Query {
 // newSpecPass selects the files of the pass: each file the pass reads (specifierFile) that reads
 // selects at its old path or the move moves; and each such file that non_go_targets selects at
 // its new path. They are in sorted path order, so one tree always gives the same first refusal.
-func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]string) *specPass {
+func newSpecPass(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entries []gitx.Entry, moved map[string]string) (*specPass, error) {
 	s := &specPass{m: m, moved: moved, entries: entries}
+	var paths, movedPaths []string
+	for _, e := range entries {
+		if specifierFile(e) {
+			paths = append(paths, e.Path)
+			movedPaths = append(movedPaths, newPath(moved, e.Path))
+		}
+	}
+	reads, err := manifest.Select(ctx, r, m.Reads, paths)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := manifest.Select(ctx, r, m.NonGoTargets, movedPaths)
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range entries {
 		if !specifierFile(e) {
 			continue
 		}
 		_, isMoved := moved[e.Path]
-		rewrite := isMoved || manifest.MatchAny(m.Reads, e.Path)
-		if rewrite || manifest.MatchAny(m.NonGoTargets, newPath(moved, e.Path)) {
+		rewrite := isMoved || reads[e.Path]
+		if rewrite || targets[newPath(moved, e.Path)] {
 			s.files = append(s.files, specFile{e, rewrite})
 		}
 	}
 	slices.SortFunc(s.files, func(a, b specFile) int { return strings.Compare(a.Path, b.Path) })
-	return s
+	return s, nil
 }
 
 // run passes each file of the pass, whose content contents holds by blob id, with the bridge b,

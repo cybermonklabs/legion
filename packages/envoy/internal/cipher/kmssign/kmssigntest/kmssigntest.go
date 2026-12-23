@@ -8,6 +8,8 @@ package kmssigntest
 import (
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -45,6 +47,12 @@ const (
 	SignatureCorrupted
 	// PEMCorrupted answers a public key whose PEM does not match its checksum.
 	PEMCorrupted
+	// SealedCRCWrong corrupts Encrypt's ciphertext checksum.
+	SealedCRCWrong
+	// OpenedCRCWrong corrupts Decrypt's plaintext checksum.
+	OpenedCRCWrong
+	// AADUnverified suppresses the AAD checksum acknowledgement from Encrypt.
+	AADUnverified
 )
 
 // Server is the fake Cloud KMS.
@@ -53,16 +61,18 @@ type Server struct {
 	addr string
 	t    testing.TB
 
-	mu         sync.Mutex
-	keys       map[string]*rsa.PrivateKey
-	refusal    codes.Code
-	fault      Fault
-	asked      []string
-	held       map[string]hold
-	publicPEM  map[string]string
-	keyRefusal codes.Code
-	keyFault   Fault
-	keysAsked  []string
+	mu           sync.Mutex
+	keys         map[string]*rsa.PrivateKey
+	refusal      codes.Code
+	fault        Fault
+	asked        []string
+	held         map[string]hold
+	publicPEM    map[string]string
+	keyRefusal   codes.Code
+	keyFault     Fault
+	keysAsked    []string
+	sealingKeys  map[string]cipher.AEAD
+	sealingFault Fault
 }
 
 // hold is one Hold of a key version: arrived is closed when a signature of it reaches the fake, and
@@ -115,6 +125,86 @@ func (s *Server) AddVersion(version string, key *rsa.PrivateKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys[version] = key
+}
+
+// AddSealingKey creates a synthetic symmetric key under name.
+func (s *Server) AddSealingKey(name string) {
+	s.t.Helper()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		s.t.Fatal(err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealingKeys == nil {
+		s.sealingKeys = make(map[string]cipher.AEAD)
+	}
+	s.sealingKeys[name] = aead
+}
+
+// SetSealingFault changes subsequent encryption and decryption answers.
+func (s *Server) SetSealingFault(f Fault) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sealingFault = f
+}
+
+func (s *Server) sealing(key string) (cipher.AEAD, Fault) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sealingKeys[key], s.sealingFault
+}
+
+func (s *Server) Encrypt(_ context.Context, req *kmspb.EncryptRequest) (*kmspb.EncryptResponse, error) {
+	key, fault := s.sealing(req.GetName())
+	if key == nil {
+		return nil, status.Error(codes.NotFound, "no such sealing key")
+	}
+	aad := req.GetAdditionalAuthenticatedData()
+	plain := req.GetPlaintext()
+	if !validChecksum(req.GetAdditionalAuthenticatedDataCrc32C(), aad) || !validChecksum(req.GetPlaintextCrc32C(), plain) {
+		return nil, status.Error(codes.InvalidArgument, "invalid encryption request checksum")
+	}
+	ciphertext := key.Seal(nil, nil, plain, aad)
+	crc := checksum(ciphertext)
+	if fault == SealedCRCWrong {
+		crc.Value++
+	}
+	return &kmspb.EncryptResponse{Name: req.GetName() + "/cryptoKeyVersions/1", Ciphertext: ciphertext, CiphertextCrc32C: crc,
+		VerifiedPlaintextCrc32C: true, VerifiedAdditionalAuthenticatedDataCrc32C: fault != AADUnverified}, nil
+}
+
+func (s *Server) Decrypt(_ context.Context, req *kmspb.DecryptRequest) (*kmspb.DecryptResponse, error) {
+	key, fault := s.sealing(req.GetName())
+	if key == nil {
+		return nil, status.Error(codes.NotFound, "no such sealing key")
+	}
+	aad := req.GetAdditionalAuthenticatedData()
+	ciphertext := req.GetCiphertext()
+	if !validChecksum(req.GetAdditionalAuthenticatedDataCrc32C(), aad) || !validChecksum(req.GetCiphertextCrc32C(), ciphertext) {
+		return nil, status.Error(codes.InvalidArgument, "invalid decryption request checksum")
+	}
+	plain, err := key.Open(nil, nil, ciphertext, aad)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, "ciphertext could not be opened")
+	}
+	crc := checksum(plain)
+	if fault == OpenedCRCWrong {
+		crc.Value++
+	}
+	return &kmspb.DecryptResponse{Plaintext: plain, PlaintextCrc32C: crc}, nil
+}
+
+func validChecksum(got *wrapperspb.Int64Value, data []byte) bool {
+	return got != nil && got.Value == int64(crc32.Checksum(data, castagnoli))
 }
 
 // Refuse makes s answer every later AsymmetricSign with code, codes.OK answering again.

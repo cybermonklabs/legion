@@ -735,7 +735,7 @@ parents_may_carry() {
       return 0
     elif [ "$at" -lt "$shell" ]; then
       "$older" "$parent" "$at" "$@"
-      return
+      return $?
     fi
     [ "${fields[1]}" != 0 ] || [ "$parent" = 1 ] || return 1
     parent=${fields[1]}

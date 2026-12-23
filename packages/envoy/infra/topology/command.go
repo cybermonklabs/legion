@@ -83,15 +83,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	switch word {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s", usageText)
 		return 0
 	case "list":
 		return list(args[1:], stdout, stderr)
 	case "apply", "check":
 	default:
 		// A seed pasted as a word must never be repeated in a usage error.
-		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply, check or list")
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra topology: the subcommand is apply, check or list\n")
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	program := "envoy-infra topology " + word
@@ -107,13 +107,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s: %s\n", program, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
 		// flag's own error quotes rejected words and values, which may hold a credential.
@@ -175,7 +175,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	conn, err := awaitAdmission(work, *servers, *seedFile, reader, *admitWait, stderr, handler)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: connect: %v\n", program, err)
+		stderrf(stderr, "%s: connect: %v\n", program, err)
 		return 1
 	}
 	defer conn.Close()
@@ -183,9 +183,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
+		var printErr error
 		for _, change := range changes {
-			fmt.Fprintln(stdout, change.String())
+			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
+				break
+			}
 		}
+		printOutputError(stderr, program, "the changes it made", printErr)
 		if err != nil {
 			printErrors(stderr, program, requestError(work, err))
 			return 1
@@ -193,12 +197,20 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 0
 	}
 	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	var printErr error
 	for _, difference := range differences {
-		fmt.Fprintln(stdout, difference.String())
+		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
+			break
+		}
 	}
-	for _, consumer := range owed {
-		fmt.Fprintln(stdout, consumer.String())
+	if printErr == nil {
+		for _, consumer := range owed {
+			if _, printErr = fmt.Fprintln(stdout, consumer.String()); printErr != nil {
+				break
+			}
+		}
 	}
+	printOutputError(stderr, program, "the differences and owed consumers it found", printErr)
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))
 		return 1
@@ -251,7 +263,7 @@ func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscr
 		if !authorizationRefusal(err) {
 			return nil, err
 		}
-		fmt.Fprintf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
+		stderrf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
 			return nil, err
 		}
@@ -350,7 +362,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			}
 			pause, until = min(pause, end.Sub(now)), end.Format(time.RFC3339Nano)
 		}
-		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
+		stderrf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
 		ended := c.Sleep(ctx, pause)
 		if ended == nil {
 			// Sleep can report its timer when ctx ended at the same moment.
@@ -386,5 +398,19 @@ func printErrors(w io.Writer, program string, err error) {
 		}
 		return
 	}
-	fmt.Fprintf(w, "%s: %v\n", program, err)
+	stderrf(w, "%s: %v\n", program, err)
+}
+
+// printOutputError reports a line stdout refused and leaves the exit code alone, since the code
+// says what was applied or found whether or not the lines were read.
+func printOutputError(stderr io.Writer, program, what string, err error) {
+	if err != nil {
+		stderrf(stderr, "%s: could not print %s: %v\n", program, what, err)
+	}
+}
+
+// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
+// go, and the exit code still carries the outcome.
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
 }

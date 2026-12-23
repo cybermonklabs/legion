@@ -9,9 +9,11 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
@@ -26,34 +28,53 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openRankFirstBuild(t))
 }
 
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, twoBuildsOn).
+// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, twoBuildsOn), and
+// fails the test unless build booted on it before this tree's migrate step ran
+// (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	return twoBuildsOn(t, build, laneDatabaseAfter(t, build))
+	current := twoBuildCurrentBeside(t, build)
+	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
+	requireEarlierBuildFirst(t, b.database, build.commit)
+	return b
 }
 
 // newTwoBuildsOnThePreviousSchema is newTwoBuilds on a database the previous build alone migrated
-// (previousOnlyDatabase, twoBuildsOn), at the previous build's schema: this tree's first process
-// to start on it runs this tree's migrations there, beside the previous build's process if one
-// serves, as the first process of a rollout does on production's database.
+// (previousOnlyDatabase, twoBuildsOn), at the previous build's schema: this tree's migrate step
+// (twoBuilds.migrateLane) runs this tree's migrations there, beside the previous build's process if
+// one serves, as a rollout's step does on production's database, and only then does this tree's
+// server start.
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openPreviousBuild(t)
-	return twoBuildsOn(t, build, previousOnlyDatabase(t, build))
+	b := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))
+	requireEarlierBuildAlone(t, b.database, build.commit)
+	return b
 }
 
-// twoBuildsOn is the pair of build and this tree's server on database, and fails the test unless
-// build booted on database first (requireEarlierBuildFirst).
-func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
+// twoBuildsOn is the pair of build and current, this tree's server, on database.
+func twoBuildsOn(t *testing.T, build previousBuild, current twoBuildExecutable, database *store.Store) *twoBuilds {
 	t.Helper()
-	current := twoBuildCurrentBeside(t, build)
-	b := &twoBuilds{
+	return &twoBuilds{
 		dispatchPair: newPairOn(t, database),
 		build:        build,
 		executable:   current,
 	}
-	requireEarlierBuildFirst(t, b)
-	return b
+}
+
+// requireEarlierBuildAlone fails the test unless the lane recorded the earlier build's boot as its
+// first step, and nothing else, on db (previousOnlyDatabase, soloDatabase): this tree's migrations
+// have not run there yet.
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) {
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
 }
 
 // twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.

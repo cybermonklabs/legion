@@ -859,7 +859,9 @@ const PLAN_TASK_WRITE_RULES =
   "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
   "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
-  "A plan_task's attests names plan_task blocks in the same document. Dispatch reads attests and pull_request from block schema 20 and refuses to introduce them before schema 22. " +
+  "A plan_task's attests names plan_task blocks in the same document. " +
+  "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
+  "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
 /** Which check CI proves, written once for the two tools that record and read results, each
@@ -3514,7 +3516,7 @@ export const dispatchToolSpecs = [
       "an excerpt, and when) and `Links:` (what it cites), so tracing provenance is one call. " +
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
       "(a `check`'s serves, surface, run, when, negative_control, ci_check, subject, program, ci_repo and branches; " +
-      'a `plan_task`\'s serves, needs, attests, steps, parent, owner, merges, size, skills, docs, issue and pull_request; an empty one prints `(empty)`; each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string), `Changed in version:` ' +
+      'a `plan_task`\'s serves, needs, attests, steps, parent, owner, merges, size, skills, docs, issue, pull_request and workspace; an empty one prints `(empty)`; each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string), `Changed in version:` ' +
       "and `Text:`, then those two sections; a pinned one adds " +
       "the block's text at that version and whether it is unchanged, changed or removed since; on the 404 path, an absent block, unpinned, " +
       "reads `No block <id> in <document>.` Unpinned document-block references follow this rule: " +

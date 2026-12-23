@@ -41,6 +41,39 @@ func TestMergeBotStackSettingParses(t *testing.T) {
 	}
 }
 
+func TestMergeBotStacksCheckWithoutRepos(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, raw, refusal string
+	}{
+		{name: "blank", raw: " "},
+		{name: "normalized names", raw: " Acme/Widgets , acme/gadgets "},
+		{name: "no membership prerequisite", raw: "acme/other"},
+		{name: "duplicate normalized name", raw: "acme/widgets,ACME/Widgets",
+			refusal: `entry "ACME/Widgets": acme/widgets is named twice`},
+		{name: "not owner/name after a valid entry", raw: "acme/widgets,widgets",
+			refusal: `entry "widgets": widgets is not a GitHub owner/name`},
+		{name: "three name parts", raw: "a/b/c",
+			refusal: `entry "a/b/c": a/b/c is not a GitHub owner/name`},
+		{name: "empty entry", raw: "acme/widgets,",
+			refusal: `entry "": want owner/name`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := mergebot.CheckStacks(row.raw)
+			if row.refusal != "" {
+				if err == nil || err.Error() != row.refusal {
+					t.Fatalf("CheckStacks(%q) = %v; want the refusal %q", row.raw, err, row.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CheckStacks(%q) = %v; want no refusal", row.raw, err)
+			}
+		})
+	}
+}
+
 // Until a repository's stack route is proven (Stacks, from DISPATCH_MERGE_BOT_STACKS), land mode
 // leaves every layer of a GitHub stack out with the reason stack_not_proven, its bottom included,
 // and the plain pull request goes as before. Once the repository is proven, land takes the stack's

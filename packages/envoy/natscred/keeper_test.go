@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -64,13 +65,16 @@ func TestAKeeperEndsWhenItsConnectionCloses(t *testing.T) {
 
 	t.Run("a service's keeper waiting for its renewal, closed with its ClosedCB cleared", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "token")
-		require.NoError(t, os.WriteFile(file, []byte(platformToken(daemonAccount, time.Now().Add(time.Hour))), 0o600))
-		option, keeper := natscred.Service(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+		fake := clocktest.New(time.Now())
+		token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
+		require.NoError(t, os.WriteFile(file, []byte(token), 0o600))
+		option, keeper := natscred.ServiceOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), fake)
 		nc, err := connect(t, url, option)
 		require.NoError(t, err)
 		before := statusListeners(t, nc)
 		kept := keepUntilEnded(t.Context(), keeper, nc)
-		time.Sleep(200 * time.Millisecond)
+		fake.AwaitArmedAt(t, "the keeper's wait for its token's renewal", renewalOf(t, token))
+		require.Equal(t, before+1, statusListeners(t, nc), "the keeper registered no status listener: this row cannot see one given back")
 		nc.SetClosedHandler(nil)
 		nc.Close()
 		requireEnded(t, kept, "its connection closed")

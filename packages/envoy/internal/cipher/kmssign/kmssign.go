@@ -1,8 +1,7 @@
-// Package kmssign signs the SHA-256 digest of a GitHub App JSON Web Token's signing input with a
-// Cloud KMS asymmetric signing key version, so the App's private key never leaves Cloud KMS, and
-// reads that version's public key for its fingerprint. The broker (cmd/cipherd) hands its Client
-// to the github-app-kms minter (secrets.KMS); nothing else links it, so agent-secrets, which
-// decodes a github-app-kms value and signs nothing, links no Cloud KMS client.
+// Package kmssign signs GitHub App JSON Web Tokens with Cloud Key Management Service (KMS) and
+// seals brokered login chains with a symmetric Cloud KMS key. The broker (cmd/cipherd) uses its
+// Client; agent-secrets decodes stored values but never signs or seals, so it links no Cloud KMS
+// client.
 //
 // Each signature carries the digest's CRC32C, and Cloud KMS's answer is used only where it says it
 // verified that checksum, names the key version the Signer is bound to, and carries a signature
@@ -21,6 +20,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,20 +51,22 @@ var ErrPublicKey = errors.New("no public key from Cloud KMS")
 type keyManagement interface {
 	AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error)
 	GetPublicKey(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...gax.CallOption) (*kmspb.PublicKey, error)
+	Encrypt(ctx context.Context, req *kmspb.EncryptRequest, opts ...gax.CallOption) (*kmspb.EncryptResponse, error)
+	Decrypt(ctx context.Context, req *kmspb.DecryptRequest, opts ...gax.CallOption) (*kmspb.DecryptResponse, error)
 	Close() error
 }
 
 var errClosed = errors.New("the Cloud KMS client is closed")
 
-// Client hands out the Signer of each Cloud KMS key version. Its Cloud KMS client is made at the
-// first signature, not before, so a broker that serves no github-app-kms secret never dials Cloud
-// KMS nor needs a credential for it; a failed make is tried again at the next signature.
+// Client binds signers and sealers to Cloud KMS keys. It opens the Cloud KMS client only on its
+// first use, so a broker that uses neither needs no Cloud KMS credential. A failed make is tried
+// again at the next call.
 type Client struct {
 	// Options are the options the Cloud KMS client is made with: none in production, where it
 	// reaches Cloud KMS's own endpoint with the pod's Workload Identity credential, and a test's
 	// endpoint of its own (kmssigntest).
 	Options []option.ClientOption
-	// Timeout bounds each signature, DefaultTimeout when zero.
+	// Timeout bounds each operation, DefaultTimeout when zero.
 	Timeout time.Duration
 
 	mu     sync.Mutex
@@ -82,6 +84,64 @@ type Client struct {
 // is refused.
 func (c *Client) Signer(version string) githubappjwt.Signer {
 	return signer{client: c, version: version}
+}
+
+// Sealer uses the named symmetric CryptoKey, not a fixed version, so Cloud KMS can rotate the
+// primary version without making older ciphertext unreadable.
+func (c *Client) Sealer(key string) Sealer { return Sealer{client: c, key: key} }
+
+// Sealer protects plaintext and its additional authenticated data using a Cloud KMS key.
+type Sealer struct {
+	client *Client
+	key    string
+}
+
+// Seal encrypts plaintext and binds it to aad. It accepts only an integrity-checked KMS reply
+// under the bound key.
+func (s Sealer) Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.client.timeout())
+	defer cancel()
+	client, err := s.client.keyManagement(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("could not open Cloud KMS to encrypt: %s", codeOf(err))
+	}
+	answer, err := client.Encrypt(ctx, &kmspb.EncryptRequest{
+		Name: s.key, Plaintext: plaintext, AdditionalAuthenticatedData: aad,
+		PlaintextCrc32C: wrapperspb.Int64(crc32c(plaintext)), AdditionalAuthenticatedDataCrc32C: wrapperspb.Int64(crc32c(aad)),
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("Cloud KMS encryption failed: %s", codeOf(err))
+	case !answer.GetVerifiedPlaintextCrc32C() || !answer.GetVerifiedAdditionalAuthenticatedDataCrc32C():
+		return nil, errors.New("Cloud KMS did not verify both encryption request checksums")
+	case !strings.HasPrefix(answer.GetName(), s.key+"/cryptoKeyVersions/"):
+		return nil, errors.New("Cloud KMS encrypted with a version outside the bound key")
+	case answer.GetCiphertextCrc32C() == nil || answer.GetCiphertextCrc32C().GetValue() != crc32c(answer.GetCiphertext()):
+		return nil, errors.New("Cloud KMS ciphertext does not match its checksum")
+	}
+	return answer.GetCiphertext(), nil
+}
+
+// Open decrypts ciphertext under the same key and aad. Cloud KMS rejects a bad request checksum
+// on Decrypt; only the plaintext checksum comes back.
+func (s Sealer) Open(ctx context.Context, ciphertext, aad []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.client.timeout())
+	defer cancel()
+	client, err := s.client.keyManagement(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("could not open Cloud KMS to decrypt: %s", codeOf(err))
+	}
+	answer, err := client.Decrypt(ctx, &kmspb.DecryptRequest{
+		Name: s.key, Ciphertext: ciphertext, AdditionalAuthenticatedData: aad,
+		CiphertextCrc32C: wrapperspb.Int64(crc32c(ciphertext)), AdditionalAuthenticatedDataCrc32C: wrapperspb.Int64(crc32c(aad)),
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("Cloud KMS decryption failed: %s", codeOf(err))
+	case answer.GetPlaintextCrc32C() == nil || answer.GetPlaintextCrc32C().GetValue() != crc32c(answer.GetPlaintext()):
+		return nil, errors.New("Cloud KMS plaintext does not match its checksum")
+	}
+	return answer.GetPlaintext(), nil
 }
 
 // Close closes c's Cloud KMS client, and the one a make in flight ends with, which releases the

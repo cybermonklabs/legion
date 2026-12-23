@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/webhooksig"
 )
 
 // A mention is derived only in output, with complete provenance and documented field types.
@@ -129,7 +129,7 @@ func TestTheGeneratedSlackMentionIsDerivedAndSigned(t *testing.T) {
 			t.Fatal(err)
 		}
 		signature := line.Headers["X-Slack-Signature"]
-		if !verify.Slack(m.TestSecret, body, ts, signature, time.Unix(at, 0)) {
+		if !webhooksig.Slack(m.TestSecret, body, ts, signature, time.Unix(at, 0)) {
 			t.Errorf("mention delivery %d does not verify with the manifest's secret", line.Delivery)
 		}
 		if err := setField(deliveryDoc, "event.type", "reaction_added"); err != nil {
@@ -148,7 +148,7 @@ func TestTheGeneratedSlackMentionIsDerivedAndSigned(t *testing.T) {
 		if err := setField(changed, "event.text", "Changed after signing"); err != nil {
 			t.Fatal(err)
 		}
-		if verify.Slack(m.TestSecret, compact(changed), ts, signature, time.Unix(at, 0)) {
+		if webhooksig.Slack(m.TestSecret, compact(changed), ts, signature, time.Unix(at, 0)) {
 			t.Errorf("mention delivery %d verifies after its body changed", line.Delivery)
 		}
 		context, _ := lookup(sourceDoc, "event_context")

@@ -311,8 +311,8 @@
 // /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
 // (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
 // upgrade's resolution returns. It observes no socket's check of its caller each second, and no
-// request whose route resolves no caller and runs no access gate (/healthz, /livez, /metrics,
-// /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
+// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
 // (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
 // shared_token, service_token or none (a request that presented no credential its route reads),
 // and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.

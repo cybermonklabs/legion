@@ -23,20 +23,24 @@ import {
 } from "./script-functions";
 
 // Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
-// own functions and those of lib/tmux-deployment.sh, the deployment it sources, under its shell
-// settings and lib/rig.sh. Stand-ins record calls without reaching an outside service.
+// functions and those of lib/tmux-deployment.sh and lib/rig-services.sh. Stand-ins record calls
+// without reaching an outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
+const rigServices = join(import.meta.dir, "rig-services.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
 const root = join(import.meta.dir, "..", "..", "..");
-const fn = scriptFunctions(script, join(import.meta.dir, "tmux-deployment.sh"));
+const fn = scriptFunctions(script, join(import.meta.dir, "tmux-deployment.sh"), rigServices);
 const assignment = scriptAssignments(script);
 const functions = [
   "drop_role_environment",
   "single_quoted",
   "route_proof_human_gh",
+  "scratch_legion_config",
+  "scratch_pane_env",
   "write_legion_config",
   "start_listener",
+  "start_scratch_dispatch",
   "start_dispatch",
   "start_daemon",
   "read_role_apps",
@@ -45,10 +49,8 @@ const functions = [
   .map(fn)
   .join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
-// repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
-// before drop_role_environment runs; the run's name and label, which the deployment's names and
-// the proof human's broker reason read; and lib/workflow.sh's proof_human_login, which that reason
-// names too.
+// role_issue is read from LEGION_ISSUE before drop_role_environment runs. The readiness wait
+// comes from lib/rig-services.sh and the broker reason's proof_human_login comes from lib/workflow.sh.
 const globals = [
   ...[
     "repo",
@@ -56,11 +58,13 @@ const globals = [
     "deployment_tag",
     "deployment_label",
     "rig_path",
+    "listener_host",
     "proof_human_bin",
     "github_route",
     "airlock_bundle",
   ].map(assignment),
   scriptAssignments(workflow)("proof_human_login"),
+  scriptAssignments(rigServices)("rig_service_wait"),
 ].join("\n");
 
 // A fixture address for the service URLs; no service listens there.
@@ -149,7 +153,7 @@ beforeAll(() => {
   standIn(
     join(dockerBin, "docker"),
     `printf '%s\\n' "$*" >>"$RECORDS/docker"
-case $1 in port) printf '127.0.0.1:15432\\n' ;; esac`
+case $1 in port) printf '127.0.0.1:15432\\n' ;; run) printf 'stand-in-container-id\\n' ;; esac`
   );
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
@@ -314,7 +318,10 @@ await_start() { :; }
 given_path() {
   local service=$1 arg path=$PATH
   for arg; do
-    case $arg in PATH=*) path=\${arg#PATH=} ;; esac
+    case $arg in
+      PATH=*) path=\${arg#PATH=} ;;
+      DISPATCH_PARENT_STATUS_RULE_PROJECTS=*) fact "\${service}_parent_status_projects" "\${arg#*=}" ;;
+    esac
   done
   fact "\${service}_path" "$path"
 }
@@ -322,13 +329,13 @@ start_held() { given_path "$@"; }
 start_kept() { given_path "$@"; }
 start_daemon
 start_listener
-start_dispatch`;
+start_dispatch DISPATCH_PARENT_STATUS_RULE_PROJECTS=fixture-project`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
     const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
-    const start = fn("start_postgres");
+    const start = [fn("start_postgres"), fn("start_docker_postgres")].join("\n");
     const oldStart = start.replace(digest, oldDigest);
     expect(oldStart).not.toBe(start);
     const launch = (definition: string) =>
@@ -348,6 +355,7 @@ start_postgres`,
     expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
     expect(actual.code).toBe(0);
     expect(records(actual, "docker")[0]).toContain(digest);
+    expect(records(actual, "docker")[0]).toContain("--shm-size 1g");
     expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
     const envFile = join(actual.run, "work", "postgres.env");
     expect(readFileSync(envFile, "utf8")).toContain(
@@ -543,6 +551,9 @@ fact rig_path "$rig_path"`;
       expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
       expect(r.facts.get("listener_path")).toBe(before);
       expect(r.facts.get("dispatch_path")).toBe(before);
+      expect(r.facts.get("dispatch_parent_status_projects")).toBe("fixture-project");
+      expect(r.facts.has("daemon_parent_status_projects")).toBe(false);
+      expect(r.facts.has("listener_parent_status_projects")).toBe(false);
       for (const service of ["daemon", "listener", "dispatch"]) {
         expect((r.facts.get(`${service}_path`) ?? "").split(":")).not.toContain(bin);
       }

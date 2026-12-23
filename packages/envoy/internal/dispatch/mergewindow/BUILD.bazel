@@ -52,6 +52,7 @@ CHECK_STATES_TESTS = [
 
 go_test(
     name = "mergewindow_test",
+    size = "medium",  # keep
     srcs = [
         "approval_carry_test.go",
         "approval_source_test.go",
@@ -115,6 +116,8 @@ go_test(
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/githubrate",

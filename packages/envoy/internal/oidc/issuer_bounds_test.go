@@ -80,11 +80,17 @@ func (r *recordingArm) bounds() []time.Duration {
 }
 
 // newSilentServer starts a test HTTP server that holds every request until the request context
-// ends or the test finishes.
-func newSilentServer(t *testing.T) *httptest.Server {
+// ends or the test finishes. arrived receives as a request reaches it; it holds one report and
+// drops another while that one is unread, so a test that never reads it never holds the server.
+func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	reached := make(chan struct{}, 1)
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
 		select {
 		case <-r.Context().Done():
 		case <-release:
@@ -94,7 +100,7 @@ func newSilentServer(t *testing.T) *httptest.Server {
 		close(release)
 		server.Close()
 	})
-	return server
+	return server, reached
 }
 
 // Every stage of a sign-in uses its own production bound, or the supplied arm.
@@ -108,12 +114,12 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := product.http.Timeout; got != TokenTimeout {
 		t.Fatalf("a flow with no arm bounds a code exchange by %s, want TokenTimeout (%s)", got, TokenTimeout)
 	}
-	silent := newSilentServer(t)
+	silent, _ := newSilentServer(t)
 	refreshed := make(chan error, 1)
 	go func() {
 		response, err := product.refreshClient.Get(silent.URL + "/token")
 		if err == nil {
-			response.Body.Close()
+			err = response.Body.Close()
 		}
 		refreshed <- err
 	}()
@@ -157,7 +163,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	go func() {
 		response, err := flow.refreshClient.Get(holding.URL + "/token")
 		if err == nil {
-			response.Body.Close()
+			err = response.Body.Close()
 		}
 		finished <- err
 	}()
@@ -166,7 +172,9 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 		t.Fatalf("an armed flow's refresh request the issuer holds armed %v on the flow's clock, want nothing: the arm bounds it", armed)
 	}
 	releaseHeld()
-	testwait.Receive(t, "the released refresh request to finish", finished)
+	if err := testwait.Receive(t, "the released refresh request to finish", finished); err != nil {
+		t.Fatalf("the released refresh request: %v, want its answer", err)
+	}
 
 	for _, options := range [][]LazyOption{{WithWaitArm(nil)}, {WithWaitArm(arms.arm), WithWaitArm(nil)}} {
 		flow := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake, options...)
@@ -187,17 +195,25 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 // The transport keeps its arm until body close, releases it on failure, and
 // preserves an earlier parent cancellation or deadline.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
-	soon := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-		return context.WithTimeout(ctx, 100*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	silent, arrived := newSilentServer(t)
+	type answer struct {
+		response *http.Response
+		err      error
 	}
-	silent := newSilentServer(t)
-	response, err := armedTokenClient(soon).Get(silent.URL)
-	if err == nil {
-		response.Body.Close()
-		t.Fatalf("a call to an issuer that never answers answered %s, want the arm's end", response.Status)
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := armedTokenClient(fake.WithTimeout).Get(silent.URL)
+		answered <- answer{response, err}
+	}()
+	testwait.Receive(t, "a call to the issuer that never answers to reach it", arrived)
+	fake.Advance(TokenTimeout)
+	got := testwait.Receive(t, "a call to the issuer that never answers to end at the arm's end", answered)
+	if got.err == nil {
+		t.Fatalf("a call to an issuer that never answers answered %s (closing its body: %v), want the arm's end", got.response.Status, got.response.Body.Close())
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a call to an issuer that never answers: err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("a call to an issuer that never answers: err = %v, want context.DeadlineExceeded", got.err)
 	}
 
 	var armed context.Context
@@ -210,7 +226,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		_, _ = io.WriteString(w, "the whole answer")
 	}))
 	defer answering.Close()
-	response, err = armedTokenClient(later).Get(answering.URL)
+	response, err := armedTokenClient(later).Get(answering.URL)
 	if err != nil {
 		t.Fatalf("a call to an issuer that answers: %v", err)
 	}

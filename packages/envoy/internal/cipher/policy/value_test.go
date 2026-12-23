@@ -749,7 +749,8 @@ func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
 		policy.TypeAzureLogin: `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
-		policy.TypeUserData: `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
+		policy.TypeSlackLogin: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,
+		policy.TypeUserData:   `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
 	}
 	const profile = "GITHUB_APP_OBJECT_READ"
 	var stored []memory.Secret

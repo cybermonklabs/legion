@@ -1,5 +1,5 @@
 kind: Added
-body: The new route `POST /api/v1/issues/{key}/status-change` writes an issue's status with `include_children`, `unlink_children` and `dry_run`, in every project. Each issue an option changes gets a comment that names the call, and the issue the call names gets one more that lists those changes. It checks the `PATCH`'s `expected_sequence` in every step, and a repeat under the same request key finishes what its first run left. The lease pool holds one more connection, which the parent-status rule's repair at each start takes; the rule itself, `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and the input `parentStatusRuleProjects` of `envoy-infra:gcp:Dispatch` are INFRA-3570's.
+body: The new route `POST /api/v1/issues/{key}/status-change` writes an issue's status with `include_children`, `unlink_children` and `dry_run`, in every project. Each issue an option changes gets a comment that names the call, and the issue the call names gets one more that lists those changes. It checks the `PATCH`'s `expected_sequence` in every step, and a repeat under the same request key finishes what its first run left. The rule itself, `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and the input `parentStatusRuleProjects` of `envoy-infra:gcp:Dispatch` are INFRA-3570's.
 time: 2026-11-20T16:55:58.593600112Z
 custom:
     Issue: pr4631

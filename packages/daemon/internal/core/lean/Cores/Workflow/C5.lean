@@ -2583,7 +2583,7 @@ theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Hand
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row carried id hc]
-    exact h
+    exact shareFailedInput_preserves h fun _ hk => ok_emit' h (by rw [hk]; rfl)
   have hc' := Bool.of_not_eq_true hc
   have h0 : lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0 := by
     intro h0
@@ -2699,9 +2699,10 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     unfold failedTells
     exact forIn_inv (Ok s e A) (Ok.waitAttestation h hent) fun _ _ p hp => Ok.tellInputHead hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _ htells
+    exact holdInputs_inv (Ok s e A) (fun _ _ hp => Ok.waitVerifying hp) _ _
+      (shareFailedInputs_preserves (fun _ _ hp hk => ok_emit' hp (by rw [hk]; rfl)) _ _ htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (Ok s e A) htells fun _ _ p hp =>
       Ok.returnInputStep hp fun hd => ⟨Or.inl ⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩

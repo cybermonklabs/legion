@@ -14,7 +14,7 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import {
   type BlockPlaceGroup,
   POST_TABLE,
@@ -585,8 +585,9 @@ test("a Markdown table with long text takes the width of the spec page @webkit @
   await page.setViewportSize(WIDE);
   const { issue, reference } = await seedWideSpec();
 
-  await page.goto(`/issues/${issue.key}/spec`);
   await pinFontFaces(page);
+  await page.goto(`/issues/${issue.key}/spec`);
+  await expectPinnedFaces(page);
   const specTables = documentEditor(page).locator("table");
   await expect(specTables, "the spec's tables").toHaveCount(WIDE_TABLES.length + 1);
   for (const [at, wide] of WIDE_TABLES.entries()) {
@@ -623,8 +624,9 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
   await page.setViewportSize(WIDE);
   const { comments, issue } = await seedWideComments();
 
-  await page.goto(`/issues/${issue.key}/conversation`);
   await pinFontFaces(page);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await expectPinnedFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const comment = comments[at];
     if (comment === undefined) throw new Error(`no comment holds table (${wide.name})`);
@@ -643,8 +645,9 @@ test("a Markdown table with long text takes the width of the Inbox's reading pan
   await page.setViewportSize(WIDE);
   const threads = await seedWideThreads();
 
-  await page.goto("/");
   await pinFontFaces(page);
+  await page.goto("/");
+  await expectPinnedFaces(page);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const thread = threads[at];
     if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);

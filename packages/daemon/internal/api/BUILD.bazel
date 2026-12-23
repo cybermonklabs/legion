@@ -127,6 +127,7 @@ go_library(
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261221093521_plan-task-work-kept.go",
         "contract_20261221094715_project-release.go",
+        "contract_20261221104227_shared-return.go",
         "contract_20261221110851_experiment-owner-plan-selection.go",
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",

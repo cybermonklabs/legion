@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -42,13 +41,13 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s: %s\n", program, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
 		return usage("a flag it does not take")
@@ -87,11 +86,11 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
 	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		fmt.Fprintf(stderr, "%s: write: %v\n", program, err)
+		stderrf(stderr, "%s: write: %v\n", program, err)
 		return 1
 	}
 	return 0

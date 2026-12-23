@@ -13,7 +13,7 @@ import (
 // copy's marker, and the marker carries the repository's ids as every other payload of the
 // delivery does (INFRA-979 row 76). GitHub's own example of each event, padded past the test
 // server's max payload, is posted through the route with the copies on, over a real bus: the
-// route answers 200 and the notification stream holds one marker, on the copy's subject, that
+// route answers 200 and the notification stream holds a receipt and one marker, on the copy's subject, that
 // carries GitHub's repository.id as repository_id and its node_id as repository_node_id. Control:
 // the same delivery without the two ids is stored as a marker that carries neither key.
 func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
@@ -27,8 +27,8 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 		t.Run(tc.event, func(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, nil, WithCICopies(true))
-			// stored posts the delivery, with or without the repository's ids, and answers the payload
-			// of the one message it added to the notification stream, which held held before it.
+			setCICopyTTL(t, rig.js)
+			// stored posts the delivery and reads its marker before the receipt.
 			stored := func(t *testing.T, delivery string, withIDs bool, held int) map[string]any {
 				t.Helper()
 				raw := bodyVariant(t, githubFixtureBody(t, tc.fixture), func(body map[string]any) {
@@ -46,10 +46,10 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 					t.Fatalf("the route answered %d: %s", response.Code, response.Body.String())
 				}
 				messages := rig.notificationMessages(t)
-				if len(messages) != held+1 {
-					t.Fatalf("the notification stream holds %d messages, want %d and the copy's one marker", len(messages), held)
+				if len(messages) != held+2 || !contracts.IsGitHubCIReceiptSubject(messages[held+1].Subject) {
+					t.Fatalf("the notification stream holds %d messages, want the marker and receipt after %d", len(messages), held)
 				}
-				newest := messages[len(messages)-1]
+				newest := messages[held]
 				var envelope contracts.Envelope
 				if err := json.Unmarshal(newest.Data, &envelope); err != nil {
 					t.Fatal(err)
@@ -68,7 +68,7 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 			if payload["repository_id"] != tc.id || payload["repository_node_id"] != tc.node {
 				t.Errorf("the stored marker carries repository_id %v and repository_node_id %v, want %q and %q", payload["repository_id"], payload["repository_node_id"], tc.id, tc.node)
 			}
-			control := stored(t, "row-76-control-"+tc.event, false, 1)
+			control := stored(t, "row-76-control-"+tc.event, false, 2)
 			for _, key := range []string{"repository_id", "repository_node_id"} {
 				if value, ok := control[key]; ok {
 					t.Errorf("control: the marker of a delivery without the repository's ids carries %s %v", key, value)

@@ -34,7 +34,7 @@ func TestTheSeedRecordsTheSchemaVersionOfEachVersion(t *testing.T) {
 		)`); err != nil {
 		t.Fatalf("make the table of the versions' forms the database lacks: %v", err)
 	}
-	seedAtOnce(t, testScale, database)
+	seedAtOnce(t, minScale, database)
 
 	rows, err := database.Pool.Query(ctx, `
 		select v.artifact_id::text, v.number, v.markdown, f.schema_version
