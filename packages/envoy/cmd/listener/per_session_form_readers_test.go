@@ -138,7 +138,7 @@ func fixedIDs(item contracts.Envelope, eventID string) contracts.Envelope {
 	return item
 }
 
-func envelopeOf(t *testing.T, data []byte) contracts.Envelope {
+func formsEnvelope(t *testing.T, data []byte) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
@@ -149,7 +149,7 @@ func envelopeOf(t *testing.T, data []byte) contracts.Envelope {
 
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
-	item := envelopeOf(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
+	item := formsEnvelope(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
 		contracts.AgentSubject(project, session), "dispatch-form-"+project))
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
@@ -157,7 +157,7 @@ func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 // The copy of no project is a Dispatch direct message, the one frame of no project an edge passes.
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
-	direct := envelopeOf(t, withTopic(t, edgeDispatchPayloadTo(t, session,
+	direct := formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, session,
 		apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
 		map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session)))
 	direct.SourceEventID = "forms-direct-message"
@@ -203,7 +203,7 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 
 func issueOfProject(t *testing.T) formsCopy {
 	t.Helper()
-	item := envelopeOf(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "A comment on the issue.")),
+	item := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "A comment on the issue.")),
 		contracts.DispatchIssueSubject(formsProject, formsProject+"-1", "comment.created"), "dispatch-issue"))
 	return newFormsCopy(t, item.Topic, byDispatch, fixedIDs(item, "forms-issue-event"), nil)
 }
@@ -473,7 +473,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-		forward := envelopeOf(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
+		forward := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
 			contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
 		copies := []formsCopy{
 			agentSubjectCopy(t, formsA),
@@ -496,7 +496,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		handed := map[string]int{}
 		for _, message := range messages {
 			handoff := decodeHandoff(t, message.Data)
-			handed[handoff.TargetSession+"/"+envelopeOf(t, handoff.Envelope).EventID]++
+			handed[handoff.TargetSession+"/"+formsEnvelope(t, handoff.Envelope).EventID]++
 		}
 		want := map[string]int{}
 		for _, c := range copies {
