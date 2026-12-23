@@ -48,9 +48,9 @@ private theorem authorizeStampAtThisFence (r : Runner Original) (boot : Boots r)
     obtain ⟨live, effect, queued⟩ := enabled intake
     rcases Outbox.lastBefore (fun k => Outbox.DrainExitLabel (r.state k) (r.event k) issue) j fence with
       noExit | ⟨k, within, beforeFence, exit, _⟩
-    · obtain ⟨_, from, into, phase⟩ := live
+    · obtain ⟨_, old, target, phase⟩ := live
       obtain ⟨active, fencePhase⟩ := Outbox.fenceRequiresActive r fence issue targetMode (configured fence) fenced
-      have still := Outbox.keepsDrainingThrough r limits (configured 0) j issue stamp from into phase same fence (by omega) noExit
+      have still := Outbox.keepsDrainingThrough r limits (configured 0) j issue stamp old target phase same fence (by omega) noExit
       cases fencePhase.symm.trans still.1
     · have kept := R9.queuedEffectPersists r j issue (.start, id) effect queued k within
       obtain ⟨generation, ended⟩ := Outbox.exitHasInstalledEpoch exit
@@ -141,10 +141,10 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
         NativeDrain.Uncommitted (r.state m).native.drain issue (.start, id) effect ∧
         (timed (r.state m)).pending id ticket ∧ ticket.key.issue = issue ∧ (timed (r.state m)).sent id = none ∧
         (r.state m).native.pendingInput = none := by
-      have from : begin ≤ k := Nat.le_trans fromA (Nat.le_trans (Nat.le_max_left a b) after)
+      have inDrain : begin ≤ k := Nat.le_trans fromA (Nat.le_trans (Nat.le_max_left a b) after)
       obtain ⟨m, later, quiet, process⟩ := Outbox.quietLiveIssueRecurs r boot dispatch limits config k issue
-        (fun j more => mode j (Nat.le_trans from more))
-      have past := Nat.le_trans from later
+        (fun j more => mode j (Nat.le_trans inDrain more))
+      have past := Nat.le_trans inDrain later
       have live : NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue :=
         ⟨process, old, target, (stays m past).1⟩
       obtain ⟨uncommitted, ticket, pending, scope, unsent⟩ := liveOpenStartIsUnsent boot limits (config 0)

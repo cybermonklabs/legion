@@ -19,6 +19,9 @@ import Engine.Proofs.R9BSilent.TypedWindow
 import Engine.Proofs.R9BSilent.WorkDutyCoverage
 import Engine.Proofs.R9BSilent.DrainSlot
 import Engine.Proofs.R9BSilent.ConclusionSlot
+import Engine.Proofs.R9BSilent.AdmittedConclusion
+import Engine.Proofs.R9BSilent.TerminalRelease
+import Engine.Proofs.R9BSilent.PeripheralTypedSources
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 

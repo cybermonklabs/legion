@@ -30,9 +30,17 @@ private theorem nativeMarkerFrame {s t : RuleRunner.State} {p event}
     cases e <;> first | rfl | exact rulesKeepFrozenMarker _ _ _ _ _
   case drain =>
     expose_names
-    cases e <;> first | rfl | exact rulesKeepFrozenMarker _ _ _ _ _
+    cases e <;> try rfl
+    case fence | finishSwitch | abortSwitch => exact rulesKeepFrozenMarker _ _ _ _ _
     case transfer => unfold RuleRunner.Rules.afterNativeDutyDrain; split <;> rfl
-  case dutyDrain => expose_names; cases disposition.conclusion <;> rfl
+  case dutyDrain =>
+    expose_names
+    cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
+  case gap =>
+    unfold RuleRunner.NativeState.captureGap
+    split
+    · rfl
+    · cases ‹GapControls.Event› <;> rfl
   case ingress => cases ‹RuleRunner.Ingress› <;> rfl
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl
 
@@ -49,7 +57,6 @@ theorem bootedTypedCutIsFrozen (r : Runner Original) (boot : Boots r) (n issue e
   | zero =>
     obtain ⟨_, _, _, _, _, blank⟩ := boot
     rw [blank]
-    rfl
   | succ k prior =>
     cases transport : r.senderEvent k with
     | some a => rwa [((r.senderMoveAt k a).mp transport).2.1]
@@ -73,7 +80,8 @@ theorem typedSnapshotAtWorkFence (r : Runner Original) (boot : Boots r) (limits 
   have blank := Outbox.typedRowsBeforeOldEpoch r boot limits config fence issue epoch (fun other known => by
     have same := Option.some.inj (known.symm.trans seen)
     subst other
-    rw [rowEpoch])
+    rw [rowEpoch]
+    exact Nat.le_refl _)
   rw [← snapshotAtFence (r.state fence).native.dutyDrain (timed (r.state fence)) issue epoch blank duty]
   have original : r.policy fence = Original := by simp [Runner.policy]
   have writes : (r.state (fence + 1)).native.dutyDrain = (r.state fence).native.dutyDrain.fence
@@ -119,15 +127,15 @@ theorem typedSnapshotStaysInDrain (r : Runner Original) (limits : Limits)
       | stable snapshots _ => exact (congrFun snapshots _).trans prior
       | record owner generation selected record _ wrote =>
         rw [wrote]
-        cases record.conclusion <;> exact prior
-      | fence owner from into row after label visible next stamped wrote =>
+        cases conclusion : record.conclusion <;> simpa [NativeDutyDrain.State.record, conclusion] using prior
+      | fence owner previous into row after label visible next stamped wrote =>
         by_cases same : issue = owner
         · subst owner
           obtain ⟨_, active⟩ := Outbox.fenceRequiresActive r j issue into (configured j) label
           have phase := draining j (Nat.le_add_right ..)
           cases phase.symm.trans active
         · rw [wrote]
-          cases from <;> simpa [NativeDutyDrain.State.fence, same] using prior
+          cases previous <;> simpa [NativeDutyDrain.State.fence, same] using prior
 
 /-- An exact proposal cannot create a new obligation in the old fence
 scope. Only a captured snapshot can receive a proposal in Original. -/
@@ -158,9 +166,11 @@ theorem typedProposalHasSnapshot (r : Runner Original) (boot : Boots r) (limits 
         | a1 => exact ⟨debt, found⟩
         | a2 =>
           by_cases same : issue = owner ∧ epoch = row.modeEpoch
-          · cases eligible : NativeDutyDrain.eligible (timed (r.state n)) owner duty
-            · exact ⟨debt, by simp [NativeDutyDrain.State.fence, same, eligible, found]⟩
-            · exact ⟨_, by simp [NativeDutyDrain.State.fence, same, eligible]⟩
+          · obtain ⟨eqIssue, eqEpoch⟩ := same
+            subst issue epoch
+            cases eligible : NativeDutyDrain.eligible (r.state n).fleet owner duty with
+            | none => exact ⟨debt, by simp [NativeDutyDrain.State.fence, eligible, found]⟩
+            | some newDebt => exact ⟨newDebt, by simp [NativeDutyDrain.State.fence, eligible]⟩
           · exact ⟨debt, by simp [NativeDutyDrain.State.fence, same, found]⟩
       | record owner generation selected next allowed wrote =>
         rw [wrote] at proposal ⊢

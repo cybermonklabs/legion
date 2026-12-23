@@ -27,32 +27,43 @@ private theorem worldNudgeChange {s t : World} {p e} (move : Move s p e t) (id :
     · exact congrArg Event.nudgeArchitect equal.symm
     · exact (changed (by simp [put, equal])).elim
 
+private theorem workNudgesKeep {s t : WorkState} {p e} (move : WorkStep s p e t)
+    (allowed : Fleet.allowWork e) : t.engine.world.daemon.nudged = s.engine.world.daemon.nudged := by
+  cases move <;> try solve | rfl | contradiction
+  exact everyWriteUsesFactOwner (by assumption) .nudge (by decide : Part.dispatch ≠ .daemon)
+
+private theorem terminalNudgesKeep {s t : TerminalState} {p e} (move : TerminalStep s p e t)
+    (allowed : Fleet.allowTerminal e) : t.engine.world.daemon.nudged = s.engine.world.daemon.nudged := by
+  cases move <;> try solve | rfl | contradiction
+  exact everyWriteUsesFactOwner (TerminalCommit.worldMove (by assumption)) .nudge (by decide : Part.dispatch ≠ .daemon)
+
+private theorem admissionNudgesKeep {s t : Admission.State} {p e} (move : Admission.Step s p e t)
+    (allowed : Fleet.allowAdmission e) : t.world.daemon.nudged = s.world.daemon.nudged := by
+  cases move <;> try solve | rfl | contradiction
+  exact (Admission.admissionPreservesOtherOwners
+    (Admission.Step.answer _ _ _ (by assumption) (by assumption) (by assumption))).1
+    .nudge (by decide : Part.dispatch ≠ .daemon)
+
+private theorem engineNudgeLabel {event : V7.Action} {id : Nat}
+    (label : event.worldEvent = .nudgeArchitect id) : event = .engine (.nudgeArchitect id) := by
+  cases event <;> cases label <;> rfl
+
 private theorem fleetNudgeChange {s t : Fleet.State} {p e} (move : Fleet.Step s p e t) (id : Nat) :
     NudgeChange s.engine.world t.engine.world id (e = .engine (.engine (.nudgeArchitect id))) := by
   cases move <;> try exact nudgeNoChange rfl
   case engine =>
     expose_names
-    apply liftNudgeChange (worldNudgeChange (V7.projectsWorldStep step) id)
-    intro same
-    cases action <;> cases same <;> rfl
-  case work =>
-    cases ‹WorkStep _ _ _ _› <;> first | exact nudgeNoChange rfl | contradiction |
-      (apply liftNudgeChange (worldNudgeChange (by assumption) id); intro impossible; cases impossible)
-  case terminal =>
-    cases ‹TerminalStep _ _ _ _› <;> first | exact nudgeNoChange rfl | contradiction |
-      (apply liftNudgeChange (worldNudgeChange (TerminalCommit.worldMove (by assumption)) id);
-        intro impossible; cases impossible)
-  case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> first | exact nudgeNoChange rfl | contradiction | skip
-    case answer => unfold Admission.State.answer; split <;> try exact nudgeNoChange rfl
-    all_goals split <;> try exact nudgeNoChange rfl
-    all_goals split <;> exact nudgeNoChange rfl
+    apply liftNudgeChange (worldNudgeChange (V7.projectsWorldStep move) id)
+    exact fun same => congrArg Fleet.Action.engine (engineNudgeLabel same)
+  case work => exact nudgeNoChange (workNudgesKeep (by assumption) (by assumption))
+  case terminal => exact nudgeNoChange (terminalNudgesKeep (by assumption) (by assumption))
+  case admission => exact nudgeNoChange (admissionNudgesKeep (by assumption) (by assumption))
 
 private theorem timedNudgeChange {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) (id : Nat) :
     NudgeChange (NativeDuties.world s) (NativeDuties.world t) id (e = label id) := by
   apply liftNudgeChange (fleetNudgeChange (TimedFleet.projectsFleet step) id)
   intro seen
-  cases e <;> cases seen <;> rfl
+  cases e <;> first | exact congrArg TimedFleet.Event.base seen | cases seen
 
 private theorem finalizationNudgeChange {flag} {s t : NativeFinalization.State} {a b p e label}
     (step : NativeFinalization.StepWith flag s a p e t b) (id : Nat) :
@@ -87,7 +98,7 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
   case gap =>
     expose_names
     cases move <;> first | exact nudgeNoChange rfl |
-      exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => by cases same; rfl)
+      exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => by cases same <;> rfl)
   case acceptReady | recoverReady =>
     expose_names
     cases receives
