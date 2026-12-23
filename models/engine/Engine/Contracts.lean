@@ -188,6 +188,21 @@ def SenderService {rules : Rules} (r : Runner rules) (p : Part) (action : Sender
       RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.sender action)) →
     ∃ m ≥ n, r.owner m = p ∧ r.senderEvent m = some action
 
+/-- Only a lawful offered delivery counts as an opportunity. A raw ingress
+that can only be ignored does not enable service. -/
+def DutyDeliveryEnabled {rules : Rules} (r : Runner rules) (n : Nat)
+    (duty : NativeDuties.Duty) (attempt : SessionId) : Prop :=
+  let s := r.state n
+  (∃ next fleet finalization,
+    NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
+      next fleet finalization ∧ s.keepsMode fleet) ∧
+    RuleRunner.NativeUrgency.permits (r.policy n) s (.dutyInput duty attempt)
+
+def DutyService {rules : Rules} (r : Runner rules) (duty : NativeDuties.Duty) (attempt : SessionId) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, DutyDeliveryEnabled r m duty attempt) →
+    ∃ m ≥ n, r.owner m = .daemon ∧ r.event m = .dutyInput duty attempt ∧
+      DutyDeliveryEnabled r m duty attempt
+
 def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DaemonHandler e → Services r .daemon fun input => timedEvent input = some e) ∧
   (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.start key id)) ∧
@@ -198,8 +213,8 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ attempt since, Services r .daemon (· = .workerClock (.due attempt since))) ∧
   (∀ attempt, Services r .daemon (· = .workerClock (.exhaust attempt))) ∧
   (∀ owed attempt, Services r .daemon (· = .replaceSilent owed attempt)) ∧
-  (∀ id attempt, Services r .daemon (· = .dutyInput (.work id) attempt)) ∧
-  (∀ id attempt, Services r .daemon (· = .dutyInput (.refusal id) attempt)) ∧
+  (∀ id attempt, DutyService r (.work id) attempt) ∧
+  (∀ id attempt, DutyService r (.refusal id) attempt) ∧
   (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty))))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
