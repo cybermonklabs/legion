@@ -179,6 +179,7 @@ for transport in "${transports[@]}"; do
       cluster=${cluster,,}
       case_log=$work/case-$transport-$scenario.log
       row_result=incomplete
+      printf '%s\n' kind-create >"$row/proof-stage"
       cleanup_row() {
         local rc=$? clusters
         trap - EXIT
@@ -190,11 +191,38 @@ for transport in "${transports[@]}"; do
             row_result=cleanup-unconfirmed
           fi
         fi
-        if [ "$rc" -ne 0 ]; then status "$transport" "$scenario" "$row_result"; fi
+        if [ "$rc" -ne 0 ]; then
+          local stage=unknown
+          if [ -r "$row/proof-stage" ]; then stage=$(<"$row/proof-stage"); fi
+          case "$stage" in
+            kind-create|kind-api|fixture-identity|namespace|load-fixture-images|render-hub|hub-ready|hub-provision|issuer-discovery|backends|publishers|actors|front-door|preflight|mounted-test) ;;
+            *) stage=unknown ;;
+          esac
+          printf 'Hosted fixture stopped: stage=%s exit=%s\n' "$stage" "$rc" >&2
+          if [ -r "$row/proof-preparation-error" ]; then
+            local origin
+            origin=$(<"$row/proof-preparation-error")
+            if [[ $origin =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]]; then
+              printf 'Preparation line and exit: %s\n' "$origin" >&2
+            fi
+          fi
+          if [ "$stage" = kind-create ]; then
+            local kind_log=$work/kind-$transport-$scenario.log
+            if grep -Fq 'Waiting ≤' "$kind_log"; then
+              printf 'Kind reached control-plane readiness wait\n' >&2
+            elif grep -Fq 'Starting control-plane' "$kind_log"; then
+              printf 'Kind reached control-plane startup\n' >&2
+            elif grep -Fq 'Preparing nodes' "$kind_log"; then
+              printf 'Kind reached node preparation\n' >&2
+            fi
+          fi
+          status "$transport" "$scenario" "$row_result"
+        fi
         exit "$rc"
       }
       trap cleanup_row EXIT
       run_private "kind-$transport-$scenario" create_fence_kind "$cluster" "$row"
+      printf '%s\n' kind-api >"$row/proof-stage"
       api=$(kind_k config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
       [[ $api =~ ^https://127\.0\.0\.1:[0-9]+$ ]] || fail 'kind API is not loopback HTTPS'
       # This case process owns its forwards and keeps them alive through setup, preflight and the

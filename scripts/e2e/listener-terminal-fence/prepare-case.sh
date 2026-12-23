@@ -6,6 +6,9 @@ umask 077
 root=$1 bins=$2 kind=$3 cluster=$4 config=$5 context=$6 row=$7 tree=$8 transport=$9 scenario=${10}
 kit=$root/scripts/e2e/listener-terminal-fence
 ns=fence-proof-${cluster#listener-fence-}
+stage() { printf '%s\n' "$1" >"$row/proof-stage"; }
+trap 'printf "%s %s\n" "$LINENO" "$?" >"$row/proof-preparation-error"' ERR
+stage fixture-identity
 fail() { printf 'fixture: %s\n' "$*" >&2; exit 1; }
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || fail 'not the isolated workflow runner'
 [[ $row == "${RUNNER_TEMP:?}"/listener-terminal-fence.*/row.* && $config == "$row/kubeconfig" && $context == "kind-$cluster" && $cluster == listener-fence-* ]] ||
@@ -59,25 +62,33 @@ forward() {
 unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN
 pg() { PGPASSWORD=$(<"$row/pg-password") psql -X -Atq -v ON_ERROR_STOP=1 -w -h 127.0.0.1 -p 15432 -U postgres "$@"; }
 
+stage namespace
 python3 "$kit/workloads.py" identity "$ns" "$tree" "$transport" | k create -f - >/dev/null
 k config view --minify --raw --flatten -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$row/kube-ca.pem"
 openssl x509 -in "$row/kube-ca.pem" -noout
+stage load-fixture-images
 "$kind" load docker-image "listener-fence-fixture:$tree" --name "$cluster"
 "$kind" load docker-image "listener-fence-proxy:$tree" --name "$cluster"
+stage render-hub
 "$bins/listenerfence-hub" render "$row/nats"
 openssl rand -hex 32 >"$row/pg-password"
 kf create configmap fence-proof-nats --from-file="$row/nats/nats.conf" >/dev/null
 python3 "$kit/workloads.py" data "$ns" "$tree" "$transport" | k create -f - >/dev/null
+stage hub-ready
 kf wait --for=condition=Ready pod/fence-proof-hub --timeout=120s
 forward fence-proof-hub 14222 4222
+stage hub-provision
 "$bins/listenerfence-hub" provision nats://127.0.0.1:14222 "$row/nats/observer.seed"
 
 # Provision the checked-in TLS frontends, real binaries and credential authorities before publishers start.
+stage issuer-discovery
 k get --raw /.well-known/openid-configuration >"$row/discovery.json"
 python3 "$kit/backend-config.py" "$ns" "$transport" "$row/discovery.json" >"$row/backend-env.json"
 # The backend publishes no discovery substitute: both validators need the real service-account
 # issuer under the fixture trust bundle. The renderer matches Dispatch accounts by issuer name.
+stage backends
 start_fence_backends
+stage publishers
 python3 "$kit/workloads.py" publishers "$ns" "$tree" "$transport" | k create -f - >/dev/null
 kf rollout status --timeout=120s deploy/fence-proof-target
 kf rollout status --timeout=120s deploy/fence-proof-survivor
@@ -91,7 +102,9 @@ done
 
 # Real token flow, prep inputs and authenticated refusal controls are all required. No op populates
 # a delivery registration or sends a frame in place of the real HTTP/listener endpoints.
+stage actors
 create_fence_case_config
+stage front-door
 check_fence_dispatch_front
 [ -s "$row/fixture.json" ] || fail 'actor provisioning did not create the fixture config'
 jq -e --arg kube "$config" --arg ctx "$context" --arg ns "$ns" --arg wire "$transport" --arg row "$scenario" '
@@ -102,11 +115,13 @@ jq -e --arg kube "$config" --arg ctx "$context" --arg ns "$ns" --arg wire "$tran
   .Target.Hub == "nats://127.0.0.1:14222" and .Survivor.Hub == .Target.Hub
 ' "$row/fixture.json" >/dev/null
 
+stage preflight
 fencer_uid=$(kf get pod fence-proof-fencer -o jsonpath='{.metadata.uid}')
 kf exec fence-proof-fencer -c fencer -- cat /var/run/secrets/kubernetes.io/serviceaccount/token >"$row/fencer-api.token"
 python3 "$kit/preflight.py" "$row/fixture.json" "$row/fixture-ca.pem" "$api" "$row/kube-ca.pem" \
   "$row/fencer-api.token" "$fencer_uid" "$row/wrong-dispatch-audience.token"
 test_name=TestTheVisibilitySwitchWaitsForAFencedPublisher
 if [ "$scenario" = recipient-ack-red ]; then test_name=TestMountedSocketRetriesAfterMissingRecipientReceipt; fi
+stage mounted-test
 SSL_CERT_FILE="$row/fixture-ca.pem" LISTENER_FENCE_FIXTURE="$row/fixture.json" \
   "$bins/mounted" -test.count=1 -test.timeout=5m -test.v -test.run "^$test_name$"
