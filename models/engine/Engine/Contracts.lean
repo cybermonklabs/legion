@@ -1572,9 +1572,42 @@ def LegacyCarriedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat
     DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
     (LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b settled n key duty res debt)
 
+/-- If the observation is in a drain, its actual installing edge
+determines ownership. An A1 phase tag by itself is not a handoff. -/
+def LegacyDeliveryOwnerCut {rules : Rules} (r : Runner rules) (n owned : Nat)
+    (key : EscalationKey) (res : Admission.Reservation) : Prop :=
+  LegacyDeciderOwns r owned key ∧
+  (owned = n ∨
+    ∃ fence settled old owner target abort, fence < n ∧ n ≤ settled ∧ owned = settled + 1 ∧
+      IssueFenceAt r key.issue old fence owner target ∧ CutoverRunAt (r.state fence) key old res ∧
+      (∀ k, fence < k → k ≤ settled →
+        CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1) ∧
+      CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
+      (if abort then owner else target) = .a1 ∧
+      CutoverRunAt (r.state owned) key (if abort then old + 2 else old + 1) res)
+
+/-- Native delivery excludes an exact obligation assigned to A1 by birth
+or by covered carry. Later switches keep that exclusion only while the
+same run, reservation and source remain with A1. -/
+def LegacyOwnsDeliveryDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ entry owned res debt, entry ≤ owned ∧ n ≤ owned ∧
+    LegacyDeciderOwns r entry key ∧
+    (LegacyDutySource r entry key duty ∨ LegacyCarriedDuty r b entry key duty) ∧
+    LegacyDeliveryOwnerCut r n owned key res ∧
+    NativeDutyDrain.source (timed (r.state n)) duty.native = some debt ∧ debt.key = key ∧ res.key = key ∧
+    (∀ k, min entry n ≤ k → k ≤ owned →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2 ∧
+      DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
+    (∃ current, NativeDutyDrain.source (timed (r.state owned)) duty.native = some current ∧
+      current.key = key ∧ current.since = debt.since ∧ current.deadline = debt.deadline ∧
+      ∀ stamp, debt.nudged = some stamp → current.nudged = some stamp)
+
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
-    ¬ LegacyDutySource r n key duty →
+    ¬ LegacyOwnsDeliveryDuty r b n key duty →
     DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
       LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r b n key duty
 
