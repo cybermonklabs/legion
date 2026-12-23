@@ -1023,45 +1023,107 @@ private theorem olderCheckSingleFault : SingleFault mutant := by
 
 private def mergeBoot : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
 
+private def olderProbe := (close, currentCheck, oldCheck)
+private def olderGood : Runner Original := olderCheckRun mergeBoot false
+private def olderBad : Runner mutant := olderCheckRun mergeBoot true
+
+private theorem olderSameStates :
+    ∀ m ≤ 12, olderGood.state m = olderBad.state m ∧ olderGood.sender m = olderBad.sender m := by
+  intro m before
+  have mc : m ≤ 25 := by omega
+  have left := (olderCheckBefore mergeBoot false).1 m mc
+  have right := (olderCheckBefore mergeBoot true).1 m mc
+  change (olderCheckRun mergeBoot false).state m = (olderCheckRun mergeBoot true).state m ∧
+    (olderCheckRun mergeBoot false).sender m = (olderCheckRun mergeBoot true).sender m
+  rw [left.1, left.2, right.1, right.2]
+  older_index m <;> first | omega | exact ⟨rfl, rfl⟩
+
+private theorem olderSameEvents :
+    ∀ m < 12, olderGood.owner m = olderBad.owner m ∧ olderGood.event m = olderBad.event m ∧
+      olderGood.senderEvent m = olderBad.senderEvent m := by
+  intro m before
+  have mc : m < 25 := by omega
+  have left := (olderCheckBefore mergeBoot false).2 m mc
+  have right := (olderCheckBefore mergeBoot true).2 m mc
+  exact ⟨left.1.trans right.1.symm, left.2.1.trans right.2.1.symm, left.2.2.trans right.2.2.symm⟩
+
+private theorem olderSameInput : CausalArrivals olderGood olderBad closeInputs closeInputs :=
+  ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+    fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+
+private theorem olderAtCut (wrong : Bool) :
+    (olderCheckRun mergeBoot wrong).state 12 = submittedBoth mergeBoot :=
+  ((olderCheckBefore mergeBoot wrong).1 12 (by decide)).1
+
+private theorem olderAfterCut (wrong : Bool) :
+    (olderCheckRun mergeBoot wrong).state 13 = closeResult mergeBoot wrong :=
+  ((olderCheckBefore mergeBoot wrong).1 13 (by decide)).1
+
+private theorem olderSubmitted (wrong : Bool) :
+    (fleet ((olderCheckRun mergeBoot wrong).state 12)).finalRequests close.request = some close.payload := by
+  rw [olderAtCut]
+  rfl
+
+private theorem olderUnanswered (wrong : Bool) :
+    (fleet ((olderCheckRun mergeBoot wrong).state 12)).finalReplies close.request = none := by
+  rw [olderAtCut]
+  rfl
+
+private theorem olderFound (wrong : Bool) :
+    (world ((olderCheckRun mergeBoot wrong).state 12)).dispatch.issues close.key.issue = some checked := by
+  rw [olderAtCut]
+  rfl
+
+private theorem olderLaunched (wrong : Bool) :
+    Seen (olderCheckRun mergeBoot wrong) 12 (.base (.terminal (.answer close.request))) := by
+  change timedEvent ((olderCheckRun mergeBoot wrong).event 12) = _
+  rw [((olderCheckBefore mergeBoot wrong).2 12 (by decide)).2.1]
+  rfl
+
+private theorem olderOutcome (wrong : Bool) :
+    (fleet ((olderCheckRun mergeBoot wrong).state 13)).finalReplies close.request =
+      some (if wrong then .committed else .refused) := by
+  rw [olderAfterCut]
+  cases wrong <;> rfl
+
+private theorem olderEffect : TerminalEffect close.payload (world (olderBad.state 13)) := by
+  change TerminalEffect close.payload (world ((olderCheckRun mergeBoot true).state 13))
+  rw [olderAfterCut]
+  exact ⟨closed, rfl, rfl, rfl⟩
+
+private theorem olderMissesCurrent : checked.closeBasis.results currentCheck ≠ some .holds := by
+  intro impossible
+  cases impossible
+
+private theorem olderTrigger (wrong : Bool) :
+    (fleet ((olderCheckRun mergeBoot wrong).state 12)).finalRequests olderProbe.1.request = some olderProbe.1.payload ∧
+    (fleet ((olderCheckRun mergeBoot wrong).state 12)).finalReplies olderProbe.1.request = none ∧
+    ∃ x v, (world ((olderCheckRun mergeBoot wrong).state 12)).dispatch.issues olderProbe.1.key.issue = some x ∧
+      x.closeBasis.verification = some v ∧ olderProbe.2.1 ∈ v.agreed ∧
+      olderProbe.2.1.check = olderProbe.2.2.check ∧ olderProbe.2.1.subject ≠ olderProbe.2.2.subject ∧
+      x.closeBasis.results olderProbe.2.2 = some .holds ∧ x.closeBasis.results olderProbe.2.1 ≠ some .holds :=
+  ⟨olderSubmitted wrong, olderUnanswered wrong, checked, verification, olderFound wrong, rfl,
+    List.mem_cons_self .., rfl, by decide, rfl, olderMissesCurrent⟩
+
+private theorem olderRefutes : ¬ r9C olderBad :=
+  oldCheckBreaksR9C (n := 12) (w := close) (r := olderBad) (olderSubmitted true)
+    (olderUnanswered true) (olderOutcome true) (olderFound true) rfl (List.mem_cons_self ..) olderMissesCurrent
+
 /-- Exact row 12: older evidence does not authorize a close of the current
 check subject, even when both composed runs continue fairly. -/
 theorem olderCheckExactControl : r12_12_olderSubject := by
-  let good := olderCheckRun mergeBoot false
-  let bad := olderCheckRun mergeBoot true
-  have goodFair : Temporal good := olderCheckFair mergeBoot false
-  have badFair : Temporal bad := olderCheckFair mergeBoot true
-  have goodCausal : CausalInputs good closeInputs := olderCheckScriptCausal mergeBoot false
-  have badCausal : CausalInputs bad closeInputs := olderCheckScriptCausal mergeBoot true
-  have goodBoot : Boots good := olderCheckBoot mergeBoot false
-  have badBoot : Boots bad := olderCheckBoot mergeBoot true
-  have refutation : ¬ r9C bad :=
-    oldCheckBreaksR9C (n := 12) (w := close) (r := bad) rfl rfl rfl (x := checked)
-      rfl rfl (List.mem_cons_self ..) (by intro impossible; cases impossible)
-  refine ⟨olderCheckSingleFault, originalClose,
-    good, bad, closeInputs, closeInputs, 12, (close, currentCheck, oldCheck), ?_⟩
-  refine ⟨goodBoot, badBoot, goodCausal, badCausal, rfl,
-    ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩, ?_, ?_, ?_, goodFair, badFair,
-    ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl, closed, rfl, rfl, rfl⟩,
-    originalClose good closeInputs goodBoot goodCausal goodFair, refutation⟩
-  · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
-      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
-  · intro m before
-    have mCut : m ≤ 25 := by omega
-    have left := (olderCheckBefore mergeBoot false).1 m mCut
-    have right := (olderCheckBefore mergeBoot true).1 m mCut
-    change (olderCheckRun mergeBoot false).state m = (olderCheckRun mergeBoot true).state m ∧
-      (olderCheckRun mergeBoot false).sender m = (olderCheckRun mergeBoot true).sender m
-    rw [left.1, left.2, right.1, right.2]
-    older_index m <;> first | omega | exact ⟨rfl, rfl⟩
-  · intro m before
-    have mCut : m < 25 := by omega
-    have left := (olderCheckBefore mergeBoot false).2 m mCut
-    have right := (olderCheckBefore mergeBoot true).2 m mCut
-    exact ⟨left.1.trans right.1.symm, left.2.1.trans right.2.1.symm, left.2.2.trans right.2.2.symm⟩
-  · exact ⟨rfl, rfl, checked, verification, rfl, rfl, List.mem_cons_self .., rfl, by decide,
-      rfl, by intro impossible; cases impossible⟩
-  · exact ⟨rfl, rfl, checked, verification, rfl, rfl, List.mem_cons_self .., rfl, by decide,
-      rfl, by intro impossible; cases impossible⟩
+  have bootG : Boots olderGood := olderCheckBoot mergeBoot false
+  have bootB : Boots olderBad := olderCheckBoot mergeBoot true
+  have causalG : CausalInputs olderGood closeInputs := olderCheckScriptCausal mergeBoot false
+  have causalB : CausalInputs olderBad closeInputs := olderCheckScriptCausal mergeBoot true
+  have fairG : Temporal olderGood := olderCheckFair mergeBoot false
+  have fairB : Temporal olderBad := olderCheckFair mergeBoot true
+  exact ⟨olderCheckSingleFault, originalClose, olderGood, olderBad, closeInputs, closeInputs, 12, olderProbe,
+    bootG, bootB, causalG, causalB, rfl,
+    ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩, olderSameInput, olderSameStates, olderSameEvents,
+    fairG, fairB, olderTrigger false, olderTrigger true, ⟨olderLaunched false, olderOutcome false⟩,
+    ⟨olderLaunched true, olderOutcome true, olderEffect⟩,
+    originalClose olderGood closeInputs bootG causalG fairG, olderRefutes⟩
 
 #print axioms olderCheckExactControl
 
