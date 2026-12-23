@@ -194,8 +194,10 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 // is an echo (the sender holds the role), which forwards nothing, and its 200 is the forward the
 // stream holds, read back at the sequence the route recorded for it, with duplicate and the
 // holder the sender is now: never the new envelope the route built for the repeat, whose event_id
-// no stored message carries. The control is the holder's first publish to its own role, which no
-// forward stored: it answers its own envelope with no duplicate, as an echo always has.
+// no stored message carries. That 200 names the sender, not the holder the forward went to, so it
+// carries the forward without that holder's holder_epoch (roleSend.delivered). The control is the
+// holder's first publish to its own role, which no forward stored: it answers its own envelope
+// with no duplicate, as an echo always has.
 //
 // A second request under K that the route's record answers as a repeat of that forward, with no
 // forward of its own (another sender's to the same role, or the same sender's to another role the
@@ -232,7 +234,9 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, alice, role, nil)
 		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+role,
 			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
-		repeat.requireHeld(t, "Alice's repeat after she took the role", stored, true)
+		withoutEpoch := stored
+		withoutEpoch.HolderEpoch = nil
+		repeat.requireHeld(t, "Alice's repeat after she took the role", withoutEpoch, true)
 		if repeat.Holder != alice {
 			t.Fatalf("Alice's repeat after she took the role named holder %q, want %s; body %s", repeat.Holder, alice, repeat.raw)
 		}
@@ -254,7 +258,9 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			requireHeld(t, "Alice's publish to role B under the same key", heldForward(t, rig.harness.client, carol), false)
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, alice, roleA, nil)
 		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+roleA, map[string]any{"idempotency_key": key}))
-		repeat.requireHeld(t, "Alice's repeat to role A after she took it", heldForward(t, rig.harness.client, bob), true)
+		withoutEpoch := heldForward(t, rig.harness.client, bob)
+		withoutEpoch.HolderEpoch = nil
+		repeat.requireHeld(t, "Alice's repeat to role A after she took it", withoutEpoch, true)
 	})
 
 	for _, row := range []struct {
@@ -286,14 +292,22 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			}
 			// answers fails unless answer is what second, whose client reads the key-taken
 			// answer, gets for the stored forward: the key taken for another sender, the whole
-			// forward with duplicate for its own.
+			// forward with duplicate for its own. A request to role B answered with role A's
+			// forward, a frame of another role, names no holder, since this send resolved no
+			// holder of role A; an answer that names no holder carries no holder_epoch
+			// (roleSend.delivered), so the epoch of a claim it does not name never reaches the
+			// sender. Its answer is then the stored forward, field for field, without that epoch.
 			answers := func(what string, answer heldAnswer) {
 				t.Helper()
 				if row.other {
 					answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
 					return
 				}
-				answer.requireHeld(t, what, stored, true)
+				want := stored
+				if role != roleA {
+					want.HolderEpoch = nil
+				}
+				answer.requireHeld(t, what, want, true)
 			}
 			if row.forward {
 				rig.deps.confirmed.Clear(bus.PublishDedupePrefix+key, bob)

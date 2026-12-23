@@ -65,10 +65,11 @@ Both ordinary and fresh execution use this same frozen configuration.
 
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
+The browser leg can [recover missing cached outputs](ci-job-test-browser.md#browser-evidence-and-shared-state) before the evidence step, without changing the deadline.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
 `--config=ci` gives Bazel `--keep_going` (`.bazelrc`), so a failed build stops no other target of the part (a failing test never did: `--test_keep_going` is Bazel's default): the targets it does not reach still run, and those it reaches are FAILED TO BUILD. One run reports every failing test, and the verdict still fails the leg on each; a crash or an interrupt still ends the run.
 
-`evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
+`evidence`, under `!cancelled()`, copies each final result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before the daily run or verdict starts another Bazel invocation.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
@@ -157,7 +158,7 @@ So each action that holds much more than its default reserves what it was measur
 - Builds that hold gigabytes reserve them too: the dashboard's Vite build (`//packages/dispatch:web_dist`, 5,600 MB), the historical web build (`:legacy_web_dist`, 5,200 MB) and the declarations' tsc (`:typecheck_declarations`, 2,300 MB), through `bun_build`'s `memory` and `dispatch_web_build`'s `resource_set`.
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive-if-local`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner.
-  Each such test that is not `exclusive-if-local` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's two-build tests, `//packages/envoy/infra/host:host_pulumilive_test` and `//packages/daemon/cmd/legion:legion_test`.
+  Each such test that is not `exclusive-if-local` reserves what its host go held, with `cpu:2`: `//packages/envoy:go_vet_linux` (6.4 GB), the envoy module's three cipher vets and its modellive vet, the dispatch command's two-build tests, `//packages/envoy/infra/host:host_pulumilive_test`, `//packages/daemon/cmd/legion:legion_test` and `//.github/scripts:check_test_sleeps` (7.4 GB in one compile of its golangci-lint: untagged, it ran beside `go_vet_linux` in run 51197596762's `test-arm64 (8)` until the runner ran out of memory).
   The dispatch command's checkout-build test runs no go command: the `:checkout_builds` action (`packages/envoy/cmd/dispatch/checkout_builds.bzl`) makes its builds and reserves, in its `resource_set`, the 5,216 MB they held in run 50601219288's `test-arm64 (3)` and a tenth more, with two CPUs.
   The dispatch command's merge-bot runtime test runs no go command either, except in a planted control: it takes its servers from that action and its worker and checker from their `go_binary` rules, and reserves what its concurrent cases held.
   The legs also restore the go-envoy-race cache for the host-go forced-order tests, so their race builds are not compiled from nothing.
