@@ -121,7 +121,7 @@ func (t *readingTree) siblingsOf(parent int) []int {
 type readings struct {
 	a                      *aligner
 	live, next             *readingTree
-	keys                   int
+	keys, kinds            int
 	forced, forcedBy       []int
 	chosen                 []int
 	standing               []bool
@@ -135,6 +135,7 @@ type readings struct {
 	liveRun, nextRun       []int
 	liveAnchor, nextAnchor []bool
 	anchors                [][2]int
+	linkIndex              readingLinkIndex
 }
 
 func (a *aligner) newReadings(live, next *Node, probe ...readingProbe) *readings {
@@ -144,7 +145,7 @@ func (a *aligner) newReadings(live, next *Node, probe ...readingProbe) *readings
 		r.probe = probe[0]
 	}
 	r.live, r.next = a.readReadingTree(live, true, names), a.readReadingTree(next, false, names)
-	r.keys = len(names.keys)
+	r.keys, r.kinds = len(names.keys), len(names.kinds)
 	r.forced, r.forcedBy = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
 	r.chosen = make([]int, len(r.live.blocks))
 	for at := range r.forced {
@@ -238,7 +239,7 @@ func (r *readings) prepareScopes() bool {
 		return true
 	}
 	left := r.a.budget
-	for _, term := range [][2]int{{32, len(r.live.blocks)}, {24, len(r.next.blocks)}, {5, r.keys}} {
+	for _, term := range [][2]int{{32, len(r.live.blocks)}, {25, len(r.next.blocks)}, {8, r.keys}, {1, r.kinds}} {
 		units, fits := readingProduct(left, term[0], term[1])
 		if !fits {
 			return r.a.spend(-1)
@@ -258,6 +259,11 @@ func (r *readings) prepareScopes() bool {
 	}
 	s.liveLeft, s.nextFree = make([]int, r.keys), make([]int, r.keys)
 	s.cross.open, s.cross.kept, s.cross.bound = make([]int, r.keys), make([]int, r.keys), make([]int, r.keys)
+	r.linkIndex.at, r.linkIndex.byKey, r.linkIndex.byKind = make([]int, len(r.next.blocks)), make([][]int, r.keys), make([][]int, r.kinds)
+	r.linkIndex.stamp, r.linkIndex.balance = make([]int, r.keys), make([]int, r.keys)
+	for y := range r.linkIndex.at {
+		r.linkIndex.at[y] = -1
+	}
 	r.liveRun, r.nextRun = make([]int, len(r.live.blocks)), make([]int, len(r.next.blocks))
 	r.liveAnchor, r.nextAnchor = make([]bool, len(r.live.blocks)), make([]bool, len(r.next.blocks))
 	liveGroups, nextGroups := map[[2]int]int{}, map[[2]int]int{}

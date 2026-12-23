@@ -75,11 +75,11 @@ func TestTwentyThousandShrunkCappedUploadsAgreeWithTheReadingOracle(t *testing.T
 			continue
 		}
 		read++
-		if alignment.capped > 0 {
+		if alignment.capped > 0 && !alignment.fellBack && alignment.degraded == 0 {
 			oneCap++
-		}
-		if alignment.capContents > 1 {
-			twoCaps++
+			if alignment.capContents > 1 {
+				twoCaps++
+			}
 		}
 		if failure != "" {
 			t.Fatalf("seed %d, edits %v: %s\nlive markdown:\n%s\nuploaded markdown:\n%s", seed, edits, failure, liveText, upload)

@@ -1607,7 +1607,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 		} else {
 			got = alignForTest(compared, next, written, budget.amount)
 		}
-		if got.capped > 0 {
+		if got.capped > 0 && !got.fellBack && got.degraded == 0 {
 			c.tally["uploads the moves path decided within caps at "+budget.name]++
 			if got.capContents > 1 {
 				c.tally["uploads the moves path decided within caps of more than one content at "+budget.name]++
