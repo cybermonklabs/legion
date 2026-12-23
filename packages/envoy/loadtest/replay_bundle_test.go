@@ -47,7 +47,6 @@ func TestKeepIssueDeterministicAndProportional(t *testing.T) {
 
 var archiveFixtureStart = time.Unix(1_000, 0).UTC()
 
-// writeTestBundle writes a small synthetic bundle into dir.
 func writeTestBundle(t *testing.T, dir string) {
 	t.Helper()
 	key := "PRJ-1"
