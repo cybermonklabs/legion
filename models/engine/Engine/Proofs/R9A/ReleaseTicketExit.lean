@@ -124,7 +124,7 @@ private theorem exactSendHasCurrentKey (r : Runner Original) {limits : Limits}
 private theorem currentBetween (r : Runner Original) (begin last : Nat) (key : EscalationKey)
     (seed : (timed (r.state begin)).current key) (final : (timed (r.state last)).current key) :
     ∀ k, begin ≤ k → k ≤ last → (timed (r.state k)).current key := by
-  obtain ⟨initial, firstRow, firstKey, _⟩ := seed
+  obtain ⟨initial, firstRow, firstKey, firstActive⟩ := seed
   obtain ⟨ending, lastRow, lastKey, _⟩ := final
   have firstEpoch := congrArg EscalationKey.epoch firstKey
   have lastEpoch := congrArg EscalationKey.epoch lastKey
@@ -141,7 +141,7 @@ private theorem currentBetween (r : Runner Original) (begin last : Nat) (key : E
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le low
   clear low
   induction d with
-  | zero => exact seed
+  | zero => exact ⟨initial, firstRow, firstKey, firstActive⟩
   | succ d prior =>
     have previous := prior (by omega)
     obtain ⟨row, found, _, active⟩ := previous
