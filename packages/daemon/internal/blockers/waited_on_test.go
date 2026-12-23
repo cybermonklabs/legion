@@ -2,6 +2,7 @@ package blockers
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -61,5 +62,62 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		if want := []string{second, first}; !slices.Equal(waiting, want) {
 			t.Errorf("the line = %v, want %v in the decision's order", waiting, want)
 		}
+	})
+}
+
+func TestWaitedOnRefreshesProvisionalLinksEvenWhileDone(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), migratedPool(t)
+	now := time.Unix(100, 0).UTC()
+	records := record.NewStoreWithBlockerMerges(testProject, time.Minute, func() time.Time { return now })
+	const first, second, blocker, closed, final, open = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6"
+	inTx(t, pool, func(tx pgx.Tx) {
+		check := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, key := range []string{second, first} {
+			issue := record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Generation: 1,
+				Status: "in_progress", HandedOver: true, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+			_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+			check(err)
+			check(records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: i, AdmittedAt: now}))
+			check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject,
+				Seq: 1, Status: record.Carry(issue.Status), Blockers: record.Carry([]string{blocker, closed, final, open})}))
+			_, err = records.AcceptBlockerMerges(ctx, tx, key, 1, "done", []string{blocker})
+			check(err)
+			_, err = records.AcceptBlockerMerges(ctx, tx, key, 1, "merge", []string{final})
+			check(err)
+		}
+		mirror := func(key string, seq int64, status string) {
+			t.Helper()
+			check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject,
+				Seq: seq, Status: record.Carry(status)}))
+		}
+		mirror(blocker, 1, record.DoneStatus)
+		mirror(closed, 1, record.DoneStatus)
+		mirror(final, 1, "in_progress")
+		mirror(open, 1, "in_progress")
+		want := map[string][]string{blocker: {first, second}, open: {first, second}}
+		assertReads := func(readMerges bool, label string) {
+			t.Helper()
+			reads, err := WaitedOn(ctx, tx, records, testProject, nil, now, readMerges)
+			check(err)
+			if !readMerges {
+				if len(reads.MergeReads) != 0 {
+					t.Errorf("%s: switch off requested %v", label, reads.MergeReads)
+				}
+				return
+			}
+			if !maps.EqualFunc(reads.MergeReads, want, slices.Equal[[]string]) {
+				t.Errorf("%s: merge reads = %v, want %v", label, reads.MergeReads, want)
+			}
+		}
+		assertReads(true, "done blocker")
+		mirror(blocker, 2, "in_progress")
+		assertReads(true, "reopened blocker")
+		assertReads(false, "switch off")
 	})
 }

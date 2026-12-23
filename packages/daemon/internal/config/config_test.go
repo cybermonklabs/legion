@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -200,13 +202,25 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+// A state directory whose workspaces would be laid out under /vws/workspaces, where every
+// workspace is read as a virtual-mode pod's, is refused: /vws itself, and one under
+// /vws/workspaces. A state directory under /vws that lays out nothing there loads, as main loads
+// it: /vws/legion and /vws/state/legion, and /vwsx beside it.
+func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
+	load := func(dir string) (Config, error) {
+		return Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
 	}
-	if cfg.StateDir != "/var/lib/legion" {
-		t.Fatalf("StateDir = %q, want /var/lib/legion", cfg.StateDir)
+	for _, dir := range []string{"/vws", "/vws/workspaces/acme", "/tmp/../vws", "/vws//workspaces/../workspaces/x"} {
+		cleaned := filepath.Clean(dir)
+		want := "state_dir " + cleaned + " lays its workspaces out at " + filepath.Join(cleaned, "workspaces") + ", under /vws/workspaces, where every workspace is read as a virtual-mode pod's"
+		if _, err := load(dir); err == nil || err.Error() != want {
+			t.Errorf("state_dir %s: Load = %v, want %q", dir, err, want)
+		}
+	}
+	for _, dir := range []string{"/vws/legion", "/vws/state/legion", "/vwsx", "/vws/workspacesx"} {
+		if cfg, err := load(dir); err != nil || cfg.StateDir != dir {
+			t.Errorf("state_dir %s lays out nothing under /vws/workspaces: Load = %q, %v; want it loaded", dir, cfg.StateDir, err)
+		}
 	}
 }
 
@@ -238,6 +252,7 @@ func defaultsFor(port int) Config {
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    8,
+		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
@@ -257,6 +272,7 @@ func defaultsFor(port int) Config {
 		WorkerSilence:        30 * time.Minute,
 		WorkerBackground:     4 * time.Hour,
 		ControllerLaunch:     ControllerLaunchOperator,
+		ConsumerNames:        consumernames.ModeFixed,
 		// The controller replacement bounds a file that names neither key runs on
 		// (dispatch://INFRA-2045 R2 and R3).
 		ControllerTurnBound:     90 * time.Minute,
@@ -1163,6 +1179,40 @@ func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	}
 }
 
+func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
+	const url = "https://cipher.example.com"
+	const token = "/var/run/legion/account-token"
+	const endpoint = "app_operations_url: " + url
+	const tokenFile = "app_operations_token_file: " + token
+	for _, tc := range []struct {
+		name, app, wantError string
+	}{
+		{"token mode", "token_command: exit 1\n    " + endpoint + "/\n    " + tokenFile, ""},
+		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
+		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
+		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", tc.app, 1)
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("LoadForValidation = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.GitHubApps.Implement.AppOperationsURL != url || cfg.GitHubApps.Implement.AppOperationsTokenFile != token ||
+				cfg.GitHubApps.Review.AppOperationsURL != "" || cfg.GitHubApps.Review.AppOperationsTokenFile != "" {
+				t.Error("the loader did not keep the route and account token file on the implement App alone")
+			}
+		})
+	}
+}
+
 func TestLoadAcceptsPrivateKeyCommandWithUnpaddedBase64Output(t *testing.T) {
 	privateKey := "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
 	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "=")
@@ -1401,11 +1451,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "review_workflows is no longer a key, even empty",
 			body: strings.Replace(minimalFile, "DEMO: {}", "DEMO: { review_workflows: [] }", 1),
 			want: `Unknown key "projects.DEMO.review_workflows"`,
-		},
-		{
-			name: "gates is not a mapping",
-			body: minimalFile + "gates: root-issues\n",
-			want: "gates must be a mapping",
 		},
 		{
 			name: "gates design is invalid",
@@ -2564,6 +2609,34 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+// A file that sets `roles` is refused whatever its value, a role, no role or null among them, with
+// a refusal that names the setting and the two places a role comes from instead: a plan_role block
+// of an issue's plan and a repository's role file under .legion/roles. The same file without the
+// key loads, `role_types` beside it included, so the refusal is of `roles` alone.
+func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"{checker: {type: testing, prompt_file: checker.md}}",
+		"{}",
+		"null",
+		"checker",
+	} {
+		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
+		if err == nil {
+			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+			continue
+		}
+		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
+			if !strings.Contains(err.Error(), named) {
+				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			}
+		}
+	}
+	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
+		t.Errorf("Load without roles: %v, want the file to load", err)
+	}
+}
+
 // A hook may not name the architect among its roles, beside a role it may name. The refusal is a
 // hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
 // the architect, read as values rather than as the words of its sentence.
@@ -2695,7 +2768,6 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 		body string
 		want string
 	}{
-		{name: "absent", body: minimalFile, want: "tmux"},
 		{name: "the tmux scalar", body: minimalFile + "runtime: tmux\n", want: "tmux"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2710,16 +2782,17 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 	}
 }
 
-// Every top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
+// Each top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
 // #1494) plus the new postgres_dsn, the wake pacing's two keys, the daemon's Dispatch broker's
-// two and nats_daemon_service_token_file, and the class it is in. No shipped key may fall through
-// to the typo refusal, and none is accepted without being modelled, but for a warned key, which is
-// accepted, read for nothing, and answered with a warning rather than a refusal.
+// two and nats_daemon_service_token_file, and the class it is in, but for the keys minimalFile
+// loads (TestLoadMinimalFileAppliesDefaults) and the refusals TestLoadRefuses holds word for word.
+// No shipped key may fall through to the typo refusal, and none is accepted without being
+// modelled, but for a warned key, which is accepted, read for nothing, and answered with a warning
+// rather than a refusal.
 func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	const (
-		modelled  = "modelled"
-		tossed    = "tossed"
-		migration = "migration-only"
+		modelled = "modelled"
+		tossed   = "tossed"
 		// warned is a key the loader accepts and ignores, keeping its warning (config.warnedKeys).
 		warned = "warned"
 		// kubernetesOnly is a modelled key the tmux file this test loads refuses by name.
@@ -2736,9 +2809,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		// follows is the message's own wording.
 		wantPrefix string
 	}{
-		{key: "project", class: modelled},
-		{key: "state_dir", class: modelled},
-		{key: "postgres_dsn", class: modelled},
 		{key: "port", line: "port: 13370", class: modelled},
 		{key: "bind", line: "bind: 127.0.0.1", class: modelled},
 		{key: "advertise_host", line: "advertise_host: legion-daemon.legion.svc", class: kubernetesOnly, want: "advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host"},
@@ -2805,28 +2875,13 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 
 		{
-			key: "worker_cap", line: "worker_cap: 10", class: tossed,
-			want: "unknown key worker_cap: the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-		},
-		{
 			key: "worker_idle_retire_seconds", line: "worker_idle_retire_seconds: 600", class: tossed,
 			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)",
-		},
-		{
-			key: "resync_interval_seconds", line: "resync_interval_seconds: 600", class: tossed,
-			want: "unknown key resync_interval_seconds: the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, \"Ported, and tossed\")",
 		},
 		{
 			key: "max_recursion_depth", line: "max_recursion_depth: 8", class: tossed,
 			want: "unknown key max_recursion_depth: no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 		},
-
-		{key: "dispatch_mcp_url", line: "dispatch_mcp_url: https://dispatch.example/mcp", class: migration, want: wantDispatchMcpURLMessage},
-		{key: "dispatch_project", line: "dispatch_project: DEMO", class: migration, want: wantDispatchProjectMessage},
-		{key: "board_project_ids", line: "board_project_ids: [1]", class: migration, want: wantBoardProjectIDsMessage},
-		{key: "repos", line: "repos: {DEMO: acme/widgets}", class: migration, want: wantReposMessage},
-		{key: "app_logins", line: "app_logins: [legion-implementer]", class: migration, want: wantAppLoginsMessage},
-		{key: "worker_budget", line: "worker_budget: 6", class: migration, want: wantWorkerBudgetMessage},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			body := minimalFile

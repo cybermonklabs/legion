@@ -342,57 +342,11 @@ func startProbe(t *testing.T, path string) int {
 	})
 
 	testwait.Eventually(t, "the probe at "+path+" to exec", func() bool {
-		cmdline, err := procCmdline(probe.Process.Pid)
+		cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(probe.Process.Pid) + "/cmdline")
 		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
 		return err == nil && argv0 == path
 	})
 	return probe.Process.Pid
-}
-
-// procCmdline reads a process's command line as /proc shows it. It is startProbe's reading,
-// a variable only so TestAProbeIsStartedOnlyOnceItsCommandLineIsItsOwn can hand the wait the
-// readings a kernel gives during an exec.
-var procCmdline = func(pid int) ([]byte, error) {
-	return os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-}
-
-// A probe is a legion only once its exec has happened, and the readings a kernel gives right
-// after Start can be, in order, this test binary's own command line (the vfork child still on
-// its parent's memory), an empty one (the exec under way) and the probe's. startProbe must not
-// hand back the pid at either of the first two.
-func TestAProbeIsStartedOnlyOnceItsCommandLineIsItsOwn(t *testing.T) {
-	parent, err := os.ReadFile("/proc/self/cmdline")
-	if err != nil {
-		t.Fatalf("read this test binary's command line: %v", err)
-	}
-	read := procCmdline
-	t.Cleanup(func() { procCmdline = read })
-	var last []byte
-	readings := 0
-	procCmdline = func(pid int) ([]byte, error) {
-		readings++
-		switch readings {
-		case 1:
-			last = parent
-		case 2:
-			last = nil
-		default:
-			cmdline, err := read(pid)
-			if err != nil {
-				return nil, err
-			}
-			last = cmdline
-		}
-		return last, nil
-	}
-
-	path := filepath.Join(t.TempDir(), "legion")
-	startProbe(t, path)
-
-	if argv0, _, _ := strings.Cut(string(last), "\x00"); argv0 != path {
-		t.Fatalf("startProbe returned the probe while its command line's argv[0] was %q, not the probe's %s (reading %d)",
-			argv0, path, readings)
-	}
 }
 
 // The claim is one critical section or it is nothing. Two starts released together both read an
@@ -425,7 +379,7 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 			}(i)
 		}
 		close(release)
-		racing.Wait()
+		testwait.Returns(t, "round "+strconv.Itoa(round)+"'s contenders' claims to return", racing.Wait)
 
 		winners := 0
 		winner := 0

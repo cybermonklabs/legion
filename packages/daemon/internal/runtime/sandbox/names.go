@@ -378,6 +378,26 @@ const (
 // template is rebuilt for every pod from the sandbox the launch that builds it decided.
 const labelSandbox = "legion.dev/sandbox"
 
+// labelGatewayClass marks a pod template whose pod gets the model gateway's high class with the
+// one value gatewayClassHigh: the project controller's pod always, and an issue pod while this
+// daemon's record of its issue resolves to P0 (Issue.StartsNow). Every other pod carries no label
+// of this key. Agent Sandbox copies template labels onto the running pod in place and removes a
+// label that leaves the template, and the gateway's Service selects pods by this label. It is on
+// the pod template alone (podTemplate), never on the Sandbox, its Secrets or any volume claim
+// template, and no drift reader reads it.
+const (
+	labelGatewayClass = "legion.dev/gateway-class"
+	gatewayClassHigh  = "high"
+)
+
+// gatewayClassSeqAnnotation is the decimal fencing counter written beside labelGatewayClass on the
+// pod template of every issue pod and controller pod: the record's gateway_class_seq counter (1 or
+// more) for a recorded issue, 0 for an issue key with no record of this project, and the running
+// daemon's boot id for the controller's pod. Agent Sandbox copies template annotations onto the
+// pod in place, so a counter update replaces no pod. It is internal to the daemon's fencing of
+// gateway-class writes, appears in no API answer, and no drift reader reads it.
+const gatewayClassSeqAnnotation = "legion.dev/gateway-class-seq"
+
 // labelVolume marks the claim template of an issue's kept volume with the one value volumeKept:
 // the `issue` template that issuePod.disk writes for a microVM pod under keep_volume
 // (keptVolume). It is what tells a stored issue Sandbox that keeps its volume (keptTemplate) from
@@ -387,6 +407,44 @@ const labelSandbox = "legion.dev/sandbox"
 const (
 	labelVolume = "legion.dev/volume"
 	volumeKept  = "kept"
+)
+
+// labelWorkspace marks the pod of an issue that mounts a virtual workspace with the one value
+// workspaceVirtual; a checkout pod carries none. Like labelSandbox it is on the pod template
+// alone. A launch that keeps a live pod reads it there for the workspace that pod was built with
+// (keptBy), and the admission policy that lets the pod's vws sidecar run privileged selects it.
+const (
+	labelWorkspace   = "legion.dev/workspace"
+	workspaceVirtual = "virtual"
+)
+
+// The parts of a pod that mounts a virtual workspace: the vws sidecar, which runs lattice's vwsd
+// at the path agent-infra's worker images copy it to; the shared volume VWSRoot, where vwsd
+// mounts each workspace (VirtualWorkspaceDir) and serves its sockets under vwsRunDir; the raw
+// block device it formats for the workspace's record of changes and its object cache; and the
+// git cache's CA, which the sidecar reads at vwsGitCacheCAFile (vwsd's --git-cache-ca-file).
+const (
+	vwsContainer      = "vws"
+	vwsVolume         = "vws"
+	vwsDiskVolume     = "vws-disk"
+	vwsGitCacheVolume = "git-cache-ca"
+	VWSRoot           = "/vws"
+	vwsRunDir         = VWSRoot + "/run"
+	vwsDiskDevice     = "/dev/vws-disk"
+	vwsdBinary        = "/opt/lattice/bin/vwsd"
+	vwsGitCacheCADir  = "/etc/git-cache"
+	vwsGitCacheCAFile = vwsGitCacheCADir + "/" + gitCacheCAKey
+)
+
+// The git cache's client object in the pod's namespace (INFRA-4651, lattice's gitcache/deploy,
+// readerclient.go): the ConfigMap git-cache-client, whose ca.crt is the CA the git cache's
+// certificate chains to. The runtime copies that CA into the provisioning Secret of each issue pod
+// that mounts a virtual workspace, under gitCacheCASecretKey, at its launch and on each refresh
+// (gitCacheCA).
+const (
+	gitCacheClientConfigMap = "git-cache-client"
+	gitCacheCAKey           = "ca.crt"
+	gitCacheCASecretKey     = "LEGION_GIT_CACHE_CA"
 )
 
 // volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names
@@ -471,7 +529,7 @@ func SandboxName(t claim.Token) string {
 }
 
 // launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
-// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
+// (issueRoles: Legion's six), then the controller of the
 // project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
 // Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
 // a pod's drift check reads their overlays (movedRoleOverlays).

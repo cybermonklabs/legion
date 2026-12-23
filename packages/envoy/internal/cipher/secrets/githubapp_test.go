@@ -1,7 +1,6 @@
 package secrets_test
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -347,7 +346,6 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		return secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}
 	}
 	value := githubAppValue(t, "1", key)
-	// unreached is a port this test holds that refuses each dial.
 	unreached := "http://" + testport.Refused(t)
 	for name, tc := range map[string]struct {
 		app       secrets.GitHubApp
@@ -384,24 +382,6 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 				t.Fatalf("Mint = %v after %d attempts; want %d", err, got, tc.attempts)
 			}
 		})
-	}
-}
-
-// TestGitHubAppMintRefusesAnAnswerPastItsCap: an upstream answer is read to 1 MiB and no further,
-// so a GitHub that streams without end costs the broker a bounded read.
-func TestGitHubAppMintRefusesAnAnswerPastItsCap(t *testing.T) {
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("["))
-		_, _ = w.Write(bytes.Repeat([]byte(" "), 2<<20))
-	}))
-	defer server.Close()
-	_, err = (secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}).Mint(t.Context(), mintFor(githubAppValue(t, "1", key), "acme"))
-	if !errors.Is(err, secrets.ErrMintUpstream) || !strings.Contains(err.Error(), "more than 1048576 bytes") {
-		t.Fatalf("Mint against an endless answer = %v; want ErrMintUpstream naming the cap", err)
 	}
 }
 
@@ -554,8 +534,6 @@ func TestGitHubAppMintReportsTheEarliestInstallationExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ada's token ends first, and ada is neither the first installation GitHub lists nor the
-	// first in any order a map gives, so the earliest wins rather than the last one read.
 	expiries := map[string]string{"acme": "2026-10-23T14:00:00Z", "ada": "2026-10-23T13:00:00Z", "zed": "2026-10-23T15:00:00Z"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

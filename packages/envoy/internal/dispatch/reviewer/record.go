@@ -13,13 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Kind is the kind of a text the component reads.
 type Kind string
 
-// The kinds of text: an ask, an issue, a comment, a message, a document, and a decision block in a
-// document.
 const (
 	KindAsk           Kind = "ask"
 	KindIssue         Kind = "issue"
@@ -29,28 +27,18 @@ const (
 	KindDecisionBlock Kind = "decision_block"
 )
 
-// Kinds is every kind of text, in the order above.
 var Kinds = []Kind{KindAsk, KindIssue, KindComment, KindMessage, KindDocument, KindDecisionBlock}
 
-// asks reports whether a text of the kind is a question with options: an ask or a decision block.
 func (k Kind) asks() bool { return k == KindAsk || k == KindDecisionBlock }
 
-// Text is one text's wording, as its kind holds it.
 type Text struct {
-	Kind Kind `json:"kind"`
-	// Title is an issue's title; no other kind has one.
-	Title string `json:"title,omitempty"`
-	// Body is an ask's or a decision block's question, a comment's or a message's body, an
-	// issue's spec, and a document's Markdown.
-	Body string `json:"body"`
-	// Options are an ask's or a decision block's options, and Multiple is whether its reader may
-	// choose more than one.
+	Kind     Kind              `json:"kind"`
+	Title    string            `json:"title,omitempty"`
+	Body     string            `json:"body"`
 	Options  []model.AskOption `json:"options,omitempty"`
 	Multiple bool              `json:"multiple,omitempty"`
 }
 
-// Entry is one text of a record besides the text itself: its kind, who wrote it (Author), when,
-// and its words.
 type Entry struct {
 	Kind   Kind
 	Author string
@@ -58,55 +46,30 @@ type Entry struct {
 	Text   string
 }
 
-// Document is the document a record reads around its text.
 type Document struct {
-	// Name is the document's name.
-	Name string
-	// Markdown is the whole document, at the version the record reads.
-	Markdown string
-	// Holds is whether the text stands in the document: the document itself, a decision block
-	// of it, or an ask or a comment anchored in it. Where it does not, the document is the
-	// issue's primary document, which a record reads for a text that stands in no document.
-	Holds bool
-	// BlockID is the id of the decision block the text is, and Quote the words of the document
-	// the text is anchored to. The record shows the document around the first of them it
-	// finds, and from its start where it finds neither.
+	Name           string
+	Markdown       string
+	SchemaVersion  int
+	Holds          bool
 	BlockID, Quote string
 }
 
-// Record is Dispatch's record of one text: every input of a model call about the
-// text besides the rules. It holds no session text. The server builds it from the store
-// (BuildRecord), and a call's user message shows it (Record.input).
-type Record struct {
-	// Text is the text the record is for.
-	Text Text
-	// Thread is the texts before the text in its conversation, oldest first: an ask's replies,
-	// or the comments or the messages of a reply's thread.
-	Thread []Entry
-	// Document is the document the text stands in, else the issue's primary document; nil for
-	// none.
-	Document *Document
-	// IssueKey and IssueTitle name the issue the text is on; both are empty for a text on no
-	// issue.
-	IssueKey, IssueTitle string
-	// Decisions is the issue's decisions document, "" where it has none.
-	Decisions string
-	// WriterTexts are the comments and messages the writer session wrote on the issue, oldest
-	// first.
-	WriterTexts []Entry
-	// Project is the project's name, for a text of a project document, which has no issue.
-	Project string
-	// Reader is the login of the person who reads the text, and ReaderWords the words that
-	// person asked about before the text was written (store.ReaderWords, the newest first). A
-	// call's user message shows each of them but a function word (readerStopWord).
-	Reader      string
-	ReaderWords []string
+func (d Document) admit() error {
+	return versions.Stored{SchemaVersion: d.SchemaVersion}.Admit()
 }
 
-// readerStopWords are the function words a call does not show among the reader's words: the
-// articles, the pronouns, the forms of "be", "do" and "have", and the most common conjunctions
-// and prepositions. A function word is no term the reader did not know, and the reader_words rule
-// set on one made a rewrite put other words in place of each "it" or "you" of a text.
+type Record struct {
+	Text                 Text
+	Thread               []Entry
+	Document             *Document
+	IssueKey, IssueTitle string
+	Decisions            string
+	WriterTexts          []Entry
+	Project              string
+	Reader               string
+	ReaderWords          []string
+}
+
 var readerStopWords = func() map[string]bool {
 	words := map[string]bool{}
 	for _, word := range strings.Fields(`
@@ -120,8 +83,6 @@ var readerStopWords = func() map[string]bool {
 	return words
 }()
 
-// ShownReaderWords is the reader's words a call shows: ReaderWords less the function words
-// (readerStopWords), matched in any case and with the space around them, in their order.
 func (r Record) ShownReaderWords() []string {
 	var shown []string
 	for _, word := range r.ReaderWords {
@@ -132,58 +93,33 @@ func (r Record) ShownReaderWords() []string {
 	return shown
 }
 
-// Subject names one text and where it stands, for BuildRecord to read its record.
 type Subject struct {
-	// Text is the text as its writer wrote it; the record takes it from here.
-	Text Text
-	// ID is the text's own id, such as the ask a person asked to rewrite, so the record leaves it
-	// out of the thread and of the writer's texts.
-	ID string
-	// IssueKey is the issue the text is on: for a new issue, its parent, "" for none. A text in
-	// a document of an issue may leave it empty.
-	IssueKey string
-	// DocumentID is the document the text stands in, and BlockID or Quote where in it (Document).
-	// A reply in a comment thread anchored in a document may leave them empty.
-	DocumentID     string
-	BlockID, Quote string
-	// AskID is the ask the text is, or the ask a comment replies on. ReplyTo is the comment a
-	// comment replies to, and InReplyTo the message a message replies to. The record reads
-	// the thread from the first of them that is set.
+	Text                      Text
+	ID                        string
+	IssueKey                  string
+	DocumentID                string
+	BlockID, Quote            string
 	AskID, ReplyTo, InReplyTo string
-	// Writer is the session that wrote the text.
-	Writer string
-	// Reader is the login of the person who reads the text.
-	Reader string
-	// At is the text's time. The record reads what was written before it, and the document
-	// version current at it. The zero time reads everything.
-	At time.Time
+	Writer                    string
+	Reader                    string
+	At                        time.Time
 }
 
-// The limits of what the record reads from the store. What the model reads of each part is cut
-// further where the input is built (Record.input).
 const (
-	// threadLimit is the most texts a thread holds: its newest.
-	threadLimit = 60
-	// writerTextsLimit is the most texts of the writer the record holds: its newest.
+	threadLimit      = 60
 	writerTextsLimit = 30
-	// threadDepth bounds how far up and down a reply thread the record reads.
-	threadDepth = 100
+	threadDepth      = 100
 )
 
-// The authors a record names besides a person (Author).
 const (
 	authorWriter   = "the writer agent"
 	authorAgent    = "another agent"
 	authorDispatch = "Dispatch"
 )
 
-// Author names the writer of a text as a record shows it: "the writer agent" for writer, the
-// session that wrote the record's text, or a person's credential acting for it; "person <login>"
-// for a person's own write; "another agent" for any other session, or a person's credential
-// acting for one; and "Dispatch" for the system.
 func Author(actor model.Actor, writer string) string {
 	switch {
-	case writer != "" && ((actor.Kind == "session" && actor.ID == writer) || (actor.Act != nil && actor.Act.Session == writer)):
+	case writer != "" && writerOf(actor) == writer:
 		return authorWriter
 	case actor.Kind == "user" && actor.Act == nil:
 		return "person " + actor.ID
@@ -195,10 +131,6 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-// BuildRecord reads the record of subject's text from database: the text's thread, the document
-// it stands in (or the issue's primary document), the issue's title, its decisions document, the
-// comments and messages the writer session wrote on the issue, the project's name for a project
-// document, and the words the reader asked about before subject.At (store.ReaderWords).
 func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (Record, error) {
 	q := database.Pool
 	record := Record{Text: subject.Text, Reader: subject.Reader}
@@ -233,7 +165,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		blockQuestion(&record.Text, document.Markdown, subject.BlockID)
+		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
 		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
@@ -260,10 +192,6 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	return record, nil
 }
 
-// AskSubject is the subject of the stored ask id, for a person's Rewrite or Define of it: its
-// wording, its issue, or its document and the block or the quote it stands at, and the session
-// that asked it. It reads up to now (a zero At). The caller sets Reader, the person the ask waits
-// on.
 func AskSubject(ctx context.Context, database *store.Store, id string) (Subject, error) {
 	var (
 		subject                 = Subject{ID: id, AskID: id}
@@ -304,19 +232,16 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	return subject, nil
 }
 
-// writerOf is the session that wrote as actor: the session itself, or the one a person's
-// credential acted for; "" for a person's own write and for the system.
 func writerOf(actor model.Actor) string {
-	if actor.Act != nil && actor.Act.Session != "" {
-		return actor.Act.Session
-	}
 	if actor.Kind == "session" {
 		return actor.ID
+	}
+	if actor.Kind == "user" && actor.Act != nil {
+		return actor.Act.Session
 	}
 	return ""
 }
 
-// timeBound is at as a query's bound: nil, which bounds nothing, for the zero time.
 func timeBound(at time.Time) *time.Time {
 	if at.IsZero() {
 		return nil
@@ -324,8 +249,6 @@ func timeBound(at time.Time) *time.Time {
 	return &at
 }
 
-// askThread is the ask subject.AskID with the comments on it, oldest first, before at: the ask
-// itself where the text is not that ask, and never the text's own row.
 func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		select * from (
@@ -357,13 +280,8 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 	})
 }
 
-// commentAnchor is where the first comment of a thread stands in a document: the document and
-// the words it quotes.
 type commentAnchor struct{ documentID, quote string }
 
-// commentThread is the comment thread subject.ReplyTo is in, oldest first, before at: every
-// comment from the thread's first down through the replies, and where that first comment stands
-// in a document.
 func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, commentAnchor, error) {
 	var anchor commentAnchor
 	rows, err := q.Query(ctx, `
@@ -408,7 +326,6 @@ func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	return entries, anchor, err
 }
 
-// messageThread is the message thread subject.InReplyTo is in, oldest first, before at.
 func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		with recursive up as (
@@ -444,8 +361,6 @@ func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	})
 }
 
-// threadEntries reads rows, the newest first, into entries the oldest first, each with its
-// author named for writer (Author).
 func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
 	defer rows.Close()
 	var entries []Entry
@@ -468,48 +383,47 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 	return entries, nil
 }
 
-// documentOwner is the issue or the project a document belongs to.
 type documentOwner struct{ issueKey, projectKey string }
 
-// versionAt is the Markdown of the newest version of the document a.id written at or before $2
-// (no bound where $2 is null), "" where it has none.
-const versionAt = `coalesce((select v.markdown from artifact_versions v
+const versionAtRows = `from artifact_versions v
 	where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
-	order by v.number desc limit 1), '')`
+	order by v.number desc limit 1`
 
-// blockQuestion gives text, a decision block's, the block's question as the document's markdown
-// holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
-// row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
-// writes them back (the server's rewriteDecisionBlock). It leaves every other kind's text as it
-// is, and keeps the ask row's wording when the version read does not hold the block or cannot be
-// read as a document.
-func blockQuestion(text *Text, markdown, blockID string) {
-	if text.Kind != KindDecisionBlock || blockID == "" {
+var versionAt = `coalesce((select ` + versions.TextOf("v") + ` ` + versionAtRows + `), '')`
+
+func blockQuestion(text *Text, document Document) {
+	if text.Kind != KindDecisionBlock || document.BlockID == "" {
 		return
 	}
-	question, err := docs.AskBlockQuestionMarkdown(markdown, blockID)
+	if document.admit() != nil {
+		return
+	}
+	question, err := docs.AskBlockQuestionMarkdown(document.Markdown, document.BlockID)
 	if err != nil {
 		return
 	}
 	text.Body = question
 }
 
-// readDocument is the document id at at, and its owner.
 func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time) (Document, documentOwner, error) {
 	var (
 		document Document
 		owner    documentOwner
 	)
-	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), `+versionAt+`
-		from artifacts a where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown)
+	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''),
+			coalesce(newest.text, ''), coalesce(newest.declared, 0)
+		from artifacts a
+		left join lateral (
+			select `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
+			`+versionAtRows+`
+		) newest on true
+		where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown, &document.SchemaVersion)
 	if err != nil {
 		return Document{}, documentOwner{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
 	}
 	return document, owner, nil
 }
 
-// readIssue reads into record the issue's title, its primary document where the record has no
-// document, and its decisions document.
 func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) error {
 	if err := q.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&record.IssueTitle); err != nil {
 		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
@@ -540,8 +454,6 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 	return rows.Err()
 }
 
-// writerTexts are the comments and messages subject.Writer wrote on the issue key, and on its
-// documents, before at, oldest first: its newest writerTextsLimit.
 func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {
 	if subject.Writer == "" {
 		return nil, nil
@@ -553,7 +465,8 @@ func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subje
 			union all
 			select 'message', m.id, m.author, m.body, m.created_at from messages m where m.issue_key = $1
 		) texts
-		where ((author->>'kind' = 'session' and author->>'id' = $2) or author->'act'->>'session' = $2)
+		where ((author->>'kind' = 'session' and author->>'id' = $2) or
+		       (author->>'kind' = 'user' and author->'act'->>'session' = $2))
 			and id::text <> $3 and ($4::timestamptz is null or created_at < $4)
 		order by created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
 	if err != nil {
@@ -575,7 +488,6 @@ func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subje
 	return entries, nil
 }
 
-// askText is an ask's question with its options, one line each, as a thread shows it.
 func askText(question string, options []model.AskOption) string {
 	var text strings.Builder
 	text.WriteString(question)
@@ -585,7 +497,6 @@ func askText(question string, options []model.AskOption) string {
 	return text.String()
 }
 
-// optionLine is an option as an ask block writes it: `Label: Description`, or the bare label.
 func optionLine(option model.AskOption) string {
 	if option.Description == "" {
 		return option.Label

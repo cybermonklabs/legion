@@ -22,7 +22,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"),
 		policytest.Secret("BOTH_GROUP_KEY", record.GroupPrefix+"both@example.com", policy.TierHuman, "both-v1"))
 	withSharedToken(t, m)
-	directory := withGroupApprovers(t, m, fixtureOperator)
+	directory := withGroupApprovers(t, m, "", fixtureOperator)
 	directory.Set("both@example.com", fixtureOperator, otherPerson)
 	stand := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"INFRA": publicTeam,
@@ -33,8 +33,6 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 		t.Helper()
 		return newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, kind+"-"+t.Name())
 	}
-	// Each id keeps its kind, so a failure names each unexpected or missing grant by what it is,
-	// not only by a count.
 	kinds := map[string]string{}
 	var wantA, wantB []string
 	remember := func(id, kind string, a, b bool) {

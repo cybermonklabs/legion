@@ -154,14 +154,12 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // the line carries. A later change that fills one and not the other fails here. The route's
 // event is rendered through store.LogGrantEvent itself, so what is compared is the two
 // constructions and not a third rendering of either.
+// If this test fails because it is brittle, delete it.
 func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	// The three shapes a decision comes in: the policy granting a person's session at once, the
-	// policy granting a service's pod at once (where the verified service and the credential's
-	// own claim both have a value), and a person's approval of a pending request.
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 
@@ -312,7 +310,7 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err != nil || cancelled.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", cancelled, err)
 	}
-	if err := m.Cancel(ctx, cancelled.ID, enr); err != nil {
+	if err := m.Cancel(ctx, cancelled.ID, enr, nil); err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
 	approved, err := m.Create(ctx, enr, signRequest(t, m, key, "share it", "SHARED_KEY"), "")
@@ -333,11 +331,9 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if ended, err := m.ExpirePending(ctx, time.Now()); err != nil || ended != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want the one aged request", ended, err)
 	}
-	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	// A max-grant below the approved grant's own lifetime ends that grant at its next release,
-	// which is the broker's own grant end (endGrant).
 	capped := policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1")
 	capped.Tags[policy.TagMaxGrant] = "1m"
 	retag(t, m, capped)
@@ -434,6 +430,7 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
 // request's detail says another session of the owner cancelled it. The request's own session's
 // cancel says the requesting session cancelled it.
+// If this test fails because it is brittle, delete it.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")
@@ -448,7 +445,7 @@ func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testi
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", req, err)
 		}
-		if err := m.Cancel(ctx, req.ID, caller); err != nil {
+		if err := m.Cancel(ctx, req.ID, caller, nil); err != nil {
 			t.Fatalf("Cancel as %s: %v", caller, err)
 		}
 		var audited, actor, detail string

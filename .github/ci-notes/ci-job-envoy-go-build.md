@@ -5,16 +5,15 @@ leg of `.github/workflows/ci.yaml` runs wherever a change reaches it
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The comments of
 `packages/envoy/BUILD.bazel` that name this file mean the section below.
 
-## The Bazel targets of four former steps
+## The Bazel targets of three former steps
 
-Four of the job's steps are a Bazel target each, as the step ran:
+Three of the job's steps are a Bazel target each, as the step ran:
 
 - `//packages/envoy:pack_envoy_binaries` is "Pack envoy binaries": for each architecture that the `envoy` row of `.github/go-release-targets.json` lists, the host go builds `./cmd/listener`, the notices script (`scripts/go-third-party-notices.sh`) writes its `THIRD_PARTY_NOTICES`, and tar packs and lists the archive, which the target keeps among its test outputs. It is tagged `x86_64`: only an x86_64 runner builds the release's own pair, as release-envoy-listener.yaml builds it on ubuntu-24.04, since Go turns cgo on for a native build and off for a cross build.
-- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l` of packages/envoy, failing when it lists a file, with the SDK's gofmt (the `gofmt` tool, built from the source of the SDK go.work selects) in the tree of the module's declared files (`source_tree`), in the sandbox. That tree holds `packages/envoy/infra`, so it also holds the infra module's format, which `//packages/envoy/infra/scripts:gofmt` also checks alone.
+- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l` of packages/envoy, failing when it lists a file, with the SDK's gofmt (the `gofmt` tool, built from the source of the SDK go.work selects) in the tree of the module's declared Go files (`source_tree` over `:gofmt_files`, every `*.go` file of the module's tree, so an edit to another file leaves it cached), in the sandbox. That tree holds `packages/envoy/infra`, so it also holds the infra module's format, which `//packages/envoy/infra/scripts:gofmt` also checks alone.
 - `//packages/envoy/cmd/dispatch:openapi_check` is "Check the OpenAPI document is generated from the route table": the dispatch binary's `openapi --check`, run over the committed entries of both documents.
-- `//packages/envoy/cmd/spec-check:guard_repository` is "Check that no CI file of this repository compares the spec files": `spec-check guard --root` over a copy of `.github/workflows`, `.github/actions`, `.github/scripts` and `scripts`.
 
-The first two run in the checkout with the host tools (`step_test`); the last two run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
+The first two run in the checkout with the host tools (`step_test`); the last runs sandboxed in a copy of its runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses its result.
 
 ## The infra import checks read sources, not compiled providers
 

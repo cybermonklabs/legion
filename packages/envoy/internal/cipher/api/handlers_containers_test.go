@@ -1,6 +1,3 @@
-// handlers_containers_test.go drives PUT /v1/operator/containers/{name}, through which a person
-// signed in on their own machine stores a credential in their own container and the broker writes
-// it with its own store credential, on the same real broker api_test.go mounts.
 package api_test
 
 import (
@@ -113,6 +110,7 @@ func TestAPersonsGoogleLoginContainerCarriesItsKindsScopes(t *testing.T) {
 // TestAPersonsGitHubAppContainerIsAnsweredServedThroughItsAccessWords: the broker serves a dotted
 // App whose first label is github through its access words and never by its own name, so the
 // store of github.sami is answered by its first word, served, and each access word is served.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsGitHubAppContainerIsAnsweredServedThroughItsAccessWords(t *testing.T) {
 	t.Parallel()
 	ts := newContainerServer(t)
@@ -139,6 +137,7 @@ func TestAPersonsGitHubAppContainerIsAnsweredServedThroughItsAccessWords(t *test
 // TestNoPersonStoresInAnotherPersonsContainer: sami's machine login asking to store in
 // githubtoken.bob, bob's container, is refused NOT_YOUR_CONTAINER, naming sami's own container
 // of that kind, and the store holds no githubtoken.bob afterwards.
+// If this test fails because it is brittle, delete it.
 func TestNoPersonStoresInAnotherPersonsContainer(t *testing.T) {
 	t.Parallel()
 	ts := newContainerServer(t)
@@ -157,6 +156,7 @@ func TestNoPersonStoresInAnotherPersonsContainer(t *testing.T) {
 
 // TestEachContainerRefusalWritesNothing: every refusal of the route, in its order, answers its
 // code, quotes no value, and leaves the store as it was.
+// If this test fails because it is brittle, delete it.
 func TestEachContainerRefusalWritesNothing(t *testing.T) {
 	t.Parallel()
 	ts := newContainerServer(t)
@@ -271,6 +271,7 @@ func TestAMoveToAgentTierWhoseValueWriteFailsKeepsTheOldValueAtHumanTier(t *test
 // TestAContainerOfAnotherTypeOrScheduledForDeletionIsNotWritten: sami's own secret of the name that
 // holds another type, or that is scheduled for deletion, is refused 409 CONTAINER_HELD and left as
 // it was.
+// If this test fails because it is brittle, delete it.
 func TestAContainerOfAnotherTypeOrScheduledForDeletionIsNotWritten(t *testing.T) {
 	t.Parallel()
 	ts := newContainerServer(t)

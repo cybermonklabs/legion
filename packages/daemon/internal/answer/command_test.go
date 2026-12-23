@@ -75,13 +75,14 @@ func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, s
 // --max-cost or --max-time. A files store's session is `--resume <the full session id>
 // --session-dir <dir>`; a database store's is `--resume=<the session table's key>` alone
 // (Store.SessionFile), the row's path as the role launcher hands it, with no --session-dir. Each
-// has OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an empty working
-// directory, and an environment of the engine's listed names alone, with no OMP_PROFILE,
-// PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a provider's key, and nothing else of
-// the daemon's. The agent directory's settings, which every answer shares, load no project's MCP
-// servers (mcp.enableProjectConfig false), give the judge role the models answers.prices prices,
-// cheapest first, with no fallback past them, move the answer to no larger model
-// (contextPromotion.enabled false), and hold no request's chains and no retry.modelFallback.
+// has OMP_SESSION_EXCLUSIVE=1, OMP_MCP_STARTUP_TIMEOUT_MS=0 and OMP_MCP_TIMEOUT_MS=0, the engine's
+// own home and agent directory, an empty working directory, and an environment of the engine's
+// listed names alone, with no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable
+// carrying a provider's key, and nothing else of the daemon's. The agent directory's settings,
+// which every answer shares, load no project's MCP servers (mcp.enableProjectConfig false), give
+// the judge role the models answers.prices prices, cheapest first, with no fallback past them, move
+// the answer to no larger model (contextPromotion.enabled false), and hold no request's chains and
+// no retry.modelFallback.
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
@@ -156,8 +157,9 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			}
 			wantEnv := append([]string{
 				"AWS_EC2_METADATA_DISABLED=true", "HOME=" + filepath.Join(engineDir, "home"), "HTTPS_PROXY=http://proxy.example:3128",
-				"LANG=C.UTF-8", "OMP_SESSION_EXCLUSIVE=1", "PATH=/usr/local/bin:/usr/bin:/bin",
-				"PI_CODING_AGENT_DIR=" + filepath.Join(engineDir, "home", ".omp", "agent"), "TMPDIR=/tmp/daemon",
+				"LANG=C.UTF-8", "OMP_MCP_STARTUP_TIMEOUT_MS=0", "OMP_MCP_TIMEOUT_MS=0", "OMP_SESSION_EXCLUSIVE=1",
+				"PATH=/usr/local/bin:/usr/bin:/bin", "PI_CODING_AGENT_DIR=" + filepath.Join(engineDir, "home", ".omp", "agent"),
+				"TMPDIR=/tmp/daemon",
 			}, tc.storeEnv...)
 			slices.Sort(wantEnv)
 			if !slices.Equal(p.env, wantEnv) {
@@ -367,6 +369,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 // legs install no Bun. yaml.v3 writes a U+2028 or U+2029 of a plain or single-quoted scalar raw and
 // indents the text after it, and that reader keeps the indentation in the string.
 func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	texts := []string{
 		"openai/gpt\u20285.2", "openai/gpt\u20295.2", "openai/gpt\u00855.2", "openai/gpt\n5.2", "openai/gpt\r\n5.2",
@@ -564,7 +567,7 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 			if tc.credential.File == "" {
 				return
 			}
-			run := exec.Command("/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
+			run := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
 			run.Env = []string{"PATH=/usr/bin:/bin"}
 			if out, err := run.Output(); err != nil || string(out) != fileKey+"\n" {
 				t.Errorf("the key command under /bin/sh printed %q (%v); want the file's key", out, err)
@@ -586,6 +589,7 @@ var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered",
 // It runs in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
 // variables reach it and nothing else does, HOME is the engine's, and no variable carries a key.
 func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
+	t.Parallel()
 	const keyA, keyB = "engine-key-a-51e0", "engine-key-b-93c7"
 	dir := t.TempDir()
 	dirs, environ, command := filepath.Join(dir, "dirs"), filepath.Join(dir, "environ"), filepath.Join(dir, "print-key")
@@ -652,6 +656,7 @@ func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 // (keyCommand), so the model request carries the file's key in its Authorization and in the key
 // header, and no file of the engine's holds the key.
 func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
+	t.Parallel()
 	const fileKey = "file-key-7c1d"
 	keyFile := filepath.Join(t.TempDir(), "the operator's keys", "anthropic key")
 	writeFile(t, keyFile, fileKey+"\n")
@@ -703,6 +708,7 @@ const keyCommandFailure = "The apiKey command for provider anthropic produced no
 // command that printed no key. And nothing of it ran: no model request reached the stand-in, and
 // no leak file is written, in the recorded directory or anywhere else the test owns.
 func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: "echo leaked > leak; echo key"}),
 		withBounds(func(b *config.AnswerBounds) { b.Answer = 10 * time.Second }))
 	recorded := filepath.Join(r.dir, "agent-work")
@@ -769,6 +775,7 @@ func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
 // working directory whenever it can enter it, and into its launch directory only otherwise
 // (session-manager.ts at the pin, SessionManager's open).
 func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	if err := os.RemoveAll(filepath.Join(r.dir, "agent-work")); err != nil {
 		t.Fatal(err)
@@ -841,6 +848,7 @@ func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 // Oh My Pi would look the id up in the folder of the answer's working directory, which holds no
 // row, and exit at its start (Engine.process).
 func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
+	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_answer_sessions_test")
 	ctx := context.Background()
 	conn, err := ompsessions.Connect(ctx, dsnFile)

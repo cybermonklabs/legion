@@ -1,9 +1,5 @@
 package aws_test
 
-// This file holds the loader's reads of the AWS store that are the AWS store's own: the forms
-// Secrets Manager reports a secret's key in, KMS aliases, ListSecrets pages and filters, and the
-// version stages of a listing.
-
 import (
 	"context"
 	"errors"
@@ -28,13 +24,14 @@ const owner = "sami@example.com"
 
 // awsLoader is the policy.Loader over the AWS store over local, on the agent-secrets key.
 func awsLoader(local *awstest.Local) policy.Loader {
-	return policy.Loader{Store: aws.Store{Client: local, KMS: local, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}
+	return policy.Loader{Store: aws.Store{Client: local, KMS: local, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 }
 
 // TestLoadServesEveryWellTaggedSecretOnTheKey pins what the loader reads from Secrets Manager: a
 // secret's request name from its name under the prefix, owner and tier from its tags, and its ARN
 // as the source, for every form Secrets Manager reports the agent-secrets key in — its ARN, its
 // key id, and an alias that points at it by name or by ARN.
+// If this test fails because it is brittle, delete it.
 func TestLoadServesEveryWellTaggedSecretOnTheKey(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	keyID := awstest.KeyARN[strings.LastIndex(awstest.KeyARN, "/")+1:]
@@ -110,6 +107,7 @@ func (f *failingAliases) ListAliases(context.Context, *kms.ListAliasesInput, ...
 // but is refused for a malformed name or tag, or is scheduled for deletion, is refused (or absent)
 // by itself without a kms:ListAliases call, so a KMS that refuses the lookup fails no load. A
 // well-tagged secret on an alias still asks, and that failure fails the load.
+// If this test fails because it is brittle, delete it.
 func TestARefusalForANameOrTagCostsNoAliasLookup(t *testing.T) {
 	onAlias := func(name string, edit func(*awstest.LocalSecret)) awstest.LocalSecret {
 		s := awstest.Secret(name, owner, policy.TierAgent, "v")
@@ -124,7 +122,7 @@ func TestARefusalForANameOrTagCostsNoAliasLookup(t *testing.T) {
 		deleting,
 	)
 	aliases := &failingAliases{}
-	loader := policy.Loader{Store: aws.Store{Client: store, KMS: aliases, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}
+	loader := policy.Loader{Store: aws.Store{Client: store, KMS: aliases, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 	ctx := context.Background()
 	if _, err := loader.Load(ctx); err != nil || aliases.calls != 0 {
 		t.Fatalf("Load = %v after %d ListAliases calls; want the refusals alone, with no lookup", err, aliases.calls)
@@ -152,7 +150,7 @@ type pagedSecrets struct {
 // pagedLoader is the Loader over a pagedSecrets listing entries, with no alias to resolve.
 func pagedLoader(t *testing.T, entries ...smtypes.SecretListEntry) (policy.Loader, *pagedSecrets) {
 	sm := &pagedSecrets{Local: awstest.NewLocal(), entries: entries}
-	return policy.Loader{Store: aws.Store{Client: sm, KMS: noAliases{t}, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}, sm
+	return policy.Loader{Store: aws.Store{Client: sm, KMS: noAliases{t}, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}, sm
 }
 
 func (p *pagedSecrets) ListSecrets(_ context.Context, in *secretsmanager.ListSecretsInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {
@@ -198,6 +196,7 @@ func listEntry(name, arn string, versionsToStages map[string][]string) smtypes.S
 // (here the prefix in upper case: the namespace is the prefix as written) without refusing it (it
 // is not in the namespace, so no line and no broker_unservable_secrets series is its), and never
 // resolves aliases nobody used.
+// If this test fails because it is brittle, delete it.
 func TestLoadReadsEveryPageOfThePrefixOnly(t *testing.T) {
 	entry := func(name string) smtypes.SecretListEntry { return listEntry(name, "arn:"+name, onlyCurrent) }
 	loader, sm := pagedLoader(t,
@@ -264,7 +263,6 @@ func TestLoadServesASecretOnlyWhileAVersionIsCurrent(t *testing.T) {
 // gives another. Its owner, tier, name and value half is the policy's own
 // (internal/cipher/policy, TestVersionNamesThePolicyNotItsValues).
 func TestVersionNamesThePolicyNotItsListingOrder(t *testing.T) {
-	// Secrets Manager promises no listing order, so these listings come back in the order given.
 	listed := func(entries ...smtypes.SecretListEntry) string {
 		t.Helper()
 		loader, _ := pagedLoader(t, entries...)

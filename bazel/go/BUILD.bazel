@@ -1,15 +1,15 @@
+load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
+load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()
 
-# The status command that stamps the contract entries' order (--workspace_status_command), which
-# scripts/daemon-contract-order.test.sh tests.
 # keep
 exports_files(
     ["contract-order-status.sh"],
@@ -18,58 +18,141 @@ exports_files(
     ],
 )
 
-# The gofmt check of a Go module's declared tree, the program of each module's gofmt target
-# (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt).
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
-        "//packages/envoy:__pkg__",
+        "//.github/actions:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy/checks/gofmt:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools:__pkg__",
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin and go_code_rules_vet
-# steps to the build tags go_build_tags.py prints.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
-# that writes one.
+alias(
+    name = "nogo",
+    actual = select({
+        ":race": ":nogo_race",
+        "//conditions:default": ":nogo_full",
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+# Race builds omit !race test declarations that Envoy's rules inspect in the non-race vet.
+config_setting(
+    name = "race",
+    flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
+    "//packages/envoy/testwait/analyzer",
+]
+
+nogo(
+    name = "nogo_full",
+    config = ":nogo_settings",
+    deps = _COMMON_VET + ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
+)
+
+nogo(
+    name = "nogo_race",
+    deps = _COMMON_VET,
+)
+
+nogo_config(
+    name = "nogo_settings",
+    envoy = CODE_RULES,
+)
+
+go_vet_suite_test(
+    name = "vet_suite_test",
+    size = "small",
+    code_rules = "//packages/envoy/cmd/code-rules",
+    data = ["//:bazel_pins"],
+    nogo = ":nogo_full_actual",
+    nogo_race = ":nogo_race_actual",
+    tags = ["block-network"],
+)
+
+exports_files(
+    ["vet-tag-sets.sh"],
+    visibility = ["//packages:__subpackages__"],
+)
+
 exports_files(
     ["wrapper.sh"],
     visibility = ["//visibility:public"],
 )
 
-# wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
-# inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
-# that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
-# deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
-harness_test(
-    name = "wrapper_test",
-    src = "wrapper.test.sh",
-    data = [
-        "wrapper.sh",
-        "//bazel/sh:deadline.sh",
+exports_files(
+    ["module-proxy.sh"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
 )
 
-# required-cases-check.sh, the check of a required_cases_check target (required_cases.bzl), over
-# fixture reports: declared cases that all passed; one missing, skipped, failed or erred; each
-# spelling of -test.run and -test.skip and TESTBRIDGE_TEST_ONLY refused; a refused variable; a run
-# without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
-    name = "required_cases_check_test",
-    src = "required-cases-check.test.sh",
-    data = ["required-cases-check.sh"],
+    name = "module_proxy_test",
+    size = "small",
+    src = "module-proxy.test.sh",
+    data = [
+        "module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
 )
 
-# The Go SDK's test2json, built from that SDK's source (sdk_command.bzl): the checks of
-# packages/envoy/scripts (database_skips_check, backend_count_check and require_one_go_test_pass)
-# hold it in their data and convert a Go test's log with it, so none runs a go command; a test
-# leg's prepare step builds it for the evidence step (.github/scripts/ci-leg.sh), whose test holds
-# it too (//.github/scripts:leg_evidence_test).
+sh_test(
+    name = "wrapper_test",
+    size = "small",
+    srcs = ["wrapper.test.sh"],
+    data = ["wrapper.sh"],
+)
+
+exports_files(
+    ["shard-partition-check.sh"],
+    visibility = ["//visibility:public"],
+)
+
+_go_test(
+    name = "shard_fixture_test",
+    size = "small",
+    srcs = ["testdata/shard_fixture_test.go"],
+    shard_count = 3,
+)
+
+sh_test(
+    name = "shard_partition_check_test",
+    size = "small",
+    srcs = ["shard-partition-check.test.sh"],
+    args = ["$(rootpath :shard_fixture_test)"],
+    data = [
+        "shard-partition-check.sh",
+        ":shard_fixture_test",
+    ],
+)
+
+_go_test(
+    name = "wrapper_shard_test",
+    size = "small",
+    srcs = ["testdata/shard_partition_test.go"],
+    data = [
+        "wrapper.sh",
+        ":shard_fixture_test",
+    ],
+    env = {"SHARD_FIXTURE": "$(rlocationpath :shard_fixture_test)"},
+)
+
 go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
@@ -79,9 +162,45 @@ go_sdk_command(
     ],
 )
 
-# The test each go_test with services runs inside its service_test (defs.bzl): a src of the
-# `<name>_run` target of every package that has one.
 exports_files(
     ["service-test-run.sh"],
     visibility = ["//visibility:public"],
+)
+
+go_import_skeleton(
+    name = "workspace_import_skeleton",
+    srcs = [
+        "//packages/daemon:go_import_tree",
+        "//packages/envoy:go_import_tree",
+        "//tools:go_import_tree",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "worker_workspace_drops",
+    srcs = ["//packages/daemon:docker/worker.Dockerfile"],
+    outs = ["worker-workspace-drops.txt"],
+    cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
+    tools = ["worker-workspace-drops.sh"],
+    visibility = ["@go_module_proxy_graph//:__pkg__"],
+)
+
+tool_harness_test(
+    name = "check_go_work_sum",
+    size = "medium",
+    src = "check-go-work-sum.sh",
+    args = [
+        "$(rootpath :workspace_import_skeleton)",
+        "$(rootpath :worker_workspace_drops)",
+    ],
+    data = [
+        ":worker_workspace_drops",
+        ":workspace_import_skeleton",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_module_graph",
+        "jq",
+    ],
 )

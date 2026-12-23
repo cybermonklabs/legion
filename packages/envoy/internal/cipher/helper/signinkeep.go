@@ -1,22 +1,4 @@
-// packages/envoy/internal/cipher/helper/signinkeep.go
 //go:build linux
-
-// The launcher credential of the person signed in on this box, kept live while an enrollment this
-// helper made or renews may stand under it.
-//
-// The broker renews a session enrolled under a sign-in only while that sign-in's credential is
-// live (enroll.Service.Renew, ErrSignInCredentialEnded), and the credential expires with the
-// person's last traded identity token, an hour after each trade. So the helper trades the sign-in
-// again (keepSignIns) while something may stand under it, and not otherwise: each trade moves the
-// sign-in's "last used" time on Dispatch's sign-ins page, which then says whether the box is in use.
-//
-// A box a launcher enrolled through this helper renews with its own key and tells the helper
-// nothing, so the helper keeps a record of each it enrolled under a sign-in (SignInBoxesPath).
-// Where there is no record and no helper ran on this machine before (Broker.FirstOnMachine), no
-// box stands under a sign-in here, so it holds nothing. Where it finds no record it can read
-// otherwise, as at its first start after a release that kept none, it cannot tell which boxes
-// stand under the sign-in on this box, so once it can tell which sign-in that is, it holds that
-// sign-in and trades it until it leaves the box (decideSignInHolds).
 
 package helper
 
@@ -51,12 +33,12 @@ func SignInBoxesPath(statePath string) string {
 // keepSignIns keeps the launcher credential of the person signed in on this box live while an
 // enrollment may stand under it (signInNeeded), until ctx ends: each tick, every
 // cipherclient.SignInAskEvery, it asks SignIns, which trades again once the access token it holds
-// is due, five minutes before its end, or the credential, cipherclient.CredentialRenewBefore
-// before its end, whichever comes first (cipherclient.Client.Token). So the first ask that trades
-// for the credential finds more than two asks' worth of it left, and a trade that fails there is
-// tried twice more before it lapses. With the broker's default access token of 15 minutes, a token
-// is due 10 minutes after it was minted, a moment after the tick two asks after the one that
-// traded, so the asks trade every 15 minutes, or 10 to 15 minutes after a trade an enrolment made
+// is due, at half its life, or the credential, cipherclient.CredentialRenewBefore before its end,
+// whichever comes first (cipherclient.Client.Token). So the first ask that trades for the
+// credential finds more than two asks' worth of it left, and a trade that fails there is tried
+// twice more before it lapses. With the broker's default access token of 15 minutes, a token is due
+// 7.5 minutes after it was minted, between the tick after the one that traded and the tick after
+// that, so the asks trade every 10 minutes, or 7.5 to 12.5 minutes after a trade an enrolment made
 // between two asks.
 //
 // Nobody signed in is nil at once, and a sign-in refused for good — the person revoked it, or the

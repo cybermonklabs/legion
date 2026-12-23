@@ -1,4 +1,9 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+
+# gazelle:exclude settings_backend_count_test.go
+
+# keep
+filegroup(name = "test_files")
 
 go_library(
     name = "api",
@@ -75,7 +80,7 @@ go_library(
 
 go_test(
     name = "api_test",
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
@@ -88,6 +93,9 @@ go_test(
         "carried_decode_test.go",
         "carried_test.go",
         "client_address_test.go",
+        "daemon_delegation_lifecycle_test.go",
+        "daemon_delegation_refusals_test.go",
+        "daemon_delegation_trade_test.go",
         "detached_test.go",
         "dispatch_signin_test.go",
         "edge_limits_test.go",
@@ -121,7 +129,6 @@ go_test(
         "machine_redecide_test.go",
         "marked_log_helpers_test.go",
         "member_kind_test.go",
-        "metadata_paths_test.go",
         "metadata_test.go",
         "mint_echo_test.go",
         "minted_installations_test.go",
@@ -129,7 +136,6 @@ go_test(
         "oauth_login_test.go",
         "oauth_routes_test.go",
         "other_issuer_test.go",
-        "parallel_rule_test.go",
         "person_pod_machine_logins_test.go",
         "person_pod_projects_test.go",
         "person_pod_routes_test.go",
@@ -138,6 +144,7 @@ go_test(
         "pod_registrars_test.go",
         "pod_sessions_test.go",
         "pod_slots_test.go",
+        "policy_stale_test.go",
         "profile_test.go",
         "project_access_unavailable_test.go",
         "project_repositories_kind_test.go",
@@ -150,14 +157,14 @@ go_test(
         "request_detail_test.go",
         "request_owner_test.go",
         "request_responsible_test.go",
+        "request_session_test.go",
         "request_wait_test.go",
         "reread_replicas_test.go",
+        "reread_revision_test.go",
         "restricted_approver_test.go",
         "revoke_refusal_test.go",
         "roster_unavailable_test.go",
         "route_bound_stall_test.go",
-        "route_bounds_test.go",
-        "routes_table_test.go",
         "self_listing_export_test.go",
         "self_listing_test.go",
         "service_caller_test.go",
@@ -168,7 +175,6 @@ go_test(
         "session_release_test.go",
         "settings_fixed_fields_test.go",
         "settings_kinds_test.go",
-        "settings_recorded_test.go",
         "signin_credential_test.go",
         "store_settings_test.go",
         "target_test.go",
@@ -179,17 +185,11 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
-    # The store-form row whose passes are counted on each backend is api_backend_count_test's.
-    args = [
-        "-test.skip",
-        anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
-    ],  # keep
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]),
+    data = ["testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":api"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/cipherappops",
         "//packages/envoy/internal/bus/signedrecord",
@@ -232,7 +232,6 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
-        "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
@@ -246,7 +245,6 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -258,24 +256,32 @@ go_test(
     ],
 )
 
-# After its tests pass, the store-form count over this run's log: the test must pass on every store
-# of the registry (check).
 # keep
-go_test_part(
+go_test(
     name = "api_backend_count_test",
-    of = "api_test",
+    size = "small",
+    srcs = [
+        "settings_backend_count_test.go",
+        "store_settings_test.go",
+    ],
     args = [
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
-    check = "//packages/envoy/scripts:backend_count_check",  # keep
-    deadline = 900,
-    # Its tests read no server, so it starts none of api_test's.
-    services = [],
+    check = "//packages/envoy/scripts:backend_count_check",
+    deadline = 60,
+    embed = [":api"],
+    deps = [
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/oidc",
+    ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, or of the
-# test-support library that reads it for them (unreadablekeysettest).
 # keep
 exports_files(
     [

@@ -1,12 +1,3 @@
-// Package identity holds what every caller identity provider of the broker implements and what
-// every consumer of one reads: a provider's kind, the token types it adds to the RFC 8693
-// exchange, the caller verifier the broker's API and NATS auth service authenticate its tokens
-// with, the exchange decision for its claims, and the principal and subject strings it writes.
-//
-// Each provider is one package beside this one (identity/kubernetes, identity/google,
-// identity/github), and a build's providers are listed in identity/boot, one file per provider
-// behind a build tag. Nothing outside a provider's package names its kind: the exchange, the
-// API's callers, the NATS auth service and the enrollment service ask a Registry.
 package identity
 
 import (
@@ -147,13 +138,18 @@ func (t TokenType) Validate() error {
 
 // Trade is one exchange a provider decides: the subject token's type, the verified claims of the
 // subject token and of the actor token (nil for none), the session name the request names, and
-// the projects it asks for.
+// the projects it asks for. Context is the request's, and Token the subject token as the request
+// carried it, for a decision that asks another service about the token again: the kubernetes
+// provider's of a person's pod, which has the pod's cluster review the token
+// (podperson.Persons.PersonOfPod). A nil Context reads as context.Background.
 type Trade struct {
 	TokenType string
 	Subject   map[string]any
 	Actor     map[string]any
 	Session   string
 	Projects  []string
+	Context   context.Context
+	Token     string
 }
 
 // SubjectKind says which kind of identity a launcher credential's subject names. The zero value
@@ -243,6 +239,10 @@ type PodProvider interface {
 	PodVerifier(audiences []string) PodVerifier
 	// Registration refuses what a pod-session registration must refuse before it is written.
 	Registration(account, podUID, session string) error
+	// IssuerNamed refuses a pod of account whose token the issuer at the URL issuer signed
+	// wherever the pod's own trade refuses such a token for its issuer, so a registered-session
+	// delegation holds a registration's recorded issuer to the account's current entry.
+	IssuerNamed(account, issuer string) error
 }
 
 // Use names what a caller verifier authenticates callers of.

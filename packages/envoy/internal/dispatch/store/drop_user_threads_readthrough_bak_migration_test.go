@@ -2,21 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
-// dropUserThreadsReadThroughBakVersion drops user_threads_readthrough_bak_20261105, a copy of
-// user_threads' login, thread_id and read_through that a person made by hand on one deployment's
-// database, which no migration makes.
 const dropUserThreadsReadThroughBakVersion = 20261217054951
 
-// TestMigrationDropsTheHandMadeCopyOfUserThreads runs the shipped files over two databases at the
-// schema the release before this one carried: one that holds the copy, as the deployment's does,
-// and one that never held it, as every database the migrations alone made. After the migration
-// neither holds the copy, both record the migration's version, and user_threads keeps its rows.
 func TestMigrationDropsTheHandMadeCopyOfUserThreads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -37,16 +29,11 @@ func TestMigrationDropsTheHandMadeCopyOfUserThreads(t *testing.T) {
 				t.Fatalf("seed a user_threads row: %v", err)
 			}
 			if row.held {
-				// The copy as the deployment holds it: user_threads' three columns, made by hand
-				// outside the migrations, by the login the runner migrates as.
 				if _, err := store.Pool.Exec(ctx, `
 					create table public.user_threads_readthrough_bak_20261105 as
 					select login, thread_id, read_through from user_threads`); err != nil {
 					t.Fatalf("make the copy by hand: %v", err)
 				}
-				// The negative control of the check below, inside this one run: the copy is here
-				// with its row before the migration, so its absence after it is the migration's
-				// doing and not a table that never existed.
 				var copied int
 				if err := store.Pool.QueryRow(ctx, `select count(*) from public.user_threads_readthrough_bak_20261105`).Scan(&copied); err != nil {
 					t.Fatalf("count the copy's rows at %d: %v", dropUserThreadsReadThroughBakVersion-1, err)
@@ -87,10 +74,6 @@ func TestMigrationDropsTheHandMadeCopyOfUserThreads(t *testing.T) {
 	}
 }
 
-// TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt: the drop names no cascade, so where an
-// object depends on the copy, as a view a person made beside it would, the migration refuses, and
-// the boot with it, rather than drop that object too. The copy and the view stay, and the version
-// is not recorded, so a later boot tries the migration again.
 func TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,9 +85,8 @@ func TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt(t *testing.T) {
 	}
 
 	err := store.migrate(ctx, migrationsThrough(t, dropUserThreadsReadThroughBakVersion))
-	// 2BP01 is dependent_objects_still_exist: a drop with no cascade refused for the view.
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "2BP01" {
-		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE 2BP01 rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err)
+	if !ReadSQLState(err).Is(pgerrcode.DependentObjectsStillExist) {
+		t.Errorf("migrate to %d over a copy a view depends on = %v, want the drop refused with SQLSTATE %s rather than cascade to the view", dropUserThreadsReadThroughBakVersion, err, pgerrcode.DependentObjectsStillExist)
 	}
 
 	for _, relation := range []string{"public.user_threads_readthrough_bak_20261105", "public.user_threads_readthrough_bak_logins"} {

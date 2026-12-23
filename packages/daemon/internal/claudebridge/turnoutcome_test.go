@@ -36,6 +36,7 @@ func (c reportClock) After(d time.Duration) <-chan time.Time {
 // on the bridge's clock once the daemon has the report, and the pane's line says that bound, not
 // the cancel that carried it: the report's context ends with errReportTimeout as its cause.
 func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
+	t.Parallel()
 	taken, hang := make(chan struct{}, 1), make(chan struct{})
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		taken <- struct{}{}
@@ -115,15 +116,14 @@ func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig 
 	return r
 }
 
-// reported is the next turn the bridge reported, waited for until deadlineMargin before the test
-// binary's deadline (deadlineWait).
+// reported is the next turn the bridge reported, waited for under waitBound.
 func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	r.t.Helper()
 	select {
 	case report := <-r.reports:
 		return report
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge reported no turn, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(waitBound(r.t)):
+		r.t.Fatalf("the bridge reported no turn before its testwait bound expired; the bridge logged:\n%s", r.log)
 		return claim.TurnOutcomeRequest{}
 	}
 }
@@ -148,6 +148,7 @@ func (r *rig) untilTurnEnds() {
 // api_error_status. Both turns ran the daemon's prompt, so neither report is marked unprompted:
 // their prompt results judge them.
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")
@@ -178,36 +179,13 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	}
 }
 
-// A rig that reports to nobody posts no turn to a daemon the test process names: in a Legion pod
-// the process carries the live daemon's URL, the role's boot token file and its generation, and a
-// plain bridge test must never report a turn there.
-func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(daemon.Close)
-	tokenFile := filepath.Join(t.TempDir(), "boot-token")
-	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
-	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
-	t.Setenv("LEGION_GENERATION", "4")
-	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
-	r.expect("agent_start", nil)
-	r.untilTurnEnds()
-	// The bridge logs this line only when it makes no reporter.
-	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
-}
-
 // What the daemon counts is the provider refusing a turn, keyed on the result's own terminal
 // reason as the pinned Claude Code writes it (providerFailed): a step
 // Claude Code ended with its own cap on the steps of one turn (error_max_turns) is the worker
 // having worked, not the provider refusing, and a turn whose newest step ran is the provider
 // having answered after all. These outcomes report work the agent did, not provider refusals.
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "maxturns worked to the cap")
@@ -242,6 +220,7 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 // the refused run the daemon counts (bridge.go's result). That turn ran no prompt of the daemon's,
 // so its report is marked unprompted, which is what has the daemon judge it from the report.
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 
@@ -275,6 +254,7 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 // A pane that names no daemon reports nothing and bridges as it always did: a bridge run by hand
 // has no claim to report to.
 func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")

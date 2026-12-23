@@ -346,7 +346,13 @@
 // the guard writes a processes line that names each large process with its role, its size and its
 // executable (processesLine; lines.go): at the hour's scans, at a stay's first reading at or above
 // the band's start and then once in each bandScanEvery, after a rise's first kill and after each
-// stopped line it writes (startScans, takeScan).
+// stopped line it writes (startScans, takeScan), and as its own next line a scan line with how
+// long that scan took (scanLine).
+//
+// Beside the guard, an issue pod's launcher runs Census (census.go), which lists the processes
+// with stat-level reads alone 2 seconds after each census ends, and logs each role's new hourly
+// highs of its process count and of its largest command tree. It ends nothing and changes none of
+// the guard's decisions; it shares the launcher's log writer and the classifier with the guard.
 //
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
@@ -459,10 +465,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 //
 // Session is a process whose end ends its role's session: the role's role-init, its shim, and
 // every direct child of the shim. The classifier marks them by their place in the tree, the agent
-// and the shim's other direct children (the secrets renewer, the working copy's adoption, the
+// and the shim's other direct children (the secrets renewer, the jj of a workspace read, the
 // CodeGraph warm-up) alike, a superset of the agent whose only cost is a kill left unnamed, never
-// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The guest
-// watch reads it; the guard ignores it.
+// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The
+// guest watch reads it; the guard ignores it.
 //
 // Agent is a role's agent, the Oh My Pi process the role's shim started, one process of each role
 // at most: the classifier marks it by the session peer's rule, the oldest direct child of the
@@ -474,9 +480,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // ignores it.
 //
 // WarmUp is the pid of the CodeGraph warm-up whose set the process is of, the warm-up's own pid
-// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's
-// classifier marks the warm-up a role's shim started and every process under it, from the tree of
-// each scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
+// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's classifier marks
+// the warm-up a role's shim started, and each detached build of a task's working copy's index a
+// role's `legion working-copy` started, with every process under each, from the tree of each
+// scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
 // order of ends ranks, the guard ends the largest set whose processes hold the floor between them
 // before every other process, in one batch (warmUpSet, sendRanked), and it hands the sink no report
 // of the kill of a process the classification it decided on or any earlier one marked, whatever
@@ -548,7 +555,8 @@ type Kill struct {
 }
 
 // Clock is the time a guard reads and waits on. After is called by the guard's loop alone, one
-// wait at a time, so a clock may reuse one timer for every wait.
+// wait at a time, so a clock may reuse one timer for every wait; Now is also called by the scan of
+// every process, on its own goroutine, to time the scan (scanLargest).
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
@@ -820,14 +828,16 @@ type window struct {
 
 // scannedProcess is one process a scan of every process read (scanLargest): the process by its pid
 // and start time, the classifier's class of it, its size as the scan counts it (sizeEvery; the
-// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), and its name as every line gives it
-// (processName), so the loop that writes the scan's line and takes its result reads nothing of the
-// table the scan read.
+// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), its name as every line gives it
+// (processName), and its CPU time as the scan's stat read it (Process.cpuTicks, cpuRead), so the
+// loop that writes the scan's line and takes its result reads nothing of the table the scan read.
 type scannedProcess struct {
 	key        procKey
 	class      Class
 	size       uint64
 	executable string
+	cpuTicks   uint64
+	cpuRead    bool
 }
 
 // processScan is one scan of every process the pod shows, protected ones among them (scanLargest):
@@ -836,14 +846,17 @@ type scannedProcess struct {
 // window, and the reading it started at, at by the guard's clock, with the limit then. processes
 // are every process it read, the largest first and of equal sizes the lower pid first, so the
 // first is the largest the hour line names (takeScan), and unread counts those it could not read.
-// panicked is the off reason of a scan that panicked, which the loop turns into the guard's end at
-// its next reading (takeScan), and empty for every other scan.
+// elapsed is how long the scan took by the guard's clock, from its goroutine's start to its end,
+// which the scanLine after its processes line gives. panicked is the off reason of a scan that
+// panicked, which the loop turns into the guard's end at its next reading (takeScan), and empty for
+// every other scan.
 type processScan struct {
 	trigger        string
 	window, at     time.Time
 	reading, limit uint64
 	processes      []scannedProcess
 	unread         int
+	elapsed        time.Duration
 	panicked       string
 }
 
@@ -4954,9 +4967,10 @@ func (g *Guard) startScan(trigger string, now time.Time, reading, limit uint64) 
 	return true
 }
 
-// takeScan writes the processes line of a scan that has ended (writeProcesses) and takes its
-// result: an hour scan's first process becomes the window's largest, where the scan started in the
-// window that is still open, so a scan that ends after its hour is over is credited to no window.
+// takeScan writes the processes line of a scan that has ended (writeProcesses) and, right after
+// it, the scan's scanLine with its trigger, its at and how long it took, and takes its result: an
+// hour scan's first process becomes the window's largest, where the scan started in the window
+// that is still open, so a scan that ends after its hour is over is credited to no window.
 // Only then does it free the slot, so that no scan's result is replaced before its line is written
 // and the next scan, a pending one among them, can start after this reading's decision (startScans).
 // The loop calls it at each reading before it decides (rollWindow), and Run once more when its scans
@@ -4977,6 +4991,7 @@ func (g *Guard) takeScan() bool {
 		return false
 	}
 	g.writeProcesses(done)
+	g.logf(scanLine, done.trigger, stamp(done.at), done.elapsed.Round(time.Millisecond))
 	g.keepAgentBases(done)
 	if w := &g.window; done.trigger == triggerHour && done.window.Equal(w.start) {
 		w.largest, w.scanTaken = scannedProcess{}, true
@@ -5013,14 +5028,13 @@ func (g *Guard) keepAgentBases(sc *processScan) {
 	}
 }
 
-// writeProcesses writes the processes line of sc (processesLine): what started it, its window and
-// the reading it started at, the fields its processes give (processesFieldsOf), how many it could
-// not read, and the hour and band scans not started since the last processes line because the slot
+// writeProcesses writes the processes line of sc (processesLine, processesLineOf): what started it,
+// its window and the reading it started at, the fields its processes give, how many it could not
+// read, and the hour and band scans not started since the last processes line because the slot
 // was busy, which it then counts from none again.
 func (g *Guard) writeProcesses(sc *processScan) {
-	f := processesFieldsOf(sc.processes)
-	g.logf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit, f.named, f.restCount, f.restBytes,
-		sc.unread, g.scanLeftOut, f.noRole, f.roles, f.list)
+	head := fmt.Sprintf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit)
+	g.logf("%s", processesLineOf(head, sc.processes, sc.unread, g.scanLeftOut))
 	g.scanLeftOut = 0
 }
 
@@ -5028,8 +5042,9 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // and the hourly line's largest: those lines say what holds the memory, whatever the guard may end.
 // found is the scan as startScan started it, and shmem the Shmem of the reading that started it. It
 // sizes the processes as sizeEvery does, on its own smaps buffer and memfds, and keeps each it read
-// with its class and its name, the largest first and of equal sizes the lower pid first, and how
-// many it could not read. A panic here would end the launcher as one on the loop would (step), so
+// with its class and its name, the largest first and of equal sizes the lower pid first, how many
+// it could not read, and how long it took by the guard's clock (processScan.elapsed), which the
+// scanLine gives. A panic here would end the launcher as one on the loop would (step), so
 // the scan finishes with it as its off reason (processScan.panicked), and the loop turns the guard
 // off at its next reading, since the loop's state is the loop's own. However the scan ends, a panic
 // included, it lets go of its smaps buffer once that has grown past maxHeldFile (keepSmaps), and
@@ -5038,9 +5053,12 @@ func (g *Guard) writeProcesses(sc *processScan) {
 // them.
 func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	defer g.scans.Done()
+	began := g.clock.Now()
 	defer func() {
 		if p := recover(); p != nil {
 			found = processScan{panicked: panicReason("panic in the scan for the largest process", p)}
+		} else {
+			found.elapsed = g.clock.Now().Sub(began)
 		}
 		g.scanSmaps = keepSmaps(g.scanSmaps)
 		g.scanMu.Lock()
@@ -5056,7 +5074,8 @@ func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	found.unread = unread
 	found.processes = make([]scannedProcess, len(read))
 	for i, c := range read {
-		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process)}
+		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process),
+			cpuTicks: c.cpuTicks, cpuRead: c.cpuRead}
 	}
 	rankScanned(found.processes)
 }

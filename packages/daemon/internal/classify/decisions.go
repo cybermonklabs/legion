@@ -4,6 +4,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -1211,7 +1213,8 @@ func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
 // (record.Move.Repeats), and look the same until their synchronize moves the head. The daemon
 // lands no merge meanwhile: the merger merges, and it merges the head its review approved.
 //
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so
+// A push to no commit (GitHub's zero commit, commitid.Zero, of either length) is GitHub's deletion
+// of the branch. It names no code, so
 // it is never on its way, and the path does not run through it. A release before the deletion
 // guard (intake's decodePush) stored such a push as it stored any push, so a record can hold one.
 //
@@ -1225,15 +1228,15 @@ func CodeOnItsWay(pr record.PullRequest) bool {
 }
 
 // withoutDeletions is pushes less GitHub's deletions of the branch, the pushes to no commit
-// (record.NoCommit). It returns pushes itself, with no copy, when it holds none.
+// (commitid.Zero). It returns pushes itself, with no copy, when it holds none.
 func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 	for i, p := range pushes {
-		if p.SHA != record.NoCommit {
+		if !commitid.Zero(p.SHA) {
 			continue
 		}
 		kept := append(make([]record.ClassifiedPush, 0, len(pushes)-1), pushes[:i]...)
 		for _, q := range pushes[i+1:] {
-			if q.SHA != record.NoCommit {
+			if !commitid.Zero(q.SHA) {
 				kept = append(kept, q)
 			}
 		}
@@ -1392,17 +1395,19 @@ const NullMergeableTellAfter = 30 * time.Minute
 //     and a head with no concluded check run of its own (ChecksConcludedOnHead) wait quietly.
 //   - `blocked` and `unknown` are decided on the evidence the read that recorded the state wrote
 //     (EvidenceStands): the count of review requests, the rollup and the null reads of an older
-//     read read as unread. Either waits quietly while the rollup says a check or a status of the
-//     head is still running (record.HeadChecksRunning). While GitHub has not computed whether
-//     the head merges (`mergeable` null, which it answers while a background job computes it,
-//     routinely on the first read after a push, beside `blocked` or `unknown` alike), either
+//     read read as unread. Either waits quietly while the evidence says a head check or commit
+//     status is still running (record.HeadChecksRunning). On a blocked, mergeable head, the read
+//     leaves out check runs with Dispatch's reserved names, but not commit statuses. While
+//     GitHub has not computed whether the head merges (`mergeable` null, which it answers
+//     while a background job computes it, routinely on the first read after a push, beside
+//     `blocked` or `unknown` alike), either
 //     waits quietly until a null read of the run comes at least NullMergeableFloor after the
 //     run's first, or the first is NullMergeableTellAfter old at at, and is told then
 //     (MergeWaitsToldNullMergeable). Otherwise `unknown` waits quietly, and `blocked` waits
 //     quietly while no read has given the rollup or the count (record.HeadChecksUnread, a nil
 //     ReviewsRequested), waits and is told while GitHub holds a review request open
-//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, nothing of the head running, every
-//     check run of the head concluded, no review asked for - ends the round. The readers read
+//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, no check the round waits for running,
+//     a concluded settlement and no review requested - ends the round. The readers read
 //     each answer that waits quietly again (MergeAnswerIncomplete): a climb of reads, then the
 //     base's follow reads, up to ten minutes apart, for as long as the head stands.
 //   - Every other state GitHub would not merge from - `behind`, `draft`, a `dirty` no second read
@@ -1510,8 +1515,8 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // is one too, since it works on a branch whose pull request is open. The issue keeps that phase
 // while the role asked merges.
 //
-// It reads the place and never the phase, because every step of a role the deployment or the
-// issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
+// It reads the place and never the phase, because every step of a role the issue's plan defines
+// runs as step: `checker implementer linter` reads step at place 1 and at
 // place 3, and only the place says that the checker's comes before the implementer's and the
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
 // it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
@@ -1619,7 +1624,7 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 // (ConflictDefersForRound), and not where the merge comes next (MergeComesNext), which covers
 // merging (record.ConflictMergeNext), a hold counting as the phase it is held from
 // (record.StandsAtOf). On the default steps that is implementing; a planner's step after the
-// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// implementer, a step of a role the issue's plan defines, and an acceptance a step of the task
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
@@ -1633,7 +1638,7 @@ func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []p
 // and reviewer the reviewer's phase row (nil reads as no technical handoff). It never reads the
 // issue's aggregate phase copy. It holds where ConflictNeedsMerge decides on those checks:
 // in phases decided by the base's rules (conflictDecidedByBaseRules: implementing, a planner's
-// step after the implementer, a step of a role the deployment defines, an acceptance a step of
+// step after the implementer, a step of a role the issue's plan defines, an acceptance a step of
 // the task follows, and held from each),
 // where a required check with no pass waits while a check of the head runs; and in an open review
 // round (reviewOpen: reviewing, or a join whose review step runs, as tester+reviewer runs at
@@ -1895,6 +1900,41 @@ func LatestReview(gate record.DesignGate) (record.EventMark, int, bool) {
 func StaleReview(gate record.DesignGate, version int, mark record.EventMark) bool {
 	recorded, reviewed, ok := LatestReview(gate)
 	return ok && reviewed == version && !mark.Same(recorded) && !mark.After(recorded)
+}
+
+// KeptOlderApproval is the person's approval of an older version that a registration at version
+// keeps (workflow's gateRegistered), nil for none: the newer of the approval the step's gate holds
+// of the same document (stored) and the one the registration's read of Dispatch found (read), each
+// only where it is of a version below version. A changes request the read found as the document's
+// newest review (changes), placed after stored (record.EventMark.After), answered stored, so stored
+// is not kept then. Of the two left, the approval of the higher version is kept; at one version,
+// one review read twice (record.EventMark.Same) is kept once with the fuller mark
+// (record.EventMark.Merged), as ApplyDesignGateEvent keeps it, and otherwise read where Dispatch
+// placed it after stored, and stored where it did not. The value is a copy.
+func KeptOlderApproval(stored, read *record.PersonApproval, changes *record.EventMark, version int) *record.PersonApproval {
+	if stored != nil && (stored.Version >= version || changes != nil && changes.After(stored.Mark)) {
+		stored = nil
+	}
+	if read != nil && read.Version >= version {
+		read = nil
+	}
+	switch {
+	case stored == nil && read == nil:
+		return nil
+	case stored == nil, read != nil && read.Version > stored.Version:
+		kept := *read
+		return &kept
+	case read == nil, stored.Version > read.Version:
+		kept := *stored
+		return &kept
+	case stored.Mark.Same(read.Mark):
+		return &record.PersonApproval{Version: stored.Version, Mark: stored.Mark.Merged(read.Mark)}
+	case read.Mark.After(stored.Mark):
+		kept := *read
+		return &kept
+	}
+	kept := *stored
+	return &kept
 }
 
 // ReviewAfter reports whether the review the gate has applied at version was recorded after since.

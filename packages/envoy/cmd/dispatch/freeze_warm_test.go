@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -21,19 +23,49 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // one real Dispatch drains the fixture before this test stops its consumers.
 func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
-	// Not parallel: one real Dispatch drains the fixture before this test stops its consumers.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	issue, document := process.createIssue(t)
+	// Seed through the same routes without starting any periodic consumers. The real
+	// server then sees the stored work on its first passes instead of waiting for a tick.
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := routerFor(t, boot, routes.AppContextOptions{
+		Store: database, People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+	})
+	post := func(path, body string) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header = asUser(dispatchTestLogin)
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		seed.ServeHTTP(response, req)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status %d, want 201: %s", path, response.Code, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	post("/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`)
+	var created struct {
+		Key      string `json:"key"`
+		Document string `json:"primary_artifact_id"`
+	}
+	answer := post("/api/v1/issues", `{"project":"STOP","title":"Settle at shutdown","spec":"before"}`)
+	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" || created.Document == "" {
+		t.Fatalf("create the fixture issue and spec: %v: %s", err, answer)
+	}
+	issue, document := created.Key, created.Document
 	items := make(map[refs.ItemKind]string)
 	for _, item := range []struct {
 		kind   refs.ItemKind
@@ -52,6 +84,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 		items[item.kind] = id
 	}
+
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
 
 	// Establish the fixture's indexed blocks and windows independently of Warm.
 	// Only the real server writes these completion markers.
@@ -114,7 +149,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Helper()
 		registration, err := processes.Register(ctx, database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"freeze-warm-fixture-key"},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("register the health fixture: %v", err)
 		}
@@ -130,7 +165,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
 			t.Fatalf("read the registered health fixture's actual identity: %v", err)
 		}
-		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
+		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
 		p := freezetest.Process{URL: serviceDescServer(t, handler)}
 		fixturePass(t, &p, &identity, time.Now().UTC())
 		return p, identity, stop

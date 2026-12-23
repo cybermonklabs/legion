@@ -16,9 +16,10 @@ func elementPlace(task string) Place { return Place{Kind: PlaceElement, Task: ta
 
 // under is a task block id that stands directly under the block parent, "" for none, with the
 // sub-owner owner, "" for none. Its `parent` names parent in the plan's document, which FromBlocks
-// reads (ParentOf).
+// reads (ParentOf). A block with no sub-owner names an implementer and a reviewer that attests its
+// work, so Validate refuses it for nothing but its place.
 func under(id, parent, owner string) Block {
-	attributes := map[string]string{"steps": "implementer"}
+	attributes := map[string]string{"steps": "implementer reviewer"}
 	if owner != "" {
 		attributes = map[string]string{"owner": owner}
 	}
@@ -221,7 +222,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	atTheTop := Block{ID: element.ID, Type: element.Type, Text: element.Text,
 		Attributes: map[string]string{"serves": "dispatch://ACME-1/spec#b-r1", "needs": needWord("a")}}
 	gone := Block{ID: "gone", Type: "requirement", Text: "A requirement the plan dropped."}
-	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer", "needs": needWord("t1")}, Text: "What block b says."}
+	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer", "needs": needWord("t1")}, Text: "What block b says."}
 	for _, tc := range []struct {
 		name   string
 		blocks []Block
@@ -262,8 +263,9 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		{name: "an element moved to the top", blocks: []Block{under("a", "", ""), atTheTop},
 			placed: map[string]string{"a": "", "t1": ""},
 			check: func(t *testing.T, p Plan) {
-				if got := ChangedTasks(planOf(t, 1, withElement...), p); !reflect.DeepEqual(got, []string{"t1"}) {
-					t.Errorf("ChangedTasks(t1 under a, t1 at the top) = %q, want [t1]: t1 is a new task", got)
+				_, changes := CompareTasks(planOf(t, 1, withElement...), p, nil)
+				if !reflect.DeepEqual(changes.Changed, []string{"t1"}) {
+					t.Errorf("changed tasks (t1 under a, t1 at the top) = %q, want [t1]: t1 is a new task", changes.Changed)
 				}
 			}},
 		{name: "an element with steps", blocks: []Block{under("a", "", ""), under("a1", "a", "")},
@@ -290,7 +292,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		// and refused as such (#4948), and neither as a need of an element.
 		{name: "a need of another issue's block and of another document's with an element's id",
 			blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), {ID: "b", Type: TaskBlockType,
-				Attributes: map[string]string{"steps": "implementer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
+				Attributes: map[string]string{"steps": "implementer reviewer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{
 				{Task: "b", Reason: "task b needs dispatch://ACME-1/spec#b-t1, which names no task of this plan."},
@@ -371,9 +373,8 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 
 // An element is no task of the plan: the checks never see it, and a part names its task in PartOf.
 // The plan holds f, its part f1 and a with its element a1, and the element's needs and text are no
-// task's. The fault is an element read as a task, which Legion would carry out and which a version
-// could not change without changing a task. The control is a FromBlocks that keeps each element
-// among the tasks: the tasks of the plan and ChangedTasks each fail.
+// task's. If FromBlocks reads an element as a task, Legion executes it and a new version of the
+// plan cannot change it without changing a task.
 func TestAnElementIsNoTaskOfThePlan(t *testing.T) {
 	element := func(text string) Block {
 		return withParent(Block{ID: "a1", Type: TaskBlockType, Attributes: map[string]string{"needs": needWord("f")}, Text: text}, "a")
@@ -394,7 +395,8 @@ func TestAnElementIsNoTaskOfThePlan(t *testing.T) {
 		t.Fatalf("Validate = %+v, want none: the element names nothing only a task carries out", r)
 	}
 	next := planOf(t, 2, owned, under("f1", "f", ""), under("a", "", ""), element("How a starts, said again."))
-	if got := ChangedTasks(held, next); len(got) != 0 {
-		t.Fatalf("ChangedTasks(the element's text changed) = %q, want none", got)
+	_, changes := CompareTasks(held, next, nil)
+	if len(changes.Changed) != 0 {
+		t.Fatalf("changed tasks after editing an element = %q, want none", changes.Changed)
 	}
 }

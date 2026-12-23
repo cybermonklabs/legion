@@ -1,15 +1,11 @@
 // Package claimseed holds the claims of a table of production's shape that the tests of
 // internal/store and internal/daemon seed, as SQL: visible claims of the shape of INFRA's
-// legion_infra.claims (Visible), the rounds of dead rows its claim writes leave (Round), and a
-// bulk of retired claims of another project (Retired), whose count makes the heap as large as a
-// test needs. It imports no package of the module: internal/store's own tests import it, and
-// internal/store cannot be its import.
+// legion_infra.claims (Visible), and a bulk of retired claims of another project (Retired), whose
+// count makes the heap as large as a test needs. It imports no package of the module:
+// internal/store's own tests import it, and internal/store cannot be its import.
 package claimseed
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // ClaimColumns are the columns the seed writes of each claim.
 const ClaimColumns = `token, project, tree, issue, role, generation, session, session_file, state, failure,
@@ -57,49 +53,6 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 select distinct issue, tree, 'INFRA', 'issue', 'implementing', 1, 'in_progress', lpad(substr(issue, 7), 8, '0'), 0 from claims;
 analyze claims;
 analyze issues`
-
-const (
-	// Rounds is the rounds the dead rows are written in (Round).
-	Rounds = 20
-	// Copies is the dead copies each live claim gets, each off its page: with the old version
-	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, about
-	// as many as INFRA's held.
-	Copies = 13
-	// DeadBulk is the dead rows of issue 0 of project infra, which no read names, that make the heap 34
-	// times the pages pg_class counts, as a heap that grew past its last analyze is.
-	DeadBulk = 1630000
-)
-
-// Round is round r (0 to Rounds-1) of the dead rows: copy r+1 of each live claim where r is below
-// Copies, and every Rounds-th of bulk dead rows from r+1, in one insert whose rows are ordered by a
-// digest of their tokens, so the copies stand apart among the bulk; then a write of each claim
-// whose token falls in round r's bucket, which moves its live version off its page. So the live
-// versions spread over the heap, which a vacuum then cannot truncate. DeleteDead then deletes the
-// copies and the bulk.
-func Round(r, bulk int) string {
-	var parts []string
-	if r < Copies {
-		parts = append(parts, fmt.Sprintf(`select format('%%s~%%s', token, %d), project, tree, issue, role, session, state, failure, suspended_by
-		from claims where not retired and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
-	}
-	if bulk > 0 {
-		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'retired', repeat(md5(n::text), 56), ''
-		from generate_series(%d, %d, %d) as n`, r+1, bulk, Rounds))
-	}
-	insert := ""
-	if len(parts) > 0 {
-		insert = `insert into claims (` + ClaimColumns + `)
-select token, project, tree, issue, role, 1, session, '', state, failure, 0, 0, 0, 0, suspended_by from (
-	` + strings.Join(parts, "\n\tunion all\n\t") + `
-) as dead (token, project, tree, issue, role, session, state, failure, suspended_by) order by md5(token);
-`
-	}
-	return insert + fmt.Sprintf(`update claims set generation = generation + 1
-	where token not like '%%~%%' and issue <> 'INFRA-0' and abs(hashtext(token)) %% %d = %d`, Rounds, r)
-}
-
-// DeleteDead deletes the dead rows' copies and bulk (Round).
-const DeleteDead = `delete from claims where token like '%~%' or issue = 'INFRA-0'`
 
 // Retired writes count visible claims of the project bulk, each retired, on an issue and a tree of
 // its own (BULK-1 to BULK-<count>), each failure padded as Visible pads them, so a page holds about

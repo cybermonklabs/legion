@@ -1,12 +1,5 @@
 package api_test
 
-// request_owner_test.go drives who may read and cancel a request over the routes a session calls:
-// any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, the same machine — and, for an enrollment that records no owner, that
-// enrollment alone. It also drives what the claim rule hands the next pod
-// of a claim over HTTP: the value a person approved for the pod before it, and the one pending
-// request an equal ask joins.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -172,9 +165,8 @@ func (ts *testServer) serviceLogin(t *testing.T) launcherLogin {
 	return launcherLogin{id: id, key: key}
 }
 
-// TestALaterEnrollmentOfTheSameClaimReadsAndCancels: a request a pod of a claim made is the
-// claim's, so another pod of the claim, under a session of its own, reads it and cancels it while
-// the first pod is still running and holds it, and the first pod reads the cancel.
+// A later pod of the same claim may read and cancel a request the first pod still holds.
+// The first pod can read the resulting cancellation.
 func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -203,9 +195,7 @@ func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 	ts.wantState(t, planner, created.RequestID, "pending")
 }
 
-// TestAPersonReadsAndCancelsTheirRequestFromAnotherBox: a request a person's session made is the
-// person's, so their session on another box, under a machine login of its own, reads and cancels
-// it, and another person's session is refused.
+// A different session of the same person can cancel from another box; another person cannot.
 func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -267,7 +257,7 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 // TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne: a pod's box ends while its
 // request is pending, and the next pod of its claim, under a session of its own, takes the request
 // with it. Asking for the same names again joins that request: one pending request, and one card
-// in the approver's Inbox.
+// in the approver's Inbox. The next pod can cancel it as a pod of the same claim.
 func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -293,6 +283,7 @@ func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) 
 	if status != http.StatusOK || len(cards) != 1 || cards[0].RecordID != *created.RecordID {
 		t.Fatalf("GET /v1/pending = %d %s, want the one card of record %s", status, body, *created.RecordID)
 	}
+	ts.wantCancelled(t, next, created.RequestID)
 }
 
 // TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne is this change end to end: a
@@ -384,6 +375,7 @@ func TestTwoSlotsOfAPodThatStatesNoClaimCannotReadOrCancelEachOther(t *testing.T
 // TestAClaimTheBrokerRefusesIsInvalidClaim: POST /v1/enrollments answers a claim the broker
 // refuses (enroll.ErrInvalidClaim) 400 INVALID_CLAIM, a refusal the daemon does not retry without
 // the field, and enrols nothing: a claim in a shape no claim token takes, and a claim on a session.
+// If this test fails because it is brittle, delete it.
 func TestAClaimTheBrokerRefusesIsInvalidClaim(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

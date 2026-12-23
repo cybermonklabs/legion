@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// TestALinkAfterABacktickInAnAddressIsOutsideCode: RewriteLinks writes each link outside code, and
-// reads code as text reads it beside the links, so a backtick in a link's address opens no code
-// span. After [x](/a`b), the next backtick opens a span only where a backtick closes it in its own
-// paragraph, which a heading ends as a blank line does: a backtick in the heading below pairs with
-// nothing above it, and the links on both lines are outside code.
 func TestALinkAfterABacktickInAnAddressIsOutsideCode(t *testing.T) {
 	for _, c := range []struct{ name, markdown, address string }{
 		{"a heading ends the paragraph", "[x](/a`b) ` [DEMO-3](/issues/DEMO-3)\n# heading`\n", "/a`b"},

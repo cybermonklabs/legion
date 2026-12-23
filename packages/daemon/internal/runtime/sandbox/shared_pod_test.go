@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // implementerToken is the implementer of the rig's tree root issue: a role of the architect's own
@@ -286,7 +287,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
-	if err := <-spawned; err != nil {
+	if err := testwait.Receive(t, "the reviewer's Spawn", spawned); err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}
 }

@@ -1,8 +1,3 @@
-// Package secretstoretest holds what every secret store's tests share: StoreContract, the meaning
-// of each read the broker and the agent-secrets CLI make of a store, and WriterContract, the
-// meaning of each write the CLI makes, which each store runs against its fake and, where it has a
-// live tag, against its live service; and the wrappers a test of the policy or the request
-// machine puts around a store to count, hold or fail its calls.
 package secretstoretest
 
 import (
@@ -303,6 +298,16 @@ var storeCases = []storeCase{
 			if want := id != r.Prefix+"off-key"; onKey(t, ls) != want {
 				t.Errorf("%s: OnKey %t, want %t", id, !want, want)
 			}
+			described, err := r.Store.Describe(context.Background(), id, secretstore.ReadOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if described.KeyReference != ls.KeyReference {
+				t.Errorf("%s: Describe key reference %q, List %q", id, described.KeyReference, ls.KeyReference)
+			}
+		}
+		if r.OffKey && byID[r.Prefix+"on-key"].KeyReference == byID[r.Prefix+"off-key"].KeyReference {
+			t.Error("the on-key and off-key fixtures lost their distinct raw key references")
 		}
 	}},
 	{"Unfilled is a create that waits for its value", func(t *testing.T, r StoreRig) {

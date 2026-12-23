@@ -41,6 +41,7 @@ func holdLease(t *testing.T, home, session string) {
 // call), the process has ended, and the store holds the agent's one session, under its id, and no
 // session with a new id.
 func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	holdLease(t, filepath.Join(r.dir, "engine", "home"), r.session)
 	before := len(r.stand.requests())
@@ -70,6 +71,7 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 // later, while the reply that call made can still reach the engine. The answer ends with the lease
 // fault and posts nothing: the sealed session holds no reply.
 func TestAnswerWhoseSessionIsReplacedMeanwhileIsALease(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	files := testbin.SessionFiles(t, r.sessions)
 	if len(files) != 1 {

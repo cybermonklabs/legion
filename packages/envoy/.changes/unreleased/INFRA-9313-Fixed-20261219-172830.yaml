@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  A session that traded at the broker as its machine, before its person ran `agent-secrets login`
+  there, keeps writing under its session name once it trades as the person. The broker admits a
+  person's sign-in under a live session name held by the machine account its actor token proves,
+  where that machine's own trade under the name would be granted now (its entry, its fixed
+  session, its entry's person's hold and project access). The machine account keeps holding the
+  name: the admission takes nothing, excludes nobody, and changes no token already minted under
+  it. It is account-wide: every person whose sign-in proves a machine of that account is admitted
+  the same way. The machine's authorization is read at each trade, so what such a trade mints
+  under the name, its token or approve grant, ends within five minutes, and a hold of the
+  machine's entry person reaches the session at its next trade; the person's own launcher
+  credential is theirs as before and enrols nothing under the machine's name. Where Dispatch
+  cannot be asked about that person's hold or project, the trade is refused
+  `503 temporarily_unavailable`, which the client trades again on.
+
+  A trade refused a held session name now says what holds it, by kind alone (the configuration,
+  another person, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+  Actions workflow), or, where it is the trading person's own other identity, names that person,
+  and says what to do, and that the holder keeps the name until 90 days after the last token
+  minted under it expires. It never names another person, an account or a credential id. The
+  refusal's log line gains `holder`, the holding principal, for the operator.
+time: 2026-12-19T17:28:30Z
+custom:
+    Issue: INFRA-9313

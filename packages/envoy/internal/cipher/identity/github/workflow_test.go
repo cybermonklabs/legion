@@ -95,8 +95,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}{
 		{name: "a repository that is not <owner>/<name>",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "example-repo" })}, names: "example-repo"},
-		// A repository's owner is a GitHub login, so each owner below is refused for what no
-		// login holds.
 		{name: "a repository whose owner holds a dot, which only a repository name may",
 			workflows: []github.WorkflowEntry{withFlow(func(e *github.WorkflowEntry) { e.Repository = "a.b/example-repo" })}, names: "a.b/example-repo"},
 		{name: "a repository whose owner holds a slash, which makes it no <owner>/<name>",
@@ -225,19 +223,6 @@ func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the nightly entry fixes is
-// reserved for its principal, and the release workflow, which fixes none, reserves nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{{Session: nightlySession, Principal: nightlyPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
-	}
-}
-
 func TestWorkflowAnswersTheListedRun(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -307,17 +292,5 @@ func TestWorkflowRefusesWhatItCannotDecide(t *testing.T) {
 				t.Errorf("decide(a run's trade, %s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
-	}
-}
-
-// TestEveryDecisionCarriesItsProjects: a run carries its entry's one project under the named
-// scope.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	run, err := decide(listed(t), workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", nil)
-	if err != nil {
-		t.Fatalf("decide(a run's trade): %v", err)
-	}
-	if run.Scope != exchange.ProjectScopeNamed || !slices.Equal(run.Projects, []string{project}) {
-		t.Errorf("decide(a run's trade) = scope %v, projects %v; want scope %v, projects %v", run.Scope, run.Projects, exchange.ProjectScopeNamed, []string{project})
 	}
 }

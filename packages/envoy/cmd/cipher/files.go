@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/files.go
 package main
 
 import (
@@ -51,7 +50,7 @@ func writeFileAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // a no-op once the rename has taken it
+	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err

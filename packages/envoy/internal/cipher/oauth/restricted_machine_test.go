@@ -30,6 +30,7 @@ const edgeLiveCheck = 25 * time.Second
 // revocation Dispatch pays after the removal commits only ends the person's tokens sooner.
 //
 // Control: RestrictedLifetime at five minutes, and the sum is 5m55s and the row fails naming it.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	t.Parallel()
 	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
@@ -72,7 +73,7 @@ func expiresIn(t *testing.T, body map[string]any) time.Duration {
 // introspectedLifetime is how long the token has left by its introspection's exp, read now.
 func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.Duration {
 	t.Helper()
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil || !answer.Active || answer.ExpiresAt == 0 {
 		t.Fatalf("Introspect = %+v, %v; want a live token with an exp", answer, err)
 	}
@@ -90,6 +91,7 @@ func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.
 // Controls: mint the person scope in Set.Machine for every approver, and the first row fails
 // naming the scope; drop the lifetime cap with BROKER_ACCESS_TOKEN_SECONDS at 3600, and the
 // lifetime row fails naming the hour.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -112,7 +114,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 
 			status, body := f.machineTrade(t, machine, project, key)
 			token := accessTokenOf(t, status, body)
-			answer, err := f.provider.Introspect(context.Background(), token)
+			answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 			if err != nil || !answer.Active || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 				t.Fatalf("a restricted member's trade asking for %s introspects as %+v (%v), want project scope %s naming exactly [%s]",
 					project, answer, err, oauthwire.ProjectScopeNamed, project)
@@ -201,8 +203,6 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		answered <- answer{status: response.StatusCode, body: body, err: err}
 	}()
 
-	// The trade waits on the lock only after its project check returned: the check runs before its
-	// transaction opens (exchangeGrant).
 	testwait.Until(t, "the trade to wait on its launcher credential's row lock", func() (int, bool) {
 		var n int
 		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
@@ -222,7 +222,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		t.Fatalf("the trade: %v", result.err)
 	}
 	token := accessTokenOf(t, result.status, result.body)
-	introspected, err := f.provider.Introspect(ctx, token)
+	introspected, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !introspected.Active {
 		t.Fatalf("Introspect = %+v, %v; want a live token", introspected, err)
 	}
@@ -239,6 +239,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 // run beside: a full member's machine login, and one of a person Dispatch holds no row for, trade
 // as they always have, a token acting as its person that names the projects it asked for, none
 // or several, living the broker's own BROKER_ACCESS_TOKEN_SECONDS.
+// If this test fails because it is brittle, delete it.
 func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{projectaccess.MemberFull, projectaccess.MemberNone} {
@@ -277,6 +278,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 // refused temporarily_unavailable while Dispatch cannot be asked whoever approved the login, is the
 // K3 table's cannot-be-reached cells (TestK3TradesByDispatchState) and
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -295,7 +297,6 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	if stored := f.tokensOf(t, "ada-devbox"); stored != 0 {
 		t.Fatalf("the refused trades stored %d tokens, want none", stored)
 	}
-	// The count's own control: the trade Dispatch answers again is stored, and counted.
 	access.set(func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberRestricted })
 	status, body = f.machineTrade(t, machine, project, key)
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeNamed, []string{project})

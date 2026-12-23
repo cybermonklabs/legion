@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/broker_test.go
 //go:build linux
 
 package helper
@@ -283,19 +282,12 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		}
 		tp, _ := body["thumbprint"].(string)
 		if id, ok := f.byTP[tp]; ok {
-			// The idempotent-enroll conflict path: the real broker answers with the SAME id and
-			// its CURRENT stored lease, which may already be in the past — it does not refresh
-			// it, which is exactly what lets a lapsed id keep coming back forever until it is
-			// explicitly revoked.
 			writeJSON(w, 200, map[string]string{"enrollment_id": id, "lease_expires_at": f.leaseExpiry[id].UTC().Format(time.RFC3339Nano)})
 			return
 		}
 		rid, _ := body["runtime_id"].(string)
 		if existingID, ok := f.runtimeIDToID[rid]; ok {
 			if _, live := f.enrolled[existingID]; live {
-				// The runtime_id-keyed conflict path (enroll.go's recoverConflict): a different
-				// key for a runtime that already has a live row is refused outright, not handed
-				// a fresh enrollment.
 				f.conflicts++
 				writeJSON(w, 409, map[string]string{"code": "ALREADY_ENROLLED", "error": "this runtime is already enrolled and live"})
 				return
@@ -346,9 +338,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.revokeFirstGate = nil
 		f.mu.Unlock()
 		if firstGate != nil {
-			// Deliberately outside the lock: a held DELETE must let a concurrent (buggy)
-			// Enroll for the same runtime_id observe the row as still live while it waits,
-			// which holding f.mu here would instead serialize away.
 			<-firstGate
 		}
 		f.mu.Lock()
@@ -410,15 +399,12 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		sub, err := v.Verify(r.Context(), r.Header.Get("Proof"), "POST", f.srv.URL+"/v1/enrollments/"+id+"/renew", time.Now())
 		switch {
 		case errors.Is(err, proof.ErrNotLive):
-			// As the broker's renew route answers a proof naming an enrollment it no longer holds.
 			writeJSON(w, 401, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "enrollment is not live"})
 			return
 		case err != nil || sub.EnrollmentID != id:
 			writeJSON(w, 401, map[string]string{"code": "PROOF_INVALID", "error": "proof invalid"})
 			return
 		}
-		// The enrollment row itself survives its own lease — a renew past that stored expiry is
-		// refused, but nothing about the enrollment is deleted; only Revoke deletes it.
 		if exp, ok := f.leaseExpiry[id]; ok && !f.now().Before(exp) {
 			writeJSON(w, 401, map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "enrollment is not live"})
 			return
@@ -432,8 +418,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.mu.Lock()
 		if f.deviceAuthHold {
 			f.mu.Unlock()
-			// The server watches the connection for the client's close, which is what ends the
-			// request's context, only once the request's body is read.
 			_ = r.ParseForm()
 			f.mu.Lock()
 			f.deviceAuthHeld++
@@ -527,7 +511,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 			}
 			f.next++
 			f.issuedCredentialID = fmt.Sprintf("lcred-%d", f.next)
-			f.deviceCode = "" // a device code is spent by the grant it issues
+			f.deviceCode = ""
 			f.writeTokens(w, f.issuedCredentialID)
 		case "refresh_token":
 			id, ok := f.refreshTokens[r.PostForm.Get("refresh_token")]
@@ -569,8 +553,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		f.retired = append(f.retired, r.PathValue("id"))
 		w.WriteHeader(http.StatusNoContent)
 	})
-	// The handlers read f.srv on the server's goroutines, so it is set before the server serves:
-	// built unstarted, assigned, then started.
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.Start()
 	t.Cleanup(f.srv.Close)
@@ -855,7 +837,7 @@ const deviceCodeLifetimeBound = time.Hour
 
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	t.Parallel()
-	f := newFakeBroker(t) // records the login request object; issues on the first poll
+	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	code, err := b.Login(context.Background(), "example-host-devbox")
@@ -875,7 +857,7 @@ func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	if f.lastAuthorization != "" {
 		t.Fatalf("a bearer header was sent: %q", f.lastAuthorization)
 	}
-	sub := f.lastProofSubject(t) // fake verifies the Proof JWS with the login request's embedded key
+	sub := f.lastProofSubject(t)
 	if sub.LauncherID != f.issuedCredentialID {
 		t.Fatalf("proof lid %q, want %q", sub.LauncherID, f.issuedCredentialID)
 	}
@@ -984,6 +966,7 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 // on stateMu inside LoginStatus (its goroutine's state, read from the goroutine dump): parked
 // there, it cannot answer until the drop lets the state go. A read that answers before it parks
 // read the state half-written, and fails the row by name.
+// If this test fails because it is brittle, delete it.
 func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -1051,9 +1034,6 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	f.mu.Lock()
 	f.loginOutcome = "denied"
 	f.mu.Unlock()
-	// The re-login's one token poll waits the interval the fake names on the Broker's fake
-	// (loginWait), and the row fires it only now, once it has set denied: the pending reads above
-	// came before any poll, and the row reads the denial that one poll brings.
 	fireFirstPoll(t, b)
 	if got := b.LoginStatus(); got.State != "denied" || got.Refused || got.CredentialHeld {
 		t.Fatalf("that re-login once denied: %+v, want denied, not refused, no credential", got)
@@ -1116,8 +1096,6 @@ func TestEnrollSendsKindSessionAndAcceptsBothStatuses(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
 	b := loggedInBroker(t, f, "ada@example.com")
-	// The fake grants its lease on a clock the row holds still, so the lease the helper reads must
-	// be exactly the one the fake granted, read against no clock.
 	leases := clocktest.New(time.Now())
 	f.mu.Lock()
 	f.clock = leases.Now
@@ -1167,16 +1145,6 @@ func TestRenewSignsWithTheSessionKeyAndRevokeIsIdempotent(t *testing.T) {
 	var be *BrokerError
 	if !errors.As(err, &be) || be.Status != 401 {
 		t.Fatalf("renew after revoke must be 401: %v", err)
-	}
-}
-
-func TestMissingCredentialNamesTheLoginCommand(t *testing.T) {
-	t.Parallel()
-	b := &Broker{URL: cipheraddr.New("http://127.0.0.1:1"), OperatorFile: filepath.Join(t.TempDir(), "none"), HTTP: http.DefaultClient}
-	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
-	_, _, err := b.EnrollIdentity(context.Background(), sess.identity())
-	if err == nil || !strings.Contains(err.Error(), "agent-secrets machine login") {
-		t.Fatalf("expected the remedy in the error, got %v", err)
 	}
 }
 

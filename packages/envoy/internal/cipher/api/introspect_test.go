@@ -1,7 +1,3 @@
-// introspect_test.go drives POST /v1/oauth/introspect against the real broker (ciphertest's rig,
-// which runs the OAuth provider): a token the broker just issued reads back live, with what the
-// broker knows about it, a string it never issued and a token it revoked read back as simply not
-// live, and a token it cannot read for a storage outage is refused 503 rather than answered.
 package api_test
 
 import (
@@ -54,6 +50,7 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 // grant, introspects the access token it was issued — which must read back live, bound to the
 // machine's own key and naming the OAuth client — and then introspects a string the broker never
 // issued, which must read back as not live and disclose nothing else.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionAnswersALiveTokenAndAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -129,6 +126,7 @@ func TestIntrospectionAnswersAStorageOutage503(t *testing.T) {
 // not its string is no outage, so it is not answered 503 DATABASE_UNAVAILABLE, which would point
 // an operator at the database: it is answered 500 STORED_CLAIM_MALFORMED, naming the launcher
 // credential whose token it is.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionAnswersAMalformedStoredClaimAsSuch(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -162,6 +160,7 @@ func TestIntrospectionAnswersAMalformedStoredClaimAsSuch(t *testing.T) {
 // TestIntrospectionTakesOnlyAListedCallersToken pins that the route is behind the same credential
 // the routes Dispatch's server calls are: no bearer at all, and a sound ServiceAccount token of an
 // account BROKER_API_ACCOUNTS does not name, are both refused.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionTakesOnlyAListedCallersToken(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

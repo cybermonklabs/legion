@@ -18,64 +18,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// landingGitHub stands in for GitHub as the landing reads and writes it with no merge queue: main's
-// head, each commit's tree and parents, each member's pull request, the merge-bot check runs the
-// App posted, and each merge the App asks for. As GitHub does (merge-queue-spike, arm a), it
-// refuses a merge of a head where the App's merge-bot does not pass, and a stack merge fails unless
-// it passes at every layer. Every call is recorded in order.
 type landingGitHub struct {
 	*stagingReads
-	mu      sync.Mutex
-	main    string
-	commits map[string]mergebot.Commit
-	pulls   map[int]*landingPull
-	// stacks names each GitHub stack by its top layer: its layers, bottom first.
-	stacks map[int][]int
-	// checks is the conclusion of the App's last merge-bot check run on each head.
-	checks   map[string]string
-	calls    []string
-	requests map[string]*stackRequest
-	// members is how many pull requests the tested group holds: main's tree is the tested tree
-	// once all of them merged, and wrongTree makes it another.
-	members   int
-	wrongTree bool
-	applied   []int
-	commitN   int
-	// pending is how many reads of a stack merge answer pending before GitHub runs it.
-	pending int
-	// refuse answers a merge of the pull request with GitHub's refusal; fail and lose answer it
-	// with an error of unknown outcome, fail before GitHub applies it and lose after.
-	refuse      map[int]string
-	fail, lose  map[int]bool
-	failPostFor map[string]bool
-	// failPostAt answers a success post on the head with an error of unknown outcome.
-	failPostAt map[string]bool
-	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
-	onMerge   func()
-	failStack bool
-	// workflows is whether each merge and stack merge, in order, asked for the workflows profile.
-	workflows []bool
-	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
-	// App's merge-bot passes on its head.
-	autoMerge map[int]bool
-	// onPost runs, holding the stand-in's lock, before GitHub takes a check run post.
-	onPost func(githubapp.CheckRunPost)
-	// checkReadFail answers a read of the App's merge-bot check at the head with an error;
-	// checkReads is each read, in order: the head and its answer.
+	mu            sync.Mutex
+	main          string
+	commits       map[string]mergebot.Commit
+	pulls         map[int]*landingPull
+	stacks        map[int][]int
+	checks        map[string]string
+	calls         []string
+	requests      map[string]*stackRequest
+	members       int
+	wrongTree     bool
+	applied       []int
+	commitN       int
+	pending       int
+	refuse        map[int]string
+	fail, lose    map[int]bool
+	failPostFor   map[string]bool
+	failPostAt    map[string]bool
+	onMerge       func()
+	failStack     bool
+	workflows     []bool
+	autoMerge     map[int]bool
+	onPost        func(githubapp.CheckRunPost)
 	checkReadFail map[string]bool
 	checkReads    []string
-	// unpaged is a head whose page of the open pull request list holds no whole read of the App's
-	// merge-bot check runs there, and listFail answers the list with an error.
-	unpaged  map[string]bool
-	listFail bool
-	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
-	// recorded before it, and prepared whether it asked for the workflows profile; failPrepare
-	// answers the mint with an error.
-	prepares    []int
-	prepared    []bool
-	failPrepare bool
-	// texts is the title and summary of the App's last merge-bot check run on each head.
-	texts map[string]string
+	unpaged       map[string]bool
+	listFail      bool
+	prepares      []int
+	prepared      []bool
+	failPrepare   bool
+	texts         map[string]string
 }
 
 func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
@@ -93,6 +67,7 @@ type landingPull struct {
 	head, base     string
 	merged, closed bool
 	mergeCommit    string
+	mergedAt       time.Time
 }
 
 type stackRequest struct {
@@ -116,7 +91,6 @@ func (g *landingGitHub) numberOf(head string) int {
 	return 0
 }
 
-// apply makes the squash commit of number on main, as GitHub's merge does.
 func (g *landingGitHub) apply(number int) string {
 	g.commitN++
 	g.applied = append(g.applied, number)
@@ -128,14 +102,14 @@ func (g *landingGitHub) apply(number int) string {
 			tree = "another-tree"
 		}
 	}
-	g.commits[sha] = mergebot.Commit{Tree: tree, Parents: []string{g.main}}
+	at := botPassAt.Add(time.Duration(g.commitN) * time.Second)
+	g.commits[sha] = mergebot.Commit{Tree: tree, Parents: []string{g.main}, CommittedAt: at}
 	g.main = sha
 	p := g.pulls[number]
-	p.merged, p.closed, p.mergeCommit = true, true, sha
+	p.merged, p.closed, p.mergeCommit, p.mergedAt = true, true, sha, at
 	return sha
 }
 
-// pushMain moves main by a push that is none of the bot's merges.
 func (g *landingGitHub) pushMain() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -152,12 +126,9 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	if !ok {
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
-	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
+	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}, nil
 }
 
-// OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
-// its head now, whether or not the window's read holds it, with the App's merge-bot check there
-// unless the head is unpaged.
 func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -222,7 +193,6 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	return int64(len(g.calls)), nil
 }
 
-// text is the title and summary of the App's last merge-bot check run on head.
 func (g *landingGitHub) text(head string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -240,15 +210,12 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 	return g.checks[head], nil
 }
 
-// editTitle edits the pull request's title, its head unchanged, so that pr-title no longer passes
-// at that head: GitHub refuses its merge, as it refuses any merge whose required check fails.
 func (g *landingGitHub) editTitle(number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refuse[number] = `Required status check "pr-title" is failing.`
 }
 
-// mergeOutside merges the pull request at its head as another token does, on main as it stands.
 func (g *landingGitHub) mergeOutside(number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -256,7 +223,6 @@ func (g *landingGitHub) mergeOutside(number int) {
 	g.apply(number)
 }
 
-// posts is every check post of the calls, in order.
 func (g *landingGitHub) posts() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -329,7 +295,6 @@ func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id stri
 			r.reads++
 			return mergebot.StackMerge{Status: r.status}, nil
 		}
-		// GitHub evaluates the rules of every layer when the merge runs.
 		r.status = mergebot.StackMergeMerged
 		for _, layer := range g.stacks[top] {
 			if g.checks[g.pulls[layer].head] != "success" {
@@ -346,7 +311,6 @@ func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id stri
 	return mergebot.StackMerge{Status: r.status, Message: r.reason, Commit: r.commit}, nil
 }
 
-// merges is every merge request of the calls, in order.
 func (g *landingGitHub) merges() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -365,9 +329,6 @@ func (g *landingGitHub) check(head string) string {
 	return g.checks[head]
 }
 
-// wireLandingGitHub wires a stand-in GitHub, main at the staging rig's base, as the landing's
-// reads and writes, holding a pull request for each member of the rig's group, and the window
-// lease. stacks names each GitHub stack among the members by its top layer.
 func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
@@ -394,9 +355,6 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	return g
 }
 
-// newLandingRig is a staging rig in land mode whose group of four has passed its staging, with the
-// stand-in GitHub wired as the landing's reads and writes. layers, if any, make a GitHub stack of
-// the group's members of those numbers, bottom first, in a repository whose stack route is proven.
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	r := newStagingRig(t)
@@ -420,8 +378,6 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	}
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	// The step that passes the staging goes on to land it; it lands nothing without the lease, so
-	// each test starts from a passed staging whose landing has not begun.
 	lease := r.b.WindowLease
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
 	r.step(t)
@@ -435,7 +391,6 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	return r, g
 }
 
-// landed is whether the staging ended as a whole landing: passed, ended, never discarded.
 func landed(t *testing.T, r *stagingRig) bool {
 	t.Helper()
 	s := r.first(t)
@@ -455,9 +410,6 @@ func landingFailure(t *testing.T, r *stagingRig) string {
 	return failure
 }
 
-// Each member merges once, squashed, pinned to the head its staging tested, one at a time in the
-// staging's order; main's tree after the last merge is the tested tree, and the staging lands
-// (merge-queue-spike arms b and c).
 func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
@@ -474,7 +426,6 @@ func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	}
 }
 
-// No pull request merges, and no head gets merge-bot, before the staging's check passed.
 func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
@@ -492,9 +443,6 @@ func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	}
 }
 
-// Main moved before the first merge by a push that is none of the bot's merges. The bot merges
-// nothing, posts no success, and the landing ends without landing, so the group is tested again on
-// the new main.
 func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.pushMain()
@@ -509,8 +457,6 @@ func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
 	}
 }
 
-// Before its first merge the bot takes a main that moved to another commit holding the tree the
-// staging was built on; it merges on that commit, and the group lands.
 func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
@@ -521,7 +467,6 @@ func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 	}
 }
 
-// A staging whose landing stopped supplies no tested tree: the bot merges nothing more of it.
 func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	r, g := newLandingRig(t)
 	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
@@ -535,8 +480,6 @@ func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	}
 }
 
-// Main moves between the bot's first and second merge: the first stays merged, no later member
-// merges, and no unmerged head is left with merge-bot success.
 func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	r, g := newLandingRig(t)
 	first := true
@@ -560,9 +503,6 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	}
 }
 
-// A member's title is edited after its group passed, its head unchanged, so pr-title no longer
-// passes at that head and GitHub refuses the member's merge. The bot posts merge-bot failure on it,
-// stops the group and merges nothing more of it, so the rest go back for another test.
 func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.editTitle(2)
@@ -584,11 +524,6 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	}
 }
 
-// A merge already done counts as the bot's own when the pull request merged at the head its
-// staging tested and main stands at that merge, on the commit the landing expected: GitHub applied
-// a merge whose answer the bot lost, and the bot neither merges it again nor fails. A merge at
-// another head, onto a parent other than the commit the bot read, or with main moved past it, is
-// none of the bot's, and the landing ends.
 func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	t.Run("answer lost", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -623,10 +558,6 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	}
 }
 
-// GitHub's auto-merge merges a pull request the moment the bot's merge-bot success passes on its
-// head, so GitHub refuses the bot's own merge of it. That merge, at the tested head with main
-// standing at it on the commit the landing expected, is the bot's own, and the group lands. Where
-// main moved past it before the bot read it, it is none of the bot's, and the landing ends.
 func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -655,8 +586,6 @@ func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	})
 }
 
-// After the last merge main's tree must be the tested tree; where it is not, the staging ends
-// without landing and the bot says so (merge-queue-spike, arm c).
 func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.wrongTree = true
@@ -666,10 +595,6 @@ func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	}
 }
 
-// A GitHub stack lands with one merge-async call on its top layer, squashed and pinned to the top
-// layer's tested head, after merge-bot success on every layer and on no head of another unit
-// (merge-queue-spike, arms a, f1 and f1b). GitHub answers pending first: the bot waits for the
-// result before anything after the stack, and never merges a layer by itself.
 func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1
@@ -695,7 +620,6 @@ func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
 	}
 }
 
-// Print and off leave a landing as it is; stage ends it and merges nothing.
 func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
@@ -712,8 +636,6 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 	}
 }
 
-// A member whose head moved, that closed, or that merged outside the landing, and one no longer
-// ready, ends the landing before the bot merges it or posts merge-bot on it.
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
 	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
 		t.Run(kind, func(t *testing.T) {
@@ -738,8 +660,6 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 	}
 }
 
-// Drain starts no merge: a landing in flight merges nothing more and ends; a stack merge GitHub is
-// running is waited for first.
 func TestMergeBotDrainMergesNothingNew(t *testing.T) {
 	t.Run("before any merge", func(t *testing.T) {
 		r, g := newLandingRig(t)

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // InboxVariable names the inbox socket in Claude Code's environment, which its MCP servers inherit:
@@ -73,8 +75,8 @@ const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
 // listenInbox opens the inbox and serves it until close, handing each request to the loop; clock
 // is the bridge's (Config.Clock), which the flush of what a client is owed runs on.
-func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp("", inboxDirPrefix)
+func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
+	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
@@ -115,6 +117,14 @@ const (
 	inboxFlushTimeout = 100 * time.Millisecond
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
+
+// A released binary keeps inboxFlushTimeout. A test running stand-ins gives the flush its deadline
+// through programbound.
+var inboxFlushTimeoutBound = inboxFlushTimeout
+
+func init() {
+	programbound.Register(&inboxFlushTimeoutBound)
+}
 
 // owed is one response in the order the client wrote its inbox lines. A turns watch takes
 // over that connection after all earlier replies, if any.
@@ -166,7 +176,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 		}
 		_ = conn.SetReadDeadline(time.Now())
 		select {
-		case <-clock.After(inboxFlushTimeout):
+		case <-clock.After(programbound.Of(&inboxFlushTimeoutBound)):
 			_ = conn.SetWriteDeadline(time.Now())
 		case <-served:
 		}

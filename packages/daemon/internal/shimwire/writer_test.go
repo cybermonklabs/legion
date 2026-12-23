@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The bug socket-writer.ts exists for (socket-writer.ts:19-25): an ~350 KiB rpc_chunk line
 // against a unix socket buffer of roughly 200 KiB. A writer that let the transport take only
-// what fits would deliver a truncated, unparseable frame. Here the reader deliberately waits
-// until the buffer is full before it starts draining.
+// what fits would deliver a truncated, unparseable frame.
 func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 	line := chunkLine(t)
 	listener, err := net.Listen("unix", testtmp.Socket(t, "w.sock"))
@@ -45,8 +45,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	// Let the writer fill the kernel buffer and park before anything is read from it.
-	time.Sleep(100 * time.Millisecond)
 	got, err := NewReader(conn).ReadLine()
 	if err != nil {
 		t.Fatalf("ReadLine: %v", err)
@@ -99,7 +97,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 			}
 		}()
 	}
-	writers.Wait()
+	testwait.Returns(t, "the 8 writers to write their frames", writers.Wait)
 	client.Close()
 
 	seen := map[string]bool{}

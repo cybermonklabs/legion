@@ -380,6 +380,7 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 	t.Parallel()
 	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
 		t.Run(capture, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			if capture == "not-a-fork.http" {
 				p.req.URL = forkLibraryURL
@@ -465,6 +466,7 @@ func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			parent := forkFileURL(p.parent)
 			key := "url." + forkFileURL(p.library) + ".insteadOf"
@@ -569,6 +571,7 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []string{"ls-remote", "fetch"} {
 		t.Run("the "+verb, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			home := value(p.opts.Env, "HOME")
 			p.run(p.clone, "config", "--local", "credential.helper", "!invented-clone-helper")
@@ -585,11 +588,50 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 	}
 }
 
+// TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential checks that the parent's ls-remote
+// and the fetch of the tip the clone lacks ask the parent at Options.LsRemoteOrigin, as the
+// visibility read does, so a test that names an origin no network serves reaches no github.com
+// through a fork's parent either. The origin here serves the parent as acme/sample-project.git, so
+// the parent's history still counts as held and the push of a clean line passes.
+func TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential(t *testing.T) {
+	t.Parallel()
+	h := newForkHarness(t)
+	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
+	h.publishParentMain(t)
+	h.commit(t, h.clone, "push.md", "a clean line\n")
+	origin := t.TempDir()
+	if err := os.Mkdir(filepath.Join(origin, "acme"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.parent, filepath.Join(origin, "acme", "sample-project.git")); err != nil {
+		t.Fatal(err)
+	}
+	opts := h.options(t)
+	opts.LsRemoteOrigin = forkFileURL(origin)
+	wantReport(t, New(opts).Push(bound(t), h.request()))
+	parent := opts.LsRemoteOrigin + "/acme/sample-project.git"
+	asked := map[string]int{}
+	for _, call := range h.calls(t, "git") {
+		if slices.ContainsFunc(call.Argv, func(arg string) bool { return strings.Contains(arg, forkParentURL) }) {
+			t.Errorf("a git call named the parent at github.com: %q", call.Argv)
+		}
+		for _, verb := range []string{"ls-remote", "fetch"} {
+			if slices.Contains(call.Argv, verb) && (slices.Contains(call.Argv, parent) || slices.Contains(call.Argv, "remote.parent.url="+parent)) {
+				asked[verb]++
+			}
+		}
+	}
+	if asked["ls-remote"] != 1 || asked["fetch"] != 1 {
+		t.Errorf("the parent was read at %s by %d ls-remote and %d fetch calls, want one of each", parent, asked["ls-remote"], asked["fetch"])
+	}
+}
+
 // TestAParentTagTheCloneLacksIsNotFetched checks that missing tag-only ids neither put blobs
 // in the scratch nor hide commits from the rule pass.
 func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 	t.Parallel()
 	t.Run("a blob tag beside a missing branch tip", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		line, _ := parentProbeLine("parent-base.md", "the parent's push base")
 		h.commit(t, h.clone, "parent-base.md", line)
@@ -628,6 +670,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 	})
 
 	t.Run("an annotated tag whose commit alone reaches a pushed commit", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		line, report := parentProbeLine("push-base.md", "a commit of the push")
 		h.commit(t, h.clone, "push-base.md", line)
@@ -754,6 +797,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			ctx, check := row.setup(t, p, bound(t))
 			before := p.cloneState(t)

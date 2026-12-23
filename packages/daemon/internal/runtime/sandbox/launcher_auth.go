@@ -127,8 +127,9 @@ var (
 
 // LauncherResolver rejects unknown pods from informer state before consulting credentials. A
 // launcher must name one of its Sandbox's roles (sandboxRoles): a role a pod of its kind is built
-// with now, or one its stored template names, so a role removed from the deployment can still
-// authenticate to let a pending stop reach its child; the project controller's pod is built with,
+// with now, or one its stored template names, so a slot the pod holds that a pod built now would
+// not, such as an agent the issue's plan no longer names, can still authenticate to let a pending
+// stop reach its child; the project controller's pod is built with,
 // and names, the controller alone. The pod kind derives the claim (podKind.claimToken).
 // Tokens minted here are cached as hashes. After a restart, a known role's Secret is read once
 // however often its launcher says hello (launcherCredential), so unauthenticated hellos cannot
@@ -418,8 +419,8 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 		return errTokenNotCurrent
 	}
 	// The roles the pod was built with (templateRoles), the roles launcherBound holds a pod to: a
-	// pod recreated from a template built before a role of the deployment has no Secret of that
-	// role, and a binding that asked for one would fail at every hello of the pod.
+	// pod recreated from a template built before an agent of the issue's plan has no Secret of
+	// that agent's slot, and a binding that asked for one would fail at every hello of the pod.
 	var unbound []claim.Role
 	for _, each := range templateRoles(v.sandbox) {
 		if credential, held := r.launcherAuth.lookup(roleSecretName(name, each), sandboxUID); !held || credential.podUID != string(podUID) {

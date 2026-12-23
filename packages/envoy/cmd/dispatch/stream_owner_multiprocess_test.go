@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,7 +32,15 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	srv, url := multiprocessNATS(t)
 	urls := []string{url}
 	_, js := streamCheckBus(t, url)
+	// The notification stream is provisioned, but Dispatch must not create a missing private bucket.
+	if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatalf("remove the fixture's private-projects bucket: %v", err)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.PrivateProjectsBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
+	}
 	const shortWindow = time.Minute
+	const keeperPeriod = 2 * time.Second
 	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
 	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
@@ -41,7 +50,10 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	first := testnats.WatchStreamWrites(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
+		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{
+			"ENVOY_STREAM_MAX_BYTES":           "1048576",
+			"DISPATCH_TEST_STREAM_KEEP_PERIOD": keeperPeriod.String(),
+		},
 	})
 	p.waitHealthy(t)
 	project := uniqueProjectKey(t, "STR")
@@ -49,6 +61,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	keyA, _ := p.createIssueIn(t, project, "Issue A", "Written before NATS restarts.")
 	seqA := waitForStreamWitnessIssue(t, js, before.State.LastSeq, keyA)
 	t.Logf("issue A (%s) reached stream sequence %d", keyA, seqA)
+	p.WaitForOutput(t, "dispatch: the private-projects bucket waits for topology provisioning")
 	if got := first.Take(t); len(got) != 0 {
 		t.Fatalf("Dispatch's startup wrote streams: %v", got)
 	}
@@ -67,8 +80,9 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	// An owner would have reconciled on reconnect or on a keeper tick by the end of this span.
-	time.Sleep(70 * time.Second)
+	// Give an incorrectly installed keeper two opportunities to repair the drift. The
+	// process uses the test cadence; the broker requests and reconciliation are unchanged.
+	time.Sleep(2*keeperPeriod + time.Second)
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)

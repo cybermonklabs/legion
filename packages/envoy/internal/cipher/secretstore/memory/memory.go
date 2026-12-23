@@ -1,7 +1,3 @@
-// Package memory is the secret store that tests and local runs read: secrets held in the process,
-// with no cloud's shape, filled by a test (New, Put) or from a JSON file the store follows (Open,
-// BROKER_MEMORY_SECRETS_FILE). It is the one development store: cipherd accepts its
-// development-only settings with it alone (Backend.Development).
 package memory
 
 import (
@@ -169,6 +165,7 @@ func (s *Store) listing(id string, opts secretstore.ReadOptions) secretstore.Lis
 		tags = map[string]string{}
 	}
 	ls := secretstore.Listing{ID: id, Source: Source(id), Tags: tags, HasCurrentValue: secret.Value != ""}
+	ls.KeyReference = strconv.FormatBool(secret.OffKey)
 	onKey := !secret.OffKey
 	ls.OnKey = func(context.Context) (bool, error) { return onKey, nil }
 	if ls.HasCurrentValue {

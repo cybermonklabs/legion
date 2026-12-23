@@ -22,9 +22,9 @@ import (
 // Write never opens what is no regular file: a named pipe at config.yml or hosts.yml, which a read
 // would wait on until something wrote to it, stalling every pane's refresh behind it, and a
 // directory or a symbolic link there, are each removed and the rendered file written in its place.
-// Each write's answer is waited for with no span of its own (testwait.Receive), so a Write that
-// waits on the pipe fails the row by name before the test binary's deadline rather than hanging
-// it, and a Write that is merely slow passes.
+// Each write's answer is waited for with testwait.Receive, so a Write that waits on the pipe fails
+// the row by name before the test binary's deadline rather than hanging it, and a Write that is
+// merely slow passes.
 func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 	rendered := Render("ghs_fifo_token", "implement", time.Now().Add(time.Hour))
 	for _, tc := range []struct {
@@ -78,50 +78,46 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 // through ReadRegular, which never waits on a pipe whatever was at the path a moment before, and
 // writes only by renaming a file of its own over it. A check of the path followed by an open of
 // it blocked on the pipe within a few dozen Writes (the 53rd, measured by #4424's second review).
-// Each Write's answer is waited for with no span of its own (testwait.Receive), so a Write that
-// blocked fails the row by name before the test binary's deadline. Each pipe keeps a hard link in a
-// side directory, and the row's end opens every pipe there, which releases such a Write.
+// Each Write's answer is waited for with testwait.Receive, so a Write that blocked fails the row by
+// name before the test binary's deadline. The pipe keeps a hard link in a side directory, and the
+// row's end opens it there, which releases such a Write.
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
-	release := func(side string) {
-		entries, _ := os.ReadDir(side)
-		for _, entry := range entries {
-			if f, err := os.OpenFile(filepath.Join(side, entry.Name()), os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-				_ = f.Close()
-			}
-		}
-	}
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
+			t.Parallel()
 			dir, side := t.TempDir(), t.TempDir()
 			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			var stop atomic.Bool
 			var swapping sync.WaitGroup
 			swapping.Add(1)
 			go func() {
 				defer swapping.Done()
 				for i := 0; !stop.Load(); i++ {
-					regular := filepath.Join(dir, ".regular"+strconv.Itoa(i))
-					if os.WriteFile(regular, []byte("x\n"), 0o600) == nil {
-						_ = os.Rename(regular, target)
-					}
-					pipe := filepath.Join(side, "pipe"+strconv.Itoa(i))
-					if syscall.Mkfifo(pipe, 0o600) != nil {
-						continue
-					}
-					link := filepath.Join(dir, ".pipe"+strconv.Itoa(i))
-					if os.Link(pipe, link) == nil {
-						_ = os.Rename(link, target)
+					for _, swapped := range []string{regular, pipe} {
+						link := filepath.Join(dir, ".swap"+strconv.Itoa(i)+filepath.Base(swapped))
+						if os.Link(swapped, link) == nil {
+							_ = os.Rename(link, target)
+						}
 					}
 				}
 			}()
 			defer func() {
 				stop.Store(true)
 				swapping.Wait()
-				release(side)
+				if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+					_ = f.Close()
+				}
 			}()
 			for round := range 2000 {
 				done := make(chan error, 1)
@@ -224,25 +220,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Render is the two files plus what the daemon's log line needs: the App label and the expiry,
-// carried through untouched.
-func TestRenderCarriesTheLeaseThrough(t *testing.T) {
-	expires := time.Date(2026, 10, 8, 5, 0, 0, 0, time.UTC)
-	rendered := Render("ghs_rendered_token", "implement", expires)
-	if rendered.Hosts != Hosts("ghs_rendered_token") {
-		t.Errorf("Rendered.Hosts =\n%s\nwant Hosts(token)", rendered.Hosts)
-	}
-	if rendered.Config != Config {
-		t.Errorf("Rendered.Config = %q, want %q", rendered.Config, Config)
-	}
-	if rendered.App != "implement" {
-		t.Errorf("Rendered.App = %q, want implement", rendered.App)
-	}
-	if !rendered.ExpiresAt.Equal(expires) {
-		t.Errorf("Rendered.ExpiresAt = %v, want %v", rendered.ExpiresAt, expires)
 	}
 }
 
@@ -354,7 +331,8 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 	// TempDir's cleanup removes the directory, which it cannot do while it is read-only; cleanups
 	// run last-registered first, so this one runs before TempDir's.
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
-	files := map[string]string{HostsFile: Hosts(token), ConfigFile: Config}
+	rendered := RenderInstallation(token, "implement", time.Now().Add(time.Hour), "101")
+	files := map[string]string{HostsFile: rendered.Hosts, ConfigFile: rendered.Config}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o440); err != nil {
 			t.Fatal(err)
