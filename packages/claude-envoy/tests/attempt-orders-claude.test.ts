@@ -165,6 +165,37 @@ test("beside the mod, a new delivery of a Send handed over before a restart, whi
   expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
 })
 
+// The same Send beside the mod, of which a frame with no Envoy event id comes after a plugin-only
+// restart, within the bound or past it: that frame cannot say it is the one the mod's write-once
+// record covers, and the mod writes a frame with none unguarded, so it hands nothing over, and the
+// Send gets the cannot-tell reply at its bound, or at that frame's recovery once the bound has
+// passed. Control: a frame with no event id read as the one that handed the Send over.
+for (const [name, labels] of [
+  ["within its bound", ["restart-within-bound@0.1", "redeliver-unnamed@1.1", "clock@1.1"]],
+  ["past its bound", ["restart@0.1", "redeliver-unnamed@1.1", "recover(1/recover/1)"]],
+] as const) {
+  test(`beside the mod, a frame with no event id of a Send handed over before a restart ${name}, which the mod never answered, hands it over no second time, and it gets the cannot-tell reply`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+    ).toEqual(["transcript_unread"])
+    expect(driver.nativeInputs).toHaveLength(1)
+  })
+}
+
 // The same Send beside the mod, and a Stop after a restart within its bound before any frame
 // decides it: the mod may have written it, so the Stop withdraws nothing and names nothing, and
 // leaves it unknown. A frame of it then asks nothing, and once the bound has passed, the first pass

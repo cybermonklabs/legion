@@ -231,6 +231,8 @@ export const ATTEMPT_EVENTS = {
     "The mod's write request of the plain Send it was handed never leaves the plugin's link, as where the mod is unbound past the request's timeout: the mod never saw it, so it wrote nothing.",
   "broker-redeliver":
     "The broker sends again the oldest frame of attempt 1 no ACK reached it for, under that frame's own Envoy event id, in the live process.",
+  "redeliver-unnamed":
+    "The relay delivers a frame of attempt 1 that carries no Envoy event id, in the live process.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1737,6 +1739,7 @@ export const ORDER_EVENTS = [
   "line-unreached",
   "request-not-sent",
   "broker-redeliver",
+  "redeliver-unnamed",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1802,6 +1805,7 @@ export const ORDER_DRIVERS = {
       "line-unreached",
       "request-not-sent",
       "broker-redeliver",
+      "redeliver-unnamed",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2936,6 +2940,16 @@ export function nextOrderSteps(
     !state.relayAckCommitted
   )
     candidates.push({ event: "redeliver", generation, occurrence: 1 });
+  // A frame with no event id names no offer, as a new delivery does not; beside the mod after a
+  // restart it is the frame that cannot say it is the one that handed the Send over.
+  if (
+    variant.mode === "mod-prompt" &&
+    variant.kind === "plain" &&
+    generation === 1 &&
+    state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
+    !state.relayAckCommitted
+  )
+    candidates.push({ event: "redeliver-unnamed", generation, occurrence: 1 });
   if (state.passes[generation] < driver.recoveryPassesPerGeneration[generation])
     candidates.push({ event: "pass", generation, occurrence: state.passes[generation] + 1 });
   if (state.stops.length < driver.stops) {
@@ -3281,6 +3295,7 @@ export function advanceOrderState(
       state.framed = true;
       state.queue.push("frame");
       break;
+    case "redeliver-unnamed":
     case "redeliver":
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
@@ -4003,6 +4018,8 @@ const effects: Record<OrderEvent, string> = {
     "Take the hand-over back from a write request that never reached the mod, which wrote nothing, and clear the Send's handoff record before that is saved, and the next frame records it again and hands it over; after an earlier offer that may have written, keep the record handed with its write unknown, and its handoff record.",
   "broker-redeliver":
     "Route the broker's redelivery under the event id of the frame it sends again: beside the mod, one that handed a Send over may hand it over again, which the mod writes once.",
+  "redeliver-unnamed":
+    "Read a frame with no event id as a new delivery: beside the mod it hands a Send handed over before a restart over no second time, and past the bound posts the cannot-tell reply.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {

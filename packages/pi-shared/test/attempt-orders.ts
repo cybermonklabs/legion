@@ -1348,6 +1348,8 @@ export interface HostDriver {
   /** The broker's redelivery of attempt 1's oldest unacknowledged frame, under that frame's own
    *  event id, in the live process. A named event. */
   brokerRedeliver?(): Promise<void>;
+  /** A frame of attempt 1 that carries no Envoy event id, in the live process. A named event. */
+  redeliverUnnamed?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1537,6 +1539,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.brokerRedeliver === undefined)
             throw new Error("The host has no live redelivery by the broker");
           await driver.brokerRedeliver();
+          break;
+        case "redeliver-unnamed":
+          if (driver.redeliverUnnamed === undefined)
+            throw new Error("The host has no frame without an event id");
+          await driver.redeliverUnnamed();
           break;
         case "stop":
           dispatch.pressStop();
