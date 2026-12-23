@@ -28,7 +28,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	consumer := func(name, logical string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: map[string]string{LogicalMetadataKey: logical}}}
 	}
-	// replace is an open replace of old by a fresh name of prefix.
 	replace := func(old, prefix string) Record {
 		return Record{Start: 3, Op: &Op{Kind: OpReplace, Old: old, Candidate: prefix + "~C", ReservedAt: testEpoch}}
 	}
@@ -119,8 +118,6 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 		cfg.StreamID = func(context.Context) (string, error) { return "stream-1", nil }
 		return New(cfg)
 	}
-	// plant puts a record of key holding an open replace of fixed with a saved start, while the
-	// server holds fixed.
 	plant := func(t *testing.T, key, fixed string) *harness {
 		t.Helper()
 		h := newHarness()

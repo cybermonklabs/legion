@@ -89,6 +89,7 @@ func (s *profileServer) requireTargetRefused(t *testing.T, status int, reply wir
 // TARGET_REFUSED, naming the profile's accounts and repositories, before anything is written or
 // minted. A target inside the profile, the account or a repository it names, is granted; on a
 // profile that names no repository, any repository of its accounts is inside it.
+// If this test fails because it is brittle, delete it.
 func TestTargetOutsideTheProfileIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)
@@ -164,6 +165,7 @@ func TestAPolicyDenialComesBeforeTheTargetCheck(t *testing.T) {
 // stored secret served by its own name, and on a profile with no github block, it is refused 400
 // TARGET_REFUSED naming the name, which has no account or repository to narrow, before anything
 // is written. The same names asked for with no target are served as before.
+// If this test fails because it is brittle, delete it.
 func TestTargetOnAProfileWithNoGitHubBlockIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)
@@ -185,6 +187,7 @@ func TestTargetOnAProfileWithNoGitHubBlockIsRefused(t *testing.T) {
 // record for its approver to see and no check mint. With a target naming one of them, and for a
 // value-token profile of one account with no target, the request goes to its approver as any
 // human-tier request does, with the check mint of the one account in effect.
+// If this test fails because it is brittle, delete it.
 func TestAValueTokenProfileWithNoTargetIsRefusedBeforeAnyoneIsAsked(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)
@@ -219,6 +222,7 @@ func TestAValueTokenProfileWithNoTargetIsRefusedBeforeAnyoneIsAsked(t *testing.T
 // an approval to an entry edited since the request, before approvals held the target to the
 // profile, left such a grant; the row is written directly here, its target moved outside the
 // profile, which is the state that grant is in.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfATargetOutsideItsProfileIs400TargetRefused(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)

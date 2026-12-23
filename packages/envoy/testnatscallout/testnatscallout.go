@@ -59,10 +59,6 @@ import (
 // called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
 
-// The kinds of account a service's platform identity token names, as the broker's settings spell
-// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
-// here rather than taken from a provider package, which only the identity registries name
-// (identity/boot's TestEachProviderStaysInItsPackage).
 const (
 	kubernetesAccountKind identity.Kind = "kubernetes"
 	googleAccountKind     identity.Kind = "google"
@@ -72,24 +68,15 @@ const (
 // (Start): every client that is not one of the server's two static users is admitted, or refused,
 // by the service, as the deployed hub's clients are.
 type Hub struct {
-	url    string
-	server *testnats.Server
-	// adminKey and adminSign are the admin's public key and the signer of its nonce (Admin);
-	// serviceKey is the public key of the auth service's own user, which the server admits by its
-	// configuration as it admits the admin.
+	url                  string
+	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
-	// log is the service's log, which its reporter writes while a test reads it, and registry
-	// counts its decisions (natscallout.NewMetrics), which a test reads to see why a connection was
-	// refused: the log has only one line a minute of them.
-	log      *logtest.Buffer
-	registry *metrics.Registry
-	// settings and deps are the service's, which StartService starts again after a StopService.
-	settings natscallout.Settings
-	deps     natscallout.Deps
+	log                  *logtest.Buffer
+	registry             *metrics.Registry
+	settings             natscallout.Settings
+	deps                 natscallout.Deps
 
-	// mu guards the running service, nil once StopService stopped it, and the tokens the
-	// verifier was given, which the service's goroutines append to while a test reads them.
 	mu      sync.Mutex
 	service *natscallout.Service
 	tokens  []string
@@ -203,8 +190,6 @@ func Held() Option {
 		if err != nil {
 			t.Fatalf("testnatscallout: make the hold row's signing key: %v", err)
 		}
-		// Cut to the microsecond, as the hold row's column keeps it, so the row is one the broker
-		// could have read back.
 		signedAt := time.Now().UTC().Truncate(time.Microsecond)
 		held := string(natsgrant.OperatorPhaseHeld)
 		sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
@@ -236,13 +221,8 @@ func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	return conn
 }
 
-// adminName is the name each Admin connection gives the server, which /connz lists it by.
 const adminName = "testnatscallout admin"
 
-// adminConnectTimeout bounds an Admin connect's dial and handshake: the server already admits the
-// static users when Start returns, so it only leaves room for a loaded machine, as natscred's rig
-// tests leave their connects. adminReconnectWait is the wait between an Admin connection's
-// reconnects, short, so the admin is back soon after a StartServer.
 const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
@@ -334,8 +314,6 @@ func (h *Hub) StartService(t testing.TB) {
 	h.mu.Unlock()
 }
 
-// awaitReady waits, as long as the test may run (testnats.Context), for service's subscription to
-// reach the server.
 func (h *Hub) awaitReady(t testing.TB, service *natscallout.Service) {
 	t.Helper()
 	if err := service.Ready(testnats.Context(t)); err != nil {

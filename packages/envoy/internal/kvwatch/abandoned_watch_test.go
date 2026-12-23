@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// abandonKV makes each watch for real, so the server has answered the consumer's create, and
-// hands back a watcher whose updates nothing closes. With end set it ends the run before it hands
-// the watcher back: the window where a watch's run ends after the create was answered and before
-// nats.go's WatchFiltered sets the handler that closes them (jetstream/kv.go 1356-1368). Its Stop
-// closes stopping as it begins and is then held until release closes, standing in for the consumer
-// delete it sends, a request that takes no context and goes unanswered on a connection that
-// dropped.
 type abandonKV struct {
 	jetstream.KeyValue
 	end      func()
@@ -62,14 +55,6 @@ func (w *unclosedWatcher) Stop() error {
 	return err
 }
 
-// A watch discards a watcher it made and never installed: one whose run ended while its consumer's
-// create was in flight, and one a newer generation overtook, whose run ends while its stop's
-// delete is unanswered. Nothing of it outlives the discard: the watch returns without waiting out
-// the watcher's stop, which the test holds and whose delete may never be answered; and once the
-// stop returns, the goroutine that reads and drops the watcher's entries ends, even when nothing
-// ever closes them, and the watcher's consumer is gone from the server. The cache's
-// own watcher is untouched. A watch under a live run that overtakes still returns with its watcher
-// stopped (TestADiscardedWatcherIsStoppedAtOnceAndReadUntilItEnds).
 func TestAnAbandonedWatchersDiscardEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

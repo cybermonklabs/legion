@@ -1,20 +1,3 @@
-/**
- * The draft matrix, Dashboard's waiting items. A host move leaves a draft at its own thread
- * or ask. A box drawn for a different thread does not inherit it; a box drawn again for the
- * original thread shows it. Comment and message lifetimes also keep refused and stopped sends
- * (with their notes); the ask stores keep text alone, as in the Inbox ask matrix.
- *
- * | Move                                   | comment | message | ask reply | ask answer |
- * | -------------------------------------- | ------- | ------- | --------- | ---------- |
- * | A thread read waits, then answers      | typed   | typed   | typed     | -          |
- * | The next five are shown                | typed   | typed   | typed     | -          |
- * | An item leaves the list, then returns  | typed   | typed   | typed     | typed      |
- * | The root is deleted                    | typed   | typed   | -         | -          |
- * | The ask opens again, then settles      | -       | -       | typed     | -          |
- * | The page reloaded, then back           | all     | all     | typed     | -          |
- *
- * `draft-matrix.thread-item.coverage.ts` ties the census to these cells and its numbered reasons.
- */
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -133,7 +116,6 @@ function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   );
 }
 
-/** Feed the list the rows its parent would show, with the same paging state as DashboardTab. */
 function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
   const [drawn, setDrawn] = useState(WAITING_STEP);
   return (
@@ -197,11 +179,8 @@ for (const kind of KINDS) {
     const gate = Promise.withResolvers<void>();
     try {
       await writeDraft(page.user, await replyBox(item));
-      // Reset just this thread, not the waiting row that draws it. The next read is held out so
-      // the early return really takes the box away before the answer brings it back.
       pending = gate.promise;
       act(() => {
-        // Start the request without waiting for its answer.
         void client.resetQueries({
           exact: true,
           queryKey: threadQuery(ISSUE.key, item.row).queryKey,

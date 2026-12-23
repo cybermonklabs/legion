@@ -37,8 +37,9 @@ var errAlwaysFails = errors.New("the handler always fails")
 // A decoded message whose handler fails each time comes back at delays that double up to the cap,
 // and is given up only once JetStream has delivered it the count and its first failure is the hour
 // old: never at an earlier delivery, and never before the hour, however many deliveries come
-// first. It is then terminated and not delivered again. The nak lines and the give-up line carry
-// the delivery count.
+// first. It is then terminated, and the durable's acknowledgement floor passes it with nothing
+// pending, so it is not delivered again. The nak lines and the give-up line carry the delivery
+// count.
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -77,10 +78,15 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	dispatch := dispatchConsumerName(spec.Project)
 	given := waitGivenUp(t, pool, dispatch, sent.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, sent)
-	time.Sleep(2 * spec.NakDelayCap)
+	info := consumerInfo(t, stream, dispatch)
 
 	mu.Lock()
 	defer mu.Unlock()
+	// The durable acknowledged through the message with nothing pending, so the server delivers it
+	// no more; it delivered it exactly as often as the handler ran, none after the give-up.
+	if info.Delivered.Consumer != uint64(len(calls)) {
+		t.Fatalf("JetStream delivered the message %d times, want the %d the handler ran", info.Delivered.Consumer, len(calls))
+	}
 	if readErr != nil || givenUpWhileHandled {
 		t.Fatalf("a give-up record was there while the handler ran: %t (%v), want none before the last failure", givenUpWhileHandled, readErr)
 	}
