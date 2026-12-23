@@ -383,19 +383,40 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	if len(ids) == 0 {
 		t.Fatalf("no corpus documents were created from %s", writer.corpus)
 	}
-	for _, document := range created {
-		file, artifactID := document.file, document.artifactID
-		first := writer.process.documentText(t, artifactID)
-		reader.process.documentText(t, artifactID)
-
-		paragraph := "Appended on the " + reader.name + " to " + file + "."
-		appendParagraph(t, reader.process, artifactID, paragraph)
-		if got, want := writer.process.documentText(t, artifactID), withParagraph(first, paragraph); got != want {
-			t.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
-				file, reader.name, writer.name, got, want)
+	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (int, bool) {
+		var pending int
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("count corpus documents still owed a settlement: %v", err)
 		}
+		return pending, pending == 0
+	})
+	t.Logf("settled the corpus documents in %s", time.Since(phase))
+	phase = time.Now()
+	if !t.Run("read and edit corpus", func(group *testing.T) {
+		for worker := range workers {
+			group.Run(strconv.Itoa(worker), func(row *testing.T) {
+				row.Parallel()
+				for index := worker; index < len(created); index += workers {
+					document := created[index]
+					file, artifactID := document.file, document.artifactID
+					first := writer.process.documentText(row, artifactID)
+					reader.process.documentText(row, artifactID)
+
+					paragraph := "Appended on the " + reader.name + " to " + file + "."
+					appendParagraph(row, reader.process, artifactID, paragraph)
+					if got, want := writer.process.documentText(row, artifactID), withParagraph(first, paragraph); got != want {
+						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
+							file, reader.name, writer.name, got, want)
+					}
+				}
+			})
+		}
+	}) {
+		return
 	}
-	t.Logf("%d corpus documents of the %s read and took an edit on the %s", len(files), writer.name, reader.name)
+	t.Logf("read and edited %d corpus documents of the %s on the %s in %s", len(created), writer.name, reader.name, time.Since(phase))
 }
 
 func typedBlockID(name string) string { return "tb-" + name }
