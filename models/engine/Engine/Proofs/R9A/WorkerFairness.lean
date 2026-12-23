@@ -334,16 +334,29 @@ private theorem cycleBootUpdate (merge : OpaqueMerge.State) (k : Nat) :
         native := (putProcess (cycleState merge k 4) .recovered).native } from rfl, gap, native]
   rfl
 
+private theorem cycleReconnectStep (merge : OpaqueMerge.State) (k : Nat) :
+    RuleRunner.Step Original (cycleState merge k 1) .daemon
+      (.gap (.reconnect (cycleCursor merge k 1).published)) (cycleState merge k 2) := by
+  let s := cycleState merge k 1
+  let cursor := cycleCursor merge k 1
+  let event := GapControls.Event.reconnect cursor.published
+  have step := reconnectForCycle (s := s) (cursor := cursor) rfl rfl rfl
+  have native : s.native.captureGap s.fleet event s.fleet = s.native :=
+    cycleRepairNative merge k 1 (e := event) (Or.inr ⟨cursor.published, rfl⟩)
+  change RuleRunner.Step Original s .daemon (.gap event)
+    { s with
+      gap := some (cycleCursor merge k 2)
+      native := s.native.captureGap s.fleet event s.fleet } at step
+  rw [native] at step
+  exact step
+
 private theorem cycleValid (merge : OpaqueMerge.State) (k p : Nat) (within : p < 5) :
     RuleRunner.Step Original (cycleState merge k p) (cycleOwner p) (cycleEvent merge k p)
       (if p + 1 = 5 then cycleState merge (k+1) 0 else cycleState merge k (p+1)) := by
   rcases p with _ | _ | _ | _ | _ | rest
   · exact cycleCrash (cycleState merge k 0) rfl
       (show OpaqueModeDrain.Process.recovered ≠ .crashed by decide)
-  · have step := reconnectForCycle (s := cycleState merge k 1) (cursor := cycleCursor merge k 1) rfl rfl rfl
-    have native := cycleRepairNative merge k 1 (e := .reconnect (cycleCursor merge k 1).published) (Or.inr ⟨_, rfl⟩)
-    simpa only [cycleEvent, cycleOwner, Nat.reduceAdd, Nat.reduceEqDiff, ite_false,
-      repairState, GapControls.State.reconcile, GapControls.State.cursor, native] using step
+  · exact cycleReconnectStep merge k
   · let s := cycleState merge k 2
     let f := { s.fleet with now := s.fleet.now + 1 }
     have drain : Original.permitsDrainFleet s .tick f := by
