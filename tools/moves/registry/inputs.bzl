@@ -1,32 +1,60 @@
-"""The registry test's comparison inputs, keyed on CI's selection, not the checkout tree."""
-
-load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-
-_VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
+"""The registry test's declared comparison, staged outside Bazel."""
 
 _BUILD = """\
 exports_files(["comparison.json", "trees.pack", "unused"])
 """
 
+def _full_commit_id(value):
+    return len(value) in (40, 64) and not value.strip("0123456789abcdef")
+
+def _read_snapshot(rctx, base):
+    if not _full_commit_id(base):
+        fail("registry_inputs: LEGION_BASE_SHA=%r is not a full commit ID" % base)
+    head = rctx.getenv("REGISTRY_HEAD_SHA", "")
+    if not _full_commit_id(head):
+        fail("registry_inputs: REGISTRY_HEAD_SHA=%r is not a full commit ID" % head)
+    mode = rctx.getenv("REGISTRY_MODE", "head")
+    if mode not in ("head", "merged-range"):
+        fail("registry_inputs: REGISTRY_MODE must be head or merged-range, got %r" % mode)
+    location = rctx.getenv("LEGION_REGISTRY_SNAPSHOT", "")
+    if not location.startswith("/"):
+        fail("registry_inputs: set LEGION_REGISTRY_SNAPSHOT to an absolute archive path; stage it with python3 tools/moves/registry/stage-inputs.py %s %s %s <archive>" % (base, head, mode))
+
+    archive = rctx.path(location)
+    rctx.watch(archive)
+    if not archive.exists:
+        fail("registry_inputs: missing snapshot %s" % archive)
+    rctx.extract(archive, watch_archive = "no")
+
+    manifest = rctx.path("snapshot.json")
+    if not manifest.exists:
+        fail("registry_inputs: %s has no snapshot.json" % archive)
+    expected = {"base": base, "head": head, "mode": mode}
+    actual = json.decode(rctx.read(manifest, watch = "no"))
+    if actual != expected:
+        fail("registry_inputs: wrong snapshot in %s: expected %s, got %s" % (archive, expected, actual))
+    rctx.delete(manifest)
+
+    comparison = rctx.path("comparison.json")
+    if not comparison.exists or not rctx.path("trees.pack").exists:
+        fail("registry_inputs: %s must contain comparison.json and trees.pack" % archive)
+    data = json.decode(rctx.read(comparison, watch = "no"))
+    if type(data) != "dict" or data.get("state") != "base" or data.get("mode") != mode or type(data.get("entries")) != "list":
+        fail("registry_inputs: %s contains an invalid comparison.json for %s mode" % (archive, mode))
+    return "object_format" in data
+
 def _registry_inputs_impl(rctx):
-    environment = {}
-    for name in _VARIABLES:
-        value = rctx.getenv(name, None)
-        if value != None:
-            environment[name] = value
-    workspace = rctx.path(rctx.attr._workspace).dirname
-    if not environment.get("LEGION_BASE_SHA"):
-        kind = environment.get("CI_COMPARISON_KIND")
-        if kind != None and kind != "none":
-            fail("registry_inputs: CI_COMPARISON_KIND must be none, got %r" % kind)
+    base = rctx.getenv("LEGION_BASE_SHA", "")
+    kind = rctx.getenv("CI_COMPARISON_KIND", None)
+    if kind != None and (kind != "none" or base):
+        fail("registry_inputs: a run has either LEGION_BASE_SHA or CI_COMPARISON_KIND=none, got %r and %r" % (base, kind))
+    if base:
+        has_moves = _read_snapshot(rctx, base)
+    else:
+        has_moves = False
         rctx.file("comparison.json", '{"state": "%s"}\n' % ("none" if kind == "none" else "unset"), executable = False)
         rctx.file("trees.pack", "", executable = False)
-    else:
-        if "CI_COMPARISON_KIND" in environment:
-            fail("registry_inputs: a run has either LEGION_BASE_SHA or CI_COMPARISON_KIND=none")
-        _project(rctx, workspace, environment)
     build = [_BUILD]
-    has_moves = "object_format" in json.decode(rctx.read("comparison.json"))
     rctx.file("unused", "", executable = False)
     for name, tool in {
         "bun": rctx.attr._bun,
@@ -36,50 +64,22 @@ def _registry_inputs_impl(rctx):
         build.append('alias(name = "%s", actual = "%s", visibility = ["//visibility:public"])' % (name, str(tool) if has_moves else ":unused"))
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
-def _project(rctx, workspace, environment):
-    source = rctx.path(rctx.attr._source)
-    rctx.watch(source)
-    goroot = rctx.path(rctx.attr._sdk_root).dirname
-    go = goroot.get_child("bin").get_child("go.exe" if rctx.os.name.startswith("windows") else "go")
-    environment.update({
-        "CGO_ENABLED": "0",
-        "GOARCH": "",
-        "GOENV": "off",
-        "GOEXPERIMENT": "",
-        "GOFLAGS": "",
-        "GOOS": "",
-        "GOPROXY": "off",
-        "GOROOT": str(goroot),
-        "GOSUMDB": "off",
-        "GOTOOLCHAIN": "local",
-        "GOWORK": "off",
-    })
-    result = rctx.execute([go, "run", source, workspace, rctx.path(".")], environment = environment, timeout = 600)
-    if result.return_code != 0:
-        fail("registry_inputs: %s" % result.stderr.strip())
-    for path in result.stdout.splitlines():
-        rctx.watch(rctx.path(path))
-
 registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
         "_bun": attr.label(default = "@bun//:bun"),
         "_go": attr.label(default = "//bazel/tools:go"),
-        "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
-        "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
-        "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees and ordering logs.",
+    doc = "A staged archive of registry directory facts and, for new maps, complete base/head trees and ordering logs.",
 )
 
 def _registry_test_files_impl(ctx):
-    return [DefaultInfo(files = depset(ctx.files.srcs))]
+    return [DefaultInfo()]
 
 registry_test_files = rule(
     implementation = _registry_test_files_impl,
     attrs = {
-        "registry": attr.label_list(allow_files = True, doc = "Map inputs the test selector tracks without putting working-tree maps in the runfiles."),
-        "srcs": attr.label_list(allow_files = True),
+        "registry": attr.label_list(allow_files = True, doc = "Sources the test selector tracks without putting them in the test runfiles."),
     },
 )

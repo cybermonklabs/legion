@@ -675,17 +675,27 @@ For each added map, it applies that map to the head's merge-base tree with the b
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
-The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
-It does not include unrelated edits from another pull request in the move's comparison.
-A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
-That base must be on the tested commit's first-parent history.
-The registry test checks each registry-changing commit against its own first parent.
+CI names the comparison in `REGISTRY_MODE` and the tested commit in `REGISTRY_HEAD_SHA`.
+In `head` mode the producer refuses a checkout at a different commit.
+Merge groups, merge-bot staging pushes, and manual CI runs on `main` use `merged-range`.
+The test compares each registry-changing commit against its first parent, without including unrelated edits from another pull request.
+The run's base must be on the tested commit's first-parent history; for a manual run on `main` it is the supplied migration base.
 A map `main` has merged is never edited: fix one with a new move.
-Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
-The test reads these declared inputs in the sandbox, not the live Git checkout.
-Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
+CI stages the registry facts and, for new maps, the complete base and head trees before the test jobs run.
+Run the same producer from a checkout with full history and the Go SDK selected by `go.work`:
+
+```bash
+base=$(git merge-base HEAD origin/main)
+head=$(git rev-parse HEAD)
+snapshot=$(mktemp -d)/registry-inputs.tar
+python3 tools/moves/registry/stage-inputs.py "$base" "$head" head "$snapshot" &&
+LEGION_BASE_SHA="$base" REGISTRY_HEAD_SHA="$head" REGISTRY_MODE=head \
+  LEGION_REGISTRY_SNAPSHOT="$snapshot" bazel test //tools/moves/registry:registry_test
+```
+
+Bazel refuses a missing archive or one for a different base, head, or mode.
+The test reads the declared comparison and pack, not the archive's selection record or the live Git checkout.
+For a run with no comparison base, leave `LEGION_BASE_SHA` unset and set `CI_COMPARISON_KIND=none`. This needs no archive and skips only the comparison, not the registry unit tests.
 
 ## Take `main` forward in a move
 

@@ -57,11 +57,19 @@ func (c comparison) MarshalJSON() ([]byte, error) {
 	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs})
 }
 
+// snapshot identifies the projection but is not part of comparison.json.
+type snapshot struct {
+	Base string `json:"base"`
+	Head string `json:"head"`
+	Mode string `json:"mode"`
+}
+
 type projection struct {
 	State        string        `json:"state"`
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
+	snapshot     snapshot
 }
 
 type gitRepo struct {
@@ -98,30 +106,6 @@ func (r gitRepo) line(args ...string) (string, error) {
 
 func (r gitRepo) commit(ref string) (string, error) {
 	return r.line("rev-parse", "--verify", ref+"^{commit}")
-}
-
-func (r gitRepo) watch(mode string, paths io.Writer) error {
-	names := []string{"shallow"}
-	if mode == "head" {
-		names = append(names, "HEAD", "packed-refs")
-		ref, err := r.line("symbolic-ref", "-q", "HEAD")
-		var exit *exec.ExitError
-		if err == nil {
-			names = append(names, ref)
-		} else if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return err
-		}
-	}
-	for _, name := range names {
-		path, err := r.read("rev-parse", "--path-format=absolute", "--git-path", name)
-		if err != nil {
-			return err
-		}
-		if _, err := io.WriteString(paths, path); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type endpoints struct{ before, after, main string }
@@ -399,9 +383,6 @@ func project(checkout string, pack io.Writer) (projection, error) {
 		return strings.HasPrefix(value, "GIT_")
 	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")}
-	if err := r.watch(mode, os.Stdout); err != nil {
-		return data, err
-	}
 	shallow, err := r.line("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return data, err
@@ -417,14 +398,19 @@ func project(checkout string, pack io.Writer) (projection, error) {
 	if err != nil {
 		return data, err
 	}
-	base, err = r.commit(base)
+	resolvedBase, err := r.commit(base)
 	if err != nil {
 		return data, err
+	}
+	if resolvedBase != base {
+		return data, fmt.Errorf("LEGION_BASE_SHA %s does not name a commit", base)
 	}
 	if selectedHead != "" && selectedHead != head {
 		return data, fmt.Errorf("REGISTRY_HEAD_SHA %s does not name a commit", selectedHead)
 	}
-	return r.collect(mode, base, head, pack)
+	data, err = r.collect(mode, base, head, pack)
+	data.snapshot = snapshot{Base: base, Head: head, Mode: mode}
+	return data, err
 }
 
 func run(checkout, out string) error {
@@ -441,7 +427,17 @@ func run(checkout, out string) error {
 		return err
 	}
 	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(raw)) + "\n"
-	return os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644)
+	if err := os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644); err != nil {
+		return err
+	}
+	if data.State != "base" {
+		return nil
+	}
+	raw, err = json.Marshal(data.snapshot)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, "snapshot.json"), append(raw, '\n'), 0o644)
 }
 
 func main() {

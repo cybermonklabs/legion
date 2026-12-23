@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -270,6 +271,17 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 	}), "LEGION_BASE_SHA="+base, "REGISTRY_MODE="+mode, "REGISTRY_HEAD_SHA="+head)
 	if log, err := cmd.CombinedOutput(); err != nil {
 		return check.Report{}, fmt.Errorf("read registry comparison: %w: %s", err, log)
+	}
+	raw, err := os.ReadFile(filepath.Join(out, "snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot struct{ Base, Head, Mode string }
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Base != base || snapshot.Head != head || snapshot.Mode != mode {
+		t.Fatalf("snapshot identifies %+v, want %s..%s in %s mode", snapshot, base, head, mode)
 	}
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
