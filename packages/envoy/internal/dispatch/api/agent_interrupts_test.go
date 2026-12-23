@@ -943,7 +943,11 @@ func restoredAndNewerAttempts(t *testing.T, handler http.Handler) model.Message 
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry of %s: %d %s, want 201", message.ID, retry.Code, retry.Body)
 	}
-	if retried := decodeBody[model.MessageDelivery](t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+	retried := decodeBody[model.MessageDelivery](t, retry)
+	if retried.State == model.DeliveryStatePending {
+		retried = settledMessageDelivery(t, databaseServing(t, handler), message.ID, 2)
+	}
+	if retried.Attempt != 2 || retried.SessionID != interruptTestSession {
 		t.Fatalf("retry = %+v, want attempt 2 to %s", retried, interruptTestSession)
 	}
 	return message

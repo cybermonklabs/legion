@@ -18,7 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -57,13 +59,39 @@ func newWriteReceiptWorld(t *testing.T) *writeReceiptWorld {
 		base(w, r)
 	}))
 	testcleanup.Add(t, listener.Close)
-	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
+	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	created := postAgentMessage(t, world.handler, "s1", map[string]any{"body": "/unknown-command", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create direct Send: %d %s", created.Code, created.Body.String())
 	}
 	world.message = decodeBody[model.Message](t, created)
+	world.message.Deliveries[0] = relayOnce(t, world.server, world.database, world.message.ID, 1)
 	return world
+}
+
+// relayOnce runs a relay-only outbox beside served until attempt of the message messageID has
+// settled, and stops it: a create or a Retry commits its delivery intent and sends nothing
+// itself. The world then runs no outbox, so no event it compares is published behind it.
+func relayOnce(t *testing.T, served *server, database *store.Store, messageID string, attempt int) model.MessageDelivery {
+	t.Helper()
+	requireRelay(t, served)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: database, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			Intents: served.background().RelayIntent, Clock: clocktest.New(time.Now()),
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	return testwait.Until(t, fmt.Sprintf("the relay to settle attempt %d of %s", attempt, messageID), func() (model.MessageDelivery, bool) {
+		delivery := readMessageDelivery(t, database, messageID, attempt)
+		return delivery, delivery.State != model.DeliveryStatePending
+	})
 }
 
 func (world *writeReceiptWorld) accept(t *testing.T, receipt string) acceptedDelivery {
@@ -782,6 +810,7 @@ func TestWriteReceiptLookupsRunConcurrentlyWithinABoundAndReconcileInDueOrder(t 
 					t.Fatalf("create Send: %d %s", response.Code, response.Body.String())
 				}
 				world.message = decodeBody[model.Message](t, response)
+				world.message.Deliveries[0] = relayOnce(t, world.server, world.database, world.message.ID, 1)
 				world.accept(t, "required")
 				row := dueWriteReceipt{message: world.message.ID, attempt: 1, session: session}
 				if err := world.database.Pool.QueryRow(t.Context(), `update message_deliveries
@@ -1415,16 +1444,15 @@ func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead
 
 // relaySend settles attempt claim.attempt of the world's message as the message relay does once
 // the listener answered its send with outcome for session: it holds the attempt's delivery intent
-// pending under the claim, past the outbox's next pass, and settles it (settleRelayIntent).
+// pending under the claim and settles it (settleRelayIntent).
 func (w *writeReceiptWorld) relaySend(t *testing.T, claim attemptClaim, session string, outcome sendOutcome) {
 	t.Helper()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, PostID: w.message.ID, Target: deref(w.message.Target), Attempt: claim.attempt}
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, next_attempt_at)
-		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8, now() + interval '1 hour')
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
+		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8)
 		on conflict (post_kind, post_id, target, attempt)
-		do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at,
-		    next_attempt_at = excluded.next_attempt_at
+		do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
 		returning id::text
 	`, intent.PostKind, intent.PostID, intent.Target, intent.Attempt, session, model.IntentReasonDirect,
 		fmt.Sprintf("relay-send-%s-%d", w.message.ID, claim.attempt), claim.claimedAt).Scan(&intent.ID); err != nil {

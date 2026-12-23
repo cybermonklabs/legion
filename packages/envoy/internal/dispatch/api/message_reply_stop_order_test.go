@@ -497,7 +497,11 @@ func (w stopOrderWorld) delivered(body string) model.Message {
 	if created.Code != http.StatusCreated {
 		w.t.Fatalf("send %q: %d %s", body, created.Code, created.Body)
 	}
-	return decodeBody[model.Message](w.t, created)
+	message := decodeBody[model.Message](w.t, created)
+	if len(message.Deliveries) == 1 && message.Deliveries[0].State == model.DeliveryStatePending {
+		message.Deliveries[0] = settledMessageDelivery(w.t, w.database, message.ID, 1)
+	}
+	return message
 }
 
 // seedAttempt adds attempt of message to session, sent, as a person's retry leaves it: the
