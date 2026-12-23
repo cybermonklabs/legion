@@ -169,7 +169,8 @@ theorem reserveOrderProjectsWins (s : RuleRunner.State) (b : Boundary)
     (first : b.creationOrder i = (world s).dispatch.creationOrdinal i)
     (second : b.creationOrder j = (world s).dispatch.creationOrdinal j) :
     (fleet s).admission.precedesOrTies i route j other ↔ Wins s b i route j other := by
-  simp only [Admission.State.precedesOrTies, Wins, first, second, Fleet.State.admission, world, fleet]
+  unfold Wins
+  rw [first, second] <;> rfl
 
 /-- The exact native consideration set uses the same candidate predicate
 as the property once the cached blocker verdict has been related to its
