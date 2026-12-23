@@ -18,7 +18,7 @@ private theorem firstModeChange (r : Runner Original) (n m : Nat) (issue : Issue
     ∃ k < m, ModeChangedAt r n k issue start.modeEpoch := by
   let stable (upper : Nat) := ∀ j, n ≤ j → j ≤ upper → ∀ row,
     (world (r.state j)).dispatch.issues issue = some row → row.modeEpoch = start.modeEpoch
-  have prefix (d : Nat) : stable (n + d) ∨ ∃ k < n + d, ModeChangedAt r n k issue start.modeEpoch := by
+  have splitAt (d : Nat) : stable (n + d) ∨ ∃ k < n + d, ModeChangedAt r n k issue start.modeEpoch := by
     induction d with
     | zero =>
       refine Or.inl fun j lo hi row stored => ?_
@@ -40,7 +40,7 @@ private theorem firstModeChange (r : Runner Original) (n m : Nat) (issue : Issue
         · exact Or.inr ⟨n + d, by omega, Nat.le_add_right .., steady, row, known, same⟩
       · exact Or.inr ⟨k, by omega, witness⟩
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
-  exact (prefix d).resolve_left (fun steady => different (steady _ later (Nat.le_refl _) final changed))
+  exact (splitAt d).resolve_left (fun steady => different (steady _ later (Nat.le_refl _) final changed))
 
 /-- If the mode epoch changes while the same admitted run stays current,
 locate the first exact move. Before that move the native owner still owns

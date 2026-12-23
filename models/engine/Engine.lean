@@ -28,5 +28,7 @@ import Engine.Proofs.R9.WakeTicketResult
 import Engine.Proofs.R9.WakeEndedReader
 import Engine.Proofs.R9.WorkingMode
 import Engine.Proofs.R9.WorkingArchitect
+import Engine.Proofs.R9.WakeProgress
+import Engine.Proofs.R9.LateDrainCausal
 import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.FairContinuation.All
