@@ -1000,10 +1000,7 @@ private def legacyAbortAgain (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private theorem legacyAbortAgainEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (legacyDrainingCheck merge) .dispatch (.drain (.abortSwitch 0 2)) (legacyAbortAgain merge) := by
-  have cover : (legacyDrainingCheck merge).native.dutyDrain.covered (legacyDrainingCheck merge).fleet 0 .a1 1 := by
-    constructor
-    · intro _ _ missing; cases missing
-    · intro _ _ missing; cases missing
+  have cover : (legacyDrainingCheck merge).native.dutyDrain.covered (legacyDrainingCheck merge).fleet 0 .a1 1 := trivial
   exact .drain _ rfl (.abortSwitch _ _ 0 legacyDrainingCheckedRow .a1 .a2 2 rfl (by intro h; cases h) rfl rfl rfl
     (legacyAbortCoverage merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
     (Or.inr (Or.inr cover))
