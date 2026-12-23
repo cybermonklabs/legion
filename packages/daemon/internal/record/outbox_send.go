@@ -108,6 +108,14 @@ func lockNoticeRow(ctx context.Context, tx pgx.Tx, id int64, decisions bool) (in
 	return logical, LockNoticeSend(ctx, tx, logical)
 }
 
+// LockNoticeBeforeRow takes, where outbox row id is a Notice, the locks a write of the row takes
+// before the row itself (lockNoticeRow): with decisions, the decisions the row claims, then its
+// logical key. A row of another kind, or one gone, takes nothing.
+func LockNoticeBeforeRow(ctx context.Context, tx pgx.Tx, id int64, decisions bool) error {
+	_, err := lockNoticeRow(ctx, tx, id, decisions)
+	return err
+}
+
 // endLogicalNotice records the terminal marker without changing any floor or stealing another
 // run's lease or kept decisions. Eligible unleased continuations holding no kept claims are
 // removed; leased or kept-claim survivors stay for their own nonpublishing terminal evaluation,

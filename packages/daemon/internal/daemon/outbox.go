@@ -995,7 +995,8 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 }
 
 // finish deletes row under its lease, after the role notice the listener took for it whose record
-// did not commit (recordOwedNotice), so a row is never deleted before its notice is recorded. An
+// did not commit (recordOwedNotice), so a row is never deleted before its notice is recorded; that
+// write comes after the decisions and logical key the delete takes first (lockOwedNotice). An
 // owner-step row's finish also ends its notice, in the same transaction and only where the delete
 // removed the row (finishOwnerStep). A role message's finish also makes the next role message to
 // its role due (expediteNextRoleMessage). A lease no longer held finishes nothing and returns no
@@ -1008,6 +1009,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	}
 	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.lockOwedNotice(ctx, tx, row, true); err != nil {
+			return err
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -1683,6 +1687,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record
 		retry.AwaitsPodAt = new(r.now().UTC())
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.lockOwedNotice(ctx, tx, row, false); err != nil {
+			return err
+		}
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
