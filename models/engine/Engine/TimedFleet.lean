@@ -36,6 +36,12 @@ inductive RefusalDecision where
   | retryWithNewRequest | stopInstead | replan
   deriving DecidableEq, Repr
 
+/-- The exact pending record selected by a recovery fault. Ordinary reboot
+does not set this field. -/
+inductive RecoveryCut where
+  | decision (request obligation : Nat) (authored : AuthoredDecision)
+  | terminal (request : Nat) (intent : TerminalRequest)
+
 structure State where
   fleet : Fleet.State
   now : Nat := 0
@@ -49,6 +55,7 @@ structure State where
   refusalDuties : Table RefusalAddress RefusalDuty := fun _ => none
   refusalDecisions : Table RefusalAddress RefusalDecision := fun _ => none
   drainReleaseStarts : Bool := true
+  recoveryCut : Option RecoveryCut := none
 
 inductive Event where
   | base (event : Fleet.Action) | tick

@@ -30,6 +30,9 @@ inductive Variant where
   | skipsReleaseDrain
   | staleParentEffect
   | creditsRejectedDelivery | creditsOutsideDelivery | creditsOldDelivery | dropsFinalizationRecord
+  | dropsRecoveredDecision (request : Nat)
+  | splitsRecoveredDecision (request : Nat)
+  | dropsRecoveredTerminalReceipt (request : Nat)
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -73,6 +76,50 @@ theorem releasedRegisteredSlotNotAdmitted (s : State) (reservation : Admission.R
   have same := unique other kept.1 (congrArg EscalationKey.issue key)
   subst other
   simpa using kept.2
+
+structure PendingRecoveryDecision (s : State) (request obligation : Nat) (d : AuthoredDecision) : Prop where
+  queued : s.fleet.workRequests request = some (.commit obligation d)
+  unanswered : s.fleet.workReplies request = none
+  owed : ∃ clock, s.fleet.engine.world.dispatch.obligations obligation = some clock ∧ clock.key = d.key
+  authored : s.fleet.engine.world.agents.decisions obligation = some d
+  undecided : s.fleet.engine.world.dispatch.decided obligation = none
+  freshWork : s.fleet.engine.world.dispatch.work d.key.issue d.request = none
+
+/-- Arm a fault from the durable record visible at the actual reboot, never
+from an unrelated action submitted afterward. -/
+inductive RecoveryArm : Variant → State → RecoveryCut → Prop where
+  | decision {s request obligation d} (pending : PendingRecoveryDecision s request obligation d) :
+      RecoveryArm (.dropsRecoveredDecision request) s (.decision request obligation d)
+  | split {s request obligation d} (pending : PendingRecoveryDecision s request obligation d) :
+      RecoveryArm (.splitsRecoveredDecision request) s (.decision request obligation d)
+  | terminal {s request intent} (queued : s.fleet.finalRequests request = some intent)
+      (unanswered : s.fleet.finalReplies request = none) :
+      RecoveryArm (.dropsRecoveredTerminalReceipt request) s (.terminal request intent)
+
+def omitWorkIntent (before after : State) (d : AuthoredDecision) : State :=
+  let w := after.fleet.engine.world
+  let old := before.fleet.engine.world.dispatch.work d.key.issue d.request
+  let work := fun issue => if issue = d.key.issue then
+    put (w.dispatch.work issue) d.request old else w.dispatch.work issue
+  { after with fleet := { after.fleet with engine := { after.fleet.engine with
+    world := { w with dispatch := { w.dispatch with work } } } } }
+
+theorem omitWorkIntentExact (before after : State) (d : AuthoredDecision) :
+    let result := omitWorkIntent before after d
+    result.fleet.workReplies = after.fleet.workReplies ∧
+    result.fleet.engine.world.dispatch.decided = after.fleet.engine.world.dispatch.decided ∧
+    result.fleet.engine.world.dispatch.work d.key.issue d.request =
+      before.fleet.engine.world.dispatch.work d.key.issue d.request ∧
+    (∀ i request, i ≠ d.key.issue ∨ request ≠ d.request →
+      result.fleet.engine.world.dispatch.work i request = after.fleet.engine.world.dispatch.work i request) := by
+  refine ⟨rfl, rfl, by simp [omitWorkIntent, put], ?_⟩
+  intro i request distinct
+  by_cases same : i = d.key.issue
+  · subst i
+    simp [omitWorkIntent, put, distinct.resolve_left (fun h => h rfl)]
+  · simp [omitWorkIntent, same]
+
+#print axioms omitWorkIntentExact
 
 -- Original and mutant schedules use the same fleet states and events. Each
 -- alternative below replaces one rule at the point of the real event.
@@ -300,8 +347,40 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
             obligations := put t.fleet.engine.world.dispatch.obligations id
               (some { owed with deadline := s.now + 1 }) } } } } }
 
+  | armRecovery (s t : State) (cut : RecoveryCut) (selected : RecoveryArm variant s cut)
+      (actual : Step s .daemon (.base (.engine (.engine .reboot))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine .reboot))) { t with recoveryCut := some cut }
+  | dropsRecoveredDecision (s t : State) (request obligation : Nat) (d : AuthoredDecision)
+      (selected : variant = .dropsRecoveredDecision request)
+      (armed : s.recoveryCut = some (.decision request obligation d))
+      (pending : PendingRecoveryDecision s request obligation d)
+      (actual : Step s .dispatch (.base (.work (.answer request))) t)
+      (committed : t.fleet.workReplies request = some .committed)
+      (decided : t.fleet.engine.world.dispatch.decided obligation = some d.work) :
+      MoveWith variant s .dispatch (.base (.work (.answer request))) s
+  | splitsRecoveredDecision (s t : State) (request obligation : Nat) (d : AuthoredDecision)
+      (selected : variant = .splitsRecoveredDecision request)
+      (armed : s.recoveryCut = some (.decision request obligation d))
+      (pending : PendingRecoveryDecision s request obligation d)
+      (actual : Step s .dispatch (.base (.work (.answer request))) t)
+      (committed : t.fleet.workReplies request = some .committed)
+      (decided : t.fleet.engine.world.dispatch.decided obligation = some d.work)
+      (intent : t.fleet.engine.world.dispatch.work d.key.issue d.request = some d.work) :
+      MoveWith variant s .dispatch (.base (.work (.answer request))) (omitWorkIntent s t d)
+  | dropsRecoveredTerminalReceipt (s t : State) (request : Nat) (intent : TerminalRequest)
+      (selected : variant = .dropsRecoveredTerminalReceipt request)
+      (armed : s.recoveryCut = some (.terminal request intent))
+      (queued : s.fleet.finalRequests request = some intent) (unanswered : s.fleet.finalReplies request = none)
+      (actual : Step s .dispatch (.base (.terminal (.answer request))) t)
+      (committed : t.fleet.finalReplies request = some .committed) :
+      MoveWith variant s .dispatch (.base (.terminal (.answer request))) s
+
 theorem originalStep {s t : State} {p : Part} {e : Event} (move : MoveWith .original s p e t) : Step s p e t := by
-  cases move <;> first | assumption | contradiction | cases ‹CloseEvidenceWith .original _ _›
+  cases move <;> first
+  | assumption
+  | contradiction
+  | cases ‹CloseEvidenceWith .original _ _›
+  | cases ‹RecoveryArm .original _ _›
 
 structure Run (variant : Variant) where
   state : Nat → State
@@ -594,6 +673,7 @@ private theorem fairAfterReply {variant : Variant} (before after : State)
     case refusesReadyClose => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case acceptsWrongCloseEvidence => exact ⟨⟨_, by assumption⟩, by assumption⟩
     case stopsParentOnly => exact ⟨⟨_, by assumption⟩, by assumption⟩
+    case dropsRecoveredTerminalReceipt => exact ⟨⟨_, by assumption⟩, by assumption⟩
   obtain ⟨⟨req, sent⟩, pending⟩ := needs step
   change after.fleet.finalRequests id = some req at sent
   change after.fleet.finalReplies id = none at pending

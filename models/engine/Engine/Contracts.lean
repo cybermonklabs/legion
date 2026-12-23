@@ -3681,14 +3681,37 @@ def r12_19_obligationDecision (mutant : Rules) : Prop :=
       (world (r.state m)).dispatch.decided w.1 = none ∧
       ∀ req, (fleet (r.state m)).workRequests req = some (.commit w.1 w.2.2) →
         (fleet (r.state m)).workReplies req ≠ some .preconditionFailed)
+structure DecisionIntentProbe where
+  transport : Nat
+  obligation : Nat
+  clock : OwedRecord
+  decision : AuthoredDecision
+
+def DecisionIntentProbe.pending (w : DecisionIntentProbe) (s : RuleRunner.State) : Prop :=
+  (fleet s).workRequests w.transport = some (.commit w.obligation w.decision) ∧
+  (fleet s).workReplies w.transport = none ∧
+  (world s).dispatch.obligations w.obligation = some w.clock ∧ w.clock.key = w.decision.key ∧
+  (world s).agents.decisions w.obligation = some w.decision ∧
+  (world s).dispatch.decided w.obligation = none ∧
+  (world s).dispatch.work w.decision.key.issue w.decision.request = none
+
 def r12_19_decisionIntent (mutant : Rules) : Prop :=
   ExactControl mutant DurableLife true
-    (fun r b n (w : Nat × OwedRecord × ActionId) => AtReboot r n ∧
-      (world (r.state n)).dispatch.obligations w.1 = some w.2.1 ∧
-      (world (r.state n)).dispatch.decided w.1 ≠ none ∧ b.actionOf w.2.1.key.issue w.1 w.2.2 ∧
-      ∀ m < n, ¬ b.actionIntent m w.2.1.key.issue w.2.2)
-    (fun _ b n w => ∃ m ≥ n, b.actionIntent m w.2.1.key.issue w.2.2)
-    (fun r b n w => ∀ m ≥ n, ¬ IssueReplaced r m w.2.1.key ∧ ¬ b.actionIntent m w.2.1.key.issue w.2.2)
+    (fun r b n (w : DecisionIntentProbe) =>
+      (∃ reboot < n, AtReboot r reboot ∧ ∀ m, reboot ≤ m → m ≤ n → w.pending (r.state m)) ∧
+      (DispatchDuty.commit w.obligation w.decision).effect.ready (world (r.state n)) ∧
+      ∀ m < n, ¬ b.actionIntent m w.decision.key.issue (.worker w.decision.request))
+    (fun r b n w => Seen r n (.base (.work (.answer w.transport))) ∧
+      (world (r.state (n + 1))).dispatch.decided w.obligation = some w.decision.work ∧
+      (fleet (r.state (n + 1))).workReplies w.transport = some .committed ∧
+      b.actionIntent n w.decision.key.issue (.worker w.decision.request))
+    (fun r b n w => Seen r n (.base (.work (.answer w.transport))) ∧
+      (world (r.state (n + 1))).dispatch.decided w.obligation = some w.decision.work ∧
+      (fleet (r.state (n + 1))).workReplies w.transport = some .committed ∧
+      (world (r.state (n + 1))).dispatch.work w.decision.key.issue w.decision.request = none ∧
+      b.actionOf w.decision.key.issue w.obligation (.worker w.decision.request) ∧
+      ∀ m ≥ n, ¬ IssueReplaced r m w.decision.key ∧
+        ¬ b.actionIntent m w.decision.key.issue (.worker w.decision.request))
 /-- Positive scenario: a final refusal completes the old intent, not the issue. -/
 def RefusedCloseKeepsEpoch (r : Runner Original) (input : InputTrace) (n : Nat)
     (id : Nat) (key : EscalationKey) : Prop :=
