@@ -46,6 +46,13 @@ func (p *Partition) step(src Source) (Result, error) {
 		}
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassDirect, ClassProjectlessDirect:
+		if !p.sessionPartition(cls.Session) {
+			break
+		}
+		if err := laneRefusal(src, cls); err != nil {
+			result.Unreadable = err
+			break
+		}
 		recipients = p.sessionRecipients(src, cls, false)
 	case ClassSenderNotice:
 		if !p.sessionPartition(cls.Session) {
@@ -157,6 +164,40 @@ func (p *Partition) sourceWithheld(src Source) WithheldReason {
 // context.
 func sourceWithholding(src Source, reason WithheldReason) Withheld {
 	return Withheld{Source: src.Position(), Reason: reason}
+}
+
+// writerLanes are the classification rows of the writers' lanes, the secrets broker's wake lane
+// and the listener's notice. nats-server stores on such a lane, through its own client, which no
+// grant refuses, the answer to any JetStream request whose reply subject names it.
+var writerLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
+
+// directGetHeaders are the headers nats-server writes on a direct get's answer, which no writer of
+// a lane sets.
+var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
+
+// laneRefusal is why src, of a writer's lane by its row cls (writerLanes), is no message of that
+// lane's writer, and nil for one that is or a source of any other row: it carries a header of a
+// direct get's answer (directGetHeaders), or a Nats-Msg-Id, none among them, that
+// native.LaneMessageIDAllowed refuses on its subject. Such a message is copied nowhere. A writer's
+// repeat of its own id is stored once, by ENVOY_NOTIFICATIONS' duplicate window, which equals the
+// stream's age, so the core keeps no record of the ids it copied.
+func laneRefusal(src Source, cls Classification) error {
+	if !slices.Contains(writerLanes, cls.Family) {
+		return nil
+	}
+	for _, name := range directGetHeaders {
+		if _, ok := src.Header[name]; ok {
+			return fmt.Errorf("protocol: a message on a writer's lane carries %s, a header of a direct get's answer", name)
+		}
+	}
+	var id string
+	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
+		id = ids[0]
+	}
+	if !native.LaneMessageIDAllowed(src.Subject, id) {
+		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
+	}
+	return nil
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Fan-out's protocol core copies a message of the secrets broker's wake lane,
+  `notifications.envoy.brokerwake.<sid>`, or of the listener's notice,
+  `notifications.envoy.notice.<project>.<sid>`, only as that lane's writer stores it: with none of
+  `Nats-Stream`, `Nats-Subject`, `Nats-Sequence` and `Nats-Time-Stamp`, the headers of a direct
+  get's answer, and with a `Nats-Msg-Id` that `native.LaneMessageIDAllowed` accepts on its subject.
+  So the answer to a JetStream request aimed at a lane, which nats-server stores there through its
+  own client whatever a grant allows, is copied nowhere, and a writer's repeat of its own id is
+  copied once, since ENVOY_NOTIFICATIONS' duplicate window equals its age. The step of a source, a
+  moved session's backfill and a rebuild apply the rule alike, in both arms, whatever
+  `ENVOY_FANOUT_SOURCE_CHECK` says. A message the rule refuses is passed with no copy, no marker
+  and no count; the core names why in `protocol.Result.Unreadable`, which the decision trace logs
+  as the source's reason.
+time: 2026-12-23T06:01:00Z
+custom:
+    Issue: INFRA-8633

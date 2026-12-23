@@ -112,7 +112,7 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 				continue
 			}
 		case cls.Class == ClassDirect || cls.Class == ClassProjectlessDirect:
-			if cls.Session != key.Session || !p.permits(st, cls.Project, src.Subject) {
+			if cls.Session != key.Session || laneRefusal(src, cls) != nil || !p.permits(st, cls.Project, src.Subject) {
 				continue
 			}
 		case cls.Class == ClassGitHub:

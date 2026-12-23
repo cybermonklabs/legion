@@ -247,8 +247,9 @@ type Decision struct {
 	Decision string
 	// Reason is a withheld source's reasons (protocol.WithheldReason), each once, in ascending order
 	// and comma-separated; a held source's read (protocol.PendingKind); and for a source of neither
-	// that the core copies nowhere, its agent-input outcome, why its record or notice is unreadable,
-	// or why its subject is unroutable, where the core names one.
+	// that the core copies nowhere, its agent-input outcome, why its record or notice is unreadable
+	// or its lane message is no message of the lane's writer, or why its subject is unroutable,
+	// where the core names one.
 	Reason string
 	// Recipients are the contexts the core copies the source to, each once, in its copies' order,
 	// and Withheld each context it withholds the source from, with why. A registration whose
