@@ -324,7 +324,7 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
 
 def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
 
-private def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
+def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
   let w := (world s).stopFamily (row.key i) row actor
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
@@ -376,7 +376,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
 
 def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
 
-private def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
+def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
     RuleRunner.State :=
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with grantReplies := put (fleet s).grantReplies res.id (some (.refused reason)) } }
@@ -439,7 +439,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms answerStoppedReservation
 
-private def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
   let e : TimedFleet.Event := .base (.admission (.release res.id))
   let w := { (world s) with daemon := { (world s).daemon with
     slots := (world s).daemon.slots.filter (· != res.key.issue) } }

@@ -225,13 +225,16 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
   cases move <;> try simp at label
   case fleet =>
     subst e
-    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+    cases ‹Audit.MoveWith _ _ _ _ _›
+    case startsBeforeGrant =>
+      obtain ⟨res, _, _, _, asked, waiting, _⟩ := ‹s.fleet.grantInFlight _›
+      exact q.grantAnswered res.id res asked waiting
+    case releasesSlotOnRegisteredWait =>
+      obtain ⟨_, _, waiting, _⟩ := ‹(world s).openPersonWait _›
+      exact impossible (q.noWait _) waiting
+    all_goals first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
-      | (obtain ⟨res, _, _, _, _, waiting, _⟩ := (by assumption : s.fleet.grantInFlight _);
-         exact q.grantAnswered res.id res waiting (by assumption))
-      | (obtain ⟨id, _, waiting, _⟩ := (by assumption : (world s).openPersonWait _);
-         exact impossible (q.noWait _) waiting)
       | cases profile <;> contradiction
   case admission =>
     subst e

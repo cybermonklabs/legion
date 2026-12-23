@@ -16,8 +16,9 @@ private def reserved (merge : OpaqueMerge.State) :=
   Settled.atClock (RuleRunner.grantLaunchState merge 3) 1
 
 private theorem keepsWaitingOneTick (merge : OpaqueMerge.State) :
-    RuleRunner.Step rules (RuleRunner.grantLaunchState merge 3) .daemon (.fleet .tick) (reserved merge) :=
-  Settled.nextClock _ rules 0 rfl rfl rfl rfl (fun _ _ impossible => by cases impossible)
+    RuleRunner.Step rules (RuleRunner.grantLaunchState merge 3) .daemon (.fleet .tick) (reserved merge) := by
+  exact Settled.nextClock (RuleRunner.grantLaunchState merge 3) rules 0 rfl rfl rfl rfl
+    (fun _ _ impossible => by cases impossible)
 
 private def stagedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := reserved merge
@@ -67,7 +68,7 @@ private theorem capturesIntent (merge : OpaqueMerge.State) :
 private theorem stageActual (merge : OpaqueMerge.State) :
     RuleRunner.Step rules (reserved merge) .daemon (.fleet (.start key 3)) (staged merge) := by
   have move : Audit.MoveWith .startsBeforeGrant (reserved merge).fleet .daemon (.start key 3) (stagedFleet merge) :=
-    .startsBeforeGrant _ key 3 rfl (issued merge) ⟨0, rfl⟩ (List.mem_cons_self ..) (by decide)
+    .startsBeforeGrant _ key 3 rfl (issued merge) ⟨0, rfl⟩ (List.mem_cons_self ..) (Nat.zero_le 1)
       (noLive merge) (noOpenWait merge) rfl rfl rfl rfl
   exact .fleet _ move (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial, rules.permitsEpochZero _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
@@ -191,7 +192,8 @@ private theorem capturesReady (merge : OpaqueMerge.State) :
 private def running (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := buffered merge
   let t := readyFleet merge
-  { s with fleet := t
+  { s with
+    fleet := t
     native := { s.native.captureFleet s.fleet (.connected 3) t with pendingInput := none } }
 
 private theorem acceptsEarly (merge : OpaqueMerge.State) :
@@ -277,7 +279,7 @@ private theorem settlesGrantAfterReady (merge : OpaqueMerge.State) :
   have actual : TimedFleet.Step (running merge).fleet .dispatch grantLabel (lateGrantFleet merge) :=
     .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 reservation rfl rfl rfl) trivial trivial) trivial trivial
   exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial⟩ (capturesLateGrant merge)
+    ⟨(show True from trivial), trivial⟩ (capturesLateGrant merge)
 
 theorem delayedGrantStaysCorrelated (merge : OpaqueMerge.State) :
     ∃ after, RuleRunner.Step rules (running merge) .dispatch (.fleet grantLabel) after ∧
@@ -324,7 +326,7 @@ private theorem preservesBootVerdict {s t : RuleRunner.State} {v}
     (edge : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
     RuleRunner.Step rules s .dispatch (.eligibility v) t := by
   cases edge with
-  | eligibility _ _ authorized move cache lost mode drain =>
+  | eligibility _ authorized move cache lost mode drain =>
     exact .eligibility _ _ authorized move cache lost mode drain
 
 private theorem actual (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (within : n < 8) :
@@ -368,10 +370,10 @@ def firstTurnPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
     refine ⟨actual merge faulty n within, rfl, ?_⟩
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later
     all_goals first
-      | exact Or.inr (Or.inl trivial)
-      | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
       | omega
-    cases faulty <;> exact Or.inr (Or.inl trivial)
+      | (cases faulty <;> first
+          | exact Or.inr (Or.inl (show True from trivial))
+          | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩))
 
 #print axioms firstTurnPrefix
 
