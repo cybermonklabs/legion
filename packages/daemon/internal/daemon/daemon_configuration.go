@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -67,11 +67,6 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
-	// coreLimits are the limits the workflow core's composed step runs under
-	// (workflowcore.RunnerUnder); the zero value is coredaemon.DefaultLimits. A test that waits on
-	// the real clock for a work point to come due shortens its work limit. Production never sets
-	// it.
-	coreLimits coredaemon.Limits
 	// podLoadSettle is how long after its agent's registration a role's session load holds the
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
@@ -128,6 +123,7 @@ type overrides struct {
 	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
 	// refusal without waiting five minutes.
 	admissionReconcileBound time.Duration
+	bootTimeout             time.Duration
 	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
 	// and of the restore of the held catch-ups once it holds a connection (plan.heldCatchUpsRestore);
 	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the
@@ -179,6 +175,7 @@ type overrides struct {
 	// zero is the production projectLockCheck. The hold's idle bound stays projectIdleBound
 	// whatever it is.
 	projectLockCheck time.Duration
+	projectLockClock legionclock.Clock
 	// exitProcess ends the process when a check finds another daemon holding the project
 	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
 	// os.Exit(code). A test reads the call in its place.

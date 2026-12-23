@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// gateRow is one stored design gate of LEGION-208, at version with the approval and the changes
-// request a test gives it.
 func gateRow(step record.DesignStep, artifact string, version int) record.DesignGate {
 	return record.DesignGate{Issue: "LEGION-208", Step: step, ArtifactID: artifact, LatestVersion: version}
 }
@@ -28,8 +26,6 @@ func TestGatedStepsAnswerEachConfiguredStepsOwnState(t *testing.T) {
 	toldAtTwo := 2
 	specChanges := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", 2)
 	specChanges.ToldChangesVersion, specChanges.ToldChangesReason = &toldAtTwo, "name the rollback path"
-	// A changes request the next version answered: the record keeps it at the version it was told
-	// at, which is below the version Dispatch now holds, so the step waits on a person again.
 	specAnswered := specChanges
 	specAnswered.LatestVersion = 3
 

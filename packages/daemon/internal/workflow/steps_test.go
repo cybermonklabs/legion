@@ -45,8 +45,6 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 		if got := (step{s.place, s.role, s.typ}); got != w {
 			t.Errorf("the step of %s on today's walk = %+v, want %+v", p, got, w)
 		}
-		// The settle names the phase of a run the store holds open by its place on the run's walk
-		// (phaseAt): a run with no plan rows walks today's line.
 		if back, found := phaseAt(today, s.place); !found || back != p {
 			t.Errorf("phaseAt(%+v) = %s, %v, want %s, the phase whose step runs there", s.place, back, found, p)
 		}
@@ -78,8 +76,6 @@ func TestAStepIDIsStableAndDistinct(t *testing.T) {
 	if want := uuid.NewSHA1(namespace, []byte("LEG-1/1/default/step/2/1")).String(); first != want {
 		t.Fatalf("StepID = %s, want %s: the name is <issue>/<generation>/<task>/<kind>/<step>/<starts>", first, want)
 	}
-	// The generation, the place and the count are three different numbers here, so no two of the
-	// name's numbers can trade places unseen.
 	if got, want := StepID("LEG-1", 7, record.StepPlace{Task: "default", Kind: "step", Place: 3}, 4),
 		uuid.NewSHA1(namespace, []byte("LEG-1/7/default/step/3/4")).String(); got != want {
 		t.Fatalf("StepID of generation 7, place 3, count 4 = %s, want %s: the name is <issue>/<generation>/<task>/<kind>/<step>/<starts>", got, want)

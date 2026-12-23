@@ -1,9 +1,5 @@
 package workflow
 
-// The run fencing: a tree's generation is what says which run a worker's task and its completion
-// belong to, and these are the transitions that turn a run over or refuse work from one that is
-// past.
-
 import (
 	"context"
 	"testing"
@@ -123,7 +119,6 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 		t.Fatalf("the child is in %s, want planning: the interrupted run's plan advanced the new one", got.Phase)
 	}
 
-	// The run the child is actually on reports the same phase, and it moves.
 	live, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "live-handoff", intake.HandoffComplete{
 		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the new run's plan",
 		HandoffRecord: "plan-of-generation-2", HandoffVersion: 2, Generation: 2,

@@ -26,7 +26,6 @@
 # Usage: packages/daemon/worker-image.sh <command> [<argument>...]
 # It runs from the root of its checkout, wherever it is started.
 # Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
-# packages/daemon/worker-image.test.sh tests it.
 # LEGION_WORKER_TAR_CACHE, when set, names main's restored BuildKit cache for the tar compile.
 set -euo pipefail
 
