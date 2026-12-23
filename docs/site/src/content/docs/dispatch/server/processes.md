@@ -519,6 +519,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+
+- **Members a route does not declare.**
   Some routes refuse an undeclared member instead of ignoring it.
   A [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`) is refused `403 DELEGATION_ONLY_TOKEN` for a member outside that operation's text and placement fields (`delegationBodyRefusal` in `api/delegation_policy.go`).
   `POST /api/v1/projects/{key}/results` takes `commit`, `check`, `verdict` and `observed` alone, and refuses a body that names another member with `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`).
