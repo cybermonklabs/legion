@@ -430,7 +430,7 @@ Both event triggers use a test-owned recording schema outside `current_schema()`
 Each path reads and deletes only its own pid's rows; the transactional cleanup happens before commit.
 The same-backend transactional-index/concurrent-index subcase and its omitted-cleanup control require exact target evidence with no stale target.
 Cleanup drops only the recorder's named triggers, functions, table and schema.
-`TestEveryEmbeddedGraphMigrationIsObserved` independently compares directory names with visits, each once, and has skipped-visit controls.
+`TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` also compares embedded migration names with visits and checks that an omitted visit fails the comparison.
 `TestGraphMigrationExpectationInventory` refuses a file that needs a row and has none, or an operation with no row, before execution; the refusal of a missing file names it, the file to add, a row's form and the section below.
 `TestGraphMigrationIdentityMatchesTheRunnersFilename` covers a joint marker/service spoof, a renamed fixture, missing or mismatched markers, and each corrupted version checksum.
 These observations prove the paths that ran, not every branch; the static reader holds the categorical claims.
