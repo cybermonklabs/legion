@@ -88,10 +88,11 @@ export function useRunningDefineDraft(run: RunningDefine | undefined) {
 async function pauseDefine(signal: AbortSignal, ms: number): Promise<void> {
   if (signal.aborted) return;
   const next = Promise.withResolvers<void>();
-  const timer = setTimeout(next.resolve, ms);
-  signal.addEventListener("abort", next.resolve, { once: true });
+  const wake = () => next.resolve();
+  const timer = setTimeout(wake, ms);
+  signal.addEventListener("abort", wake, { once: true });
   await next.promise;
-  signal.removeEventListener("abort", next.resolve);
+  signal.removeEventListener("abort", wake);
   clearTimeout(timer);
 }
 
@@ -114,7 +115,8 @@ async function waitForDefinition(
   let lastDraft = Date.now();
   const signal = controller.signal;
   const path = `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`;
-  signal.addEventListener("abort", quiet.resolve, { once: true });
+  const wake = () => quiet.resolve();
+  signal.addEventListener("abort", wake, { once: true });
   const followDrafts = async () => {
     let backoff = 1_000;
     while (!signal.aborted) {
@@ -182,7 +184,7 @@ async function waitForDefinition(
   } finally {
     clearTimeout(timer);
     clearTimeout(quietTimer);
-    signal.removeEventListener("abort", quiet.resolve);
+    signal.removeEventListener("abort", wake);
     controller.abort();
   }
 }
