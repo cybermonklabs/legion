@@ -18,27 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A leader read that confirms a session's stored record (edgeScope.showsConfirmed,
-// sessionInProject) and does not answer is the bus-unavailable 503 at every edge route that reads
-// one, and that 503 names no session: the read's own error names the session it read, which the
-// read did not confirm and the request did not name (edgeScope.confirmUnanswered). The session is
-// an in-house session of PUB whose record the server re-published listing PRIV, so the cache shows
-// it to a PRIV token while the stream's leader holds no writer's record of it. It holds a PRIV role
-// and is the replacement of a PRIV Legion agent. Each route is asked twice by an outside session of
-// PRIV, the foreign session's leader read driven through the registry's seam:
-//   - answering, as the server-written record it is: the route reads the confirmation and hides the
-//     session (the control: a 503 under the fault is that read's, and the route shows nothing of the
-//     session when the read answers);
-//   - not answering: the route's 503, with Retry-After: 1, whose whole body names no foreign
-//     session.
-//
-// The routes are the role read, both 409 branches of a claim (a soft claim of a held role, and a
-// claim naming a revision the claim is not at), the session list, the Legion issue listing, the
-// Legion role-token listing, and a Legion agent's session read through its replacement. The role
-// send, which forwards to the holder whatever it names, answers either way naming no holder
-// (roleSend.shownHolder reads a failed confirmation as a role no claim holds). Control: with the
-// confirmation's error passed to the answer as it is (edgeScope.showsConfirmed and
-// showsAgentConfirmed returning err), every 503 names the foreign session and the row fails.
 func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -46,11 +25,9 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	const role, issue, roleToken = "legion-priv-priv-11-tester", "PRIV-12", "legion-priv-priv-12-tester"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	// The foreign session's cached record lists PRIV, as a record the server re-published there
-	// does; the seam below makes its leader read the server-written record it is.
 	rig.placeElsewhere(t, foreign, "PRIV")
 	rig.placeElsewhere(t, older, "PRIV")
-	if _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{SessionID: foreign, MachineID: "shared-listener", Role: role}); err != nil {
+	if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{SessionID: foreign, MachineID: "shared-listener", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, foreign, err)
 	}
 	putEdgeLegionAgent(t, rig, issue, roleToken, older, "2026-11-20T00:00:00Z")
@@ -66,10 +43,8 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 
 	for _, route := range []struct {
 		name, method, path, body string
-		// control checks the answer with the foreign session's leader read answering.
-		control func(t *testing.T, recorder *httptest.ResponseRecorder)
-		// prefix is the 503's own wording under the fault, "" for a route that answers it none.
-		prefix string
+		control                  func(t *testing.T, recorder *httptest.ResponseRecorder)
+		prefix                   string
 	}{
 		{"the role read", http.MethodGet, "/v1/roles/" + role, "", func(t *testing.T, rec *httptest.ResponseRecorder) {
 			requireStatus(t, rec, http.StatusNotFound, "the role read of a role a server-written record holds")
@@ -139,9 +114,6 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	}
 }
 
-// requireBodyNamesNone fails the test unless body, the whole answer to asked, names none of names:
-// requireNamesNone for an object, which also reads its holder fields, and the text alone for any
-// other answer, a list among them.
 func requireBodyNamesNone(t *testing.T, asked, body string, names ...string) {
 	t.Helper()
 	if strings.HasPrefix(strings.TrimSpace(body), "{") {
