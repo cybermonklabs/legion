@@ -332,9 +332,18 @@ var dispatchPoolTable = map[string]dispatchPoolRow{
 	"Leases":      {"DISPATCH_POOL_SIZE_LEASES", "leases", []string{"api", "rooms", "worker"}},
 }
 
+// dispatchUnsizedPools are the fields of this head's store.PoolSizes that INFRA-7369's pool table has
+// no row for, each with why: a pool that branch does not open has no setting or boot line key
+// there, and at this head it opens at a fixed size, which store.ConnectionsPerProcess counts.
+var dispatchUnsizedPools = map[string]string{
+	"GitHubGraphQLBulk":     "the GitHub GraphQL lane of bulk reads, which INFRA-7369's branch, older than the lanes, does not open",
+	"GitHubGraphQLTargeted": "the GitHub GraphQL lane of targeted reads, which INFRA-7369's branch, older than the lanes, does not open",
+}
+
 // TestEveryPoolOfTheServerHasARowOfThePoolTable: each pool whose size a Dispatch process sets, a
-// field of the server's store.PoolSizes, has one row of the pool table, and each row names one such
-// pool, so a pool the server adds or drops fails here by name.
+// field of the server's store.PoolSizes, has one row of the pool table or a reason in
+// dispatchUnsizedPools, and each row and reason names one such pool, so a pool the server adds or
+// drops fails here by name.
 func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
 	t.Parallel()
 	pools := reflect.TypeFor[store.PoolSizes]()
@@ -342,13 +351,23 @@ func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
 	for i := range pools.NumField() {
 		name := pools.Field(i).Name
 		fields[name] = true
-		if _, ok := dispatchPoolTable[name]; !ok {
+		_, row := dispatchPoolTable[name]
+		_, unsized := dispatchUnsizedPools[name]
+		switch {
+		case row && unsized:
+			t.Errorf("the server's pool store.PoolSizes.%s has a row of the pool table and a reason it has none", name)
+		case !row && !unsized:
 			t.Errorf("the server's pool store.PoolSizes.%s has no row of the pool table, so neither its setting nor its boot line key is known", name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
 		if !fields[name] {
 			t.Errorf("the pool table's row %s (%s) names no pool of the server's store.PoolSizes", name, dispatchPoolTable[name].setting)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(dispatchUnsizedPools)) {
+		if !fields[name] {
+			t.Errorf("dispatchUnsizedPools names %s, which is no pool of the server's store.PoolSizes", name)
 		}
 	}
 }

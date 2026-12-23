@@ -583,6 +583,10 @@ func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
 func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
+	// The migrations that write plan_task's schema nodes (20261222135642, 20261222135742 and
+	// 20261222142100) leave kept backlink count changes pending, which no worker of this test turns
+	// into counts; the delete stands in for the worker, whose setting alone the table's guard admits.
+	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; commit`)
 	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
 		select 'issue', 'm', true, false, 1 from generate_series(1, 3)`)
 	var mark int64

@@ -246,8 +246,18 @@ BASH
     case $1 in
       seed | seed-refs | seed-finish | replay-seed) : ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
+      replay-creator-sql)
+        [[ $* == 'replay-creator-sql -seed-dump-sha256 fake-dump' ]] || fail "unexpected loadgen command: $*"
+        echo 'select loadtest_fixture_preparation()'
+        ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
+  }
+  # replay-prepare runs the creator SQL on its new template and reads the preparation record it
+  # answers.
+  psql_db() {
+    [[ $1 == "dispatch_replay_${sha:0:16}" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
+    echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'
   }
   # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
   wait_quiet() { QUIET_SECONDS=0; }
@@ -280,7 +290,7 @@ BASH
   [[ $(jq -c "$fields" "$record") == "$(jq -c "$fields" "$ROOT/replay-seed/seed.meta.json")" ]] || fail 'replay-seed did not record the build fields'
   printf 'PASS: %s: replay-seed metadata\n' "$1"
 
-  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
+  jq -n --argjson migration "$fixture_migration" '{migration:$migration, seed_dump_sha256:"fake-dump", dump_checksum_verified:true, check_passed:true}' >"$REPLAY_DIR/seed-restored.json"
   cmd_replay_prepare
   jq -e --arg key "${sha:0:16}" --arg sha "$sha" --arg commit "$commit" --argjson v "$fixture_migration" \
     '.key == $key and .dispatch_commit == $commit and .dispatch_binary_sha256 == $sha and .migration_before == $v and .migration_after == $v' \

@@ -742,7 +742,7 @@ var copyRules = map[string]copyTableRule{
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
 		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha"},
-		RepoCols:          []string{"repo", "url"},
+		RepoCols:          []string{"repo", "url", "read_via"},
 		IssueKeyCol:       "issue_key",
 		TextCols:          []string{"head_ref", "base_ref", "title"},
 		PKCols:            []string{"repo", "number"},

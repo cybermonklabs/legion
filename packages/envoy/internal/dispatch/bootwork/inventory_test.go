@@ -35,44 +35,47 @@ const (
 )
 
 var startWorks = map[string]string{
-	"openDatabase: buildSearchIndexesAtBoot":            "search_indexes",
-	"startSearchIndexBuild: api.RunSearchIndexBuild":    "search_indexes",
-	"openDatabase: database.FillDocumentSearch":         "document_search_backfill",
-	"openDatabase: database.FillSessionTitles":          "session_titles_backfill",
-	"openDatabase: database.FillIssueSessions":          "issue_sessions_fill",
-	"startStoreLoops: api.RunEmbeddingProjectKeyFill":   "embeddings_project_key_backfill",
-	"startStoreLoops: api.RunMeaningVectorsFill":        "meaning_vectors",
-	"startStoreLoops: api.RunSearchItemsFill":           "search_items_fill",
-	"startStoreLoops: api.RunIndexRetirement":           "index_retirement",
-	"startStoreLoops: api.RunPriorityMembersFill":       "priority_members_fill",
-	"startStoreLoops: api.RunIssueResolvedFill":         "issue_resolved_fill",
-	"startStoreLoops: api.RunPriorityMembersFieldsFill": "priority_members_fields_fill",
-	"startStoreLoops: api.RunPriorityMembersOrderFill":  "priority_members_order_fill",
+	"openDatabase: buildSearchIndexesAtBoot":                  "search_indexes",
+	"startSearchIndexBuild: api.RunSearchIndexBuild":          "search_indexes",
+	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild": "search_indexes",
+	"startStoreLoops: api.RunEmbeddingProjectKeyFill":         "embeddings_project_key_backfill",
+	"startStoreLoops: api.RunMeaningVectorsFill":              "meaning_vectors",
+	"startStoreLoops: api.RunSearchItemsFill":                 "search_items_fill",
+	"startStoreLoops: api.RunIndexRetirement":                 "index_retirement",
+	"startStoreLoops: api.RunPriorityMembersFill":             "priority_members_fill",
+	"startStoreLoops: api.RunIssueResolvedFill":               "issue_resolved_fill",
+	"startStoreLoops: api.RunPriorityMembersFieldsFill":       "priority_members_fields_fill",
+	"startStoreLoops: api.RunPriorityMembersOrderFill":        "priority_members_order_fill",
 }
 
 var startsOut = map[string]string{
-	"openDatabase: database.Migrate":             "runs before the process serves, and a failure ends the boot (cmd/dispatch/startup_database.go)",
-	"openDatabase: schemanodes.InstallFromStore": "runs before the process serves, and a failure ends the boot (cmd/dispatch/startup_database.go)",
+	"openDatabase: database.MigrateForServing": "applies the migrations but the optional indexes before a step-off process serves, and a failure ends the boot; a step-on process applies none, " +
+		"since envoy-dispatch migrate applies every one, the optional indexes among them, before it starts, and its readiness gate opens only once readiness reads each recorded. " +
+		"A step-off process builds the optional indexes once it serves, which the load test, starting each build that carries envoy-dispatch migrate step-on (loadtest/stack.sh, " +
+		"loadtest/cluster/cluster.sh), never meets (cmd/dispatch/migrate.go, cmd/dispatch/startup_http.go, internal/dispatch/readiness/readiness.go)",
+	"openDatabase: releasePasses[pass.index].run": releasePass("the release passes that fill document_search, session_titles, artifact_version_counts and issue_sessions, " +
+		"and the decisions step's first phase, which states on its node every ask an earlier release wrote"),
+	"openDatabase: releasePasses[dashboardReleasePass].run": releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
+	"openDatabase: schemanodes.InstallFromStore":            "runs before the process serves, and a failure ends the boot (cmd/dispatch/startup_database.go)",
 	"openDatabase: delivery.DrainPending": "moves the change rows left pending before the process listens; the rows later writes leave are moved by the hub before each read and by each Legion facts pass, " +
 		"which the freeze proof reads as Legion facts debt (internal/dispatch/delivery/changes.go)",
-	"openDatabase: decisionStep.Boot": "states every ask an earlier release wrote before the process serves; what the step owes after is its own tally of its last tick, held in memory " +
-		"and served as /healthz's decisions_step_owed, which the freeze proof reads there (internal/dispatch/docs/decision_step.go)",
-	"buildAppContext: api.RunParentStatusRepairAtBoot":   "runs before the process serves, and a failure ends the boot (cmd/dispatch/startup_application.go)",
-	"buildAppContext: projectowners.EnsureProjectOwners": "runs before the process serves, and the boot refuses while a project has no owner (cmd/dispatch/startup_application.go)",
-	"buildAppContext: repairIssueAsks": "repairs, before the process serves, the asks a release older than the withdrawal left, which a build that withdraws leaves none of; " +
-		"the interval pass repairs what it leaves (cmd/dispatch/startup_services.go)",
-	"prepareServices: retirePlainRefreshTokens": "runs to its bound before the process serves (cmd/dispatch/signin.go)",
-	"prepareServices: signIn.Run":               "discovers the sign-in issuer over the network, which writes no table (cmd/dispatch/startup_services.go)",
-	"startServiceTokens: serviceTokens.Run":     "discovers the service-token issuer over the network, which writes no table (cmd/dispatch/startup_service_tokens.go)",
-	"runDispatch: restoreDecidedWordings":       "runs to its bound before the process serves, and each document's next settlement restores what it leaves (cmd/dispatch/startup_services.go)",
-	"runDispatch: fillReviewContentHashes":      "runs to its bound before the process serves, and no loop fills what it leaves (cmd/dispatch/startup_services.go)",
+	"buildAppContext: releasePasses[parentStatusReleasePass].run": releasePass("the release pass of the parent status repair, which reads and writes nothing while " +
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
+	"buildAppContext: releasePasses[projectOwnersReleasePass].run": releasePass("the release pass that gives every project an owner and fails while one has none"),
+	"startBootRepairs: workers.Go": "the one-shot repairs of what only an earlier release writes: a refresh token stored in plain text, a decided ask's wording an earlier release's task " +
+		"reworded, a review stored before its content hash, and, in a step-on process with a project in DISPATCH_PARENT_STATUS_RULE_PROJECTS, a parent a process of the earlier list closed " +
+		"over an open issue; this build's writes owe them none (cmd/dispatch/boot_repairs.go)",
+	"startIssuers: state.signIn.Run":        "discovers the sign-in issuer over the network, which writes no table (cmd/dispatch/startup_service_tokens.go)",
+	"startIssuers: state.serviceTokens.Run": "discovers the service-token issuers over the network, which writes no table (cmd/dispatch/startup_service_tokens.go)",
+	"startEventStoreMigrations: telemetry.Run": "applies the event store's ClickHouse migrations and stores each project's visibility in ClickHouse, where the deployment configures it; " +
+		"of Postgres it reads the projects in a read-only transaction and writes no table (internal/dispatch/telemetry/run.go, cmd/dispatch/startup_event_store.go)",
 	"startStoreLoops: documentService.RunTaskProgressReconciliation": "runs one boot round and rests: drift its round leaves waits for the next start, so no wait of a running server ends it " +
 		"(internal/dispatch/docs/task_progress.go)",
 }
 
 // Each exclusion identifies why that table cannot settle as boot work.
 var tablesOut = map[string]string{
-	"artifact_version_counts":       "a projection its triggers keep inside each write, which store.FillVersionCounts completes before the process listens (cmd/dispatch/startup_database.go)",
+	"artifact_version_counts":       "a projection its triggers keep inside each write, which store.FillVersionCounts completes as a release pass before any process of the release serves (cmd/dispatch/release_passes.go)",
 	"document_search":               "a projection its trigger keeps inside each write; its boot fill is document_search_backfill's (internal/dispatch/store/document_search_fill.go)",
 	"issue_sessions":                "a projection its triggers keep inside each write; its boot fill is issue_sessions_fill's (internal/dispatch/store/issue_sessions_fill.go)",
 	"session_titles":                "a projection its trigger keeps inside each write; its boot fill is session_titles_backfill's (internal/dispatch/store/session_titles_fill.go)",
@@ -136,14 +139,23 @@ var tablesOut = map[string]string{
 	"browser_principals":       schemaState("browser sign-in bindings, not work a boot worker can clear", "20261208222018_browser_principals.up.sql"),
 	"check_result_retractions": schemaState("recorded retractions of check results, retained as evidence", "20261111015507_check_result_retractions.up.sql"),
 	"check_results":            schemaState("recorded check evidence; check_states_owed carries live CI-settlement debt", "20261102122200_check_results.up.sql"),
+	"check_run_post_attempts":  "the named check publisher's GitHub check-run posts, which pace it; no loop of this build runs that publisher (internal/dispatch/mergewindow/publisher.go)",
+	"check_run_verdicts":       "the verdicts the named check publisher posted to GitHub; no loop of this build runs that publisher (internal/dispatch/mergewindow/publisher.go)",
 	"check_state_serials":      schemaState("check-state revision counters advanced with writes, not pending counts", "20261206090012_check_states.up.sql"),
 	"check_state_sets":         schemaState("stored check-set inputs; check_states_owed carries live settlement debt", "20261206090012_check_states.up.sql"),
 	"check_states":             schemaState("settled check results; check_states_owed carries live settlement debt", "20261206090012_check_states.up.sql"),
-	"ci_merged_head_runs":      schemaState("CI evidence of merged heads whose refresh needs CI records", "20261217024204_ci_merged_head_runs.up.sql"),
-	"ci_reconcile_passes":      schemaState("CI reconciliation audit rows retained after a pass ends", "20261110030133_ci_reconcile_passes.up.sql"),
-	"comment_block_refs":       schemaState("stored comment-block edges; comment_block_state and form queues carry index debt", "0142_item_blocks.up.sql"),
-	"comment_block_texts":      schemaState("retained comment-block text revisions; comment_block_state carries index debt", "0142_item_blocks.up.sql"),
-	"comment_blocks":           schemaState("indexed comment blocks; comment_block_state carries index debt", "0142_item_blocks.up.sql"),
+	"ci_check_runs":            schemaState("the CI record of check runs, which only the CI intake writes, from the CI lane's messages NATS delivers", "20261222141718_ci_check_runs.up.sql"),
+	"ci_event_gaps":            schemaState("the stretches of the CI lane's stream that may have lost copies, which the CI intake records as it reads the stream", "20261222141718_ci_check_runs.up.sql"),
+	"ci_event_held":            schemaState("the CI intake's held claims until their work acknowledges them, which a delivery off NATS runs again", "20261222141718_ci_check_runs.up.sql"),
+	"ci_event_parked": "the CI lane's messages the CI intake could not apply, which it replays only at a bind and after a fetch that brought a message, so no wait of a running server " +
+		"ends them (internal/dispatch/delivery/ci_event_intake.go)",
+	"ci_event_positions":   schemaState("the CI intake's place on each durable, which it moves as NATS delivers", "20261222141718_ci_check_runs.up.sql"),
+	"ci_event_projections": schemaState("the version of each CI lane kind's handlers whose rederive the CI intake has run at a bind, not a queue", "20261222141718_ci_check_runs.up.sql"),
+	"ci_merged_head_runs":  schemaState("CI evidence of merged heads whose refresh needs CI records", "20261217024204_ci_merged_head_runs.up.sql"),
+	"ci_reconcile_passes":  schemaState("CI reconciliation audit rows retained after a pass ends", "20261110030133_ci_reconcile_passes.up.sql"),
+	"comment_block_refs":   schemaState("stored comment-block edges; comment_block_state and form queues carry index debt", "0142_item_blocks.up.sql"),
+	"comment_block_texts":  schemaState("retained comment-block text revisions; comment_block_state carries index debt", "0142_item_blocks.up.sql"),
+	"comment_blocks":       schemaState("indexed comment blocks; comment_block_state carries index debt", "0142_item_blocks.up.sql"),
 	"comment_deliveries": "each comment mention's delivery attempts; one a dead process left pending the maintenance loop's delivery sweep sends through the listener within the mention " +
 		"sweep's window, or settles where nothing can send it (internal/dispatch/api/delivery_sweep.go)",
 	"comment_fallback_copies": "the copies of a mentioned comment the outbox held after its mention's send lapsed, which the outbox's fallback pass publishes or settles; the outbox runs " +
@@ -214,6 +226,11 @@ var tablesOut = map[string]string{
 	"going_events":                  schemaState("saved answer-stream events, retained with their going request", "20261105152945_going_requests.up.sql"),
 	"going_request_posts":           schemaState("posts already produced by a going request", "20261110224508_post_corrections.up.sql"),
 	"going_requests":                schemaState("user model requests with expiry times, not boot work", "20261105152945_going_requests.up.sql"),
+	"going_run_events":              schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_grants":              schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_steps":               schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_runs": "the command-bar runs people asked for, which no loop of this build claims; the maintenance sweep stops an abandoned one and deletes those past retention " +
+		"(internal/dispatch/api/maintenance.go)",
 	"graph_backfill_horizon": "the event-log horizon an operator's backfill-graph-store command began at, from which the block index's cursor starts; no server loop writes it " +
 		"(internal/dispatch/graphcensus/backfill.go)",
 	"graph_nodes": "the graph store's nodes, which graphstore writes inside each write; the graph writes still owed are the block index cursor's and the decisions step's, not this " +
@@ -312,26 +329,30 @@ var tablesOut = map[string]string{
 	"pull_request_former_heads":      schemaState("pull-request head history used to resolve CI evidence", "20261206090015_pull_request_former_heads.up.sql"),
 	"pull_request_heads":             schemaState("cached pull-request heads whose refresh needs GitHub", "20261102122300_pull_request_heads.up.sql"),
 	"pull_request_link_reads":        "live GitHub-dependent link reconciliation retries at due_at, and parks unreadable heads at infinity; waiting for all rows would not finish boot (internal/dispatch/delivery/window_reconcile.go)",
-	"pull_request_reviews":           schemaState("cached GitHub reviews whose refresh needs GitHub", "20261129073059_pull_request_reviews.up.sql"),
-	"pull_request_texts":             schemaState("pull requests' texts as a read of GitHub answers them, which no code of the server writes", "20261130131125_pull_request_texts.up.sql"),
-	"pull_request_window_checks":     schemaState("cached CI settlement facts whose refresh needs the external CI record", "20261129192543_pull_request_window_checks.up.sql"),
-	"pull_request_window_facts":      schemaState("cached GitHub merge-window facts whose refresh needs GitHub", "20261129073743_pull_request_window_facts.up.sql"),
-	"pull_request_window_files":      schemaState("cached GitHub changed-file lists whose refresh needs GitHub", "20261219115016_merge_window_code_owners.up.sql"),
-	"question_document_revisions":    schemaState("transactional revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
-	"question_owner_revisions":       schemaState("transactional owner revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
-	"question_project_revisions":     schemaState("transactional project revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
-	"question_version_revisions":     schemaState("transactional version revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
-	"reference_excerpt_backoff":      schemaState("retry deadlines that pace reference_excerpt_owed, not additional excerpt debt", "0152_reference_excerpt_backoff.up.sql"),
-	"reference_excerpt_freshness":    schemaState("the excerpt version already made current; reference_excerpt_owed carries debt", "20261204150510_reference_excerpt_freshness.up.sql"),
-	"refs":                           schemaState("stored reference edges; explicit form queues carry re-index debt", "0001_init.up.sql"),
-	"related_checks":                 schemaState("saved similarity-check outcomes, not model calls a boot worker owes", "0139_related_checks.up.sql"),
-	"repo_projects":                  schemaState("repository-to-project configuration, not pending repository imports", "0005_repo_projects.up.sql"),
+	"pull_request_moves_owed": "the rows of pull_request_heads owed the parent pull request move's check, which only the delivery reconcile's pass settles, asking GitHub, and only while " +
+		"every live process serves this build (internal/dispatch/delivery/parent_pull_requests.go)",
+	"pull_request_reviews":        schemaState("cached GitHub reviews whose refresh needs GitHub", "20261129073059_pull_request_reviews.up.sql"),
+	"pull_request_texts":          schemaState("pull requests' texts as a read of GitHub answers them, which no code of the server writes", "20261130131125_pull_request_texts.up.sql"),
+	"pull_request_window_checks":  schemaState("cached CI settlement facts whose refresh needs the external CI record", "20261129192543_pull_request_window_checks.up.sql"),
+	"pull_request_window_facts":   schemaState("cached GitHub merge-window facts whose refresh needs GitHub", "20261129073743_pull_request_window_facts.up.sql"),
+	"pull_request_window_files":   schemaState("cached GitHub changed-file lists whose refresh needs GitHub", "20261219115016_merge_window_code_owners.up.sql"),
+	"question_document_revisions": schemaState("transactional revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
+	"question_owner_revisions":    schemaState("transactional owner revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
+	"question_project_revisions":  schemaState("transactional project revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
+	"question_version_revisions":  schemaState("transactional version revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
+	"reference_excerpt_backoff":   schemaState("retry deadlines that pace reference_excerpt_owed, not additional excerpt debt", "0152_reference_excerpt_backoff.up.sql"),
+	"reference_excerpt_freshness": schemaState("the excerpt version already made current; reference_excerpt_owed carries debt", "20261204150510_reference_excerpt_freshness.up.sql"),
+	"refs":                        schemaState("stored reference edges; explicit form queues carry re-index debt", "0001_init.up.sql"),
+	"related_checks":              schemaState("saved similarity-check outcomes, not model calls a boot worker owes", "0139_related_checks.up.sql"),
+	"release_pass_receipts":       schemaState("one receipt for each build and release pass that the pass completed, which readiness reads and nothing prunes", "20261222175000_release_pass_receipts.up.sql"),
+	"repo_projects":               schemaState("repository-to-project configuration, not pending repository imports", "0005_repo_projects.up.sql"),
 	"request_key_steps": schemaState("each step of a keyed status change, which a repeat of the key reads back and which goes with its key when the maintenance sweep deletes the key "+
 		"past its window", "20261121043859_request_key_steps.up.sql"),
 	"request_keys": "each Idempotency-Key's lease and stored answer, which a repeat of the key reads, kept for the key's window until the maintenance sweep deletes it " +
 		"(internal/dispatch/api/maintenance.go)",
-	"route_roster":           "the stored copy of the listener's session list, one row a read stores again from the listener once it is stale (internal/dispatch/api/issue_route_status.go)",
-	"schema_migrations":      "the migration ledger is complete before the process serves (cmd/dispatch/startup_database.go)",
+	"route_roster": "the stored copy of the listener's session list, one row a read stores again from the listener once it is stale (internal/dispatch/api/issue_route_status.go)",
+	"schema_migrations": "the migration ledger, which a step-off process completes but for the optional indexes before it serves and envoy-dispatch migrate before a step-on process starts " +
+		"(cmd/dispatch/startup_database.go, cmd/dispatch/migrate.go)",
 	"search_coverage_counts": schemaState("coverage totals; search_coverage_filled and search_coverage_deltas carry their fill and update debt", "20261124011834_search_coverage_counts.up.sql"),
 	"search_coverage_issues": "each issue's coverage class, which its triggers keep inside each write and the counts' recount repairs where a write went around them; the first fill " +
 		"is search_coverage_filled's debt (internal/dispatch/embedqueue/counts.go)",
@@ -377,6 +398,12 @@ var tablesOut = map[string]string{
 
 func schemaState(reason, migration string) string {
 	return reason + " (internal/dispatch/store/migrations/" + migration + ")"
+}
+
+func releasePass(what string) string {
+	return what + ": a step-off process runs it before it serves and ends its boot on a failure, and envoy-dispatch migrate runs it before a step-on process starts, " +
+		"whose readiness gate opens only once readiness reads it done, so it is settled before any wait on Works, the load test's pre-window wait among them " +
+		"(cmd/dispatch/release_passes.go, cmd/dispatch/migrate.go, internal/dispatch/readiness/readiness.go)"
 }
 
 // The schema census must stay closed when a migration adds an ordinary table or a new debt.
