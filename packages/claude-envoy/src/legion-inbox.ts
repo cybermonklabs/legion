@@ -261,9 +261,15 @@ export interface InboxReceiptsHost {
   settled(hold: InboxHold): Promise<void>
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
    *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
-   *  `reason` is then the Stop's words. It resolves once what the refusal changes is saved: a
-   *  watched Send's reply posted and recorded. */
-  refused(hold: InboxHold, reason: string, withdrawn: boolean): Promise<void>
+   *  `reason` is then the Stop's words; `drop` is the lasting drop the line names, where it names
+   *  one. It resolves once what the refusal changes is saved: a watched Send's reply posted and
+   *  recorded. */
+  refused(
+    hold: InboxHold,
+    reason: string,
+    withdrawn: boolean,
+    drop: InboxDrop | undefined,
+  ): Promise<void>
   /** Takes the bridge's `transcript_unread` line of any hold, with its reason: the bridge's take
    *  of the line is durable, and no sync has covered the Send's row, so whether its record
    *  survives a machine crash cannot be told. It resolves once the cannot-tell reply is recorded,
@@ -872,7 +878,7 @@ export function createInboxNotifier(
         ? new Error(`the Legion inbox refused delivery ${hold.id}: ${reason}`)
         : new InboxDropError(hold.id, drop, reason)
     if (hold.code === undefined) {
-      await host?.refused([hold.id, hold.uuid], reason, line.withdrawn === true)
+      await host?.refused([hold.id, hold.uuid], reason, line.withdrawn === true, drop)
       if (holds.get(holdKey(hold.id, hold.uuid)) === hold) await end(hold, refusal)
     } else if (line.count >= RELAY_ATTEMPTS_BEFORE_FAILED) {
       await end(hold, new InboxGiveUpError(hold.id, reason, drop))

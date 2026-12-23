@@ -96,6 +96,7 @@ import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import { attemptOfInboxRow } from "./inbox-uuid"
 import {
   type InboxDrop,
+  InboxDropError,
   type InboxHold,
   InboxLegacyConflictError,
   type InboxNotifier,
@@ -1189,7 +1190,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         settledHold(hold)
       },
-      refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
+      refused: (hold, reason, withdrawn, drop) => lateRefusal(hold, reason, withdrawn, drop),
       saveRow: (hold, row) => rehanded(hold, row),
       unread: (hold, _reason, taken) => answerUnreadLine(state, hold, taken),
       taken: (hold, taken) => answerTakenLine(hold, taken),
@@ -1824,18 +1825,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  sends this line and the Stop's answer may name the watched attempt. Where a Stop has recorded
    *  its withdrawal of the attempt (`UserTurnState.withdrawal`), that Stop's answer is the
    *  attempt's outcome, named or answered by its own error reply once owed, so the line posts
-   *  nothing and only ends the watch. */
+   *  nothing and only ends the watch. A line that names a lasting drop the bridge classified posts
+   *  that drop's give-up reply (`GIVEN_UP_REPLIES`), the text of what the refusal proves. */
   const lateRefusal = async (
     hold: InboxHold,
     reason: string,
     withdrawn: boolean,
+    drop: InboxDrop | undefined,
   ): Promise<void> => {
     if (withdrawn) await options.stopsSettled?.()
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
     if (late === undefined || attempt === undefined) return
     const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
-    const text = withdrawn ? bridgeWithdrewReply(reason) : NATIVE_WRITE_REFUSED_REPLY
+    const text = withdrawn
+      ? bridgeWithdrewReply(reason)
+      : drop === undefined
+        ? NATIVE_WRITE_REFUSED_REPLY
+        : GIVEN_UP_REPLIES[drop]
     const posted = async (): Promise<boolean> => {
       if (!late.restored) return false
       const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
@@ -2512,6 +2519,60 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         })
       }
     }
+    /** Posts the reply `post` makes of this attempt's refusal, saved owed before it
+     *  (`RecordTurnState.oweRefusal`), and records it posted once in this process
+     *  (`replyRecorded`), as one action on the attempt: a frame or a pass that comes back posts the
+     *  owed reply where this post did not land, and never writes the Send. A Stop answers an attempt
+     *  it withdrew (`answeredByStop`), so its refusal posts nothing. */
+    const postRefusal = (records: RecordTurnState, post: () => Promise<unknown>): Promise<void> =>
+      actOnAttempt(key, async () => {
+        if (answeredByStop(key)) return
+        await replyRecorded(
+          key,
+          delivery.id,
+          async () => {
+            await post()
+            return "posted"
+          },
+          () => recordAnswerPosted(records, key, { state: "refused" }),
+        )
+      })
+    /** Whether a Stop that took covers this Send (`coveredByStop`) once a refusal of its write,
+     *  which wrote nothing of this offer, has waited for every Stop in flight (`stopsSettled`). The
+     *  write still holds the Send while it waits, so a Stop that takes covers it and its answer
+     *  names nothing of it; the Stop's answer never waits for the refusal. Where no earlier offer
+     *  may have written either (`nothing`), the refusal is saved first
+     *  (`RecordTurnState.writeRefused`), so a restart in the wait still settles the Send failed
+     *  once beside the Stop's saved cover. */
+    const refusalCovered = async (
+      records: RecordTurnState,
+      nothing: boolean,
+      drop?: InboxDrop,
+    ): Promise<boolean> => {
+      if (nothing) {
+        await records.writeRefused(key, drop).catch((saveError: unknown) => {
+          warn(`could not save attempt ${key} refused: ${messageFor(saveError)}`)
+        })
+      }
+      await options.stopsSettled?.()
+      return records.coveredByStop(key)
+    }
+    /** Settles once, failed, a Send a Stop that took covered whose write was refused having
+     *  written nothing (`nothingWritten`): with the reply that says the session never took it, or
+     *  with a lasting drop's given-up reply where the refusal names one the bridge classified,
+     *  since the text follows what the refusal proves. */
+    const settleCovered = async (records: RecordTurnState, drop?: InboxDrop): Promise<void> => {
+      if (drop === undefined) await records.oweRefusal(key)
+      else await records.oweGivenUpReply(key, drop)
+      records.uncover(key)
+      if (drop === undefined) {
+        await postRefusal(records, () => postErrorReply(delivery, NATIVE_WRITE_REFUSED_REPLY))
+        return
+      }
+      await actOnAttempt(key, async () => {
+        if (!answeredByStop(key)) await postGivenUpReply(records, delivery, drop)
+      })
+    }
     // A saved outcome settles the frame before the picture load, whose pictures it would hand
     // nobody. A Stop's withdrawal settles nothing here: the bridge queue's guard (`guardWrite`),
     // or else the write's own read (`begin`), answers it.
@@ -2567,6 +2628,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         )
         const withdrawnMeanwhile = state.withdrawal(key)
         if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
+        // A Stop that named nothing of the Send while that save ran left it unknown.
+        const handed = records.record(key)
+        if (handed !== undefined && handed.state !== "handed") {
+          throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+        }
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs. In a
@@ -2643,7 +2709,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // A terminal session has no bridge that takes receipts (`createUserTurnRouter`'s check).
         if (state.kind !== "record") throw new Error("a terminal session keeps records")
         let recovered = false
-        let dropped = false
+        /** The reason of a prompt the session dropped having written nothing. */
+        let dropped = undefined as string | undefined
         /** A drop after which something of the Send may have been written, and what it wrote. */
         let keptDrop = undefined as
           | { readonly error: unknown; readonly wrote: WriteClass }
@@ -2673,14 +2740,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               await landed
             },
             failed: (error) => {
-              forgetRow(expected)
               const wrote = modWriteClass(error)
               if (!nothingWritten(state.record(key), wrote)) {
+                forgetRow(expected)
                 keptDrop = { error, wrote }
                 return
               }
-              dropped = true
-              void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
+              dropped = messageFor(error)
             },
           })
         })
@@ -2704,37 +2770,48 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             await marking
             throw error
           }
-          forgetRow(started.expected)
-          if (late) rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
-          endWrite(started.expected)
-          if (late) throw error
+          if (late) {
+            forgetRow(started.expected)
+            rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
+            endWrite(started.expected)
+            throw error
+          }
           const wrote = modWriteClass(error)
-          if (!nothingWritten(state.record(key), wrote)) {
+          const nothing = nothingWritten(state.record(key), wrote)
+          const covered = wrote === "nothing" && (await refusalCovered(state, nothing))
+          forgetRow(started.expected)
+          endWrite(started.expected)
+          if (!nothing) {
             await keepHanded(state, wrote)
             throw error
+          }
+          if (covered) {
+            await settleCovered(state)
+            return "refused"
           }
           state.uncover(key)
           if (!(error instanceof ComposerSendRefused)) {
             await unhand(state)
             throw error
           }
-          // The refusal is saved owed before its reply posts, so a frame or a pass of the attempt
-          // that comes back posts it where this post did not land, and never writes the Send. A
-          // Stop answers an attempt it withdrew (`answeredByStop`), so its refusal posts nothing.
           await state.oweRefusal(key)
           const message = error.message
-          await actOnAttempt(key, async () => {
-            if (answeredByStop(key)) return
-            await errorReplyRecorded(delivery, message, (refused) =>
-              recordAnswerPosted(state, refused, { state: "refused" }),
-            )
-          })
+          await postRefusal(state, () => postErrorReply(delivery, message))
           return "refused"
         }
         if (keptDrop !== undefined) {
           endWrite(started.expected)
           await keepHanded(state, keptDrop.wrote)
           throw keptDrop.error
+        }
+        if (dropped !== undefined) {
+          const covered = await refusalCovered(state, true)
+          forgetRow(started.expected)
+          if (covered) {
+            endWrite(started.expected)
+            await settleCovered(state)
+            return "refused"
+          }
         }
         state.uncover(key)
         lateAnswered.delete(key)
@@ -2747,12 +2824,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // acknowledged (`RecordTurnState.promptTaken`), so that a restart before its row comes
         // answers it cannot-tell and hands nothing over. A save that fails rejects the frame,
         // which comes back to this process's take of the Send and saves the mark again. A prompt
-        // the session dropped wrote nothing, and its record goes back to reserved.
+        // the session dropped wrote nothing: its refusal is saved owed before its reply posts.
+        const reason = dropped
         const prompted =
           row !== undefined || recovered
             ? undefined
-            : dropped
-              ? unhand(state)
+            : reason !== undefined
+              ? state.oweRefusal(key).then(() => {
+                  const body = typedInputReply(turn.body, { error: reason })
+                  if (body === undefined) return
+                  void writes.track(
+                    postRefusal(state, () => postHeld(delivery, { body })).catch(
+                      (error: unknown) => {
+                        warn(replyWarning(delivery.id, error))
+                      },
+                    ),
+                  )
+                })
               : state.promptTaken(key)
         // The answer ends the write: the row it named is the Send's, and a Send the mod took as a
         // prompt, which names no row, takes a row of its words from now on, and a row held for
@@ -2831,10 +2919,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               saveLateWrites()
             }
           }
-          forgetRow(started.expected)
           const unanswered =
             error instanceof InboxUnansweredError ||
             (paneWordsTake && error instanceof InboxNotTakenError)
+          // A bridge's refusal wrote nothing of this offer, but an earlier one may have.
+          const drop = error instanceof InboxDropError ? error.drop : undefined
+          let nothing = false
+          let covered = false
+          if (
+            state.kind === "record" &&
+            !unanswered &&
+            !(error instanceof InboxLegacyConflictError)
+          ) {
+            nothing = nothingWritten(state.record(key), "nothing")
+            covered = await refusalCovered(state, nothing, drop)
+          }
+          forgetRow(started.expected)
           // Where only its words tie a row to the Send, any row of those words may be its while the
           // bridge may still write it: it stays among the Sends of those words in flight, late,
           // before its write's end decides the rows held for them.
@@ -2856,6 +2956,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   )
                 })
             } else if (state.kind === "receipt") state.lineUnanswered(key, waitSince)
+          } else if (state.kind === "record" && covered) {
+            if (!nothing) {
+              await keepHanded(state, "nothing")
+              throw error
+            }
+            await settleCovered(state, drop)
+            return "refused"
           } else {
             state.uncover(key)
             // Only a record was saved handed before the line went out (`beginByRecords`).

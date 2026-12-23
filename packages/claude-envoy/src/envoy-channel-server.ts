@@ -1417,14 +1417,13 @@ export function createChannelDelivery(input: {
     }
   }
 
-  /** How a Stop whose answer names the message takes its candidate attempt `key`: `held`, an
-   *  attempt the Stop withdraws, or left unknown, because a Stop left it so (`stop`,
-   *  `UserTurnState.leftUnknownByStop`) or because the bridge's evidence of it is tied to its
-   *  message alone or held its line back (`tag`, `UserTurnState.writeUnknown`). */
-  const answeredAs = (state: UserTurnState, key: string): "held" | "stop" | "tag" => {
-    if (!state.writeUnknown(key)) return "held"
-    return state.leftUnknownByStop(key) ? "stop" : "tag"
-  }
+  /** How a Stop whose bridge answer withdrew a line of the message takes its candidate attempt
+   *  `key`: `held`, an attempt the Stop withdraws, or left unknown because the bridge's evidence of
+   *  it is tied to its message alone or held its line back (`tag`, `UserTurnState.writeUnknown`).
+   *  A Send a Stop left unknown (`UserTurnState.leftUnknownByStop`) is held: the bridge removed its
+   *  line untaken, so it never ran. */
+  const answeredAs = (state: UserTurnState, key: string): "held" | "tag" =>
+    !state.writeUnknown(key) || state.leftUnknownByStop(key) ? "held" : "tag"
 
   /** Records in the session's own record that a Stop withdrew the attempt `key` names
    *  (`UserTurnState.withdraw`), and resolves once that record is on disk. A replayed withdrawal
@@ -2159,12 +2158,11 @@ export function createChannelDelivery(input: {
                 routing?.router.canWithdraw(key) === true
               // A Send whose write the bridge's evidence cannot tie to its attempt
               // (`UserTurnState.writeUnknown`): a row or answer under its message's id alone, or
-              // a guarded bridge's hold of its line, may be the same Send having run, and so may
-              // one a Stop left unknown (`UserTurnState.leftUnknownByStop`). This Stop neither
-              // withdraws it nor names it, with its attempt or with none: a withdrawal would show
-              // a Send that ran as not run, and Dispatch would then store nothing of its real
-              // reply. Recovery answers it instead. The stderr line below says which of the two
-              // left it unknown (`answeredAs`).
+              // a guarded bridge's hold of its line, may be the same Send having run. This Stop
+              // neither withdraws it nor names it, with its attempt or with none: a withdrawal
+              // would show a Send that ran as not run, and Dispatch would then store nothing of
+              // its real reply. Recovery answers it instead. The stderr line below says what left
+              // it unknown (`answeredAs`).
               const unknownBy = new Set<"stop" | "tag" | "unread">()
               /** Every attempt of the message this Stop may take, held or ambiguous. */
               const candidates = new Set<string>()
