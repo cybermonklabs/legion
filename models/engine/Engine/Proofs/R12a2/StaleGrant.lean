@@ -270,8 +270,8 @@ private theorem reserveRetry (merge : OpaqueMerge.State) :
       have eq : afterRow = y := Option.some.inj competing.1.1
       subst y
       cases other
-      · exact False.elim (by cases competing.2.1)
-      · exact s.fleet.fleet.admission.precedesSelf 0 .needsGrant
+      case alreadyWorking => rcases competing.2.1 with h | h | h | h <;> cases h
+      case needsGrant => exact s.fleet.fleet.admission.precedesSelf 0 .needsGrant
     · have impossible := competing.1.2.2
       change put (put (fun _ : IssueId => none) 0 (some ⟨beforeRow.row.basis, true⟩))
         0 (some newVerdict.eligibility) j = _ at impossible
@@ -354,28 +354,22 @@ theorem configuredStaleGrantStopsBoth (merge : OpaqueMerge.State) (bad : Bool) :
   have released : RuleRunner.Step (stalePolicy bad) (staleStopped merge bad) .daemon
       (.fleet (.base (.admission (.release (staleHeld bad).id)))) (staleFreed merge bad) := by
     apply releaseContentionEdge (x := activeRow.withStop grantKey (.person 0))
+      (keepsRelease := by cases bad <;> decide)
     · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
     · cases bad <;> exact List.mem_cons_self ..
     · cases bad <;> rfl
-    · cases bad <;> decide
     · cases bad <;> decide
   exact ⟨submit, answer, released, by cases bad <;> rfl⟩
 
 #print axioms configuredStaleGrantStopsBoth
 
-private theorem transportStaleNative (s t : RuleRunner.State) (e : Fleet.Action) :
-    Original.permitsNativeFleet s (.base e) t.fleet →
-      staleRules.permitsNativeFleet s (.base e) t.fleet := by
+private theorem transportStaleNative (s : RuleRunner.State) (t : TimedFleet.State) (e : Fleet.Action) :
+    Original.permitsNativeFleet s (.base e) t → staleRules.permitsNativeFleet s (.base e) t := by
   cases configured : s.native.limits with
   | none => simp [Rules.permitsNativeFleet, configured, staleRules]
   | some limits =>
     simp only [Rules.permitsNativeFleet, configured]
-    cases e <;> try exact id
-    case admission event => cases event <;> exact id
-    case engine event =>
-      cases event <;> try exact id
-      case engine event => cases event <;> exact id
-    case work event => cases event <;> exact id
+    cases e <;> exact id
 
 private theorem transportStaleFleet {s t : RuleRunner.State} {p} {e : Fleet.Action}
     (edge : RuleRunner.Step Original s p (.fleet (.base e)) t) :
@@ -396,8 +390,14 @@ private theorem transportStaleVerdict {s t : RuleRunner.State} {v : EligibilityV
     (edge : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
     RuleRunner.Step staleRules s .dispatch (.eligibility v) t := by
   cases edge
+  expose_names
+  have lawful : ¬ Original.losesVerdict v := by
+    cases h : v.source <;> simp [Rules.losesVerdict, h]
+  have kept : ¬ staleRules.losesVerdict v := by
+    cases h : v.source <;> simp [Rules.losesVerdict, staleRules, h]
+  have stable := (applied.resolve_right (fun wrong => lawful wrong.1)).2
   exact .eligibility _ _ (by assumption) (by assumption) (by assumption)
-    (by assumption) (by assumption) (by assumption)
+    (.inl ⟨kept, stable⟩) (by assumption) (by assumption)
 
 private def staleSharedState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 0 => grantLaunchState merge 0
@@ -667,9 +667,9 @@ private theorem staleParentUnmanaged (merge : OpaqueMerge.State) (bad : Bool) :
     (world (staleFreed merge bad)).dispatch.issues 1 = some parentRow := by
   let w := world (staleStopRequested merge bad)
   have parent : w.dispatch.parents 1 = none := by cases bad <;> rfl
-  have untouched : ¬ w.stopDescendant grantKey.issue 1 := by
+  have untouched : ¬ w.stopDescendant 0 1 := by
     intro h
-    cases (w.stopDescendant_exact grantKey.issue 1).mp h with
+    cases (w.stopDescendant_exact 0 1).mp h with
     | child edge => rw [parent] at edge; cases edge
     | through edge _ => rw [parent] at edge; cases edge
   have known : w.dispatch.issues 1 = some parentRow := by cases bad <;> rfl
@@ -696,8 +696,9 @@ private theorem staleNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : I
       cases managed
     · have missing := staleNoOtherIssue merge bad root parent
       let w := world (staleStopRequested merge bad)
+      change w.dispatch.issues i = none at missing
       change (w.stopFamily grantKey activeRow (.person 0)).dispatch.issues i = some x at seen
-      by_cases child : w.stopDescendant grantKey.issue i <;>
+      by_cases child : w.stopDescendant 0 i <;>
         simp [World.stopFamily, put, grantKey, root, child, missing] at seen
 
 private theorem staleSettled (merge : OpaqueMerge.State) (bad : Bool) :
@@ -742,6 +743,7 @@ private theorem staleSettled (merge : OpaqueMerge.State) (bad : Bool) :
         simp [put, stop] at asked
   · intro req durable
     cases req with
+    | parent key => exact (durable (by cases bad <;> rfl)).elim
     | work id => exact (durable (by cases bad <;> rfl)).elim
     | grant id =>
       by_cases first : id = 3
@@ -886,31 +888,73 @@ attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen N
 local macro "stale_samples " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| stale_indices $n <;> cases $b <;> simp (disch := omega))
 
+private structure InputSample (label : RuleRunner.Event) (owner : Part)
+    (wire : Option SenderAction) (input : Option Input) : Prop where
+  native : ∀ entry, nativeInputAt label = some entry → input = some entry
+  reverseNative : ∀ entry, entry.isNativeIntake → input = some entry → nativeInputAt label = some entry
+  ready : ∀ id, input = some (.ready id) ↔ label = .ingress (.ready id)
+  stop : ∀ receipt, input = some (.stopFeed receipt) ↔ label = .ingress (.stopFeed receipt)
+  noConnected : ∀ id, timedEvent label ≠ some (.connected id)
+  noAnswer : ∀ ask, timedEvent label ≠ some (.base (.engine (.engine (.answerAsk ask))))
+  noBegin : ∀ ep, timedEvent label ≠ some (.beginRelease ep)
+  endRelease : ∀ ep, input = some (.releaseEnd ep) ↔ label = .releaseEndInput ep
+  noLoss : ∀ id, label ≠ .request (.lose id)
+  noDisconnect : label ≠ .gap .disconnect
+  agent : ∀ e, wire = none → owner = .agent → timedEvent label = some e → input = some (.agent e)
+  arrive : ∀ req, wire = some (.arrive req) → input = some (.senderAccepted req)
+  noReplyLoss : ∀ req, wire ≠ some (.lose req)
+  noSilence : ∀ req, wire ≠ some (.silence req)
+  controller : ∀ e, owner = .controller → timedEvent label = some e → input = some (.controller e)
+  dispatch : ∀ e, owner = .dispatch → timedEvent label = some e → DispatchCommand e → input = some (.dispatch e)
+
+private abbrev TapeInput (bad : Bool) (n : Nat) :=
+  InputSample (staleTapeEvent bad n) (staleTapeOwner bad n) (staleWire bad n) ((staleInputs bad).at n)
+
+local macro "prove_stale_samples " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| stale_indices $n <;> first | omega |
+    (cases $b <;> constructor <;> simp <;> (intros; simp_all)))
+
+private theorem staleFirstInputs (bad : Bool) (n : Nat) (within : n < 7) : TapeInput bad n := by
+  prove_stale_samples n, bad
+
+private theorem staleStopInputs (bad : Bool) (n : Nat) (lower : 7 ≤ n) (upper : n < 13) : TapeInput bad n := by
+  prove_stale_samples n, bad
+
+private theorem staleMailboxInputs (bad : Bool) (n : Nat) (lower : 13 ≤ n) (upper : n < 22) : TapeInput bad n := by
+  prove_stale_samples n, bad
+
+private theorem staleInputSample (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    InputSample ((staleRun merge bad).event n) ((staleRun merge bad).owner n)
+      ((staleRun merge bad).senderEvent n) ((staleInputs bad).at n) := by
+  by_cases early : n < 22
+  · simp only [staleEventAt, staleOwnerAt, staleWireAt, early, ite_true]
+    by_cases boot : n < 7
+    · exact staleFirstInputs bad n boot
+    by_cases stop : n < 13
+    · exact staleStopInputs bad n (by omega) stop
+    · exact staleMailboxInputs bad n (by omega) early
+  · have noInput : (staleInputs bad).at n = none := by
+      stale_indices n <;> first | omega | (cases bad <;> rfl)
+    simp only [staleEventAt, staleOwnerAt, staleWireAt, early, ite_false, noInput]
+    constructor <;> simp
+
 private theorem staleFits (merge : OpaqueMerge.State) (bad : Bool) :
     FitsInputs (staleRun merge bad) (staleInputs bad) := by
-  unfold FitsInputs NativeInputsFit
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  let sample := staleInputSample merge bad
+  refine ⟨⟨fun n => (sample n).native, fun n => (sample n).reverseNative⟩,
+    fun n => (sample n).ready, fun n => (sample n).stop,
+    fun n id h => ((sample n).noConnected id h).elim,
+    fun n ask h => ((sample n).noAnswer ask h).elim,
+    fun n ep h => ((sample n).noBegin ep h).elim,
+    fun n => (sample n).endRelease, fun n id h => ((sample n).noLoss id h).elim,
+    fun n h => ((sample n).noDisconnect h).elim,
+    fun n => (sample n).agent, fun n => (sample n).arrive,
+    fun n req h => ((sample n).noReplyLoss req h).elim, fun n req h => ((sample n).noSilence req h).elim,
+    fun n => (sample n).controller, fun n => (sample n).dispatch,
     FairContinuation.sampleScriptDelivers (staleMandatory bad), FairContinuation.sampleScriptListed,
     FairContinuation.sampleScriptOrdered, ?_⟩
-  · intro n entry; stale_samples n, bad
-  · intro n entry; stale_samples n, bad <;> (intro _ seen; cases seen <;> simp_all)
-  · intro n id; stale_samples n, bad
-  · intro n stop; stale_samples n, bad
-  · intro n id; stale_samples n, bad
-  · intro n ask; stale_samples n, bad
-  · intro n ep; stale_samples n, bad
-  · intro n ep; stale_samples n, bad
-  · intro n id; stale_samples n, bad
-  · intro n; stale_samples n, bad
-  · intro n e; stale_samples n, bad
-  · intro n req; stale_samples n, bad
-  · intro n req; stale_samples n, bad
-  · intro n req; stale_samples n, bad
-  · intro n e; stale_samples n, bad
-  · intro n e; stale_samples n, bad <;> (intro seen; cases seen; trivial)
-  · rw [((staleBefore merge bad).1 0 (by decide)).1]
-    cases bad <;> rfl
+  rw [((staleBefore merge bad).1 0 (by decide)).1]
+  cases bad <;> rfl
 
 theorem staleArmsCausal (merge : OpaqueMerge.State) (bad : Bool) :
     CausalInputs (staleRun merge bad) (staleInputs bad) := by
@@ -1009,7 +1053,19 @@ private theorem staleSamePrefix (merge : OpaqueMerge.State) :
     rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
 
 private theorem staleFault : SingleFault staleRules := by
-  simp [SingleFault, ExactlyOne, staleRules]
+  unfold SingleFault
+  right
+  refine ⟨fun impossible => impossible rfl, ?_⟩
+  right
+  refine ⟨fun impossible => impossible rfl, ?_⟩
+  right
+  refine ⟨fun impossible => impossible rfl, ?_⟩
+  left
+  refine ⟨by decide, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with h | h | h | h | h | h | h | h | h | h | h | h <;>
+    subst property <;> exact fun impossible => impossible rfl
 
 theorem staleGrantOfOriginal (original : CertifiedOriginal Temporal GrantProgress) : r12_09_staleGrant staleRules := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
