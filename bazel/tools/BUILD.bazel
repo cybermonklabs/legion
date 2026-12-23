@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool")
 load(":quint_home.bzl", "quint_home")
 
@@ -14,6 +15,7 @@ exports_files(
         "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
+        "tracked-tree.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -351,3 +353,15 @@ linux_tool(
 )
 
 all_files()
+
+harness_test(
+    name = "tracked_tree_test",
+    size = "small",
+    src = "tracked-tree.test.sh",
+    data = [
+        "tracked-tree.sh",
+        "with-tools.sh",
+        "//.github/scripts:test-lib.sh",
+        "//bazel:tracked-files.sh",
+    ],
+)

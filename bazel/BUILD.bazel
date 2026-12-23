@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 
 exports_files(
     [
@@ -15,5 +16,25 @@ exports_files([
     "firefox-runtime.lock.json",
     "webkit-runtime.lock.json",
 ])
+
+exports_files(
+    ["tracked-files.sh"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+harness_test(
+    name = "tracked_files_test",
+    size = "small",
+    src = "tracked-files.test.sh",
+    data = [
+        "tracked-files.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
 
 all_files()
