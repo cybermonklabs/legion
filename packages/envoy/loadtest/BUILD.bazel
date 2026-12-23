@@ -364,7 +364,6 @@ go_test(
     ],
 )
 
-# Exercise recorded replay bundles without a live capture or object store.
 # gazelle:exclude replay_bundle_test.go
 # gazelle:exclude replay_get_test.go
 # gazelle:exclude replay_pack_test.go

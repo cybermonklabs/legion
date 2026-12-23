@@ -14,7 +14,6 @@ import (
 func TestPackUnpackRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	writeTestBundle(t, dir)
-	// A larger incompressible-ish file so the stream spans several parts.
 	big := make([]byte, 64<<10)
 	x := uint32(1)
 	for i := range big {
@@ -64,7 +63,6 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 	}
 }
 
-// tarZst is a one-entry zstd tar.
 func tarZst(t *testing.T, hdr *tar.Header, body []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
