@@ -193,8 +193,9 @@ bun_test(
 )
 
 # The real-host and open-asks files run in separate Bun workers under the same four-CPU
-# reservation. The open-asks rows keep the hook's production deadlines. The other files build
-# the plugin they run in private directories. The Claude and Codex pins are declared tools.
+# reservation. The open-asks rows test deadlines separately from the detached reader's result
+# and survival. The other files build the plugin they run in private directories. The Claude
+# and Codex pins are declared tools.
 # The reference cases use separate session IDs on the target's private NATS service.
 bun_test(
     name = "bun_test_alone",
