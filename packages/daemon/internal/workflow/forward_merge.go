@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readForwardMerge follows mergeForwardLanded on a synchronize or changed-head reopen. It keeps
-// that handler's ask, messages and ordering intact, and queues only the new record-only read.
-// A later observation replaces the pending identity, so an in-flight old answer cannot apply.
 func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	if !record.StandsIn(s.issue, phase.Merging) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
 		return nil
@@ -86,8 +83,6 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.enqueue(ctx, tx, issue.Key, read)
 }
 
-// answerDecided says whether a forward-merge answer is held and decides whether only merges of
-// main lead between its pair (dispatch.ForwardMergeAnswer.Carries).
 func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
 	if answer == nil {
 		return false
@@ -96,8 +91,6 @@ func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
 	return decided
 }
 
-// forwardMergeComputed records the answer alone. In particular it queues no message, starts no
-// role, changes no approval and moves no workflow state. A completed observation is immutable.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
 	pr, err := forwardMergeReadAt(ctx, e.store, tx, e.store.TaskPullRequests, fact.Issue, fact.Read)
 	if err != nil {
@@ -124,10 +117,6 @@ func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key 
 	return forwardMergeReadAt(ctx, store, tx, store.TaskPullRequestRows, key, row)
 }
 
-// forwardMergeReadAt is the common fence for ForwardMergeReadAt (read-only, TaskPullRequestRows)
-// and Engine.forwardMergeComputed (which writes the pull request back, TaskPullRequests). The read
-// names its pull request by repository and number, so a linked pull request of another
-// repository that carries the same number is never the row the read is about.
 func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 	rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
 	key string, row record.ForwardMergeRead) (*record.PullRequest, error) {

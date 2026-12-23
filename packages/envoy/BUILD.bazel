@@ -1,13 +1,17 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel:tree_names.bzl", "tree_names")  # keep
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load(":image_targets.bzl", "envoy_images")  # keep
+
+# gazelle:exclude intake_image_test.go
 
 all_files()
 
@@ -72,190 +76,87 @@ exports_files(
 )
 
 # keep
-step_test(
-    name = "merge_window_image",
-    timeout = "long",
-    command = [
-        "bash",
-        "packages/envoy/merge-window-image.sh",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "GOPROXY=off",
-        "--build-arg",
-        "GOSUMDB=off",
-        "--build-context",
-        "go-licenses-modules=$${TEST_SRCDIR}/$${MERGE_WINDOW_GO_LICENSES_MODULES}",
-        "--file",
-        "packages/envoy/docker/merge-window.Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/merge-window.Dockerfile",
-        "go.mod",
-        "go.sum",
-        "//:.dockerignore",
-        "//packages/envoy/cmd/merge-window:context_files",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts:context_files",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
-        "//packages/envoy/internal/logging:context_files",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//tools:pinned_go_licenses",
-        "@go_module_proxy_go_licenses//:proxy",
-    ],
-    env = {"MERGE_WINDOW_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    deps = [":merge_window_image_build"],
-)
+envoy_images()
 
 # keep
-step_test(
-    name = "intake_receiver_image_arm64",
-    timeout = "long",
-    command = [
-        "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
-        "--file",
-        "packages/envoy/docker/intake-receiver.Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/intake-receiver.Dockerfile",
-        "go.mod",
-        "go.sum",
-        ":intake_receiver_go_srcs",
-        "//:.dockerignore",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//tools:pinned_go_licenses",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-    deps = [":intake_receiver_image_check"],
-)
-
-# keep
-step_test(
-    name = "intake_receiver_image_amd64",
-    timeout = "long",
-    command = [
-        "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
-        "--file",
-        "packages/envoy/docker/intake-receiver.Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/intake-receiver.Dockerfile",
-        "go.mod",
-        "go.sum",
-        ":intake_receiver_go_srcs",
-        "//:.dockerignore",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//tools:pinned_go_licenses",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    deps = [":intake_receiver_image_check"],
-)
-
-# keep
-sh_library(
-    name = "intake_receiver_image_check",
-    srcs = [
-        "//.github/scripts:check-intake-receiver-image.sh",
-        "//.github/scripts:test-intake-receiver-image.sh",
-    ],
-    data = ["//packages/envoy/cmd/listener"],
-)
-
-# keep
-go_srcs(
-    name = "intake_receiver_go_srcs",
-    deps = ["//packages/envoy/cmd/intake-receiver"],
-)
-
-# keep
-sh_library(
-    name = "merge_window_image_build",
-    srcs = ["merge-window-image.sh"],
-)
-
-# keep
-step_test(
+built_image_loader(
     name = "smoke_image",
-    timeout = "eternal",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--tag",
-        "$${ENVOY_SMOKE_IMAGE}",
-        "--file",
-        "packages/envoy/docker/Dockerfile",
-        ".",
-    ],
-    data = [
-        "docker/Dockerfile",
-        "docker/Dockerfile.dockerignore",
-        ":context_tree",
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:src/theme.css",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-    ],
-    deadline = 1200,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
+    image = ":smoke_image",
+    visibility = ["//packages/envoy/internal/smoke:__pkg__"],
 )
 
 # keep
-step_test(
+built_image_loader(
+    name = "intake_receiver_image",
+    image = ":intake_receiver_image",
+)
+
+_INTAKE_LOADER = "//packages/envoy:intake_receiver_image_built_load"
+
+_INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
+
+# One native startup check for each architecture of the release.
+# keep
+[
+    go_test(
+        name = "intake_receiver_image_" + arch,
+        size = "medium",
+        srcs = ["intake_image_test.go"],
+        deadline = 120,
+        env = {
+            "INTAKE_IMAGE": built_image_tag(_INTAKE_LOADER),
+            "INTAKE_NATS_IMAGE": IMAGE_TAGS[_INTAKE_NATS],
+        },
+        images = [
+            _INTAKE_LOADER,
+            _INTAKE_NATS,
+        ],
+        tagged = "intake_image",
+        tags = ["requires-docker"] + (["x86_64"] if arch == "amd64" else []),
+        target_compatible_with = [
+            cpu,
+            "@platforms//os:linux",
+        ],
+        deps = [
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/listenerwire",
+            "@com_github_docker_docker//api/types/container",
+            "@com_github_nats_io_nats_go//:nats_go",
+            "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+            "@com_github_testcontainers_testcontainers_go//network",
+            "@com_github_testcontainers_testcontainers_go//wait",
+            "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
+        ],
+    )
+    for arch, cpu in [
+        ("amd64", "@platforms//cpu:x86_64"),
+        ("arm64", "@platforms//cpu:aarch64"),
+    ]
+]
+
+# Validate the OCI artifact before the listener smoke test runs.
+# keep
+genrule(
     name = "smoke_image_notices",
-    timeout = "moderate",
-    command = [
-        "bash",
-        "packages/envoy/smoke-image-notices.sh",
-        "$${ENVOY_SMOKE_IMAGE}",
+    srcs = [
+        ":shipped_combined_notice",
+        ":shipped_web_notice",
+        ":smoke_combined_notice",
+        ":smoke_web_notice",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE",
     ],
-    data = [
-        "smoke-image-notices.sh",
-        ":smoke_image",
-    ],
-    deadline = 120,
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],
+    outs = ["smoke_image_notices.ok"],
+    cmd = " ".join([
+        "$(location smoke-image-notices.sh)",
+        "$(location :shipped_combined_notice)",
+        "$(location :smoke_combined_notice)",
+        "$(location :shipped_web_notice)",
+        "$(location :smoke_web_notice)",
+        "$(location //packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE)",
+        "&& printf '%s\\n' 'OCI image notices verified' > $@",
+    ]),
+    tools = ["smoke-image-notices.sh"],
+    visibility = ["//packages/envoy/internal/smoke:__pkg__"],
 )
 
 _CIPHER_VET_INPUTS = [
@@ -389,50 +290,94 @@ tree_files(
 )
 
 # keep
-step_test(
+tree_files(
+    name = "squawk_migrations_files",
+    srcs = [":tree"],
+    name_suffixes = [".up.sql"],
+)
+
+# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
+# keep
+sh_binary(
+    name = "squawk_migrations_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":squawk_migrations_files",
+        "//:.squawk.toml",
+        "//packages/envoy/scripts:squawk-migrations.sh",
+    ],
+)
+
+# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
+# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
+# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
+# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
+# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
+# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
+# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
+# changes at the head or the base. A run with no base fails, naming why.
+# keep
+with_tools_test(
     name = "squawk_migrations",
-    command = [
-        "bash",
-        "packages/envoy/scripts/squawk-migrations-check.sh",
-        "$${LEGION_BASE_SHA}",
+    size = "small",
+    args = [
+        "packages/envoy/scripts/squawk-migrations.sh",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
     data = [
-        "//:.github/ci-images.yaml",
-        "//:.squawk.toml",
-        "//.github/scripts:squawk-migrations.sh",
-        "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/scripts:squawk-migrations-check.sh",
+        "//:bazel_pins",
+        "@envoy_migrations_base//:base",
     ],
-    deadline = 180,
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    deadline = 60,
+    test = ":squawk_migrations_command",
+    tools = [
+        "source_tree",
+        "squawk",
+    ],
+)
+
+# The files the edited-migrations check compares: every file of :tree below a store's directory
+# (the stores of internal/pgmigrate/cmd/edited-migrations), so a file a change adds there joins
+# them, and an edit to any other file leaves the check cached.
+# keep
+tree_files(
+    name = "edited_migrations_files",
+    srcs = [":tree"],
+    directories = [
+        "packages/envoy/internal/cipher/store/migrations",
+        "packages/envoy/internal/dispatch/store/migrations",
+        "packages/envoy/internal/dispatch/telemetry/schema",
+    ],
+)
+
+# The edited-migrations check's tree: the stores' migrations and the command, run by checkout.sh.
+# keep
+sh_binary(
+    name = "edited_migrations_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":edited_migrations_files",
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "edited_migrations",
-    command = [
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base",
-        "$${LEGION_BASE_SHA}",
+    size = "small",
+    args = [
+        "$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
+        "--base-state",
+        "$${TEST_SRCDIR}/$(rlocationpath @envoy_migrations_base//:base)",
     ],
     data = [
-        "//packages/envoy/internal/cipher/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
+        "//:bazel_pins",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "@envoy_migrations_base//:base",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    test = ":edited_migrations_command",
+    tools = ["source_tree"],
 )
 
 # keep

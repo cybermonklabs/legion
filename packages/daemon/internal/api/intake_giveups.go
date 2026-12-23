@@ -20,14 +20,8 @@ type GiveUps interface {
 	Discard(ctx context.Context, selector record.IntakeSelector, caller, reason string) ([]int64, error)
 }
 
-// operatorCaller is who the record keeps as having closed a give-up through the operator's door,
-// or through the controller's door with a controller grant the operator's bearer minted, which
-// names no controller session. A status write made with such a grant names it too (callerOf).
 const operatorCaller = "operator"
 
-// controllerSessionCaller is who the record keeps as having closed a give-up through the
-// controller's door with a controller grant the controller's registered session minted, and who a
-// status write made with such a grant names (callerOf): `controller session <session>`.
 func controllerSessionCaller(session string) string {
 	return "controller session " + session
 }
@@ -99,27 +93,15 @@ type IntakeDiscardResponse struct {
 	Discarded []int64 `json:"discarded"`
 }
 
-// The codes of the give-up routes' own refusals.
 const (
-	// giveUpRequestInvalid is a selection that names neither form or both, or a discard whose
-	// reason is blank or too long (intake.RequestError).
 	giveUpRequestInvalid = "GIVE_UP_REQUEST_INVALID"
-	// giveUpNotFound is an id that names no give-up of this project: another project's record, an
-	// open failure the intake has not given up, or no record.
-	giveUpNotFound = "GIVE_UP_NOT_FOUND"
-	// giveUpClosed is an id whose record is closed in a way the action may not take, named with how
-	// and when it closed.
-	giveUpClosed = "GIVE_UP_CLOSED"
-	// giveUpBeingReplayed is an id whose record a replay running now holds.
-	giveUpBeingReplayed = "GIVE_UP_BEING_REPLAYED"
-	// noIntake is a daemon that runs no intake (Options.Intake nil), which keeps no give-ups.
-	noIntake = "NO_INTAKE"
-	// giveUpFailed is a replay or a discard the store did not carry out.
-	giveUpFailed = "GIVE_UP_FAILED"
+	giveUpNotFound       = "GIVE_UP_NOT_FOUND"
+	giveUpClosed         = "GIVE_UP_CLOSED"
+	giveUpBeingReplayed  = "GIVE_UP_BEING_REPLAYED"
+	noIntake             = "NO_INTAKE"
+	giveUpFailed         = "GIVE_UP_FAILED"
 )
 
-// operatorIntakeReplay is the operator's door onto the replay: `legion intake replay`. Its answer
-// is the `legion` command's, which no plugin parses (answerUnparsed, writeUnparsedAnswer).
 func (s *server) operatorIntakeReplay(w http.ResponseWriter, r *http.Request) {
 	var req OperatorIntakeReplayRequest
 	if s.readBody(w, r, &req, nil) {
@@ -127,8 +109,6 @@ func (s *server) operatorIntakeReplay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// operatorIntakeDiscard is the operator's door onto the discard: `legion intake discard`. Its
-// answer is the `legion` command's, as operatorIntakeReplay's is.
 func (s *server) operatorIntakeDiscard(w http.ResponseWriter, r *http.Request) {
 	var req OperatorIntakeDiscardRequest
 	if s.readBody(w, r, &req, nil) {
@@ -136,8 +116,6 @@ func (s *server) operatorIntakeDiscard(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// intakeReplay is the controller's door onto the replay: the controller tool's replay_give_up.
-// Its answer is a plugin's (AnswerIntakeReplay).
 func (s *server) intakeReplay(w http.ResponseWriter, r *http.Request) {
 	var req IntakeReplayRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -148,8 +126,6 @@ func (s *server) intakeReplay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// intakeDiscard is the controller's door onto the discard: the controller tool's
-// discard_give_up. Its answer is a plugin's (AnswerIntakeDiscard).
 func (s *server) intakeDiscard(w http.ResponseWriter, r *http.Request) {
 	var req IntakeDiscardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -160,10 +136,6 @@ func (s *server) intakeDiscard(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// giveUpController answers who the record keeps as the caller of the controller door, whose grant
-// controllerActor redeems and refuses as it does the pause's: the operator for a controller grant
-// the operator's bearer minted, and `controller session <id>` for one the controller's registered
-// session minted.
 func (s *server) giveUpController(w http.ResponseWriter, r *http.Request, grantID string) (string, bool) {
 	by, ok := s.controllerActor(w, r, grantID, "a give-up's replay or discard requires a controller grant")
 	if !ok {
@@ -175,11 +147,6 @@ func (s *server) giveUpController(w http.ResponseWriter, r *http.Request, grantI
 	return controllerSessionCaller(by.Session), true
 }
 
-// replayGiveUps runs the replay of the give-ups selection names for caller and answers it, through
-// either door. A replay runs to its end when its caller hangs up (intake.GiveUps.Replay), so its
-// answer may reach no one; the log line says what it did either way. The answer is written as
-// answer, the id of the door's own answer: AnswerIntakeReplay on the controller's door, and
-// answerUnparsed on the operator's. Every refusal is AnswerRefusal.
 func (s *server) replayGiveUps(w http.ResponseWriter, r *http.Request, answer AnswerID, selection IntakeSelection, caller string) {
 	if s.refusedGiveUps(w, r, "intake replay") {
 		return
@@ -203,8 +170,6 @@ func (s *server) replayGiveUps(w http.ResponseWriter, r *http.Request, answer An
 	s.writeAnswer(w, r, answer, http.StatusOK, response)
 }
 
-// discardGiveUps runs the discard of the give-ups selection names for caller, for reason, and
-// answers it, through either door, written as answer as replayGiveUps writes a replay's.
 func (s *server) discardGiveUps(w http.ResponseWriter, r *http.Request, answer AnswerID, selection IntakeSelection, caller, reason string) {
 	if s.refusedGiveUps(w, r, "intake discard") {
 		return
@@ -222,8 +187,6 @@ func (s *server) discardGiveUps(w http.ResponseWriter, r *http.Request, answer A
 	s.writeAnswer(w, r, answer, http.StatusOK, IntakeDiscardResponse{Discarded: ids})
 }
 
-// refusedGiveUps refuses request with 503 where the daemon runs no intake, and while its stop
-// drains it (stopped), and reports whether it did.
 func (s *server) refusedGiveUps(w http.ResponseWriter, r *http.Request, request string) bool {
 	if s.giveUps == nil {
 		s.writeFailure(w, r, http.StatusServiceUnavailable, noIntake, request+" refused: this daemon runs no intake, so it keeps no give-ups")
@@ -232,10 +195,6 @@ func (s *server) refusedGiveUps(w http.ResponseWriter, r *http.Request, request 
 	return s.stopped(w, r, request)
 }
 
-// refuseGiveUps answers the refusal of a replay or a discard: 400 for what the request asks
-// (intake.RequestError), 404 for an id of no give-up of this project, 409 for an id whose record
-// is closed, with how and when, or that a replay running now holds, and 500, logged, for a failure
-// of the store (logRequestFailure, since the discard runs on r's context).
 func (s *server) refuseGiveUps(w http.ResponseWriter, r *http.Request, request string, selection IntakeSelection, caller string, err error) {
 	var invalid *intake.RequestError
 	var closed *record.IntakeGiveUpClosedError

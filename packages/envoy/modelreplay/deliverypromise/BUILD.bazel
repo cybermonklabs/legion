@@ -9,6 +9,7 @@ go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
     data = [
+        "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
     tags = ["block-network"],  # keep

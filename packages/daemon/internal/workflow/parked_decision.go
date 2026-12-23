@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
-// for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again;
-// kept alone for the next architect start of a root that waits for its slot, whose tree already
-// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
-// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
-// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
-// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
-// Dispatch event's id, so a replay writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
 	if err != nil || root == nil {
@@ -77,8 +68,6 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	return outcome == record.RelaySent || outcome == record.RelayKept, nil
 }
 
-// treeRootOf is the record of the root of key's tree in store, nil when key is not recorded: key's
-// own row when it is its tree's root, read once.
 func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Tree == key {
@@ -326,12 +315,6 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 	return strings.Join(parts, " "), kept
 }
 
-// keptApprovalStands is whether the approval a re-admission kept for tree (owed) is still the
-// person's word, asked of tree's gates in gates under steps, the steps the deployment gates: a
-// person approves its step (record.TakesStep), and the one predicate answers that the step's gate
-// still holds it, asked as a person's approval (StepApprovalStands with no basis). It reads no
-// standing of the step (record.GateOpen, record.ToldStanding): an approval the gate holds is the
-// person's word whether the step stands open on it or not.
 func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
 	step := owed.Step.OrSpec()
 	return owed.Approved > 0 && record.TakesStep(steps, step) &&
@@ -358,17 +341,6 @@ func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree strin
 	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)
 }
 
-// keptSuperseded is what took the place of the kept decision mark (SupersedingApproval), nil while
-// it stands, asked of gates, the gates of the issue it was made on, under steps, the steps the
-// deployment gates. It is asked of the step whose document its reference names (RefSuperseded),
-// at the version reviewed, at the review's place in Dispatch's log and of the document reviewed,
-// as the relay of the same decision is asked (NoticeSuperseded): an approval of a later version
-// is the person's word in a changes request's place whichever of the two Dispatch marked first,
-// the approval of a document the step's gate has moved to answers no review of the one it left,
-// and a kept approval stands only while the gate still holds it. A row kept with no version (an
-// earlier release's, or a notice's that carried none) is asked at the version its gate holds
-// approved, and one kept with no document is asked of whichever document the gate holds. A
-// reference that names no step's document is asked of no gate, and stands.
 func keptSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep, mark record.DecisionMark) *Supersession {
 	return RefSuperseded(gates, steps, mark.Issue, mark.Ref, Decision{Kind: mark.Decision, Artifact: mark.Artifact,
 		Version: mark.Version, Mark: record.EventMark{Seq: mark.Seq, At: mark.At}})
@@ -400,9 +372,6 @@ func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tr
 	return err
 }
 
-// enqueueNamingID is EnqueueNaming for a caller that needs the id of the row it writes: the row
-// is always written with that id kept (Store.EnqueueID), which refuses another project's key where
-// Store.Enqueue skips it, and kept, where it is not nil, is claimed for that row.
 func enqueueNamingID(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) (int64, error) {
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
@@ -536,13 +505,6 @@ func ArchitectHearsSlotted(root record.Issue) bool {
 // admission reads to decide a re-admitted root's kept approval (Admission.keepStaleApproval).
 func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 
-// stepRef is the Dispatch reference of the document a design-gate step reviews on issue key: the
-// issue's spec for the spec step, which is the reference every design decision carried before a
-// deployment could gate more than one step, and the slug Dispatch files the Verification document
-// under for the criteria step. A person's decision is kept and relayed under it
-// (record.ParkedDecision.Ref, the outbox's parkDecision), and the newest decision per reference is
-// the one kept, so two steps of one root must answer to two references or each person's decision
-// would replace the other's.
 func stepRef(key string, step record.DesignStep) string {
 	if step == record.DesignStepCriteria {
 		return dispatch.DocumentRef(key, false, dispatch.VerificationSlug)
@@ -550,10 +512,6 @@ func stepRef(key string, step record.DesignStep) string {
 	return dispatch.DocumentRef(key, true, "")
 }
 
-// refStep is the design-gate step whose document ref names on issue key, the one stepRef gives
-// it, and false for a reference that names no step's document (an ask's or a comment's). It is
-// how a sender that holds only a decision's reference (record.ParkedDecision.Ref,
-// record.Notice.Ref) finds the step SupersedingApproval asks of (RefSuperseded).
 func refStep(key, ref string) (record.DesignStep, bool) {
 	for _, step := range record.DesignSteps {
 		if stepRef(key, step) == ref {
@@ -585,5 +543,4 @@ func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue stri
 	return false
 }
 
-// itemRef is the Dispatch reference of an ask or comment of an issue.
 func itemRef(key, kind, id string) string { return "dispatch://" + key + "/" + kind + "/" + id }

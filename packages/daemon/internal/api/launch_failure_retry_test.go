@@ -31,8 +31,6 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the operator's retry = %d, want 202; body %s", recorder.Code, recorder.Body)
 		}
 	}
-	// workflowRetry is the start the phase's restart writes, as the outbox delivers it to a failed
-	// claim (internal/daemon's startRetry).
 	workflowRetry := func(t *testing.T, h *harness, token claim.Token) {
 		t.Helper()
 		m, ok := h.supervisor.Machine(token)
@@ -113,9 +111,6 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
 
-	// The fresh session of a held worker is that retry in a new session: the route admits the one
-	// launching claim held for its failed launches over no process, which it would answer as
-	// unsettled, and the retry's own ask leaves the session behind and spawns a new agent.
 	t.Run("a worker the workflow's retry holds, retried in a fresh session, launches in a new session", func(t *testing.T) {
 		h, facts, token := failedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))

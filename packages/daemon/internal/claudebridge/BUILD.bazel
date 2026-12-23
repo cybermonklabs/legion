@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "claudebridge",
@@ -30,8 +29,6 @@ go_library(
     ],
 )
 
-# The clock check uses the declared Go tool to locate compiler exports of the bridge's imports.
-# The listed_go_srcs target provides the files that Go reads.
 go_test(
     name = "claudebridge_test",
     size = "medium",  # keep
@@ -50,16 +47,10 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":listed_go_srcs",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
@@ -74,12 +65,4 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
-)
-
-# The sources of this package and of every package of this repository it imports, which
-# claudebridge_test's go list -deps -export reads (bazel/go:srcs.bzl). It compiles nothing.
-# keep
-go_srcs(
-    name = "listed_go_srcs",
-    deps = [":claudebridge"],
 )

@@ -217,17 +217,6 @@ func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, c
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
 }
 
-// RunnerUnder is Runner with the composed step under limits in place of the default ones, which
-// the proofs hold for as they hold for every value: the daemon of a test that waits on the real
-// clock for a work point to come due gives it a shorter work limit (the daemon's
-// overrides.coreLimits).
-func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-		return composed.StepWorkflow(limits, s, e)
-	}
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
-}
-
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.
 func DeliveredKey(id core.EffectID) string { return "delivered:" + strconv.FormatInt(int64(id), 10) }
 

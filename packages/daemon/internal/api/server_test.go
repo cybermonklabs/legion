@@ -28,7 +28,6 @@ type fakeSource struct {
 	claims   []supervise.Claim
 	observed State
 	err      error
-	// claimErr is Claim's failure alone, when set: State, Record and ObservedState still answer.
 	claimErr error
 }
 
@@ -70,8 +69,6 @@ func serve(t *testing.T, src StateSource, method, target string) *httptest.Respo
 	return serveWithTransactions(t, src, &fakeStateTransactions{tx: &fakeTx{}}, method, target)
 }
 
-// serveWithTransactions asks target of a daemon over src and txs, with the operator's bearer, the
-// credential a state read presents (stateReader).
 func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransactions, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken})
@@ -85,8 +82,7 @@ func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransact
 type fakeStateTransactions struct {
 	tx   *fakeTx
 	opts pgx.TxOptions
-	// err is the begin's failure, when set.
-	err error
+	err  error
 }
 
 func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
@@ -100,10 +96,8 @@ func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (
 type fakeTx struct {
 	committed  bool
 	rolledBack bool
-	// bounded is whether the route has run its statement bound on this transaction.
-	bounded bool
-	// commitErr is the commit's answer, nil for one that committed.
-	commitErr error
+	bounded    bool
+	commitErr  error
 }
 
 func (t *fakeTx) Begin(context.Context) (pgx.Tx, error) { return t, nil }
@@ -162,9 +156,6 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 	if got.Daemon.Project != "legion" || got.Daemon.Boots != 7 || got.Admission.Cap != 2 {
 		t.Fatalf("state = %+v, want the source's project, boots and cap", got)
 	}
-	// A nil Go slice or map on the wire is `null`, which the plugin's schema refuses. The empty
-	// record must still be an array and an object — `wakesWaiting` among them, which is empty at
-	// every moment outside a wave (contract 53).
 	body := recorder.Body.String()
 	for _, want := range []string{`"active":[]`, `"waiting":[]`, `"issues":{}`, `"wakesWaiting":[]`} {
 		if !strings.Contains(body, want) {
@@ -244,7 +235,6 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 
 func TestStateRouteReportsASourceFailure(t *testing.T) {
 	t.Parallel()
-	// The handler logs the failure; a logger of the server's own keeps it out of the test output.
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{err: errors.New("dial db.internal: refused")},
 		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Steps: config.DesignGateRootIssues.Steps(),
 		OperatorToken: testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})

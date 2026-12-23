@@ -115,6 +115,10 @@ func (c *Fake) moveTo(target time.Time) {
 			case next.c <- next.at:
 			default:
 			}
+			if next.every > 0 {
+				next.at = next.at.Add(next.every)
+				c.pending = append(c.pending, next)
+			}
 			c.mu.Unlock()
 			continue
 		}
@@ -200,6 +204,21 @@ func (c *Fake) NewTimer(d time.Duration) clock.Timer {
 	return t
 }
 
+func (c *Fake) NewTicker(d time.Duration) clock.Ticker {
+	if d <= 0 {
+		panic(fmt.Sprintf("clocktest: NewTicker(%v): a ticker's interval is positive", d))
+	}
+	t := &timer{fake: c, c: make(chan time.Time, 1), every: d}
+	c.arm(t, func(now time.Time) time.Time { return now.Add(d) })
+	return ticker{t}
+}
+
+type ticker struct{ timer *timer }
+
+func (t ticker) C() <-chan time.Time { return t.timer.c }
+
+func (t ticker) Stop() { t.timer.Stop() }
+
 func (c *Fake) AfterFunc(d time.Duration, f func()) clock.Timer {
 	t := &timer{fake: c, f: f, own: true}
 	c.arm(t, func(now time.Time) time.Time { return now.Add(d) })
@@ -273,11 +292,12 @@ func (c *Fake) disarmLocked(t *timer) bool {
 // timer is one arm on a Fake: a channel timer when c is set, otherwise f, run on a goroutine of
 // its own when own is set (AfterFunc) and inline when not (a deadline context's end).
 type timer struct {
-	fake *Fake
-	at   time.Time
-	c    chan time.Time
-	f    func()
-	own  bool
+	fake  *Fake
+	at    time.Time
+	c     chan time.Time
+	f     func()
+	own   bool
+	every time.Duration
 }
 
 func (t *timer) C() <-chan time.Time { return t.c }
