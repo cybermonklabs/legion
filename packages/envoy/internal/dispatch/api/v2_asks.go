@@ -843,7 +843,19 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	// a project turned private is not read under an ask listed while it was public. The routes'
 	// reach is read once that snapshot has ended (listedAskThreadRows.resolveRoutes).
 	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var b pgx.Batch
+		readSnapshotTime := func(row pgx.Row) error {
+			if err := row.Scan(&asOf); err != nil {
+				return fmt.Errorf("read the asks' snapshot time: %w", err)
+			}
+			return nil
+		}
 		if sourceKind != "" {
+			// The snapshot is taken at the transaction's first statement, so its time is read
+			// first: the answer's as_of must name the snapshot the map and the asks are read in.
+			if err := readSnapshotTime(tx.QueryRow(ctx, askSnapshotV2Query)); err != nil {
+				return err
+			}
 			// The source's question map is read in this snapshot and held to the grants just read
 			// in it, the ones the asks are held to below: a caller who lost the map's project after
 			// the sight gate's read is answered the 404 of a source on no document, and the request
@@ -868,14 +880,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			read.where(inboxsql.InboxAskVisible(read.argument(string(access.VisibilityArgument(viewer)))))
 		} else {
 			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+			b.Queue(askSnapshotV2Query).QueryRow(readSnapshotTime)
 		}
-		var b pgx.Batch
-		b.Queue(askSnapshotV2Query).QueryRow(func(row pgx.Row) error {
-			if err := row.Scan(&asOf); err != nil {
-				return fmt.Errorf("read the asks' snapshot time: %w", err)
-			}
-			return nil
-		})
 		var page *pageQuery
 		if questions == nil {
 			page = &query.pageQuery
