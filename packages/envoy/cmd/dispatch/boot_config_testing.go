@@ -17,6 +17,24 @@ import (
 )
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	const holdSetting, loseSetting = "DISPATCH_TEST_HOLD_PUBLISH_TYPES", "DISPATCH_TEST_LOSE_ANSWER_KINDS"
+	hold, lose := env.get(holdSetting), env.get(loseSetting)
+	if boot.TestHooksEnabled {
+		boot.HoldPublishTypes = engineTestList(hold)
+		boot.LoseAnswerKinds = engineTestList(lose)
+	} else {
+		var ignored []string
+		if strings.TrimSpace(hold) != "" {
+			ignored = append(ignored, holdSetting)
+		}
+		if strings.TrimSpace(lose) != "" {
+			ignored = append(ignored, loseSetting)
+		}
+		if len(ignored) != 0 {
+			problems.logger.Warn("dispatch: ignoring engine test settings without DISPATCH_TEST_HOOKS=1", "settings", ignored)
+		}
+	}
+
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -139,6 +157,16 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		}
 	}
 	return boot
+}
+
+func engineTestList(raw string) []string {
+	var values []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			values = append(values, entry)
+		}
+	}
+	return values
 }
 
 // oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
