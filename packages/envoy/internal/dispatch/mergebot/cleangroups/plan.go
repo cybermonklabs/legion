@@ -57,10 +57,7 @@ type Git interface {
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
 	Edited(ctx context.Context, head string, bases []string, path string) (bool, error)
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
-	// SameTree answers a commit that base reaches and main does not whose tree is main's, none
-	// where there is no such commit.
 	SameTree(ctx context.Context, base, main string) (string, error)
-	// Bridge writes the tree of base as a commit whose parents are base and main, and answers it.
 	Bridge(ctx context.Context, base, main string) (string, error)
 }
 
@@ -225,8 +222,6 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	return grouping, nil
 }
 
-// A base whose history has no commit with main's tree lacks a change of main's that the chain
-// never tested, which a commit of the base's tree would drop.
 func bridgeMain(ctx context.Context, git Git, base, main string) (*Bridge, error) {
 	match, err := git.SameTree(ctx, base, main)
 	if err != nil {
