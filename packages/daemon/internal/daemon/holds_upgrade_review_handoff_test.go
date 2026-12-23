@@ -43,8 +43,6 @@ func TestAHeldReviewerWhoseHandoffStandsIsReleasedAsACompletedStepThroughMigrati
 	}
 }
 
-// heldReviewHandoffRelease seeds the held reviewer after its handoff, with the review App's
-// decision state taken while held where state names one, migrates once, and reads the rows.
 func heldReviewHandoffRelease(t *testing.T, state string) {
 	t.Helper()
 	const key, repo, head = "LEGION-208", "acme/widgets", "0123456789abcdef0123456789abcdef01234567"
@@ -85,8 +83,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		t.Fatalf("record the failed reviewer on its given entry: %v", err)
 	}
 
-	// The predecessor can take a technical handoff, hold the failed reviewer's run, then
-	// record an approval while held.
 	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
 		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
 		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}

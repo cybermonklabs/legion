@@ -69,7 +69,12 @@ func (l line) inputTask(issue record.Issue) workflow.Task {
 // and not one of them standing at its merge with every other done) gives the line of a task that
 // stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
 // of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
-// of no place.
+// of no place. The load refuses such a plan of an issue whose change has not merged where its two
+// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
+// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
+// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
+// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
+// refuses with more than one such task and only rows no writer of a plan stores hold.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
@@ -224,7 +229,6 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	return steps, nil
 }
 
-// state translates the stored task and its child input wait. A stopped task is not running.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
 		switch issue.OwnState {
@@ -254,7 +258,6 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 	return workflow.TaskRunning
 }
 
-// at is the task's place on its line, or the place of the issue's phase where it has no plan rows.
 func (l line) at(issue record.Issue) int64 {
 	if l.planned {
 		return l.place(l.task.Place)

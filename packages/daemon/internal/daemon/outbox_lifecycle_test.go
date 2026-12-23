@@ -1245,9 +1245,6 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
-			// The plan in force gives the replacing task t-mechanism its implementer's step, whose open
-			// run the implementer's claim runs at the entry the start names, as the workflow writes a
-			// start: the outbox fences a start on the run of the plan task it names (outboxStartStands).
 			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, Source: record.PlanSourceOwner,
 				ArtifactID: "plan-" + issue.Key, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 			tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,

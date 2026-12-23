@@ -17,17 +17,10 @@ type firstPlanChoice struct {
 	plan    *record.StoredPlan
 	group   record.Assignment
 	passed  []record.PlanVersion
-	// refused is each plan of another generation that the first step's copy from its start may not
-	// carry (record.CanCarryPlan): neither the plan the step walks nor one it keeps for its work, and
-	// in no passed list, so its rows stay. Its version is told with the plans passed over
-	// (applyFirstPlan).
 	refused []record.PlanVersion
 	kept    []plan.Refusal
 }
 
-// refuses says whether stored, a plan the first step of a run at generation would walk or keep for
-// its work, is of another generation and may not be carried from its start (record.CanCarryPlan),
-// and then keeps its version in c.refused.
 func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) bool {
 	if stored == nil || stored.Version.Generation == generation || record.CanCarryPlan(stored, false) {
 		return false
@@ -37,9 +30,7 @@ func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) 
 }
 
 // selectFirstPlan makes the same choice for a first start and for a plan offered in its place.
-// A plan waiting for release or re-entry has no rows in the generation that will run it yet. A
-// plan of another generation that the first step's copy may not carry is neither chosen nor kept
-// for its work (refuses).
+// A plan waiting for release or re-entry has no rows in the generation that will run it yet.
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
 	var choice firstPlanChoice
 	var err error
@@ -88,10 +79,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			return firstPlanChoice{}, err
 		}
 	}
-	// A pending generation-zero version owns no work. Among actual earlier plans, pass over each
-	// whose work the selected plan keeps (keptWork names those with work), and prefer the newest
-	// whose work it would omit. Where it keeps an earlier plan, which may not keep those ids, it
-	// passes over no plan with work.
 	var retained *record.StoredPlan
 	var keptWork []uint64
 	pass := choice.passed[:0]

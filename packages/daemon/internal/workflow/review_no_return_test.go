@@ -67,12 +67,6 @@ func TestAReviewerRejectionReturnsToTheImplementationStepBeforeIt(t *testing.T) 
 	assertReviewerEnded(t, pool, root.Key, 1)
 }
 
-// reviewerRejection walks task a of `implementer tester reviewer` to its review. Where
-// noImplementation asks for it, the implementer's step is stored with the type review before the
-// review rejects, so no step before the reviewer is of the type implementation. The type is
-// forged: each failed step of a plan of this release comes after its implementer
-// (plan.Supported), so only a stored type that no plan gives, or a role of the deployment before
-// the implementer, has no step to take its work back.
 func reviewerRejection(t *testing.T, noImplementation bool) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -91,8 +85,6 @@ func reviewerRejection(t *testing.T, noImplementation bool) (*pgxpool.Pool, *Eng
 	return pool, engine, root
 }
 
-// assertNoStop fails unless key's record shows no stop of a task: no task-stopped notice and no
-// stop of a step's process.
 func assertNoStop(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	if notices := noticesOf(t, pool, key, "task-stopped"); len(notices) != 0 {
@@ -103,8 +95,6 @@ func assertNoStop(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// assertReviewerEnded fails unless the last end key's step records hold of the reviewer's step is
-// failed and returned to step returnedTo.
 func assertReviewerEnded(t *testing.T, pool *pgxpool.Pool, key string, returnedTo int) {
 	t.Helper()
 	writes := stepWrites(t, pool, key)

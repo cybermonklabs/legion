@@ -98,12 +98,13 @@ func OpenChildHolds(p phase.Phase) bool {
 	return false
 }
 
-// readChildWaits is the two judgements of a parent's open Dispatch children that one pass makes
-// (ReadLineFacts), from one read of the mirror's children of every parent either of them judges
-// and one read of the daemon's own record of every child, whatever the number of parents: the
+// readChildWaits is the three judgements of a parent's open Dispatch children that one pass makes
+// (ReadLineFacts), from one read of the mirror's children of every parent any of them judges and
+// one read of the daemon's own record of every child, whatever the number of parents: the
 // children-first waits of the issues whose first phase has not started (ChildrenFirstCandidates,
-// childWaits), and the open children of every started parent (StartedParents). A parent with no
-// wait has no entry. facts carry the gates each candidate is read against and the starts the
+// childWaits), the open children of every started parent (StartedParents), and the open children
+// of every parent held before its retro (RetroHeldParents, LineFacts.RetroHolds). A parent with
+// no wait has no entry. facts carry the gates each candidate is read against and the starts the
 // project owes (LineFacts.Owed).
 //
 // Store.DispatchChildren reads nothing for no parents, and judgeChildren reads nothing for no
@@ -116,8 +117,8 @@ func OpenChildHolds(p phase.Phase) bool {
 // Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
 // parent with an open child into awaiting_children and takes one whose last open child has gone
 // back to the step ReturnStep gives its held start (admit's childrenWaits), and the held list
-// names the children of a parent in awaiting_children (HeldReasonOf), each from this one read of
-// the pass.
+// names the children of a parent in awaiting_children and of one held before its retro
+// (HeldReasonOf), each from this one read of the pass.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
 ) (childrenFirst, started map[string]ChildWait, err error) {

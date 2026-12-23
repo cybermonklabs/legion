@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentChild is a child of LEGION-208 in the workflow beneath it.
 const heldParentChild = "LEGION-209"
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).

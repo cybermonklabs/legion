@@ -217,16 +217,14 @@ func (r *hookRoleRefusal) Error() string {
 // by its own order, which need not be today's, so the move back of one task (testing-reviewing,
 // where its review comes before its test) is a forward move of another. A step of a role an
 // issue's plan defines runs as step, so a move may leave or reach step, and the move back from one
-// such step to another is step-step. A step that runs again at its own place returns to itself,
-// and that return is the pair of its phase with itself (phase.IsMovePair): testing-testing,
-// reviewing-reviewing and implementing-implementing, beside step-step. A pair of two workflow
-// phases that no line makes as a move back is refused, since the hook would never fire, naming why
-// as plan gives it (plan.MoveBackRefusal). So is any other phase paired with itself or a word that
-// is no pair, that one by its place in the list alone, never as written: only a word of the closed
-// set of pairs passes phase.ParsePair, and any other, a token pasted there among them, is no word a
-// refusal may print. The key left out, and the word `any`, each select every move back, which is
-// the empty list this answers. The empty list in the file is refused instead: it selects nothing,
-// so the hook could never fire, and the operator meant `any` or meant to name a move.
+// such step to another is step-step. A pair of two workflow phases that no line makes as a move
+// back is refused, since the hook would never fire, naming why as plan gives it
+// (plan.MoveBackRefusal). So is any other phase paired with itself or a word that is no pair, that
+// one by its place in the list alone, never as written: only a word of the closed set of pairs
+// passes phase.ParsePair, and any other, a token pasted there among them, is no word a refusal may
+// print. The key left out, and the word `any`, each select every move back, which is the empty
+// list this answers. The empty list in the file is refused instead: it selects nothing, so the
+// hook could never fire, and the operator meant `any` or meant to name a move.
 func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	key := field + ".moves"
 	if value == nil {

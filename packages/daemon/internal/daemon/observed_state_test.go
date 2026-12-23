@@ -111,11 +111,12 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // issue past its review (LEGION-172, at_work),
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a root whose task was stopped in its merge (LEGION-197, task_stopped) and a
-// member of a tree whose root's request for new work waits for its merge read (LEGION-199 under
-// LEGION-198, root_merge_read; verifying's close_waits is LEGION-307's, below). Its second part is
-// a running tree, LEGION-300, whose members stand in the phases the first part leaves out —
-// planning, testing, reviewing, step (LEGION-308,
+// awaiting_children), a parent held before its retro for the child at work beneath it
+// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
+// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
+// for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
+// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
+// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the issue's plan defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
 // requests and claims both views of the state

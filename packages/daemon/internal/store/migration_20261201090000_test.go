@@ -96,11 +96,6 @@ func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
 		from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation order by i.key`)
 }
 
-// seedChildrenHold writes the hold for its children (record.HoldForChildren) over key's issue and
-// its held tasks at generation, which tx's seed held for a failed claim first: no writer of this
-// release holds an issue for its children, and its seeds refuse that hold (recordtest.SeedAt,
-// recordtest.SeedHeldTask), so a test of an earlier migration, whose rows the releases before
-// 20261223082430_obsolete_holds wrote, writes the reason itself, as those releases stored it.
 func seedChildrenHold(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
 	tasks, err := tx.Exec(ctx, `update plan_tasks set hold_reason = 'children' where issue = $1 and generation = $2 and state = 'held'`, key, int64(generation))
 	if err != nil {
@@ -218,9 +213,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				}
 			default:
 				// The issue's hold holds its task for the same reason, as the move into the hold
-				// wrote it in that release (workflow's arrive), and the escalation of a held claim
-				// did. A hold for the children is written as a failed claim's first, and its reason
-				// after the issue's seed (seedChildrenHold).
+				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
 				if hold.Reason == record.HoldForChildren {
 					hold.Reason = ""
 				}
@@ -364,8 +357,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		if err != nil {
 			return err
 		}
-		// The task and the issue are held for a failed claim first, and the reason the earlier
-		// release wrote goes over both after the issue's seed (seedChildrenHold).
 		if err := recordtest.SeedHeldTask(ctx, tx, held, ""); err != nil {
 			return err
 		}

@@ -42,8 +42,6 @@ func TestComposedWorkflowsCaptureV87Plan(t *testing.T) {
 	p, board, dir := openV87Writer(t)
 	var r *ownerStepsRig
 	if project := os.Getenv("LEGION_E2E_COMPOSED_V87_COPY_PROJECT"); project != "" {
-		// A copy of a real project: the plan's issue is new to the copy's own project, and the walk
-		// needs nothing of the copy's other issues.
 		r = newV87SharedOwner(t, p, board, v87PrePlan{Writer: v87CopyReceiptWriter, Project: project, Complete: true}, form)
 	} else if os.Getenv("LEGION_E2E_COMPOSED_EARLY_CHAIN") == "1" {
 		prior := readV87PrePlan(t, dir)
@@ -120,8 +118,6 @@ type v87PrePlan struct {
 	Complete bool              `json:"complete"`
 }
 
-// v87CopyReceiptWriter is the writer a pre-plan receipt names where its four issues are the real
-// copy's own or were added to it by their own writers, each named in the candidate's census.
 const v87CopyReceiptWriter = "real-copy"
 
 func readV87PrePlan(t *testing.T, dir string) v87PrePlan {

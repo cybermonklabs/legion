@@ -55,7 +55,7 @@ type plannedTask struct {
 // plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
 // at no act with one implementer step. Where more than one of tasks is needed by no other, the plan
 // ends with z, waiting, which needs each of those: its one task that no task needs, as intake
-// requires (plan.Supported). The rig starts only tasks, never z.
+// requires (record.HoldPlanSinks). The rig starts only tasks, never z.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask

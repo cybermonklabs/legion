@@ -68,7 +68,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
-		// The task's work ran, so it starts again at its first step, planning on today's line.
 		released := issue(t, pool, root)
 		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
 			t.Fatalf("the root after the todo = %#v, want it at its task's first step, planning, its hold cleared and its generation kept", released)
@@ -197,7 +196,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		}
 		apply(t, pool, admission, "todo", childEvent("todo", 4, false), engine)
 
-		// The task's work ran, so it starts again at its first step, planning on today's line.
 		released := issue(t, pool, child)
 		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
 			t.Fatalf("the carried child after a person's todo = %#v, want its task started again at planning at generation 2, Dispatch shown at todo, sequence 4", released)
@@ -248,10 +246,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// finds a waiting root at a status only a running tree has, in no tree that runs: it leaves the
 	// workflow as a parked root does (releaseUnslotted, workflow's LeaveUnslotted), done and
 	// lingering, with nothing started and nothing told to the controller, which reads the root from
-	// the state (#4065). The person's todo with the label then queues it again (readmit), so no
-	// worker starts in a tree that has not opened. The leave already set the phase to done and
-	// cleared the hold, and a person's todo is no hand-over, so it is a readmit with no carry: a new
-	// generation at admitted, holding nothing the hand-over carried.
+	// the state (#4065). The person's todo with the label then queues it again (readmit), so it
+	// never reaches the release of a hold (workflow's releaseHeldRoot) and no worker starts in a
+	// tree that has not opened. The leave already set the phase to done and cleared the hold, and a
+	// person's todo is no hand-over, so it is a readmit with no carry: a new generation at admitted,
+	// holding nothing the hand-over carried.
 	t.Run("a carried held root a person moves out of the line leaves the workflow, and its todo starts no worker", func(t *testing.T) {
 		const other = "LEGION-9"
 		pool := migratedPool(t)

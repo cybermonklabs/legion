@@ -167,8 +167,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				startWaiting(t, pool, engine, root.Key)
-				// y, seeded running with no branch on its row, works on the issue's own branch, so its own
-				// pull request is the root's #42 there (record.PlanTask.BranchOf, ownPullRequest).
 				mustTake(t, "the review on y's own pull request asks for changes", applyFacts(t, pool, engine)("changes-y",
 					intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested",
 						CommitID: "head", Author: "a-writer", AuthorCanWrite: true, Body: "fix it", SubmittedAt: stepClock}))

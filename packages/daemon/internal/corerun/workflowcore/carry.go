@@ -207,7 +207,9 @@ func (c Core) owedOn(ctx context.Context, tx pgx.Tx, subject, task string, place
 // oweTask queues the start of the step f owes. Where the step moved its task into f's place, which
 // Save left to this carrier (deferMove), the start enters that place through the engine's own move
 // (Engine.EnterStep: the task's move, the status, the issue's write, and the start with all a move
-// into a phase starts beside it); else it starts the step where the task stands (Engine.StartStep).
+// into a phase starts beside it); where the step released the task held before its retro, which
+// Save left to this carrier too (deferRelease), the start is the rest of that release
+// (Engine.ReleaseHeldStep); else it starts the step where the task stands (Engine.StartStep).
 // Either composes the task from where the work stands, the report f carries and the move's reason,
 // raises the entry, opens the run and queues the start naming f. The report is the row the step
 // before completed (handoffOf): for the return of a failed input, the attesting step's, whose
@@ -246,8 +248,8 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 
 // owedStart is the start of the step f, an owe_task, owes on on's task, as oweTask composes it:
 // naming identity, the obligation f opened and its opening generation, entering the place where
-// enters, the start its agent wait kept where f says so (Owe.FromAgentWait), and else carrying the
-// report of the step before and the move's reason.
+// enters, the rest of a release where release, the start its agent wait kept where f says so
+// (Owe.FromAgentWait), and else carrying the report of the step before and the move's reason.
 func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters bool) (start, error) {
 	o := f.Owe
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, waited: o.FromAgentWait}
@@ -355,8 +357,6 @@ func failedReason(f workflow.FailedInput, position int, report string) string {
 	}
 }
 
-// start is an owed start with its target, opening obligation and handoff. It may enter a new
-// place or give the start saved by an agent wait.
 type start struct {
 	subject  string
 	owe      workflow.Effect
@@ -369,11 +369,12 @@ type start struct {
 	waited   bool
 }
 
-// start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), the start
-// its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else the start
-// of the step where the task stands (Engine.StartStep), each naming the owe effect; then the check
-// that the run it opened holds the entry owed (raised), unless the engine refused a start because
-// the step's model is not listed. It opens no run and leaves the obligation open.
+// start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), the rest of
+// the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
+// the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
+// the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
+// the check that the run it opened holds the entry owed (raised), unless the engine refused a
+// start because the step's model is not listed. It opens no run and leaves the obligation open.
 // An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
@@ -437,7 +438,9 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 // (Engine.EnterStep), which every mover shares: the move into the merge place, the merge step's
 // record written whole with no merger started, the retro beside the merge, the news, the merge
 // forward, and the take of the merge, which stands the issue in verifying or closes it where its
-// close waits for nothing. The move Save left to it is the move into verifying at the merge.
+// close waits for nothing. The move Save left to it is the move into verifying at the merge. The
+// release of a task held before its merge beside the retro takes it through the rest of that
+// release (Engine.ReleaseHeldStep), whose start into merging takes the merge already made.
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
 	if !s.enters {
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
@@ -1060,7 +1063,9 @@ type queued struct {
 }
 
 // deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
-// place from into the place at, in state, which runStarts writes where no carrier entered it.
+// place from into the place at, in state, which runStarts writes where no carrier entered the place;
+// or, where release, the rest of the release of the task held before its retro at the place at,
+// which Save wrote running again there and which runStarts makes where no start carrier made it.
 type deferred struct {
 	subject string
 	line    line
@@ -1101,7 +1106,6 @@ func claimMove(ctx context.Context, task string, place int64) bool {
 	return true
 }
 
-// deferredMove says whether Save left this task's move to a carrier.
 func deferredMove(ctx context.Context, task string) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -1150,9 +1154,10 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 // writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
 // own move (Engine.EnterStep, owing no effect), as the move into the owner's step, which owes no
 // worker task, is: the waits it ends, the step's start, the news and the merge forward. Its report
-// is the report of the step the move left (lastReport). runStarts leaves moves into verifying to
-// the merge's take carrier. Any other non-running move is refused before the engine can enter a
-// step for it.
+// is the report of the step the move left (lastReport). A release no start carrier made, as of a retro
+// its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep).
+// runStarts leaves moves into verifying to the merge's take carrier.
+// Any other non-running move is refused before the engine can enter a step for it.
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	if m.state != workflow.TaskRunning {
 		return fmt.Errorf("write deferred move of task %s of %s: state %q cannot enter a running step", m.line.task.Task, m.subject, m.state)
@@ -1200,8 +1205,9 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, f
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
 // apply's queue in order and empties both. A move into verifying it leaves in the queue, neither
 // written nor dropped: only the core's take of a merge already made stands a task in verifying
-// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move
-// to the take. The take's carrier claims it (queueTakeMerge), however many carriers
+// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move,
+// or the release of a task held for its children that the take enters, to the take (saveTasks,
+// deferMove, deferRelease). The take's carrier claims it (queueTakeMerge), however many carriers
 // ahead of the take in the step run the queued starts: a carrier that is not early (Carry), or the
 // end of a step (endStep, endOverRun). Written here before that claim, the move would leave the take
 // no move to enter, and the take fails (Core.takeMerge); a move no take claims fails the apply

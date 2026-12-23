@@ -441,8 +441,8 @@ func AgentWaitersColumn(key, generation string) string {
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names and then
 // by the place of each step. A step joins the step at the task's place where every step after that
-// place up to it runs together with the step before it (plan_steps.together), the step of a retro
-// is the task's last of the type implementation, and a merge carries none.
+// place up to it runs together with the step before it (plan_steps.together), and the step of a
+// retro and of a merge is the task's last of the type implementation.
 // Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every

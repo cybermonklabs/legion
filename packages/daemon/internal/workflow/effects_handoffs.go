@@ -135,7 +135,7 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other start carries the
 // entry already recorded for its role — on its run for a phase worker, on its phases row for a
 // root architect — the send of an owed entry (SendOwedEntry), the sweep's start of a root architect
-// behind its entry (SendArchitectStart), the operator's retry of a step (SendOwedEntryOfStep) — or is a start of no
+// behind its entry (SendArchitectStart), the held phase's retry (restart) — or is a start of no
 // entry (record.SuperviseRequest.Entry). None raises an entry, so an in-flight completion is never
 // refused for an entry the worker was never given.
 //
@@ -148,8 +148,8 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 //
 // It writes two texts of the task. The first, for a phase worker, is work, the task as it was
 // composed, which the run it starts keeps as the task the role was given for this entry
-// (record.RunEntry.Given), in place of the task given for the entry before: the admission pass
-// holds it for a parent it stops on this entry (entryWork), and the
+// (record.RunEntry.Given), in place of the task given for the entry before, a retry's among them
+// (restart): the admission pass holds it for a parent it stops on this entry (entryWork), and the
 // return decorates what it holds once. The architect's row is written none: that hold never reads
 // it, since the stop holds accepting, the architect's phase, with a task of its own
 // (StopForChildren). The second is the text the worker is sent, word for word, so the
@@ -176,9 +176,8 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // every move back and a phase is never re-entered without one, so no count tells it.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
-// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, held for the
-// restart of a stopped task out of its hold (startAtFirstStep), and awaiting_children for the
-// start a parent's wait on its children saved (ReturnFromChildren). The admission pass reads it
+// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
+// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
 // to leave a parent whose entry a role's move back raised out of retro or merging where it stands
 // (record.RunEntry.From, StopForChildren).
 //

@@ -4163,7 +4163,6 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + at + `","status":"` + status + `","tree":"` + tree +
 			`","priority":null,"workers":{},"slot":{"index":0,"admittedAt":"2026-09-23T00:00:00Z"}}`
 	}
-	// A root held from its retro by the stop of its task.
 	heldFromRetro := func(key string) string {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"held","status":"needs_review","tree":"` + key +
 			`","priority":null,"workers":{},"heldFrom":"retro"}`

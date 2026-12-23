@@ -58,7 +58,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
 // selects each merger the old build left so, by all of these:
 //   - the issue stands in merging, whose owner is the merger. The migration put every
-//     awaiting_merge issue there.
+//     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
+//     starts the merger (restart).
 //   - the merger's claim is suspended by `released`: every other claim has a starter of its own.
 //     A claim the daemon or its exit suspended gets booted's resume, a claim the project release
 //     stopped gets booted's start of those claims, and an operator's suspension holds for the

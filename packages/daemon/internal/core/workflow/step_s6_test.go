@@ -391,7 +391,6 @@ func TestStepRetryRefusals(t *testing.T) {
 	}{
 		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
 		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
-		// hold_test.go's TestARestartInALingeringTreeChangesNothing.
 		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

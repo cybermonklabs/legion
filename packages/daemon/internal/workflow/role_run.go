@@ -108,7 +108,7 @@ func StartFor(run record.RoleRun, root record.Issue, generation uint64, current 
 	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
 }
 
-// queuedStartActs is whether a queued start of run acts on the claim (StartActs). StartFor,
+// queuedStartActs is whether a queued start of run acts on the claim (startActs). StartFor,
 // unpromptedPhaseWorker and catch_up.go's queuedRowCovers all read it, so they answer that term
 // alike, and effects_starts.go's architectStartQueued reads it with a stop of 0, which every row's
 // id is above (the outbox's ids start at one), so any queued start for current counts.

@@ -85,11 +85,6 @@ func TestAChildrenHoldAfterAnEndedRunStartsItsPlaceThroughTheMigration(t *testin
 	}
 }
 
-// childrenHoldAfterEndedRun seeds an issue of one task at kind, its retro or its merge, whose run
-// there started and ended, held for its children with the issue's copy held from that place's
-// phase, and the hold's mark where marked says so. It migrates and reads the task, its wait for its
-// agent, the issue's copy and the obligations, then boots, delivers each point due by then, and
-// reads the starts queued.
 func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	t.Helper()
 	const key, task = "LEGION-417", "default"
@@ -266,9 +261,6 @@ func TestAnIssueAtAwaitingChildrenStandsWhereItsReleasedTaskRunsAfterTheMigratio
 	}
 }
 
-// awaitingChildrenBesideHeldTask seeds the issue at awaiting_children on a's wait, with b held beside
-// it where beside says so and a itself held where it does not, migrates once, and reads the copy,
-// the held task, the wait and the starts queued.
 func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 	t.Helper()
 	const key = "LEGION-421"
@@ -312,7 +304,6 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			map[string]claim.Token{"b": token}); err != nil {
 			return err
 		}
-		// The wait on the children holds a's start, so a's place has no open run.
 		runs, err := records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {
 			return err

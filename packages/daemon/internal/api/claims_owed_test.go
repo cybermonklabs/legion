@@ -468,10 +468,6 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	})
 
-	// heldByStop holds the issue for its owner's stop, the one hold this release writes, with its
-	// task stopped at the tester's step. No role works a held phase (record.Issue.RunWorkerAt names
-	// none), and the workflow core reads a stopped task as standing in held, so the hold alone
-	// decides what the tester is owed.
 	t.Run("a phase no role works", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)

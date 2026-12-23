@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The idle rig uses real NATS and the Envoy listener. An architect escalates while a controller
-// is away or not reading. The daemon publishes to the controller's role topic, and the same
-// session or its successor receives the escalation exactly once. Publishing to the old project
-// controller topic would miss the session's replay after taking the role.
-
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
 // session is live for ten seconds after its last registration and gone two seconds after that,
 // and both reapers run every second, so a session that stops registering has its role claim freed
@@ -152,10 +147,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 // newIdleRigControllerRig is the idle rig with the controller cases' listener windows and one
 // issue, whose implementer registers again inside the shortened live window, as it does in
-// production, so its pod stays live while the controller goes away. Each case starts the issue's
-// architect beside the implementer in the implementer's live pod to escalate (escalateIssue). The
-// pod's start gate holds that second start until the implementer's session load settles, a timer
-// stillClock never fires, so the rig runs on the real clock, as the checker-wait rigs do.
+// production, so its pod stays live while the controller goes away.
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
@@ -173,9 +165,6 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// escalateIssue queues the notice through the owning architect's grant and the daemon's API. The
-// architect registers again inside the shortened live window, as the implementer does, so the
-// controller stand-in stays the one session that goes away.
 func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	r.t.Helper()
 	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
@@ -203,8 +192,6 @@ func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	}
 }
 
-// controllerEscalationPublished checks the exact notice's retained payload and confirms that its
-// outbox row ended. An empty outbox by itself cannot show the notice was ever published.
 func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
 	r.t.Helper()
 	var published bool
@@ -220,8 +207,10 @@ func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
 }
 
 // awaitControllerNoticeTried waits until the daemon's outbox has run the issue's controller
-// escalation at least once while the controller has no live holder. The row must still be
-// queued; a controller that came back first could be given the notice without any outage.
+// notice row at least once: the row is finished, its publish answered 200, or it is still there
+// after an attempt that waited. The rig's own engine writes the row (holdIssue), so the daemon
+// finds it at its next sweep, up to outboxLease later; a controller that came back before that
+// attempt would meet a notice published after it returned, which is not the outage a case drives.
 func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	r.t.Helper()
 	var rows, attempts int

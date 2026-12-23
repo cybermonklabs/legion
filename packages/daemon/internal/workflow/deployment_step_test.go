@@ -1394,8 +1394,6 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		token := wakeTokenOf(t, root.Key, "checker")
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 
-		// The general fixture helper opens uncounted runs before applying a fact. Use the
-		// same intake transaction without that boot pass to let this retry enter the step.
 		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retry-unentered",
 			intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token}, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {

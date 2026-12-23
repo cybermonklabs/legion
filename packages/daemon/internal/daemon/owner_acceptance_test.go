@@ -665,9 +665,6 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
-// obsoleteHoldsMigrationSuffix names 20261223082430_obsolete_holds, which reads issues.issue_state,
-// a column the step runs add, so it applies only after the step runs; the release before holds
-// none of it either.
 const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"
 
 // ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
@@ -699,8 +696,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	// Boot must create step_sign_offs and the owner-plan selection table before installing their
 	// fence, and the fence before shared_return_reports_fence, blocker_merge_reads and
-	// worker_events_fence, whose triggers call its function. The obsolete holds migration reads a
-	// column the step runs add, so boot applies it after them (obsoleteHoldsMigrationSuffix).
+	// worker_events_fence, whose triggers call its function.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||

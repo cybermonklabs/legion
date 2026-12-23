@@ -29,10 +29,10 @@ type Notice struct {
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
-	// other kind (validateOutboxPayload): the worker-died that names the death (workflow's
-	// claimFailed), and the hold a phase worker's failed claim put its issue in, whose notice only
-	// an earlier release queued. It is absent where the daemon recorded no cause for the failure,
-	// and absent from the two held notices that report no failure at all: the escalation's and the
+	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
+	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
+	// the daemon recorded no cause for the failure, and absent from the two held notices that
+	// report no failure at all: the escalation's (workflow's retryOrEscalate) and the
 	// re-admission's (workflow's HeldNotice).
 	//
 	// One nested record rather than seven fields beside Reason, because a count means nothing
@@ -45,15 +45,15 @@ type Notice struct {
 	// Escalation is the architect's own words for the escalation it made, carried by the held
 	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
 	// controller woken by an escalated hold acts on it, and the words that say why the
-	// architect escalated are what it acts on. This release writes none and still reads a notice
-	// an earlier release queued.
+	// architect escalated are what it acts on. It is absent for an escalation whose
+	// retry_or_escalate named no reason, which is every escalation until an architect names one.
 	//
 	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// lostStop). The architect that made the call is answered by its own call,
+	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
 	// so the daemon's notice executor publishes the notice only when the architect the issue's
 	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
 	// copy is judged the same way.

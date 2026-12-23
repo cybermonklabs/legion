@@ -27,7 +27,6 @@ import (
 
 const retryIssue = "LEGION-209"
 
-// retryHarness applies route facts through the real workflow engine and records them.
 func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -59,9 +58,6 @@ func (w retryWorker) step() record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: w.place}
 }
 
-// runningRetryTasks puts two tasks at distinct saved entries, beside a waiting task c that needs
-// both and so is the plan's one sink, as intake requires (plan.Supported). A retired claim
-// can still own the open run of its step: an operator stop stopped the process, not the workflow task.
 func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
 	t.Helper()
 	h, facts := retryHarness(t)
@@ -161,7 +157,6 @@ func retryRun(t *testing.T, h *harness, w retryWorker) record.Run {
 	return run
 }
 
-// Read all queued starts, not just the deliverable ones: a stray start for the sibling fails too.
 func retryStarts(t *testing.T, h *harness) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := h.store.Pool().Query(h.ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, retryIssue)
@@ -266,12 +261,6 @@ func TestRetryRejectsTheWrongRoleOrPlanTask(t *testing.T) {
 	}
 }
 
-// stoppedTaskRetry is the retry harness (retryHarness) with LEGION-209's implementer registered,
-// ready and then stopped by the operator, so its claim is retired and keeps its session, and
-// LEGION-209 on today's plan (recordtest.SeedAt) with its admission slot. Where stopped, the issue
-// is held from implementing for its task's stop (record.HoldTaskStopped): its owner stopped task
-// default at its implementer's step, which ended that step's run. Otherwise, the twin, the task
-// runs at that step on its open run.
 func stoppedTaskRetry(t *testing.T, stopped bool) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	h, facts := retryHarness(t)

@@ -19,7 +19,7 @@ import (
 
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
 // accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
-// refused because R is a real open Dispatch child; the person moves P to retro on Dispatch's board. The settle of that move
+// refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
 // queues R's seed, and the admission pass the move owes, which the timed owed pass
 // (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
 // own. The outbox runs the two rows in no fixed order:
@@ -70,8 +70,6 @@ import (
 // its "still waits" verdict (waitEndedAfterTheSeed), not at the check that a status write replaced
 // the retro (seedRanAfterStatusWrite).
 
-// refuseSignOff writes P into accepting and applies its architect's sign-off with R still open.
-// The child refusal leaves P accepting and R waiting on the approval request.
 func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	t := r.t
 	t.Helper()

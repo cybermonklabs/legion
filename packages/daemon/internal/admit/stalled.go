@@ -537,11 +537,14 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
 // (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
-// The hold an owner's plan makes does not silence either: a task that was stopped (task_stopped)
+// The two holds an owner's plan makes do not silence either: a parent held before its retro for
+// the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
 // stands on an issue that has had its start and stands in held, which lineHolds.waitsByDesign
-// reads as stopped before it reads any word, so its row here is never what decides, and false
-// says the same as that rule. A stopped task waits for its owner's next version of the plan or for
-// a person, the tree's own work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
+// reads as stopped before it reads any word, so their rows here are never what decides, and
+// false says the same as that rule. A held parent is then judged as a parent
+// that waits in accepting for its children is judged, and each issue beneath it by its own word;
+// a stopped task waits for its owner's next version of the plan or for a person, the tree's own
+// work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
@@ -762,11 +765,12 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //     `waiting_on_issue`, in `admission.blocked`, and in the `blocked` list of the controller's
 //     tick notice, which the daily report reads.
 //
-// An issue standing in held — an owner's stop of its task, held from a phase that keeps a slot,
-// which gave its slot back because it waits on work outside its tree as above — waits on that work
-// like the three above, and is answered true. The issue waits on its blocker and holds no slot,
-// so a stall notice would name a tree whose own act cannot move it. The stop reaches its architect
-// through its own notice, and this measure reads the tree again once the blocker closes.
+// An issue standing in held — held from a phase that keeps a slot, which gave its slot back
+// because it waits on work outside its tree as above — waits on that work like the three above,
+// and is answered true. What its tree can do (the architect's retry_or_escalate) ends the hold,
+// but the issue still waits on its blocker and still holds no slot, so a stall notice would name
+// a tree whose own act cannot move it. The hold reaches its architect and the controller through
+// its own held notice, and this measure reads the tree again once the blocker closes.
 //
 // A children-first wait on an open child of the waiter's own project that the daemon has not
 // released — a child the architect filed and left unreleased — is none of these: releasing that

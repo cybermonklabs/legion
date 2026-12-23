@@ -11,7 +11,8 @@ import (
 
 // planHoldFacts is the facts of one pass over trees whose design gates stand open and whose
 // lifecycles the workflow holds, so that nothing of a tree's own state answers before the hold
-// of the issue a case reads.
+// of the issue a case reads. parents is the records above the live ones that the pass's live
+// read leaves out (LineFacts.Parents), which the chain walk crosses.
 func planHoldFacts(trees []string) LineFacts {
 	approved := 1
 	opened := time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)

@@ -242,8 +242,6 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 	})
 }
 
-// givenAs stores version of a plan of the one task id task, its implementer and reviewer keyed by
-// it, as the architect of giver gave it for key at generation.
 func givenAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, giver string, generation uint64, version int, task string) {
 	t.Helper()
 	fact := ownersPlan(t, key, generation, version, keyed(t, task, "", []string{"implementer:" + task, "reviewer:" + task}))

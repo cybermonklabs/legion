@@ -197,7 +197,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 
 	starts := taskedStarts(t, pool, key)
 	// The retry's start is the one start of a phase worker that hands the entry its run already
-	// stands on, at a person's request (workflow's restartPhase): marked a resend.
+	// stands on, at a person's request (workflow's restart): marked a resend.
 	if len(starts) != 1 || !starts[0].ResendEntry ||
 		starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
 		t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",

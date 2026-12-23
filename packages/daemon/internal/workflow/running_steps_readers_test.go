@@ -24,7 +24,7 @@ import (
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
 // reviewer's step 2, and c stopped at the tester's step 3; and z, `implementer`, needing the three
 // and never started, the plan's one task that no task needs, as intake requires
-// (plan.Supported). The rows are written through the record directly, so each task stands
+// (record.HoldPlanSinks). The rows are written through the record directly, so each task stands
 // where the case puts it without driving its moves, and then the copy of where they put key
 // (standAsRows). It answers the issue as the store reads it, whose running steps are the
 // implementer's and the reviewer's: a stopped task's step is no running step.

@@ -905,17 +905,7 @@ type Issue struct {
 	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `task-stopped` once its owner
-	// stopped the task it ran (record.HoldTaskStopped). Only earlier releases wrote `escalated`
-	// once an architect sent the issue to the controller (record.HoldEscalated), `children`
-	// while a parent waited before its retro for the issues beneath it (record.HoldForChildren),
-	// and `plan-sinks` while its plan of two or more tasks recorded no needs
-	// (record.HoldPlanSinks); store migration 20261223082430_obsolete_holds releases each such hold,
-	// and the contract keeps the three values. A caller below the contract a reason arrived at is
-	// served no reason for it (withoutUnadmittedHoldReason). Absent otherwise, and absent while the
-	// issue's tree lingers or is closed: the record keeps the reason, and the view shows it again
-	// once the tree is re-admitted.
-	HoldReason string `json:"holdReason,omitempty"`
+	HoldReason       string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held and for a hold whose origin the record does not know: a hold an
 	// earlier release left with no phase, which the step-run upgrade keeps unknown

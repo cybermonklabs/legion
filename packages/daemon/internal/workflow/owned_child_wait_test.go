@@ -636,7 +636,7 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 }
 
 // sinkOf is task z, `implementer:z`, waiting and needing needs: the one task that no task needs of a
-// plan whose other tasks it needs, as intake requires (plan.Supported).
+// plan whose other tasks it needs, as intake requires (record.HoldPlanSinks).
 func sinkOf(needs ...string) planTask {
 	return planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: needs, state: record.TaskWaiting}
 }

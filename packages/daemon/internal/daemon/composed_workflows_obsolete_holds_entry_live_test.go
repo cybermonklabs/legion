@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// keptEntryControlEnv names the fault TestComposedWorkflowsObsoleteHoldsKeptEntry plants, empty
-// for none.
 const keptEntryControlEnv = "LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL"
 
 // TestComposedWorkflowsObsoleteHoldsKeptEntry holds the v87 plan proof's stored-entry check
@@ -53,8 +51,6 @@ func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
 	const project, key, text = "LEGION", "LEGION-951", "Continue the planner's change at its stored entry."
 	recordtest.Seed(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: key, Project: project, Title: key, Generation: 1, Status: "in_progress"}, phase.Implementing)
-	// start ends the implementer's open run and opens the next run of its place under the same
-	// claim, at entry (recordtest.SeedEntry), as a start again does.
 	start := func(entry record.RunEntry) {
 		t.Helper()
 		if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {

@@ -100,7 +100,6 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 				return err
 			})
 			if tc.at == phase.Reviewing {
-				// A replacement worker can use the same claim slot that the cancelled task previously held.
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					ctx, run := t.Context(), runs[live]
 					if _, _, err := engine.store.EndRun(ctx, tx, run.Ref, ""); err != nil {
@@ -156,8 +155,6 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 			m := mergingTasks(t)
 			const key = "LEGION-209"
 			var run record.Run
-			// Seeded before the daemon's boot, as TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim
-			// seeds it: a fact's boot pass would open an uncounted run at B's merge first.
 			seedRecord(t, m.pool, func(tx pgx.Tx) error {
 				task := storedTaskID(t, tx, m.engine.store, key, 3, "b")
 				worker, err := claim.AgentToken("legion", key, "merger-b")
@@ -182,10 +179,6 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 			}
 			pr := m.b
 			if tc.otherPull {
-				// A pull request the issue links, open at #45's head, on a's branch, the issue's own: a
-				// new number, since a write onto #43, a's merged pull request, writes nothing
-				// (record.Store.PutPullRequest), and the link is the issue's (pull_request_links), never a
-				// field of the row's write.
 				pr = record.PullRequest{Issue: key, Repo: m.b.Repo, Number: 47, Branch: claim.IssueBranch(key),
 					State: record.PullRequestOpen, HeadSHA: m.b.HeadSHA, Failing: []string{}}
 				seedRecord(t, m.pool, func(tx pgx.Tx) error {
@@ -200,13 +193,9 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 					}
 					return m.engine.store.StopTask(ctx, tx, run.Ref.Task(), "cancelled while the merge-queue read was pending")
 				})
-				// The stop leaves the issue's phase as it was: the issue still stands in merging.
 				issueStandsIn(t, m.pool, key, phase.Merging)
 			}
 			if tc.runEnds {
-				// b's merge run ends with no stop, written as the store held it before the daemon booted
-				// (seedRecord, no fact's settle, which could owe the merger again): b still stands
-				// running at its merge, on no open run of it, and the run that names #45 is over.
 				seedRecord(t, m.pool, func(tx pgx.Tx) error {
 					_, ended, err := m.engine.store.EndRun(t.Context(), tx, run.Ref, "")
 					if err == nil && !ended {
@@ -242,7 +231,6 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 				if tc.otherPull {
 					otherPullPremises(t, tx, m, child, pr, run)
 				}
-				// Judge the same record the outbox rereads, independently of whether the producer queues a row.
 				_, _, left, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, pr.HeadSHA)
 				if err != nil {
 					return err
@@ -266,12 +254,6 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 	}
 }
 
-// otherPullPremises fails unless pr, the pull request the linked arm judges, is what that arm needs
-// for MergingAt's read of a pull request the merging task's run does not name to decide the arm, read
-// in tx on child: the row of pr's number (record.Store.PullRequestRowByNumber) is the child's, linked,
-// open and at the head of b's own #45; its branch is task a's (record.StoredPlan.TaskOfBranch); and
-// the one open merge run of the child is merge, task b's. A premise that does not hold leaves the arm
-// judging no linked pull request at all.
 func otherPullPremises(t *testing.T, tx pgx.Tx, m mergingIssue, child record.Issue, pr record.PullRequest, merge record.Run) {
 	t.Helper()
 	row, err := m.engine.store.PullRequestRowByNumber(t.Context(), tx, pr.Repo, pr.Number)
@@ -319,9 +301,6 @@ func TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// B's merge run is seeded as the store held it before the daemon booted (seedRecord, no boot
-	// pass): a fact's boot pass (applyInTx) would first open an uncounted run at B's merge, which
-	// stands with no run, and a second open run of that place is refused (step_starts_open_run).
 	seedRecord(t, m.pool, func(tx pgx.Tx) error {
 		id := storedTaskID(t, tx, m.engine.store, pr.Issue, 3, "b")
 		_, err := sameRoleNoticeRun(t.Context(), tx, m.engine.store, id, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &pr)

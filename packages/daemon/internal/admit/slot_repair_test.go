@@ -542,9 +542,6 @@ func assertOwedAfterThePass(t *testing.T, pool *pgxpool.Pool, row owedRepairRow)
 	}
 }
 
-// retriedTask stands for the task the operator's retry hands the worker (workflow's restartPhase,
-// through the workflow core's retry). Its wording is the workflow's and no part of what this
-// reads: what matters is that it is the later task, so a row carrying it is a row the retry wrote.
 const retriedTask = "Carry on with the phase. The operator retried this phase's worker."
 
 // theOwedStart is the one start key's issue owes, read the way the pass reads it

@@ -18,8 +18,6 @@ import (
 // released: the daemon keeps no record of it, only its mirror of what Dispatch shows.
 const heldParentNeverReleased = "LEGION-211"
 
-// reviewingWithoutAcceptance puts the custom line `implementer reviewer` at its review on the
-// line where the retro runs before the merge. Its caller chooses the plan source and child setup.
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")

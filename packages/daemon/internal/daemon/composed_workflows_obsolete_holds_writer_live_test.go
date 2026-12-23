@@ -35,7 +35,6 @@ import (
 
 const obsoleteHoldsWriter = "b1ddce75e431fa459907f78c64122907951dd86b"
 
-// The shell stamps the compiled driver with the commit it archived, not a supplied expectation.
 var obsoleteHoldsLoadedRevision string
 
 type obsoleteHoldsFixture struct {
@@ -235,13 +234,9 @@ func captureObsoleteHold(t *testing.T, form string) {
 		}
 	}
 	recordObsoleteHoldsWriterRead(t, board, form, rig.key)
-	// Hold prerequisites and a snapshot must describe the same, stopped writer.
 	rig.d.stop()
 	board.stop()
 	if form == "paused-failed" {
-		// b1's pause service refuses an operator pause under the tmux runtime this rig runs
-		// (pause.Unavailable), so the stopped project takes the operator's pause through the same
-		// store writer and stop rows that service commits under the Kubernetes runtime.
 		paused, _, err := rig.st.Pause(t.Context(), store.PauseRequest{Project: rig.cfg.Project,
 			By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now().UTC(),
 			Reason: "Hold the project across the upgrade", StopRow: pause.StopRow})
@@ -284,9 +279,6 @@ func obsoleteHoldsTextless(form string) bool {
 	return form == "textless-behind" || form == "textless-level"
 }
 
-// Older assignments carried an identity but no task body. The shipped phase-entry migration
-// derives the counters from those assignments; the b1 boot writer opens the uncounted run, and
-// its terminal claim handler writes the hold. Neither the hold nor the migrated entry is seeded.
 func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board *scratchDispatch) {
 	t.Helper()
 	ctx := t.Context()
@@ -411,9 +403,6 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 	finishObsoleteHoldsCapture(t, f, p.cfg.PostgresDSN, board.database)
 }
 
-// obsoleteHoldsWriterStore readies the writer's store after its caller started the scratch
-// Dispatch, which provisions the notification stream (startScratchDispatchOn), so it never
-// creates that stream again.
 func obsoleteHoldsWriterStore(t *testing.T, nats string, board *scratchDispatch, migrate bool) liveProof {
 	t.Helper()
 	daemonDSN, dispatchDSN := os.Getenv("LEGION_E2E_COMPOSED_TRANSFER_DAEMON"), os.Getenv("LEGION_E2E_COMPOSED_TRANSFER_DISPATCH")
@@ -468,9 +457,6 @@ func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 	o.githubAPI = newStepRecordsGitHub(t).url
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
-	// The candidate's Dispatch reads the daemon's token back at the candidate's broker, not at this
-	// process's own (sharedScratchBroker, which bootEnviron gives a daemon that names no
-	// AGENT_SECRETS_URL), so the daemon trades its machine identity there.
 	o.environ = (&scratchBroker{url: broker, machineTokenFile: machineToken}).withDaemonIdentity(tmuxBootEnviron(cfg.StateDir))
 	d := startDaemon(t, cfg, o)
 	visible := d.state()
@@ -508,8 +494,6 @@ func captureFailedClaimHold(t *testing.T, r *ownerStepsRig, f *obsoleteHoldsFixt
 	}
 	reject := func(_ context.Context) error { return errors.New("fixture runtime refused the worker relaunch") }
 	r.resumeHold.Store(&reject)
-	// The relaunch is refused and the launch budget is one, so no later generation comes:
-	// stepClaimant.exit, which waits for one, cannot be used. End the pane as exit does.
 	r.rt.ScriptProbeOf(worker.token, fake.ProbeResult{Kind: runtime.Gone})
 	worker.closeConn()
 	worker.waitState(supervise.StateFailed)
@@ -532,8 +516,6 @@ func captureFailedClaimHold(t *testing.T, r *ownerStepsRig, f *obsoleteHoldsFixt
 
 func captureChildrenRetroHold(t *testing.T, r *ownerStepsRig, f *obsoleteHoldsFixture) {
 	t.Helper()
-	// This historical line passed directly out of review, rather than asking for the owner's
-	// acceptance first (which would itself refuse to pass while the child is open).
 	r.givePlan("implementer", "reviewer")
 	if f.Form == "children-retro" {
 		if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -543,10 +525,6 @@ func captureChildrenRetroHold(t *testing.T, r *ownerStepsRig, f *obsoleteHoldsFi
 		}
 	}
 	r.openGate(phase.Implementing)
-	// b1 moves a one-task parent whose unbound Dispatch child opens in reviewing to
-	// awaiting_children at once, so the hold before the retro comes, as b1's own holdForChildren
-	// makes it, from a child beneath the parent in its tree that is still in the workflow, which
-	// holds the parent's acceptance when the review passes its last step.
 	child, _ := r.seedChildInReviewing()
 	r.runStep("implementer", answerPass, phase.Reviewing)
 	f.Child, f.Pull, f.Head = child, r.number, stepRecordsHead

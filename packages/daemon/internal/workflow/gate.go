@@ -97,15 +97,20 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // the row open (record.OpenOnBasis), so the tree starts as after a person's approval at that
 // version, and answers a root waiting on that gate as such an approval does; a pending one writes
 // it closed on the ancestor's open request (record.PendOnBasis) and declares no hand-back, so the
-// root keeps its slot, its phase and its wait. A registration with no basis ends any basis the
-// step stood or waited on: the step waits for approval of the root's own document.
+// root keeps its slot, its phase and any wait it holds. What each tells, and to whom, is
+// tellRegisteredBasis's. A registration with no basis writes a row with none, so it ends any
+// basis the step stood or waited on: the step waits for a person's approval of the root's own
+// document, as it did before the basis (R3).
 //
 // A root out of the workflow, or whose tree lingers (record.Stopped, of the root as this
 // transaction reads it), takes no basis, standing or pending: the registration drops the basis
 // before anything reads it, so it refuses nothing and is written as one with no basis. Its
 // architect can still be in the turn its leave suspends, so its registration can land after the
-// leave, which ended any wait on an ancestor's request (leaveBases). Taking a basis then could
-// open the step, or let a later approval open it, on a root nobody runs.
+// leave, which told the ancestor's architect that the root left and ended any wait of its steps
+// on an ancestor's request (leaveBases). A basis taken then would tell that architect the root
+// rests on it again, post the basis on the root's issue, and open the step, or let a later
+// approval open it, on a root nobody runs (R3, R8). The fact is a copy, so the drop is this
+// registration's alone.
 func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.GateRegistered) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1331,7 +1336,8 @@ func copyTakes(gate record.DesignGate, fact intake.DispatchArtifact) bool {
 // version registered or a later one opens it on that approval, with no basis left. A step that
 // waited, closed, on the ancestor's request ends that wait on any of them, and the end is told
 // besides (tellPendingEnded): basis-ended to the root's architect, naming the act, beside the
-// design-approved or design-changes-requested the act sends.
+// design-approved or design-changes-requested the act sends, and resting-root to the ancestor's
+// architect.
 //
 // Every fact applies through the one rule of a gated document (classify.ApplyGateFact), which is
 // today's rule (classify.ApplyDesignGateEvent) for a fact that carries no hash-gate field on a row

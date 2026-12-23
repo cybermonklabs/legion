@@ -100,8 +100,9 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 // transaction commits, whatever the admission cap is. ApplyFact commits one transaction and
 // nothing else has run, so what is readable here was written in the fact's own.
 //
-// A transition that hands the role new work raises its entry. An operator's retry hands back the
-// work its worker already has, so the role keeps the entry it is on.
+// A start that hands the role work it was not already on raises that role's entry (enter); a held
+// phase's retry hands back the work its worker already has, so it raises none and the role keeps
+// the entry its worker is on.
 func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {

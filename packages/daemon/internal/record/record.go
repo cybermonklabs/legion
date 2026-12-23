@@ -263,9 +263,9 @@ type Issue struct {
 	// the hour of each claim's failed launches once. Both are the issue's
 	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
 	// change or an adoption raises later leaves them behind, which Readmitted reads as no
-	// re-admission. A person's move back to todo that opens no generation, the restart of a root
-	// held for its stopped task (workflow's releaseStoppedRoot), writes neither: its starts are
-	// written with the move, and carry its re-admission themselves.
+	// re-admission. A person's move back to todo that opens no generation, the release of a held
+	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
+	// carry its re-admission themselves.
 	ReadmittedGeneration uint64
 	ReadmittedSeq        int64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
@@ -335,8 +335,9 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
 	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
 	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
-	// issue in hand where it moves the issue's task (moveTask), and where a parent returns out of
-	// awaiting_children (readRunning).
+	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
+	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
+	// StartHeldRetro).
 	Running []RunningStep
 	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
 	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
@@ -780,7 +781,7 @@ func ParentOf(key string) *string {
 	return &key
 }
 
-// stepPhases is every phase in which an issue whose task's place derives it (StandsAt) stands at a
+// stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
 // (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its

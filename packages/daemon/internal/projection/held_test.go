@@ -127,7 +127,6 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	answeredRoot := treeRoot("LEGION-190", "in_progress", phase.AwaitingPerson)
 	answeredRoot.Awaiting = &record.Awaiting{Ask: "ask-q", AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		Since: record.EventMark{Seq: 5}}
-	// A root whose task was stopped in its merge. It keeps no slot because it has no live binding.
 	stoppedTask := treeRoot("LEGION-197", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	// A running tree under an open gate whose sub-parent held a phase start because a child of it

@@ -526,7 +526,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 // putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
 // its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, and z, needing a
 // and b and never started, the plan's one task that no task needs, as intake requires
-// (plan.Supported), as plan rows written through the store. It answers the two agents' claim
+// (record.HoldPlanSinks), as plan rows written through the store. It answers the two agents' claim
 // tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
@@ -757,7 +757,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
 		// z, needing a and b and never started, is the plan's one task that no task needs, as
-		// intake requires (plan.Supported).
+		// intake requires (record.HoldPlanSinks).
 		tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
 			State: record.TaskWaiting, Needs: []string{"a", "b"}})
 		steps = append(steps,

@@ -355,9 +355,12 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	// An architect's request is judged again on the record as the fact reads it before anything
-	// else (requestRefusal); its refusal writes nothing and is left unspent. The architect's move
-	// back names no generation here: the workflow core fences its generation and run
-	// (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY).
+	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
+	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
+	// answered that, and is never answered the hold below, whose words name the plan's tasks. The
+	// architect's move back names no generation here: the workflow core fences its generation and
+	// run (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), and the core steps nothing of a held
+	// issue, so a stale move back of a held issue is answered the hold.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
@@ -560,9 +563,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 // acceptanceHolds is the texts of each hold acceptanceHeld answers, by its code: the one place a
-// hold's words are written, which its refusals (acceptanceHold.refusal) read. So a hold added to
-// acceptanceHeld is written here for each act, and one the table misses for an act still refuses
-// that act (acceptanceHold.refusal).
+// hold's words are written, which its refusals (acceptanceHold.refusal), the words naming what
+// holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
+// (retroHeldNotice) all read. So a hold added to acceptanceHeld is written here for each of them,
+// and one the table misses for an act still refuses that act (acceptanceHold.refusal).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		refusals: map[architectAct]string{

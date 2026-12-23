@@ -17,15 +17,13 @@ const operatorRetryReason = "the operator retried this phase's worker"
 // its entry again or resends the existing owe without raising a new entry. A busy agent's start stays
 // held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
 // Fresh, which the start reads). The core refuses a role that does not work the task's step
-// (PHASE_NOT_RESTARTED), a lingering tree (TREE_LINGERING), and a retry of one claim where another
-// works the step now (PHASE_NOT_RESTARTED). On an issue held for its task's stop
-// (record.HoldTaskStopped), the retry of the role whose step the stop ended is refused before the
-// core is asked, with the stop's own answer (TASK_STOPPED, intake.RetryOfStoppedTask): a later
-// version of the plan, or a person's todo on the root (releaseStoppedRoot), starts the task again,
-// and no retry does. The retry is of the task scopeOfRole reads for its role and claim (the task of
-// the claim's open run, else of the role's running step, else the first held or stopped task whose
-// step at its place is the role's), and is refused where that task is stopped at a step of the
-// role. An issue the record does not hold changes nothing.
+// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
+// (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
+// A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
+// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue held for its plan's
+// unrecorded needs is refused PLAN_SINKS_HELD with the hold's words before the core is asked
+// (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named. An issue the record does
+// not hold changes nothing.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -44,7 +42,6 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		Claim: string(fact.Claim), Fresh: fact.FreshSession, Reason: operatorRetryReason}))
 }
 
-// releaseStoppedRoot starts only owner-stopped work when a person moves its root to todo.
 func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	ctx = withReadmission(ctx, record.Readmission{Issue: issue.Key, Seq: fact.Seq})
 	released, err := e.observedIssue(ctx, tx, issue, fact)

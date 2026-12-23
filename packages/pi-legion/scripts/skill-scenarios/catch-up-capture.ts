@@ -268,10 +268,6 @@ function catchUpGates(gates: unknown): WorldGate[] {
   return entries.data;
 }
 
-/** The clause the catch-up reason of a daemon before the obsolete-holds migration (store migration
- * 20261223082430) held for each issue it listed whose approval other roots rested on (that
- * release's restingClause). The head daemon holds no root resting on an issue and states none, so
- * a case whose owner was told of one stands in a world the head daemon cannot represent. */
 const RESTING_CLAUSE = "; resting on the approval of ";
 
 /**
@@ -280,8 +276,8 @@ const RESTING_CLAUSE = "; resting on the approval of ";
  * summary, its catch-up's generation and the entries of its catch-up's gates (catchUpGates). A card
  * whose generation is no positive whole number, or whose gates the stage does not read, is refused
  * (CatchUpRefusal). So is one that states a hand-over (`handed_over` or `carried`), which the head
- * daemon reads from its record of the hand-over and the world does not seed, or whose reason names
- * roots resting on an issue the owner owns (RESTING_CLAUSE), which the head daemon cannot represent.
+ * daemon reads from its record of the hand-over, or whose reason names roots resting on an issue
+ * the owner owns (RESTING_CLAUSE): the world seeds neither.
  */
 export function readCatchUpCard(card: string): {
   summary: string | undefined;
@@ -314,9 +310,6 @@ type EntryTime = { at: string; instant: bigint };
 /** A tool call of the session's assistant: its time, the tool's name and its arguments. */
 type ToolCall = EntryTime & { name: string | undefined; args: unknown };
 
-/** The summary's start of the notice a daemon before the obsolete-holds migration sent when a root's
- * rest on the approval of an issue changed (its noticeSummary of a `resting-root` notice, keyed by
- * that issue). The head daemon's store refuses that notice kind. */
 const RESTING_ROOT_NOTICE = "resting-root on ";
 
 /** The sender a card names for the daemon's notices (envoy-client's senderLabel): its role
@@ -473,10 +466,9 @@ const IssueChild = z.looseObject({
 const WalkedIssue = z.looseObject({ status: z.string().min(1), children: z.array(IssueChild) });
 
 /** The Dispatch statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
- * Under a daemon before the obsolete-holds migration, a root held the ancestor's sign-off and
- * close, and its architect's catch-up named it, only while it was in the workflow (that release's
- * record.RestingRoots, through record.InWorkflow), so a root at one of these statuses rested on
- * nothing the catch-up at the moment would state. */
+ * A root holds the ancestor's sign-off and close, and its architect's catch-up names it, only
+ * while it is in the workflow (record.RestingRoots, through record.InWorkflow), so a root at one
+ * of these statuses rests on nothing the catch-up at the moment would state. */
 const OUT_OF_WORKFLOW: ReadonlySet<string> = new Set(["triage", "icebox", "backlog", "done"]);
 
 /** The newest tree the daemon of the project of `key`, an issue of any project, recorded of it by
@@ -563,14 +555,11 @@ function childrenThatLeft(
 
 /**
  * Refuses the case where a root other than the owner's own can rest at `at`, the moment, on the
- * approval of an issue the owner owns that the daemon holds in the workflow (`live`). A daemon
- * before the obsolete-holds migration (store migration 20261223082430) named the roots resting on
- * such an issue alone in its catch-up and held that issue's sign-off and close on them; the head
- * daemon has no such rule, and the world seeds no root but the owner's tree, so a case whose owner
- * may have worked under that rule is refused. A root's design gate registers its basis on an issue
- * of the root's own Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root
- * was under the issue it rests on when it came to rest, and it rests there for its generation
- * wherever it moves after
+ * approval of an issue the owner owns that the daemon holds in the workflow (`live`), since the
+ * world seeds no root but the owner's tree, and the head daemon's catch-up names the roots resting
+ * on such an issue alone. A root's design gate registers its basis on an issue of the root's own
+ * Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue
+ * it rests on when it came to rest, and it rests there for its generation wherever it moves after
  * (record/store_design_gates.go rests_on). A hand-over carries the rest to a member of that root's
  * tree (Store.GatesRestingOn reads the row a hand-over carried), and an issue joins a tree under
  * its Dispatch parent, an issue of that tree (admit's record under its parent's tree), so that
@@ -596,10 +585,10 @@ function childrenThatLeft(
  * then names another issue (treeAt): an issue in another root's tree holds no gate row, since a
  * root's architect registers its gates on the root, a hand-over carries them to an issue that
  * becomes a root of its own (admit's carriedGate), and an issue that joins another tree leaves the
- * gates of its generation (workflow's moveIntoTree, through ClearGeneration), so no root of it
- * rests on an issue (rests_on names the issues a step's gate rests on). The walk still reads what
- * is under such an issue. Nothing else the record holds says whether an issue's gates rest on an
- * owned issue, since Dispatch's observations of the daemon
+ * gates of its generation (workflow's moveIntoTree, through ClearGeneration), so the daemon names
+ * it as no root resting on an issue (record.RestingRootsOn names the issues of the gates that
+ * rest). The walk still reads what is under such an issue. Nothing else the record holds says
+ * whether an issue's gates rest on an owned issue, since Dispatch's observations of the daemon
  * hold no gate row (state.go Observations) and the daemon of a root in another project than the
  * ancestor's tells that ancestor's architect nothing of the rest (workflow/gate_basis.go
  * ancestorInLiveTree), so a root of its own tree and an issue the daemon records no tree of refuse
@@ -785,10 +774,9 @@ export async function catchUpRecord(
       `a resting-root notice to the owner between its last catch-up and the moment: the session received ${resting.summary} at ${resting.at}, after the catch-up of ${last.at}, and the world seeds no root resting on an issue the owner owns`
     );
   // The owned issues the daemon holds in the workflow (record.InWorkflow: at a status
-  // OUT_OF_WORKFLOW does not hold and a phase other than done), on whose approval alone a daemon
-  // before the obsolete-holds migration named the roots that rest (its TreeCatchUp asked
-  // record.RestingRootsOn of its live issues). The head daemon names none; a case of such a
-  // release whose owner may have worked under that rule is refused all the same.
+  // OUT_OF_WORKFLOW does not hold and a phase other than done), on whose approval alone the head
+  // daemon's catch-up names the roots that rest (TreeCatchUp asks record.RestingRootsOn of its live
+  // issues).
   const live = issues
     .filter(({ status, phase }) => !OUT_OF_WORKFLOW.has(status) && phase !== "done")
     .map(({ key }) => key);

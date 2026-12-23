@@ -61,10 +61,6 @@ func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []rec
 	return conflictWorkerLeft(s, at, owner, runs)
 }
 
-// conflictWorkerLeft says whether owner no longer works the step this pull request's task stands
-// at, at: the architect's slot for a step of the architect, and else the claim of the open run of
-// that task's role (taskWorker). Two tasks can stand at one phase with one role, each worked by an
-// agent of its own, so the phase alone cannot fence a notice after its task's run ended.
 func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
@@ -153,9 +149,6 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	// The delivery reads the worker of the task's step at every phase (conflictWorkerLeft): a
-	// notice addressed to the run of a task that stopped, or whose claim a run of another task
-	// took, reaches nobody.
 	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, nil, err

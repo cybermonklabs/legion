@@ -84,7 +84,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 			}
 		}
 		// z, needing a, b and c and never started, is the plan's one task that no task needs, as
-		// intake requires (plan.Supported); a waiting task runs no step.
+		// intake requires (record.HoldPlanSinks); a waiting task runs no step.
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
 			State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer",
@@ -272,7 +272,7 @@ func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []rec
 // `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
 // checker's step 2, so the store reads the implementer's step at implementing and the checker's at
 // step; and z, needing a and b and never started, the plan's one task that no task needs, as intake
-// requires (plan.Supported).
+// requires (record.HoldPlanSinks).
 func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {

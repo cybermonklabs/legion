@@ -54,8 +54,9 @@ type runAt struct {
 }
 
 // factRuns is what one fact names of the runs it ends that the record does not hold: the end each
-// move of the table names for the run it leaves, and the trees whose linger it closed.
-// handOffs are the starts the fact's settle hands the workflow core (handOff), and
+// move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
+// each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
+// ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
@@ -315,9 +316,11 @@ func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) boo
 // entry, the fact already left, which would otherwise stand as the start's own live start. The
 // hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
 // that waits for its agent, and one the core made nothing of, which is no start any more, each log
-// a line naming the step and its agent. Once it holds no start of an issue, the parts of its moves
-// that read their starts run (afterStarts), in the order the fact held them, and a start one of
-// them makes is given in turn.
+// a line naming the step and its agent. A start of an issue the core holds for its plan's
+// unrecorded needs is deferred to the version that ends the hold (endSinksHold) and logs its own line
+// (sinksDeferredStartLine). Once it holds no start of an issue, the parts of its moves that read
+// their starts run (afterStarts), in the order the fact held them, and a start one of them makes is
+// given in turn.
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })

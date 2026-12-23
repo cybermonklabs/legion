@@ -33,9 +33,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
 // phase the move left, with marks, its caller's beside the round's sentences every start of a step
-// carries (startMarks.roundNamed). Its callers are startMove, for the transition, and, through
-// start with no mark, the return out of awaiting_children (ReturnFromChildren), the start of each
-// ready task at its first step
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
+// a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
+// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
 // (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
 // workflow core makes once a freed agent takes a waiting step (StartWaitedStep), so a move into a
 // phase starts the same things whichever makes it: a held
@@ -48,8 +48,8 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // round sentences. Its start carries the mark that what it sends, the task enter stored, holds
 // the round's sentences already (startMarks.roundNamed), and, from startMove alone, the mark of
 // the owner's sign-off; no other, a fresh session among them: the operator's
-// `legion claims retry --fresh-session` reaches the workflow core's retry (restartPhase) and never
-// a transition's start.
+// `legion claims retry --fresh-session` reaches a retry of a held phase (restart) and never a
+// transition's start.
 // begun says how the entry is raised, from the phase the move into that phase left
 // (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
 // the caller's, since the issue record already names the phase it moved into by the time a start
@@ -66,10 +66,10 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). This function is the one place in
-// the workflow that does this, since its five callers above are the only phase starts. Outside the
+// the workflow that does this, since its six callers above are the only phase starts. Outside the
 // workflow, a re-admission brings a mid-phase child's failed architect back with the member's
-// other roles (admit's startMidPhaseMembers), and so does an operator's retry. A retry of a step
-// (SendOwedEntryOfStep), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a
+// other roles (admit's startMidPhaseMembers), and so does an operator's retry. A restart of a held
+// phase (restart), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a
 // resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
 // sweep runs every minute, so none of them revives the architect.
 //

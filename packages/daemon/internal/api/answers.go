@@ -99,10 +99,7 @@ const (
 // contract that answer arrived at.
 type Answer struct {
 	// ID is the answer's stable name.
-	ID AnswerID `json:"id"`
-	// Routes name the successes declared by the numbered contracts and entries, as `METHOD /path`.
-	// A route in RemovedRoutes writes only a refusal, even if an earlier contract declared a
-	// success here. The refusal has no route of its own: a client parses it on every non-success.
+	ID     AnswerID `json:"id"`
 	Routes []string `json:"routes"`
 	// Since is the contract this answer arrived at. An answer older than ServingFloor is
 	// recorded from the floor up, so the oldest value here is the floor itself.
@@ -197,8 +194,9 @@ var frozenAnswers = []Answer{
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
 	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The phase-retry success is a historical declaration;
-	// RemovedRoutes marks the live route as refusal-only.
+	// older than two of its routes. The child route that childRouteRemovedContract removed
+	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
+	// no plugin at that contract calls it.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -665,26 +663,19 @@ var lineKinds = []EnumeratedValue{
 	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
 }
 
-// heldChildrenBeforeRetro is the word of a held row's `reason` for a parent an earlier release held
-// before its retro for the issues beneath it. No writer of this release holds a parent so, and
-// store migration 20261223082430_obsolete_holds releases each such hold, so the record's ladder
-// gives the word to no issue and declares it no more (record.HeldReasons). The contract keeps it
-// among the values of `reason` from OwnerPlanContract, as holdReasons keeps the hold's own
-// `children`.
 const heldChildrenBeforeRetro record.HeldReason = "children_before_retro"
 
 // heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
 // eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
-// not the owner's acceptance, held before its retro for the issues beneath it
-// (heldChildrenBeforeRetro), and `task_stopped`, a task its owner stopped, arrived at
-// OwnerPlanContract (version.go's 219). So it is written out value by value, sorted by value, as
-// waitAnswers is. The gate-basis entry adds `awaiting_children`, a parent waiting on its open
-// children (record.HeldAwaitingChildren), in its own file, the defect-calls entry adds
-// `close_waits`, a merged issue whose close waits in verifying (record.HeldCloseWaits), in its own
-// file, and the blocked-cycle-and-merge-read entry adds `root_merge_read`, an issue of a tree whose
-// root's request for new work waits for its merge read (record.HeldRootMergeRead), in its own
-// file. It names each constant rather than reading record.HeldReasons, because a word added to the
-// ladder later arrives at its own contract.
+// not the owner's acceptance, held before its retro for the issues beneath it, and
+// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
+// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
+// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
+// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file, and the blocked-cycle-and-merge-read entry
+// adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
+// read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
+// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
 	{Value: "accepted_ancestor", Since: heldContract},

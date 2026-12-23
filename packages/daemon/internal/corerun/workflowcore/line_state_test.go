@@ -18,9 +18,6 @@ type loadedStateCase struct {
 	want  workflow.TaskState
 }
 
-// loadedStateCases covers current planned and unplanned rows after migration. The ordinary
-// task-owned child wait needs a stored task identity, covered by the load-and-settle fixture. A
-// stopped task loads as stopped (workflow.TaskStopped), which the core stands in held.
 func loadedStateCases() []loadedStateCase {
 	steps := []record.PlanStep{{Position: 1}}
 	planned := func(state record.TaskState) line {
@@ -49,7 +46,6 @@ func loadedStateCases() []loadedStateCase {
 var loadedStates = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed, workflow.TaskVerifying, workflow.TaskDone,
 	workflow.TaskAwaitingChildren, workflow.TaskStopped}
 
-// loadedStateFaults checks the projected state and rejects values outside the current contract.
 func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []string {
 	var faults []string
 	for _, c := range loadedStateCases() {

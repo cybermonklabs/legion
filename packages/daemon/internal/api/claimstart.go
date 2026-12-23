@@ -89,18 +89,31 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
 //
-// The workflow retries the named claim at its current entry (intake.RestartPhase), and refuses a
-// restart of a stopped task and of a member of a lingering tree (TREE_LINGERING), so a restart it
-// applies leaves a task running and the issue in no held phase. A phase restart that ran reports
-// 202, for its caller to answer with the claim as it is until that start runs. A restart that did
-// not run reports the status and the sentence it is refused with, and writes neither itself,
-// because the two callers answer a refusal differently: the retry gives it as its own answer
-// (retryStart), while the fresh session has started the agent before it gets here and answers
-// success with the refusal named in it (freshSession). A restart that moved the issue to
-// awaiting_children relaunched nothing, so it is refused naming the issue rather than reported as
-// a restart: a Dispatch child of it is open, so the workflow started no phase of it and holds the
-// start instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the
-// issue waits on its children, naming them through the reason the held start keeps, and where the
+//   - an issue held for that worker's own role (a running step of the role held at the phase the
+//     issue is held from, record.Issue.RunningAt, at step a role the issue's plan defines, or the
+//     step a stop of its task ended there, record.Store.StoppedStep:
+//     worksPhase) is
+//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
+//     it was held from comes back, and its role is started on it. The retry names the held task
+//     the retried claim is of, if any (heldTaskOfClaim), whatever the plan's count of tasks, at
+//     whatever phase its hold is from, so it releases that task alone, whether the issue itself
+//     stands held or another of its tasks runs; where it is of none, it names none, and the
+//     workflow judges it as an owner's retry that names none;
+//   - an issue standing in that worker's own phase has that phase started again
+//     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
+//     death and holds nothing, and where a failure the workflow could not hold leaves one.
+//
+// Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
+// answer with the claim as it is until that start runs. A restart that did not run reports the
+// status and the sentence it is refused with, and writes neither itself, because the two
+// callers answer a refusal differently: the retry gives it as its own answer (retryStart),
+// while the fresh session has started the agent before it gets here and answers success with
+// the refusal named in it (freshSession). A restart that leaves the issue held relaunched
+// nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
+// rather than reported as a restart. So is one that moved the issue to awaiting_children: a
+// Dispatch child of it is open, so the workflow started no phase of it and holds the start
+// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
+// waits on its children, naming them through the reason the held start keeps, and where the
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
 // first step of its walk after implementing where that step stands at or before that start,
 // testing on today's line, and to that start where the walk holds no such step or its pull
@@ -167,10 +180,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// phaseForRetry decides whether to ask the workflow or just restart the process. The
-// display phase covers ordinary retries, including old issues without plan rows. A worker
-// outside that phase must own an open run of a current step, including a later member of a
-// join. The workflow still selects and fences the run under the fact lock.
 func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (phase.Phase, error) {
 	if recorded == nil {
 		return "", nil

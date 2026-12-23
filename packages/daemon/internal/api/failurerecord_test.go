@@ -332,9 +332,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	// A todo written through the status route on a root its owner's stop holds starts the stopped
-	// task again at its first step, planning on today's line. Assert the reason on the start the
-	// workflow puts in the outbox.
 	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
 		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})

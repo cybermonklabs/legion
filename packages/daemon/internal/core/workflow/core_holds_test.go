@@ -9,7 +9,6 @@ func TestReviewAndAttestationEnterRetroOrMerge(t *testing.T) {
 	t.Parallel()
 
 	mergeAfterReview := atReviewing(DecisionApproved, "h2")
-	// This line starts the retro beside the merge, not in a separate place.
 	mergeAfterReview.Tasks[0].Line = slices.Delete(mergeAfterReview.Tasks[0].Line, 4, 5)
 
 	retroAfterAttestation := mergedGateAt(mergedGateHolding, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false))
@@ -98,9 +97,6 @@ func failedTestReport() Report {
 	})
 }
 
-// requireOneFailedReturn fails unless the tester's run of entry 1 at place ended failed, returning
-// to returnedTo, the task counted one return and still runs, and the only notice is the owner's
-// phase-finished notice.
 func requireOneFailedReturn(t *testing.T, next State, effects []Effect, place, returnedTo int64) {
 	t.Helper()
 	ended := 0

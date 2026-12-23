@@ -324,8 +324,9 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 }
 
 // readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
-// generation 2 with its architect started (readmitPathsRoot), and then the opening of its design
-// gate, which starts its first step (the workflow's gateOpened).
+// generation 2 with its architect started (readmit, not carried), and then the opening of its
+// design gate, which starts its first step (the workflow's gateOpened). The root closed with no
+// merge in its record, so the person first confirms that its work never merged (D17).
 func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	readmitPathsRoot(t, pool, admission)
@@ -333,10 +334,6 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 }
 
-// readmitPathsRoot is a person's todo on the lingering or closed pathsRoot, which re-admits it as
-// generation 2 with its architect started (readmit, not carried), at admitted before its first
-// step. The root closed with no merge in its record, so the person first confirms that its work
-// never merged (D17).
 func readmitPathsRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
@@ -747,13 +744,6 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 }
 
-// seedTwoTasks replaces the plan of key's run at generation, the default plan its seed wrote where
-// it wrote one, with the plan of two tasks that the architect of root gave, a and b, each of
-// `implementer reviewer`, b needing needs and each standing as given, and answers the plan as the
-// store reads it back. The rows are written directly, as an earlier release could write them, so
-// two tasks that no task needs, which intake refuses (plan.Supported), stand as given. An issue the
-// record holds at generation, not done, has its copy written over the rows (seedIssueAt), where a
-// plan of several tasks stands as the test put its tasks.
 func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, a, b record.PlanTask, needs ...string) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, a)
@@ -784,7 +774,6 @@ func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation
 	return storedPlanAt(t, pool, key, generation)
 }
 
-// planNotTaken is the reason of each plan-not-taken notice queued on key, oldest first.
 func planNotTaken(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var told []string
@@ -796,9 +785,6 @@ func planNotTaken(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return told
 }
 
-// passedOver is the reason of the plan-not-taken notice of the first step of key that took no plan
-// of version 1 of the owner's document, given by the architect of root, and runs the default steps
-// (the workflow's tellPassedOver).
 func passedOver(t *testing.T, key, root string) string {
 	t.Helper()
 	return "The first step of " + key + " took no plan of an earlier owner: version 1 of document " + pathsArtifact + ", given by " +
@@ -902,7 +888,6 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 			want := []string{passedOver(t, pathsChild, pathsRoot)}
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				// Task a ran its reviewer's step at generation 1: work of its own (the workflow's issueWork).
 				startStepRun(t, tx, records, pathsChild, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, reviewer,
 					record.RunEntry{Entry: 1, Task: "Review a."}, fixedNow.Add(-time.Hour))
 				if !drawn {

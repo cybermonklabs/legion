@@ -63,7 +63,6 @@ type Core[S, E, F any] interface {
 	// LockComposition takes, in tx, the lock of the project state subject's step shares, before the
 	// runner locks subject, and answers the project's last runner time.
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
-	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
 	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
 	// and the subject lock, and answers the next state and the effects the runner carries and keeps.

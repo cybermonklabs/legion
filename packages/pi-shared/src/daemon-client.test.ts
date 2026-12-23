@@ -1329,7 +1329,7 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 // has no line for any of them, so this guards what both releases do with a code they do not know:
 // the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
 // and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move and close_root go to the daemon once, with no retry around them.
+// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
     "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
@@ -2008,9 +2008,9 @@ function once<T>(compute: () => T): () => T {
 // The daemon's own table of the answers a plugin parses (`packages/daemon/internal/api/answers.go`)
 // is the rows of `packages/contracts/fixtures/daemon-api/answers.json`, which are the numbered
 // entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
-// per response schema, less the routes retired from the composed request records. This census
-// reads the client's source and fails when either side names an answer the other does not.
-// There is no mapping from schema to row ID: the two sides are joined by route and body presence.
+// per response schema. This census reads the client's source and fails when either side names an
+// answer the other does not. The two sides are joined by route and by nothing else: no mapping of
+// schema to row id is written here, so neither side can be taught to agree with the other.
 //
 // What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
 // (the state's row its typed settings keys too, which the settings census below reads), and no
@@ -2231,9 +2231,9 @@ function tableMismatches(
   }
   const unmatched = new Map<string, AnswerRow[]>();
   for (const row of answers) {
-    // Request records do not cover routes such as GETs. Keep routes they never recorded, and
-    // keep the refusal row, which was route-less from the start.
-    const routes = row.routes.filter((route) => currentRoutes.has(route) || !earlierRoutes.has(route));
+    const routes = row.routes.filter(
+      (route) => currentRoutes.has(route) || !earlierRoutes.has(route)
+    );
     if (routes.length === 0 && row.routes.length > 0) continue;
     const key = answerKey(row.noBody, routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), { ...row, routes }]);

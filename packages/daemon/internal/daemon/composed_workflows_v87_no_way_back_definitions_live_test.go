@@ -7,20 +7,6 @@ import (
 	"testing"
 )
 
-// v87NoWayBackAdded and v87NoWayBackReplaced are the fixed schema change the early way back keeps
-// over a fresh legion-v28.13.1 schema: what the migrations of v87NoWayBackShapes and
-// step_starts.sign_off_placeholder add to it, and the definitions of it they replace. Each entry
-// is one definition as v87Schema writes it on PostgreSQL 18, the major of every CI server. Those
-// of all of them but main's two below were read, not derived at run time, from two databases of
-// one PostgreSQL 18.7 server, both built by the migrations of pausedV87Predecessor, one of them
-// then given each of those migrations' SQL in version order and the sign_off_placeholder column:
-// the definitions only the second holds, and those only the first holds. Those of main's
-// 20261222161500_dismissed_reviews (six pull_requests columns, four of them not null) and
-// 20261222212959_terminal_capability_hash (two claims columns, one of them not null) were written
-// from each migration's SQL as v87Schema prints such a definition, its session in UTC, not read
-// from a server. A no-way-back migration whose SQL comes to write more, or other, definitions
-// leaves its schema outside this list, and the comparison refuses it (the v87-widen-no-way-back
-// control). A change to one of those migrations changes this list in the same commit.
 var v87NoWayBackAdded = []string{
 	`["column", "public.agent_conversations", "harness", "text", true, "", "", "default", null]`,
 	`["column", "public.agent_conversations", "issue", "text", true, "", "", "default", null]`,
@@ -199,7 +185,6 @@ var v87NoWayBackAdded = []string{
 	`["type", "public", "project_releases", "c", "-", false, null, null]`,
 }
 
-// v87NoWayBackReplaced: see v87NoWayBackAdded.
 var v87NoWayBackReplaced = []string{
 	`["constraint", "public.claims", "claims_suspended_by_check", "CHECK ((suspended_by = ANY (ARRAY[''::text, 'unknown'::text, 'operator'::text, 'daemon'::text, 'exit'::text, 'released'::text, 'controller'::text])))", true]`,
 	`["index", "public.claims_issue", "CREATE INDEX claims_issue ON public.claims USING btree (issue, project)", true, true, null]`,
@@ -208,10 +193,6 @@ var v87NoWayBackReplaced = []string{
 	`["relation", "public.claims_live", "i", "p", false, false, null, null, null]`,
 }
 
-// v87ExpectedWayBackSchema is the schema the early way back must leave: base, a fresh
-// legion-v28.13.1 schema as v87Schema reads it, with the fixed change of v87NoWayBackAdded and
-// v87NoWayBackReplaced. A replaced definition base lacks, or an added one it holds already, is a
-// reference that is not the v28.13.1 schema this list was read from, and fails the test.
 func v87ExpectedWayBackSchema(t *testing.T, base []string) []string {
 	t.Helper()
 	want := slices.Clone(base)

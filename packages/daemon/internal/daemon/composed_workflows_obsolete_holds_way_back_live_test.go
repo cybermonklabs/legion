@@ -27,7 +27,6 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 		held[version] = true
 	}
 	pool := proof.st.Pool()
-	// The deploy's way-back command compares migration sets in reverse application order.
 	rows, err := pool.Query(t.Context(), `select version from schema_version order by applied_at desc, version desc`)
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +64,6 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 	board.binary = filepath.Join(filepath.Dir(driver), "bin", "dispatch")
 	board.dir, board.webDist = filepath.Join(root, "packages", "envoy"), filepath.Join(root, "packages", "dispatch", "web", "dist")
 	board.start()
-	// The board reads broker tokens back at this process's broker (its env, the broker's
-	// dispatchEnv), so the predecessor's daemon trades its machine identity here. A token the board
-	// does not take is a 401 to the daemon's GET /api/v1/whoami, which the daemon's boot waits out
-	// without end: the board's first such line ends the driver and fails the test.
 	broker := sharedScratchBroker()
 	runObsoleteHoldsPredecessor(t, "PREDECESSOR", "TestComposedWorkflowsObsoleteHoldsWayBackBoot", []string{
 		"LEGION_E2E_COMPOSED_WAY_BACK_REVISION=" + pins.Predecessor,

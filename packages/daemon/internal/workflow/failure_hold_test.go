@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// heldByFailure seeds a stored failed-claim hold, as a release before this one wrote it, for tests
-// that read such a row: nothing in this release writes one, and store migration
-// 20261223082430_obsolete_holds releases each at the upgrade. It holds the task of the claim's step
-// in place (recordtest.SeedHeldTask, with no reason). It writes the issue's phase from its tasks,
-// marks the issue as moved, and records when the hold began.
 func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -33,7 +28,6 @@ func heldByFailure(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 			if err := recordtest.SeedHeldTask(ctx, tx, s.taskID, ""); err != nil {
 				return err
 			}
-			// The derivation of the issue's hold reads the task's state on its walk.
 			s.walk.State, s.walk.HoldReason = record.TaskHeld, ""
 		}
 		written, err := engine.putScope(ctx, tx, &s)

@@ -61,14 +61,10 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	const stopped = "LEGION-620"
 	treeOf(stopped, "C", &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped})
 
-	// The owner stop and the person wait do not make a working project by themselves.
 	const working = "LEGION-630"
 	seedQuietRoot(t, pool, working, "D", phase.Implementing)
 	seedClaim(t, records, working, working, claim.RoleImplementer, supervise.StateWorking)
 
-	// The premise, read from the one walk the measure reads (record.Waiting's second answer): the
-	// stopped root reads the word of its hold, and the control's child its root's wait on a person,
-	// a wait by design.
 	facts, slots := passFacts(t, pool)
 	words := passWords(t, pool, facts, slots)
 	for key, want := range map[string]record.HeldReason{

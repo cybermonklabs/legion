@@ -105,9 +105,6 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		}
 	}
 	if marks.retryReason != "" {
-		// The reason is a sentence of the daemon's line after the owner's part (ownersText), so the
-		// line end that closes that part stays and the send-time rewrite of a later text of the
-		// task (WithTaskText, SentTask) still finds the part.
 		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)

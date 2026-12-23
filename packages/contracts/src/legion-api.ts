@@ -1322,15 +1322,17 @@ const legionIssue = z.object({
    * names the old repository reads here why it does. */
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
-  /** Why a held issue is held, when its hold has one: from contract 219 `task-stopped` once its
-   * owner stopped its task with stop_task. Only earlier releases of the daemon wrote `escalated`
-   * (an architect sent the issue to the controller), `children` (a parent waited before its retro
-   * for the issues beneath it) and, from the plan-sinks-hold entry, `plan-sinks` (its plan of two
-   * or more tasks recorded no needs); the daemon's migration 20261223082430_obsolete_holds
-   * releases each such hold, and the schema keeps the three values so an older body parses. A
-   * caller whose contract (the one it states, else its pod's lowest) is below
-   * the contract a reason arrived at is served an issue held for it with no `holdReason` (the
-   * daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+  /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
+   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
+   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
+   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
+   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
+   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
+   * of them at its merge with every other done), which no writer of this release stores, until
+   * its architect registers a version that records them. A caller whose contract (the one it states,
+   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
+   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
+   * beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
@@ -1662,11 +1664,7 @@ const legionBlockedIssue = z.object({
 
 /**
  * `admission.held` reasons in the daemon's order. The reader also accepts `accepted_ancestor`
- * from older daemons that held a child after its ancestor signed off, and `children_before_retro`
- * where it stood in that order: a parent an earlier release held before its retro for the issues
- * beneath it. The daemon no longer gives that word (its store migration
- * 20261223082430_obsolete_holds releases each such hold, and `record.HeldReasons` holds it no
- * more); the list keeps it, so a body that carries it still parses.
+ * from older daemons that held a child after its ancestor signed off.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
@@ -4230,9 +4228,11 @@ export const LegionStallStoppedRequest = z.strictObject({
  * before their parent, since a parent is accepted only once no issue beneath it is still in the
  * workflow and not in `verifying` (dispatch://INFRA-980), and it is accepted on a head that need
  * not carry their merges once its checks pass on a base commit that carries them
- * (dispatch://INFRA-3320 R14). It is refused after that while a Dispatch child of the issue is
- * open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch status): the daemon answers the first
- * of the two that holds (dispatch://INFRA-3320, R8). On an
+ * (dispatch://INFRA-3320 R14). Since entry 20261125161152
+ * (gate-basis) it is refused after that while a root whose design-gate step rests on the issue's approval is
+ * still in the workflow (`SIGNOFF_RESTING_ROOT_IN_WORKFLOW`, naming each), and last while a
+ * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
+ * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). `task` names the task of the
  * issue's plan it accepts (entry 20261130093045, owner-acts-task): a sign-off that names none is
@@ -4255,11 +4255,12 @@ export const LegionSignOffRequest = z.strictObject({
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
- * with the reason the daemon posts on the issue. Like sign-off, it can refuse
- * `SIGNOFF_CHILD_IN_WORKFLOW` or `SIGNOFF_CHILD_OPEN`. It writes `done` in Dispatch before the
- * daemon records the close, and records nothing where that write is refused or not made. It
- * answers `409 CLOSE_CHECKS_NOT_PASSING` when Dispatch refuses the close because a check does not
- * pass, naming the checks and the remedy. Other refusals have the sign-off's answers
+ * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
+ * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
+ * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
+ * the daemon records nothing where that write is refused or not made. It answers
+ * `409 CLOSE_CHECKS_NOT_PASSING` when Dispatch refuses the close because a check does not pass,
+ * naming the checks and the remedy. Other refusals have the sign-off's answers
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
  * message says. */

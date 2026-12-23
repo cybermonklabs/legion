@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// The words the architect's texts over children carry, which record.StatusNotTakenYet and
-// record.EndChildRule hold for the daemon's other texts.
 const (
 	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 	endChildRule      = "End a child with your own status write in Dispatch. " +

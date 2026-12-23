@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -45,12 +45,11 @@ import (
 //     waiting out the hour, and releases it;
 //   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
 //   - a child moved back to todo under its live tree launches its claims at once;
-//   - a root its owner's stop holds, moved back to todo, which starts its stopped task again at its
-//     first step in its own generation, launches that step's worker at once, and a second such move
-//     launches it at once again;
-//   - so does such a root moved back to todo whose open Dispatch children hold that start, once
+//   - a held root moved back to todo, which goes back to its held phase in its own generation,
+//     launches that phase's worker at once, and a second such move launches it at once again;
+//   - so does a held root moved back to todo whose open Dispatch children hold the release, once
 //     the return out of awaiting_children starts that worker on a later fact, and one whose child
-//     opens before the outbox runs that start, which admission's pass then holds;
+//     opens before the outbox runs the release's start, which admission's pass then holds;
 //   - and one whose task was stopped before its first step, once admission starts that step;
 //   - a claim that took a child's re-admission and then its root's does not take the child's again;
 //   - a running child moved back to todo: its architect, running when the re-admission's start
@@ -192,9 +191,6 @@ func (r *todoMoveRig) plannedAndStopped() {
 	r.stopped(key, "a", phase.Admitted)
 }
 
-// stopped has the architect of key stop its task (stop_task) where the task stands, as the daemon
-// applies the stop, through the workflow and admission. It fails unless key then stands held from
-// from for the stopped task.
 func (r *todoMoveRig) stopped(key, task string, from phase.Phase) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)

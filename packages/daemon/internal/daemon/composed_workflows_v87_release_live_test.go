@@ -36,39 +36,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The released executable the way back boots on the paused copy: the `legion` of release
-// legion-v28.13.1's asset legion-linux-amd64.tar.gz, by the digests the release published
-// (its SHA256SUMS) and the one its binary has.
 const (
-	v28ReleaseTag           = "legion-v28.13.1"
-	v28ReleaseArchiveSHA256 = "ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059"
-	v28ReleaseBinarySHA256  = "e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c"
-	// v28ReleaseDaemonAPIVersion is the daemon API contract the release's boot holds the installed
-	// plugins' manifests to, as the release binary itself names it when a manifest is missing
-	// ("this daemon requires a plugin speaking daemon API contract 344").
+	v28ReleaseTag              = "legion-v28.13.1"
+	v28ReleaseArchiveSHA256    = "ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059"
+	v28ReleaseBinarySHA256     = "e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c"
 	v28ReleaseDaemonAPIVersion = "344"
-	// v28ReleaseArchiveEnv names the release's legion-linux-amd64.tar.gz, which the script stages.
-	v28ReleaseArchiveEnv = "LEGION_E2E_COMPOSED_V28_RELEASE_ARCHIVE"
-	// v87EarlierBootWatch is how long the paused boot of the released binary is watched for a launch
-	// once it serves.
-	v87EarlierBootWatch = 30 * time.Second
+	v28ReleaseArchiveEnv       = "LEGION_E2E_COMPOSED_V28_RELEASE_ARCHIVE"
+	v87EarlierBootWatch        = 30 * time.Second
 )
 
-// v87EarlierBoot is what the boot of the released binary on the paused copy showed.
 type v87EarlierBoot struct {
-	Version      string `json:"version"`
-	BinarySHA256 string `json:"binary_sha256"`
-	// Launches is each claim of the project whose recorded process the boot changed, and each pane
-	// its tmux server held, in the order read: a launch, which the paused boot must not make.
-	Launches []string `json:"launches"`
-	Pause    int64    `json:"pause"`
-	Session  string   `json:"pause_session"`
+	Version      string   `json:"version"`
+	BinarySHA256 string   `json:"binary_sha256"`
+	Launches     []string `json:"launches"`
+	Pause        int64    `json:"pause"`
+	Session      string   `json:"pause_session"`
 }
 
-// bootV87ReleaseBinary boots the released legion-v28.13.1 executable on the paused copy after the
-// ways back, with the archived v28.13.1 Dispatch holding the copy's issues, on the tmux runtime that
-// release ships; it reads each launch the boot makes, then stops it. The pause must hold and no
-// claim may launch.
 func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	t.Helper()
 	work := t.TempDir()
@@ -108,9 +92,6 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	file, err := json.Marshal(map[string]any{
 		"project": cfg.Project, "bind": "127.0.0.1", "port": cfg.Port, "daemon_url": cfg.DaemonURL,
 		"postgres_dsn": cfg.PostgresDSN, "state_dir": cfg.StateDir, "operator_token_file": cfg.OperatorTokenFile,
-		// No dispatch_token_broker: the release's config check refuses it on the tmux runtime (a tmux
-		// daemon has no pod identity to trade), so the daemon reads the scratch board's bearer from
-		// dispatch_token_file as written above.
 		"dispatch_url": cfg.DispatchURL, "dispatch_token_file": cfg.DispatchTokenFile,
 		"envoy_url": cfg.EnvoyURL, "nats_urls": cfg.NatsURLs, "admission_cap": 16,
 		"projects": map[string]any{cfg.Project: map[string]any{}}, "runtime": "tmux",
@@ -128,11 +109,6 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The paused boot must start no pane. Its Oh My Pi is a stand-in that answers the release's boot
-	// reads (--version, --help, the plugin load probe `models`, the model-fallback read) behind
-	// plugin manifests of the release's contract, in the default profile and in the `legion` profile
-	// the daemon may name, and writes any other invocation, which is a pane's launch, to launched,
-	// which the watch reads as a launch.
 	launched := filepath.Join(work, "omp-launched")
 	for _, root := range []string{filepath.Join(home, ".omp"), filepath.Join(home, ".omp", "profiles", "legion")} {
 		for _, pkg := range []string{"pi-legion", "pi-envoy"} {
@@ -164,11 +140,6 @@ exit 97
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// The release's config check requires the daemon's launcher directory first on PATH and a gh
-	// that is the real binary (LEGION_GH_PATH), and its boot reads each GitHub App's bot login from
-	// api.github.com; as archivedDaemonEnv gives the other archived boots, its GitHub is the loopback
-	// stand-in (loopbackGitHub, no repository served) behind a CONNECT proxy, and every loopback
-	// address (the scratch Dispatch, NATS, PostgreSQL) bypasses the proxy.
 	proxy, ca := loopbackGitHub(t, t.TempDir(), "", nil)
 	env := append(fixtureenv.Isolated(home),
 		"PATH="+strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), tmuxOnlyDir(t, tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)),
@@ -249,12 +220,7 @@ exit 97
 		stop()
 		t.Fatalf("the released v28.13.1 daemon did not serve project %s within 2m (health %+v); see v87-earlier-binary-boot.log", project, health)
 	}
-	// The paused project's claims stay as they stand: the watch reads the tmux server's panes, each
-	// claim's recorded process and each pane command the stand-in ran, for the whole window, and
-	// any change is a launch.
 	var launches []string
-	// Holds answers whether a launch showed within the window; none showing in the whole window is
-	// the paused boot's pass.
 	if !testwait.Holds(v87EarlierBootWatch, 500*time.Millisecond, func() bool {
 		launches = v87EarlierLaunches(t, tmuxPath, home, cfg, before, v87ClaimProcesses(t, db.pausedDaemon, db.project))
 		if ran, err := os.ReadFile(launched); err == nil && len(bytes.TrimSpace(ran)) != 0 {
@@ -291,8 +257,6 @@ exit 97
 	return boot
 }
 
-// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
-// test's HOME while keeping the daemon's launcher directory first.
 func tmuxOnlyDir(t *testing.T, program string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -302,8 +266,6 @@ func tmuxOnlyDir(t *testing.T, program string) string {
 	return dir
 }
 
-// extractV28Release takes the release's legion out of the staged asset into work, after checking
-// the asset's and the executable's published digests, and answers its path and digest.
 func extractV28Release(t *testing.T, work string) (string, string) {
 	t.Helper()
 	asset := os.Getenv(v28ReleaseArchiveEnv)
@@ -370,7 +332,6 @@ func v87FileDigest(t *testing.T, path string) string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// v87ClaimProcesses is each claim of project by its token, with its state and its recorded process.
 func v87ClaimProcesses(t *testing.T, dsn, project string) map[string]string {
 	t.Helper()
 	conn, err := connectV87Database(t, dsn, "")
@@ -397,9 +358,6 @@ func v87ClaimProcesses(t *testing.T, dsn, project string) map[string]string {
 	return processes
 }
 
-// v87EarlierLaunches is each launch the released daemon made since before: a claim that records a
-// process it did not record before (a cleared process is a probe's finding, not a launch), and each
-// pane of the daemon's tmux server.
 func v87EarlierLaunches(t *testing.T, tmuxPath, home string, cfg config.Config, before, now map[string]string) []string {
 	t.Helper()
 	var launches []string
@@ -420,8 +378,6 @@ func v87EarlierLaunches(t *testing.T, tmuxPath, home string, cfg config.Config, 
 	return launches
 }
 
-// v87PausedProject reads the paused copy's open controller pause into boot and fails unless it is
-// the earlier controller's original one.
 func v87PausedProject(t *testing.T, db earlyV87Databases, boot *v87EarlierBoot) error {
 	t.Helper()
 	conn, err := connectV87Database(t, db.pausedDaemon, "")
@@ -439,7 +395,6 @@ func v87PausedProject(t *testing.T, db earlyV87Databases, boot *v87EarlierBoot) 
 	return nil
 }
 
-// v87JSONOrString is body where it is JSON, else body as a JSON string.
 func v87JSONOrString(body []byte) []byte {
 	if json.Valid(body) {
 		return body

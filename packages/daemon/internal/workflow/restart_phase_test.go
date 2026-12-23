@@ -91,8 +91,6 @@ func TestTheOperatorsRetryCannotReenterBackloggedWork(t *testing.T) {
 	mustTake(t, "Dispatch moves the root to backlog", apply("backlog", intake.DispatchIssue{
 		Key: root.Key, ResolvedRepo: root.Repo, Seq: 2, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank,
 	}))
-	// The engine's own record of the move: the root done, its tree lingering, out of the workflow
-	// (record.InWorkflow). The Dispatch status is admission's to record, and applyFacts runs its stub.
 	before := standingOf(t, pool, engine, root.Key, true)
 	if before.issue.Phase != phase.Done || before.issue.LingerUntil == nil || record.InWorkflow(before.issue) {
 		t.Fatalf("premise: the parked issue = %+v, want it done, lingering and out of the workflow", before.issue)

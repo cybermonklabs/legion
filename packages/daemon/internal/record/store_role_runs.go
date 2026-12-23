@@ -208,11 +208,7 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // retro) and the retro run and production check look the claim was left serving
 // (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
 // close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
-// work stops (workflow's phaseTurn). So are the plan task, the branch and the phase assignment the
-// task is of (plan_task, branch, phase_assignment_id read against the delivery id as the claim
-// store reads it, phase_assignment_entry), and whether its text is written (a nonempty task; the
-// text itself is not read): together they say the claim already holds the task of the exact step
-// entry an open step obligation owes (admit's entryCovered).
+// work stops (workflow's phaseTurn).
 //
 // The task is read as the entry it is of, the two moments of its handshake — queued when the
 // delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go

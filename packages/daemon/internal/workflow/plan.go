@@ -111,11 +111,6 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.applyFirstPlan(ctx, tx, issue, choice)
 }
 
-// applyFirstPlan writes the plan choice chose for the first step of issue's run (takeFirstPlan),
-// deletes the plans it passed over (passOverPlans) and tells them with each plan it refused
-// (firstPlanChoice.refused), whose rows stay: the plan-not-taken notice of the group where the
-// issue's group runs the project's default steps (tellNotTaken), and otherwise tellPassedOver's,
-// which beside a plan kept for its work names the refused plans alone.
 func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) error {
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
@@ -175,10 +170,9 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. The first step chooses no plan of
-// another generation that such a copy may not carry (selectFirstPlan, record.CanCarryPlan). It
-// gives no task its branch: each task takes its own at its start (startTaskCopy). planFirstStep and
-// the stop of a task before that step (taskStopped) take the first plan through it.
+// carried), and the generation's own rows kept as they are. It gives no task its branch: each task
+// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
+// (taskStopped) take the first plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -428,7 +422,6 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold reports whether the owner stopped this stored task.
 func planHold(s TaskScope) bool {
 	return s.walk.Stored && s.walk.State == record.TaskStopped
 }

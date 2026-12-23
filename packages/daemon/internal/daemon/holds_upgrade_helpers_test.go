@@ -63,8 +63,6 @@ func assertHeldUpgradeEpisode(t *testing.T, pool *store.Pool, key string, genera
 	}
 }
 
-// This is the persisted full-text hold shape the earlier failed-claim writer left.
-// The hosted upgrade test runs that writer; this test owns the migration's treatment of its rows.
 func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	t.Helper()
 	const key, task, role = "LEGION-208", "verify", claim.RoleTester
@@ -152,9 +150,6 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	return held
 }
 
-// bootAndDeliverPointsDueBy boots the daemon's workflow runtime over pool with an engine whose clock
-// stands at later, and delivers each obligation point of key due by then, as the outbox's first
-// sweep after that boot delivers them. It answers how many points it delivered.
 func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later time.Time) int {
 	t.Helper()
 	ctx := t.Context()

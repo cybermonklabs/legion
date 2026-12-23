@@ -30,8 +30,9 @@ type SlotRule struct {
 	KeepsSlotIn []phase.Phase
 	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
 	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
-	// The engine writes the binding at that approval under such a rule alone. No wait on another
-	// issue gives a slot back in those three phases (blockers.waitsOf).
+	// The engine writes the binding at that approval under such a rule alone. A parent held
+	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
+	// slot back in those three phases (blockers.waitsOf).
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that

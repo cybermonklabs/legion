@@ -1061,7 +1061,7 @@ export function createLegionTool(deps: {
     // after that contract the shared sentences on request_backward_move (an architect's names
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
-    // basis, failed-worker recovery, register_plan and stop_task, sign_off and the
+    // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
     // pass|fail, and the description carries the rules for ending a child and the sentence after

@@ -284,7 +284,7 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 // seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
 // implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
 // `tester implementer:impl-b`, at its step 2, beside z, needing both and never started, the plan's
-// one task that no task needs, as intake requires (plan.Supported). It seeds an open run of
+// one task that no task needs, as intake requires (record.HoldPlanSinks). It seeds an open run of
 // each of those steps, under implA and implB, whose entries name the tasks entryA and entryB, b's
 // started a minute after a's, and answers the two runs, a's first.
 func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
@@ -333,8 +333,6 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	held := strandedIssue("LEGION-3", "LEGION-3", phase.Held)
 	held.Hold = &record.Hold{From: phase.Reviewing}
-	// The hold of a retired worker's issue, held from reviewing as a release before this one held
-	// it.
 	retiredHeld := strandedIssue("LEGION-14", "LEGION-14", phase.Held)
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
 	lingering := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
@@ -390,8 +388,6 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	// A retired worker of the phase its issue stands in: its session is kept and the start
 	// executor would retry it, but no rule queues that start.
 	retiredWorker := strandedClaim(t, "LEGION-13", "LEGION-13", claim.RoleTester, supervise.StateRetired)
-	// A retired worker whose issue a hold took from its phase: the claim is named until the release
-	// of its hold queues that phase's start.
 	retiredHeldWorker := strandedClaim(t, "LEGION-14", "LEGION-14", claim.RoleReviewer, supervise.StateRetired)
 	// The retired implementer's start for implementing is queued, and that start retries it.
 	retiredStartQueued := strandedClaim(t, "LEGION-15", "LEGION-15", claim.RoleImplementer, supervise.StateRetired)

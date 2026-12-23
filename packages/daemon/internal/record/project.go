@@ -543,8 +543,8 @@ func chainOf(byKey, above map[string]Issue) map[string]Issue {
 // passChain is the one chain of an admission pass (ReadLineFacts, and the engine's judgement of
 // one parent's children, OpenChildWaits): the pass's own records, issues, by key (own) and the
 // records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents).
-// The cycle check (childWaits) reads the chain. The maps are built lazily, once per pass, on a
-// single goroutine; callers must not write to them.
+// The cycle check (childWaits) and the retro holds (retroHoldsOf) share the chain. The maps are
+// built lazily, once per pass, on a single goroutine; callers must not write to them.
 type passChain struct {
 	issues         []Issue
 	above          map[string]Issue
@@ -1101,8 +1101,11 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
-	// crosses the records above the pass's own. Its walk of the parent chain reads the pass's one
-	// chain (passChain), which the facts carry (LineFacts.pass).
+	// crosses the records above the pass's own. The parents held before their retro
+	// (RetroHeldParents) are found once, for that read and for the read of the roots that rest on
+	// them (RestingRootsOn) after it, which reads nothing where no parent is held so, and the three
+	// holds of each are put together from the two reads once (retroHoldsOf). Their walks of the
+	// parent chain read the pass's one chain (passChain), which the facts carry (LineFacts.pass).
 	pass := &passChain{issues: issues, above: facts.Parents}
 	facts.pass = pass
 	if facts.childrenFirst, facts.StartedParentWaits, err = readChildWaits(ctx, tx, store, project, facts, pass); err != nil {

@@ -68,7 +68,6 @@ func TestAnExceptionForAnUnsupportedNoticeDoesNotRehold(t *testing.T) {
 		{"unsupported-notice", false},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			// The key names the row alone, as a release before wrote it, so no store read is made.
 			notice, ok, err := runner.exceptionNotice(t.Context(), roleLaneException{
 				OriginalTopic:  "notifications.role.LEGION.legion-legion-legion-1-architect",
 				DedupeKey:      "legion-outbox:9",

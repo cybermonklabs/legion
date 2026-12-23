@@ -24,53 +24,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The seed switch of v-in-flight's early cohort (scripts/e2e/composed-workflows.sh --seed). The
-// default, writers, is the database the pinned earlier writers write; real-copy restores a copy of a
-// real project's database off production, which a private Job names in v87CopyEnv, and takes the
-// gated documents of that project's issues from a dump of production's Dispatch database, which it
-// names in v87CopyDispatchEnv. Neither ever reaches a tracked file, a public run or a GitHub
-// comment.
 const (
-	v87SeedEnv         = "LEGION_E2E_COMPOSED_V87_SEED"
-	v87SeedCopy        = "real-copy"
-	v87CopyEnv         = "LEGION_E2E_COMPOSED_V87_COPY"
-	v87CopyDispatchEnv = "LEGION_E2E_COMPOSED_V87_COPY_DISPATCH"
-	v87PrivateEnv      = "LEGION_E2E_COMPOSED_V87_PRIVATE"
-	v87CopyProjectEnv  = "LEGION_E2E_COMPOSED_V87_COPY_PROJECT"
-	v87CopyNoTitle     = "Issue of the copy with no title in the daemon's records"
-	// v87CopyPrePlanWriter is the writer the merged pre-plan receipt names on the real copy; the
-	// census (v87-copy-writers.json) names the commit that wrote each of its issues.
+	v87SeedEnv           = "LEGION_E2E_COMPOSED_V87_SEED"
+	v87SeedCopy          = "real-copy"
+	v87CopyEnv           = "LEGION_E2E_COMPOSED_V87_COPY"
+	v87CopyDispatchEnv   = "LEGION_E2E_COMPOSED_V87_COPY_DISPATCH"
+	v87PrivateEnv        = "LEGION_E2E_COMPOSED_V87_PRIVATE"
+	v87CopyProjectEnv    = "LEGION_E2E_COMPOSED_V87_COPY_PROJECT"
+	v87CopyNoTitle       = "Issue of the copy with no title in the daemon's records"
 	v87CopyPrePlanWriter = "real-copy"
-	// v87FromCopy is the writer of a case the copy itself holds: the production releases that
-	// wrote the copy.
-	v87FromCopy = "copy"
-	// The pinned writers of the two forms legion-v28.13.1 does not write: the pre-plan writer and the
-	// planner before cybermonklabs/legion#6097.
-	preplanV87Writer = "0031d91331fc7f175b75e08c1b4aee00248d3620"
-	plannerV87Writer = "a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9"
+	v87FromCopy          = "copy"
+	preplanV87Writer     = "0031d91331fc7f175b75e08c1b4aee00248d3620"
+	plannerV87Writer     = "a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9"
 )
 
-// v87CaseWriter is one case v-in-flight names, the commit whose own writer put it into the copy
-// (v87FromCopy for a case the copy holds), and, for a case the copy holds, its key, which stays in
-// the private census.
 type v87CaseWriter struct {
 	Case   string `json:"case"`
 	Writer string `json:"writer"`
 	Key    string `json:"-"`
 }
 
-// captureV87Copy is the real-copy seed, in the order the owner ruled: it restores the copy and
-// has the oldest release's Dispatch import the copy's project's issues at their stored statuses;
-// each named case the copy cannot carry is written by the oldest release whose own writer produced
-// it in production (0031d913 the four pre-plan forms, a1d9a820 the planner's blocks with no parent,
-// into the plan document of the scratch Dispatch's copy of that issue); legion-v28.13.1's own
-// Store.Migrate then brings the copy to that release's schema, and its Dispatch the scratch
-// Dispatch's database; the gated documents of the copy's own issues then come from the dump of
-// production's Dispatch, each with the rows that hold its stored approval (importV87CopyDocuments);
-// and that release's own writers add what it produces: the two unattested plans, and each boundary
-// issue and claim state the copy lacks. No statement of the harness writes a row of the daemon's
-// database, and its only writes to Dispatch's copy the dump's own rows of those documents. The
-// census names the writer of each case.
 func captureV87Copy(t *testing.T) earlyV87Databases {
 	t.Helper()
 	if os.Getenv(v87PrivateEnv) != "1" {
@@ -87,7 +60,6 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 	if err != nil || config.Database == "" {
 		t.Fatal("the copy's isolated database has no name")
 	}
-	// The copy's own records, as the releases that wrote them stored them.
 	composedPostgresTool(t, "pg_restore", out.daemon, "--no-owner", "--no-acl", "--no-comments", "--exit-on-error",
 		"--dbname", config.Database, dump)
 	out.project = v87CopyProject(t, out.daemon)
@@ -95,11 +67,6 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 	carried := v87CopyInFlight(t, out)
 	imported := importV87Copy(t, out, "PREPLAN")
 
-	// 1. The oldest releases' own writers. The harness walks each pre-plan form to done on its
-	// stand-in GitHub, which serves the walk's own repository alone, so no issue of the copy, whose
-	// repositories are real, can be one of them: 0031d913 writes all four into the copy's project.
-	// The copy's own issues in those phases are carried through every step and their records and
-	// claims checked, but not walked (v87-copy-census.json counts them).
 	forms := []string{"legacy-implementing", "legacy-reviewing", "legacy-parent", "held-early"}
 	v87Archive(t, "PREPLAN", "TestComposedWorkflowsCapturePrePlan", out.daemon, out.dispatch, strings.Join(forms, ","), "", "v87-01-copy-preplan.log")
 	var pre struct {
@@ -114,8 +81,6 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 	}
 	v87Archive(t, "PLANNER", "TestComposedWorkflowsCaptureV87Plan", out.daemon, out.dispatch, "planner-blocks", "", "v87-02-copy-planner.log")
 
-	// The four forms, from the oldest writer's receipt, are the merged receipt every later writer
-	// of the copy reads (readV87PrePlan); only its writer names the copy's route.
 	if err := os.WriteFile(filepath.Join(dir, "v87-preplan-writer.json"), v87JSON(t, map[string]any{
 		"writer": v87CopyPrePlanWriter, "project": out.project, "issues": pre.Issues, "complete": true,
 	}), 0o644); err != nil {
@@ -125,7 +90,6 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 		t.Fatal(err)
 	}
 
-	// 2. legion-v28.13.1's own Store.Migrate.
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsSealV87", out.daemon, out.dispatch, "", "migrate", "v87-03-copy-migrate.log")
 	var migrated struct {
 		Writer   string `json:"writer"`
@@ -137,11 +101,8 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 		t.Fatalf("legion-v28.13.1's own Store.Migrate did not bring the copy to its schema (newest %d)", migrated.Newest)
 	}
 
-	// 2b. The gated documents of the copy's own issues, at the schema the latest earlier Dispatch
-	// has just migrated the scratch Dispatch's database to, so every later Dispatch reads them.
 	documents := importV87CopyDocuments(t, out, imported, documentsDump)
 
-	// 3. legion-v28.13.1's own writers, for what it produces and the copy lacks.
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsCaptureV87Plan", out.daemon, out.dispatch, "grandfathered-plan", "", "v87-04-copy-grandfathered.log")
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsCaptureV87Plan", out.daemon, out.dispatch, "later-unattested", "", "v87-05-copy-later-version.log")
 	present, states := v87CopyBoundaries(t, out)
@@ -178,7 +139,6 @@ func captureV87Copy(t *testing.T) earlyV87Databases {
 		writers = append(writers, v87CaseWriter{Case: "claim " + state, Writer: writer})
 	}
 	writers = append(writers, v87CaseWriter{Case: "controller pause", Writer: pausedV87Predecessor})
-	// The case and its writer alone: no key, title or row of the copy, so the list may be quoted.
 	composedCapture(t, "v87-copy-writers.json", map[string]any{"route": v87SeedCopy, "writers": writers})
 	keys := map[string]string{}
 	for _, writer := range writers {
@@ -209,9 +169,6 @@ func v87JSON(t *testing.T, value any) []byte {
 	return body
 }
 
-// v87CopyPath is the file the environment variable env names, a path or a file URI, as an
-// absolute path to a readable file: the copy (v87CopyEnv) or the Dispatch dump
-// (v87CopyDispatchEnv). The name itself is never written to the evidence.
 func v87CopyPath(t *testing.T, env string) string {
 	t.Helper()
 	named := os.Getenv(env)
@@ -227,7 +184,6 @@ func v87CopyPath(t *testing.T, env string) string {
 	return named
 }
 
-// v87CopyProject is the one project whose issues the copy holds.
 func v87CopyProject(t *testing.T, dsn string) string {
 	t.Helper()
 	conn, err := connectV87Database(t, dsn, "")
@@ -245,7 +201,6 @@ func v87CopyProject(t *testing.T, dsn string) string {
 	return projects[0]
 }
 
-// v87CopyInFlight counts the copy's own issues by phase, as restored.
 func v87CopyInFlight(t *testing.T, out earlyV87Databases) map[string]int {
 	t.Helper()
 	conn, err := connectV87Database(t, out.daemon, "")
@@ -272,20 +227,12 @@ func v87CopyInFlight(t *testing.T, out earlyV87Databases) map[string]int {
 	return counts
 }
 
-// v87CopyIssue is one issue of the copy's project as the daemon's records hold it: its key, its
-// number, its title where the daemon holds the issue, the status and parent of the daemon's copy of
-// Dispatch's issues, and whether the daemon holds it (so Legion does).
 type v87CopyIssue struct {
 	Key, Title, Status, Parent string
 	Number                     int
 	Legion                     bool
 }
 
-// importV87Copy starts the Dispatch of the oldest release that serves the copy (role names its
-// archive) on the copy's Dispatch database, and gives it each issue of the copy's project at the
-// status the copy stores, through Dispatch's own routes as a person, in key order. Dispatch numbers
-// each issue of a project in turn, so a number the copy holds no issue at is an issue of its own,
-// which the import closes; it answers the copy's issues it gave Dispatch.
 func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIssue {
 	t.Helper()
 	issues := v87CopyIssues(t, out)
@@ -332,7 +279,6 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIs
 		if !created[issue.Parent] {
 			t.Fatalf("the copy's %s names a parent the copy's project does not hold", issue.Key)
 		}
-		// A parent numbered after its child exists only once its own number is reached.
 		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"parent": issue.Parent}, nil)
 	}
 	for _, issue := range issues {
@@ -345,8 +291,6 @@ func importV87Copy(t *testing.T, out earlyV87Databases, role string) []v87CopyIs
 	return issues
 }
 
-// startV87CopyDispatch starts the Dispatch of the archive role names on the copy's Dispatch
-// database, on the run's broker, and answers it serving; the caller stops it.
 func startV87CopyDispatch(t *testing.T, out earlyV87Databases, role string) *scratchDispatch {
 	t.Helper()
 	prefix := "LEGION_E2E_COMPOSED_" + role
@@ -365,21 +309,14 @@ func startV87CopyDispatch(t *testing.T, out earlyV87Databases, role string) *scr
 	return board
 }
 
-// v87CopyDocumentsSchema is the scratch schema the Dispatch dump's document tables stand in, in a
-// database of the Job's own, while the copy reads them; it is dropped once the copy commits.
 const v87CopyDocumentsSchema = "v87_dispatch_dump"
 
-// v87CopyDocumentTables is each table of the Dispatch dump the copy restores and takes rows from,
-// in the order the scratch Dispatch's own foreign keys take them, with which of its rows the copy
-// takes: those of the documents the selection kept (the temporary table v87_documents).
 var v87CopyDocumentTables = []struct{ name, rows string }{
 	{"artifacts", "id in (select id from v87_documents)"},
 	{"artifact_versions", "artifact_id in (select id from v87_documents)"},
 	{"artifact_reviews", "artifact_id in (select id from v87_documents)"},
 }
 
-// v87CopyDocumentLimits is what the owner ruled of the copy of the gated documents. The run writes
-// it into its own log before it restores anything, so the Job's record shows it.
 var v87CopyDocumentLimits = []string{
 	"restore only the document tables artifacts, artifact_versions and artifact_reviews from the Dispatch dump, with pg_restore -t for each table, never the whole dump, into a scratch schema in this Job",
 	"copy only the copied project's issues' rows, keeping their ids, into the scratch Dispatch, after that Dispatch's own migrations",
@@ -388,21 +325,6 @@ var v87CopyDocumentLimits = []string{
 	"nothing leaves the Job, and the daemon's database is not written",
 }
 
-// importV87CopyDocuments gives the scratch Dispatch each gated document of the copy's own issues
-// (copied, the issues importV87Copy gave it) at its stored approval and under its own id, which
-// the copy's design gates name. Dispatch draws each new document's id itself, so no route can give
-// it a document under the id a gate names; as the owner ruled, the copy takes the dump's own rows
-// instead, within the limits v87CopyDocumentLimits states, which it logs first.
-//
-// pg_restore restores each document table (v87CopyDocumentTables) alone into a database of the
-// Job's own, where it then stands in the scratch schema (v87CopyDocumentsSchema). Each table's
-// columns must be the scratch Dispatch's (v87DocumentColumns). Of each document a design gate of the
-// copy's issues names, and the dump holds on one of those issues, the document, every version and
-// every review is copied into the scratch Dispatch's database in one transaction, whose own
-// constraints and triggers judge every row: a row naming a row the copy does not take, such as the
-// approval ask a review answered, fails the run. The scratch schema is then dropped, and the latest
-// earlier Dispatch serves each document to a person under its id at the version the dump stores.
-// It answers the census of what it took. It only reads the daemon's database.
 func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87CopyIssue, dump string) map[string]int {
 	t.Helper()
 	for _, limit := range v87CopyDocumentLimits {
@@ -446,8 +368,6 @@ func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87Cop
 	}
 	defer func() { _ = src.Close(context.Background()) }()
 	scratch := pgx.Identifier{v87CopyDocumentsSchema}.Sanitize()
-	// pg_restore restores a table into the schema the dump names, and renames none, so each table
-	// moves from there into the scratch schema.
 	if _, err := src.Exec(ctx, "create schema "+scratch); err != nil {
 		t.Fatalf("make the scratch schema: %v", err)
 	}
@@ -466,7 +386,6 @@ func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87Cop
 	for _, table := range v87CopyDocumentTables {
 		columns[table.name] = v87DocumentColumns(t, src, dst, table.name)
 	}
-	// A statement that makes a table takes no parameter, so the documents' table is made first.
 	if _, err := src.Exec(ctx, `create temporary table v87_documents (id uuid primary key)`); err != nil {
 		t.Fatal(err)
 	}
@@ -561,12 +480,6 @@ func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87Cop
 	return census
 }
 
-// v87DocumentColumns is the columns of table a copy writes, in the dump's order: every column of
-// the dump's table in the scratch schema but a generated one, which Postgres computes, where the
-// scratch Dispatch's table has exactly the same columns, each of the same type and generated
-// alike. It fails the run naming both where they differ, or where the dump holds no such table:
-// the dump is then of a Dispatch at another schema than the latest earlier release's, and the copy
-// adapts no column.
 func v87DocumentColumns(t *testing.T, dump, scratch *pgx.Conn, table string) []string {
 	t.Helper()
 	read := func(conn *pgx.Conn, schema, of string) ([]string, map[string]string) {
@@ -609,8 +522,6 @@ func v87DocumentColumns(t *testing.T, dump, scratch *pgx.Conn, table string) []s
 	return written
 }
 
-// v87CopyIssues is each issue of the copy's project, by the daemon's copy of Dispatch's issues and
-// the daemon's own issues, in number order.
 func v87CopyIssues(t *testing.T, out earlyV87Databases) []v87CopyIssue {
 	t.Helper()
 	conn, err := connectV87Database(t, out.daemon, "")
@@ -648,10 +559,6 @@ func v87CopyIssues(t *testing.T, out earlyV87Databases) []v87CopyIssue {
 	return issues
 }
 
-// v87CopyBoundaries reads, at legion-v28.13.1's schema, each boundary case the copy holds as the
-// checks read a boundary issue (assertV87BoundaryIssue: its phase, generation 1, no plan and no
-// step start), and each claim state the copy's project holds. The open child belongs to the
-// legacy parent, which 0031d913 wrote, so the copy never holds it.
 func v87CopyBoundaries(t *testing.T, out earlyV87Databases) (map[string]string, []string) {
 	t.Helper()
 	conn, err := connectV87Database(t, out.daemon, "")

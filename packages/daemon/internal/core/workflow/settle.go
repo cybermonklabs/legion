@@ -28,9 +28,10 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: where no task verifies, the end of each wait for a verifying
 // (releaseVerifying), the attestation settle, the end of the issue's own runs that are over, the
-// join of its own tasks whose join wait a re-admission carried, and the return of each task whose
-// own head's read lacks an input (returnLacking). The engine's settle of a fact (SettleFact) reads
-// the other issues of the tree too; what it decides of them stays the engine's.
+// release of its own retro held for its children, the join of its own tasks whose join wait a
+// re-admission carried, and the return of each task whose own head's read lacks an input
+// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
+// too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
@@ -242,8 +243,6 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
 }
 
-// stepStanding gives the place of a running task with no wait. A task whose start has not been
-// entered, or whose steps are done, does not stand in a step.
 func stepStanding(t Task) (int64, bool) {
 	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false

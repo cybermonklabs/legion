@@ -60,7 +60,6 @@ func sameRoleReleaseStart(t *testing.T, rig oneStartRig, task string, edit func(
 			return err
 		}
 		if start.PlanTask == "" {
-			// An earlier writer did not know the plan task or the numbered claim.
 			row, err := record.NewOutboxRow(rig.issue.Key, start, time.Now())
 			if err != nil {
 				return err
@@ -173,7 +172,6 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 			t.Parallel()
 			rig := newOneStartRig(t)
 			seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
-			// b's run's entry (seedStartFenceTasks), which the retro of run 1 kept at the close.
 			const entry = 3
 			agent := mustClaimToken(t, rig.issue.Key, "impl-b")
 			started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)

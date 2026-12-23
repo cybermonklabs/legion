@@ -524,7 +524,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, step-step, or a step's return to itself (phase.IsMovePair).
+		// workflow phases, or step-step.
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}
@@ -764,16 +764,16 @@ func designReview(decision DecisionKind) bool {
 }
 
 // validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's
-// failure: the worker-died that names the death (workflow's claimFailed) and the hold a phase
-// worker's failed claim put its issue in, whose notice only an earlier release queued. Both arms of
-// the switch above call it, because a controller notice of either kind is a converted copy of the
-// architect's (workflow's noticeWithController, ControllerNotice), and a rule written in one arm
-// alone would take the copy of a notice the other refused.
+// failure: the hold a phase worker's failed claim puts its issue in and the worker-died that
+// names the death (workflow's claimFailed). Both arms of the switch above call it, because a
+// controller notice of either kind is a converted copy of the architect's (workflow's
+// noticeWithController), and a rule written in one arm alone would take the copy of a notice the
+// other refused.
 //
 // A notice of either kind carrying no record is valid and stays valid: the escalation's held
-// notice and the re-admission's (workflow's HeldNotice) report a hold rather than a failure, a
-// failure the daemon recorded no cause for names none, and a record Published never drops is a
-// record no re-hold of these kinds can be refused for want of.
+// notice and the re-admission's report a hold rather than a failure (workflow's retryOrEscalate,
+// HeldNotice), a failure the daemon recorded no cause for names none, and a record Published
+// never drops is a record no re-hold of these kinds can be refused for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
@@ -788,9 +788,9 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 }
 
 // validateNoticeEscalation holds the architect's own words for an escalation to the one notice
-// that carries them: the held notice of that escalation, which names it in reason. Both arms of
-// the switch above call it, as they call validateNoticeFailure and for the same reason — the
-// controller reads a converted copy of the architect's notice.
+// that carries them: the held notice of that escalation, which names it in reason (workflow's
+// retryOrEscalate). Both arms of the switch above call it, as they call validateNoticeFailure
+// and for the same reason — the controller reads a converted copy of the architect's notice.
 //
 // The rule is positive rather than a list of the kinds that may not carry it: an escalation
 // that named no reason carries none, and every other notice carries none at all.

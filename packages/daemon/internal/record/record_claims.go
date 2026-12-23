@@ -307,10 +307,7 @@ type RoleClaim struct {
 	ServingRetroRun  supervise.RetroRun
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
-	// PendingHasText says Pending's text is written (pending_task_deliveries.task <> ''): false for
-	// no task and for one whose text its first send writes, a resume's. The text itself is not
-	// read; admission asks only whether the task names its work yet (admit's entryCovered).
-	PendingHasText bool
+	PendingHasText   bool
 }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):

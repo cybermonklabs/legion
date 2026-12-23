@@ -146,7 +146,8 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 
 // standsAt is the place of the step issue stands in, as the end rule states it (workflow's
 // standingStep): the step of the phase it stands in (record.StandsAt) on the task default, and none
-// for an issue held for its stopped task, which its plan holds, or for a phase that runs no step.
+// for an issue its plan holds, a stopped task's or a parent held for its children, or for a phase
+// that runs no step.
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
 	if issue.Hold != nil && issue.Hold.Reason == record.HoldTaskStopped {
 		return record.StepPlace{}, false

@@ -151,10 +151,6 @@ func TestHeldEntryWithPhasesRowThroughMigration(t *testing.T) {
 	}
 }
 
-// heldEntryWithPhasesRow seeds the hosted shape: a failed-claim hold from implementing, the
-// implementer's claim given and served entry 1, its open run at step 2 with entry 1 and its task,
-// and its phases row at step 2, completed only where completed says. It then migrates once and
-// reads the rows before any daemon boots.
 func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	t.Helper()
 	const key, task, role = "LEGION-208", "default", claim.RoleImplementer
@@ -206,7 +202,6 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		if _, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, now); err != nil {
 			return err
 		}
-		// The row leaves completed_at to its column default, as the earlier writer did.
 		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
 			values ($1, $2, $3, '', '', $4, $5)`, key, string(role), string(token), task, place); err != nil {
 			return err
@@ -331,11 +326,6 @@ func TestStoppedTaskCopyThroughMigration(t *testing.T) {
 	}
 }
 
-// stoppedTaskCopy seeds an issue of two tasks: a stopped by its owner after its implementer's run
-// ended, and b held for a failed claim, at its tester's step 2 with that run open at entry 2 where
-// bAtStep, else at no act; a waiting task c needs both, so it is the plan's one sink. The issue's
-// copy is held from heldFrom for reason. It migrates once and reads the copy (phase, held_from,
-// hold_reason), b's state and the starts queued.
 func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep bool, want [3]string, wantB string, starts int) {
 	t.Helper()
 	const key, work = "LEGION-412", "Test task b's revised behavior."
@@ -479,11 +469,6 @@ func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
 	}
 }
 
-// stoppedTaskAtNoActCopy seeds an issue of two tasks at no act: a stopped by its owner, its hold's
-// origin unknown where originUnknown, and b held for a failed claim, the hold the issue's copy names
-// (from admitted, or from no phase where originUnknown, as the step-run upgrade keeps the two
-// alike); a waiting task c needs both, so it is the plan's one sink. It migrates once and reads the
-// copy (phase, held_from, hold_reason).
 func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	t.Helper()
 	const key = "LEGION-413"
@@ -580,7 +565,6 @@ func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	return snapshot
 }
 
-// Load an ordinary saved owe_entry and its table, projection and points, without a start row.
 func seedHeldUpgradeDebt(t *testing.T, pool *store.Pool, run record.Run, subject string, episode int64) {
 	t.Helper()
 	key, generation, task := run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String()
@@ -647,10 +631,6 @@ func TestUnenteredHeldStepStartsOnceAfterTheMigration(t *testing.T) {
 	}
 }
 
-// unenteredHeldStep seeds the earlier writer's row: an issue of one task, its owner's steps
-// implementer then tester, the task held at place with no run, no phases row and no start saved, the
-// issue held from at, its status the one at shows. It migrates, boots, delivers each obligation
-// point due by then, and reads the starts queued.
 func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role) {
 	t.Helper()
 	const key, task = "LEGION-414", "default"
@@ -863,8 +843,6 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before the held start's work point", key, len(starts))
 	}
-	// The held start's work point is the migration's moment and the start bound; an engine whose
-	// clock stands past it delivers it at the boot's first sweep.
 	later := time.Now().Add(20 * time.Minute).UTC()
 	due := bootAndDeliverPointsDueBy(t, pool, key, later)
 	starts := entryStartRows(t, pool, key)
@@ -900,8 +878,6 @@ func TestAHeldEntryOfANextChangeIsResentWithItsStartThroughTheMigration(t *testi
 	}
 }
 
-// heldEntryOfNextChange seeds the held testing entry seedHeldEntryForUpgrade leaves, on its issue's
-// next change at the held generation where next says so, migrates once, and reads the start queued.
 func heldEntryOfNextChange(t *testing.T, next bool) {
 	t.Helper()
 	const base, head = "main", "0123456789abcdef0123456789abcdef01234567"

@@ -107,16 +107,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	// The daemon has seen the issue move (record.Issue.MovedAt). This is one of the points that
-	// write that mark, and the rule every one of them follows is written here.
+	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
+	// points that write that mark, and the rule every one of them follows is written here.
 	//
 	// The mark is written where the record changes, never from a list of fact kinds. A list would
 	// silently miss a kind a later change adds — the mark would stop being written for it, with
 	// nothing failing to say so — and three of the six movements are no fact of their own anyway:
 	// a phase change, a start and a recorded handoff are consequences several different facts
-	// reach. So each site sits at the write it is about. Those in this package include this one, the
+	// reach. So each site sits at the write it is about. Eight are in this package: this one, the
 	// Dispatch event of the issue; the pull request's row (Engine.putPullRequest); the phase
-	// write (Engine.transition); the wait on a person a root enters (enterAwaiting); the resume of a root
+	// write (Engine.transition and Engine.retryPhase); the hold a failed claim writes
+	// (Engine.claimFailed); the wait on a person a root enters (enterAwaiting); the resume of a root
 	// a person answered, which starts its architect again (ResumeAwaitedRoot, for the promotion
 	// that answers the wait and for the root told in place alike); and the start (StartOrOwe). The
 	// handoff's phase row and the completion that records it are the workflow core's
@@ -527,7 +528,8 @@ func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
 // priority, parent, label, sequence, the status Dispatch showed and the Dispatch chain its
-// preparation read (Ancestry), with the recorded status kept.
+// preparation read (Ancestry), with the recorded status kept. It writes nothing, so a caller that
+// gives the issue a phase of its own puts the two in one row (releaseHeldRoot).
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {
 	ancestry, err := e.Ancestry(ctx, tx, issue, fact.Ancestry)
 	if err != nil {

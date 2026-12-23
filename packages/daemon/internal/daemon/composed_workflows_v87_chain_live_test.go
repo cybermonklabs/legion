@@ -62,7 +62,6 @@ func TestComposedWorkflowsCaptureEarlyInFlight(t *testing.T) {
 
 func captureV87Early(t *testing.T) earlyV87Databases {
 	t.Helper()
-	// The archived stages keep what must not reach the evidence (the controller's secret) here.
 	t.Setenv("LEGION_E2E_COMPOSED_EARLY_PRIVATE", t.TempDir())
 	dir := composedEvidence(t)
 	out := earlyV87Databases{
@@ -127,8 +126,6 @@ func v87Archive(t *testing.T, role, test, daemonDSN, dispatchDSN, form, seal, lo
 	}
 	args := []string{"-test.run", "^" + test + "$", "-test.count=1", "-test.v"}
 	if test == "TestComposedWorkflowsSealV87" {
-		// A direct test binary has no default Go test timeout. Let this child print its own
-		// blocked stack before the outer coordinator can kill it and lose that evidence.
 		args = append(args, "-test.timeout=2m")
 	}
 	cmd := exec.CommandContext(testwait.Context(t), driver, args...)

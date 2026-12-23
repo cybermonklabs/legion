@@ -693,7 +693,7 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 // claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
 // worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
 // implementer-2's claim released with its step's settlement untold. Task z, needing a and b and
-// not started, is the plan's one task that no task needs, as intake requires (plan.Supported).
+// not started, is the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 func settlementWakeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

@@ -13,46 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// obsoleteHoldsPrecheckSQL is the check an operator runs before the upgrade to
-// 20261223082430_obsolete_holds (docs/rollbacks/20261223082430_obsolete_holds.md), shared with
-// operators: one row for each stop of the migration, with how many rows meet it and their issues.
 const obsoleteHoldsPrecheckSQL = "obsolete_holds_precheck.sql"
 
-// obsoleteHoldsStops is each stop the migration raises, by its message, in the order of its text.
 var obsoleteHoldsStops = regexp.MustCompile(`raise exception '([^':]+):`)
 
-// obsoleteHoldsStopIssue is the issue a stop of the migration names.
 var obsoleteHoldsStopIssue = regexp.MustCompile(`issue (LEGION-[0-9]+)`)
 
-// obsoleteHoldsStopsFixture holds one issue for each stop of the migration, in the order the
-// migration raises them, LEGION-901 for the first to LEGION-915 for the fifteenth, and five
-// ordinary holds the migration releases, LEGION-921 to LEGION-925: a failed claim's open run, a
-// joined group whose member past its lead reported, a step no run reached, an issue held at
-// admitted with no plan, and an issue held for its plan's unrecorded needs whose plan holds one
-// task. Each issue to LEGION-925 but LEGION-915 is held from its place with its hold time, at
-// generation 1 of project LEGION; each planned one to LEGION-924 holds task a of an implementer, a
-// tester and a reviewer.
-//   - LEGION-901: held from implementing, with no plan.
-//   - LEGION-902: held at step 5 of the three.
-//   - LEGION-903: held at the tester's step 2, whose latest run is the implementer's.
-//   - LEGION-904: held at the tester's step 2, joined with the reviewer at 3 (plan_steps.together),
-//     whose open run at entry 5 the join has not taken.
-//   - LEGION-905: held at its retro while its run walks the retro beside the merge.
-//   - LEGION-906: held at step 2 on a run the boot never counted (run uncounted).
-//   - LEGION-907: held at its merge on the merger's open run under another issue's claim, whose
-//     pull request merged: the migration starts a held merge's merger whatever its pull request's
-//     state, so this merge meets the claim's stop.
-//   - LEGION-908: held at step 2 on a run of another branch.
-//   - LEGION-909: held at its merge while it waits for its agent, with nothing of its start saved.
-//   - LEGION-910: held at step 2 with no run, its start's subject an entry of the project's
-//     obligation table with no live projection.
-//   - LEGION-911: as LEGION-910, its live projection of another episode than the table's.
-//   - LEGION-912: held at step 2 on its open run at entry 3, whose obligation has no detail.
-//   - LEGION-913: held at step 2 on its open run at entry 3, its queued start naming an episode no
-//     obligation holds.
-//   - LEGION-914: held at step 2 with no run, its start's subject spent at an episode above the
-//     issue's counter.
-//   - LEGION-915: not held, at implementing, its plan of two tasks a and b with no needs among them.
 const obsoleteHoldsStopsFixture = `
 insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,held_from,repo,github_repo,default_branch)
 select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'held ' || n, 'held', 1, 'in_progress', 'A' || n, 1,
@@ -124,8 +90,6 @@ insert into plan_steps (issue,generation,task,position,role,type,agent)
 select issue, 1, task, 1, 'implementer', 'implementation', 'implementer' from plan_tasks where issue in ('LEGION-915', 'LEGION-925');
 `
 
-// obsoleteHoldsPrecheckRow is one row of the check: a stop of the migration by its message, how
-// many rows meet it and their issues.
 type obsoleteHoldsPrecheckRow struct {
 	condition string
 	rows      int64
@@ -136,8 +100,6 @@ func (r obsoleteHoldsPrecheckRow) String() string {
 	return fmt.Sprintf("%s: %d %v", r.condition, r.rows, r.issues)
 }
 
-// obsoleteHoldsMigrations is every embedded migration and the index of
-// 20261223082430_obsolete_holds among them.
 func obsoleteHoldsMigrations(t *testing.T) ([]migrations.Migration, int) {
 	t.Helper()
 	all, err := migrations.All()
@@ -151,8 +113,6 @@ func obsoleteHoldsMigrations(t *testing.T) ([]migrations.Migration, int) {
 	return all, holds
 }
 
-// runObsoleteHoldsPrecheck reads the check as operators run it and runs it in a read-only
-// transaction, so a check that wrote would fail here.
 func runObsoleteHoldsPrecheck(t *testing.T, st *Store) []obsoleteHoldsPrecheckRow {
 	t.Helper()
 	text, err := os.ReadFile(obsoleteHoldsPrecheckSQL)
@@ -183,8 +143,6 @@ func runObsoleteHoldsPrecheck(t *testing.T, st *Store) []obsoleteHoldsPrecheckRo
 	return got
 }
 
-// assertObsoleteHoldsPrecheck fails t unless the check answers one row for each stop, in the
-// migration's order, and counts want[stop] for it, at the issues wantIssues[stop] (none where nil).
 func assertObsoleteHoldsPrecheck(t *testing.T, where string, got []obsoleteHoldsPrecheckRow, stops []string, want map[string][]string) {
 	t.Helper()
 	var wantRows []obsoleteHoldsPrecheckRow
@@ -440,7 +398,6 @@ values ('sinks-held-worker-lost','LEGION-955:1:implementer:legion-legion-legion-
 	}
 }
 
-// obsoleteHoldsStopMessages is the message of each stop the migration's text raises, in its order.
 func obsoleteHoldsStopMessages(migration string) []string {
 	var stops []string
 	for _, raise := range obsoleteHoldsStops.FindAllStringSubmatch(migration, -1) {

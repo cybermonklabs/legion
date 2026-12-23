@@ -226,8 +226,8 @@ func (m *Machine) refusedTurnAfter(sequence uint64) bool {
 // freshSession is whether a retry starts a new session rather than relaunching the recorded one,
 // and why, for the line it logs: when the retry asks for one, with `legion claims retry
 // --fresh-session` or the controller's fresh_session, since a new session is an operator's or the
-// controller's choice (dispatch://INFRA-956's Design). Every other retry — the next start of its
-// role, an operator's retry that asks for nothing —
+// controller's choice (dispatch://INFRA-956's Design). Every other retry — its architect's
+// retry_or_escalate, the next start of its role, an operator's retry that asks for nothing —
 // resumes the recorded session with fresh budgets, but for the two cases at the end, whatever the
 // claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that the session
 // is bad: a refusal that cannot clear fails the claim on the turn it ends, so

@@ -79,8 +79,6 @@ func TestARepeatedTesterFailWithNoImplementationStepFiresTheWorkBackHook(t *test
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
-	// The type is forged, as reviewerRejection forges it: no step before the tester is of the type
-	// implementation, so its fail has no step to return the work to.
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)
 	}
@@ -101,13 +99,11 @@ func TestARepeatedTesterFailWithNoImplementationStepFiresTheWorkBackHook(t *test
 	assertNoStop(t, pool, root.Key)
 }
 
-// sameStepHook is a work_back hook of every on moves (none selects any move) that prompts role.
 func sameStepHook(moves []string, every int, role claim.Role) Hook {
 	return Hook{Name: "same-step", On: HookEventWorkBack, Every: every, Moves: moves, Roles: []claim.Role{role},
 		Prompt: "Read why the step failed again before you run it."}
 }
 
-// assertSameStepCounted fails unless key's task counts two returns, both the pair of at with itself.
 func assertSameStepCounted(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase) {
 	t.Helper()
 	pair := phase.Pair(at, at)
@@ -116,8 +112,6 @@ func assertSameStepCounted(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 	}
 }
 
-// assertSameStepPrompt fails unless the one hook prompt written is the same-step hook's to role, of
-// the move of at to itself at its second count.
 func assertSameStepPrompt(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.Phase) {
 	t.Helper()
 	pair := phase.Pair(at, at)

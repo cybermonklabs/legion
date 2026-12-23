@@ -329,8 +329,7 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// firstRound identifies a reviewer whose row holds no commit.
+		name       string
 		firstRound bool
 		work       string
 	}{

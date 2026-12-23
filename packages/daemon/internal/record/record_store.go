@@ -107,9 +107,10 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's two moves into held (workflow's holdBegan): the stop of a task (stopTask)
-	// and the move of a task that leaves the issue held for another task's hold (arrive), each in
-	// the transaction that writes the hold. A write that keeps an issue already
+	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
+	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
+	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
@@ -1130,9 +1131,8 @@ type Store interface {
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
-	// at, of task where it names one ("" for any), and whose task is neither held nor stopped
-	// (Postgres.StepStands): whether a delivery or a start queued for at, for task, on that run is
-	// still its claim's work.
+	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
+	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error)
 	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
 	// admission slot while no slot of the issue stands, by the task/run fence admission reads
@@ -1252,17 +1252,12 @@ type Store interface {
 	// rows as a running step is read; for task "" the step of the first stopped task while a stop
 	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held (no
-	// writer of this release holds a task), clears a stop's reason and ends a hold's reason, its
-	// step's wait and what its start kept for after that wait, and clears the hold's unknown-origin
-	// mark.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// ReleaseTask releases a held task at its place: waiting at no act, running at an act. It
-	// clears the hold reason and unknown-origin mark. No writer of this release holds a task, so
-	// the held rows it releases are ones an earlier release left.
+	// clears the hold reason and unknown-origin mark.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.

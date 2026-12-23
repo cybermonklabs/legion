@@ -135,9 +135,6 @@ func mergingChild(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 }
 
-// holdFrom holds key from the phase from, as a release before this one held it for the failed claim
-// of that phase's worker (seedAt: its task held at the place it stands, the run of that place going
-// on), a row store migration 20261223082430_obsolete_holds releases at the upgrade.
 func holdFrom(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase) {
 	t.Helper()
 	held := issueRecord(t, pool, key)

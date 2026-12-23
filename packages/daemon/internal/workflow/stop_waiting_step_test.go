@@ -20,7 +20,7 @@ import (
 // waits for its join. y's own tester, keyed y, attests y's work after it, so a version that changes
 // y's text is no change of a task no step attests (plan.UnattestedSince). Task z, needing m, y and d
 // and never started, is the plan's one task that no task needs, as intake requires
-// (plan.Supported), and each later version keeps such a z, with its own tester for the same
+// (record.HoldPlanSinks), and each later version keeps such a z, with its own tester for the same
 // reason. It answers the pool, the engine, the issue and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()

@@ -48,9 +48,6 @@ func TestAHeldEntryALaterEntrySupersededIsNotResentThroughMigration(t *testing.T
 	}
 }
 
-// supersededHeldEntry seeds the failed-claim hold seedHeldEntryForUpgrade leaves (task verify,
-// tester at step 2, open run at entry 7), beside one open step obligation of other at episode 17
-// under the same claim, then migrates once and reads the rows before any daemon boots.
 func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 	t.Helper()
 	const episode = 17
@@ -181,13 +178,9 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 		tester, reviewer joinedClaim
 		reported         []int32
 		recovered        claim.Role
-		// strands says the migration stops at the reviewer, a member past the lead whose report the
-		// join has not taken.
-		strands bool
-		// sinks holds the issue's copy for its plan's unrecorded needs (hold reason plan-sinks).
-		sinks bool
-		// waiting seeds the group held before its start (seedHeldJoinedWait) in place of its runs.
-		waiting bool
+		strands          bool
+		sinks            bool
+		waiting          bool
 	}{
 		{name: "tester_lead_failed", tester: failed, reviewer: working, reported: reported, recovered: claim.RoleTester},
 		{name: "tester_lead_failed_with_the_reviewer_unreported", tester: failed, reviewer: working, strands: true},
@@ -217,12 +210,6 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	}
 }
 
-// heldJoinedGroup seeds the held joined group (seedHeldJoinedGroup) with the tester's and the
-// reviewer's claims as named and the join's reports, beneath the issue's hold for its plan's
-// unrecorded needs where sinks says so, or the group held before its start (seedHeldJoinedWait)
-// where waiting says so. It migrates once and reads the rows before any daemon boots. recovered is
-// the tester where the migration owes the lead its saved entry, "" for none; strands says the
-// migration stops at the reviewer, whose report the join has not taken.
 func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, reported []int32, recovered claim.Role, strands, sinks, waiting bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -338,9 +325,6 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	}
 }
 
-// joinedClaim is the claim seedHeldJoinedGroup records for one member of the group: its state, the
-// source of a suspended claim's suspension, the entry it was given and served as an offset from its
-// run's entry (0 for the run's entry), and its tree, the issue's own where empty.
 type joinedClaim struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
@@ -348,15 +332,10 @@ type joinedClaim struct {
 	tree        string
 }
 
-// releasedJoinedClaim is a member's claim the idle rule released (suspended_by released), given the
-// entry givenOffset from its run's, in tree, the issue's own where empty.
 func releasedJoinedClaim(givenOffset int64, tree string) joinedClaim {
 	return joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, givenOffset: givenOffset, tree: tree}
 }
 
-// joinedHoldReason is the hold reason of the joined group's issue copy as seedHeldJoinedGroup
-// writes it: its plan's unrecorded needs (plan-sinks, which only an earlier release wrote) where
-// sinks says so, and the failed claim's ("") else.
 func joinedHoldReason(sinks bool) string {
 	if sinks {
 		return "plan-sinks"
@@ -364,9 +343,6 @@ func joinedHoldReason(sinks bool) string {
 	return ""
 }
 
-// heldJoinedPlan is the plan of the held joined group, given now: task default of implementer,
-// tester and a reviewer together with the tester (plan_steps.together), then the owner's acceptance
-// on its own at step 4, past the group's end, as an owner's version 1.
 func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	t.Helper()
 	version := record.PlanVersion{Issue: joinedKey, Generation: joinedGeneration, Version: 1, Source: record.PlanSourceOwner,
@@ -382,11 +358,6 @@ func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.P
 	return version, tasks, steps
 }
 
-// seedHeldJoinedWait seeds the joined plan (heldJoinedPlan) held before its start: task default
-// held for a failed claim at the tester's step 2 while that step waits for its agent
-// (plan_tasks.step_wait 'agent'), with no held start of the core's behind the wait, no run of the
-// issue's anywhere, no claim and no report taken by the join, and the issue's copy held from
-// testing with its hold time. It reads the rows back.
 func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
@@ -442,12 +413,6 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	}
 }
 
-// seedHeldJoinedGroup seeds the shape an earlier release left at a joined step: the joined plan
-// (heldJoinedPlan); the task held for a failed claim at the tester's step 2 with the join's reports
-// reported; the tester's open run at step 2 with entry 3 and its task, the reviewer's open run at
-// step 3 with entry 5 and its task; the issue's copy held from testing with its hold time, for its
-// plan's unrecorded needs where sinks says so (joinedHoldReason); and each member's claim as named
-// (joinedClaim). It reads the rows back and answers the tester's and the reviewer's runs.
 func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (tester, reviewer record.Run) {
 	t.Helper()
 	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
@@ -455,7 +420,6 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version, tasks, steps := heldJoinedPlan(t, now)
 	if reported == nil {
-		// join_reported is not null: an empty list is a join that took no report.
 		reported = []int32{}
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -574,7 +538,6 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	return tester, reviewer
 }
 
-// obsoleteHoldOwe is the entry an open step obligation owes (core_effects' owe_entry detail).
 type obsoleteHoldOwe struct {
 	task  string
 	place int
@@ -584,15 +547,10 @@ type obsoleteHoldOwe struct {
 	claim claim.Token
 }
 
-// subject is the obligation subject of the owed entry of issue key, as the workflow names it.
 func (o obsoleteHoldOwe) subject(key string) string {
 	return fmt.Sprintf("%s/%s/%d/%s/%d", key, o.task, o.place, o.role, o.entry)
 }
 
-// seedObsoleteHoldDebt loads the open step obligation of owe at episode, as the workflow saves one:
-// the project's table with its entry and highest episode, the subject's counter, the owe_entry
-// detail, the live projection and the three points, with no start row (seedHeldUpgradeDebt's shape
-// for any owed entry).
 func seedObsoleteHoldDebt(t *testing.T, pool *store.Pool, key string, generation uint64, owe obsoleteHoldOwe, episode int64, startedAt time.Time) {
 	t.Helper()
 	subject, at := owe.subject(key), startedAt.UnixMilli()
@@ -634,8 +592,6 @@ func seedObsoleteHoldDebt(t *testing.T, pool *store.Pool, key string, generation
 	}
 }
 
-// obsoleteHoldOwedEpisode is the one live episode of owe's open step obligation for key whose
-// owe_entry detail names owe's claim, task, place, role, phase and entry, with its three points.
 func obsoleteHoldOwedEpisode(t *testing.T, pool *store.Pool, key string, owe obsoleteHoldOwe) int64 {
 	t.Helper()
 	ctx, subject := t.Context(), owe.subject(key)
@@ -663,7 +619,6 @@ func obsoleteHoldOwedEpisode(t *testing.T, pool *store.Pool, key string, owe obs
 	return episode
 }
 
-// obsoleteHoldLiveSubjects is the subject of each live workflow obligation of key, in order.
 func obsoleteHoldLiveSubjects(t *testing.T, pool *store.Pool, key string) []string {
 	t.Helper()
 	var subjects []string
@@ -674,8 +629,6 @@ func obsoleteHoldLiveSubjects(t *testing.T, pool *store.Pool, key string) []stri
 	return subjects
 }
 
-// obsoleteHoldDebt is every workflow obligation row as text: the tables, the live projections, the
-// details, the subjects' counters and the points.
 func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var debt string
@@ -690,7 +643,6 @@ func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	return debt
 }
 
-// obsoleteHoldRuns is every run of key as text, in place and start order.
 func obsoleteHoldRuns(t *testing.T, pool *store.Pool, key string) string {
 	t.Helper()
 	var runs string
@@ -701,7 +653,6 @@ func obsoleteHoldRuns(t *testing.T, pool *store.Pool, key string) string {
 	return runs
 }
 
-// obsoleteHoldClaims is every claim of key as text, in token order.
 func obsoleteHoldClaims(t *testing.T, pool *store.Pool, key string) string {
 	t.Helper()
 	var claims string

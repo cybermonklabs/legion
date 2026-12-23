@@ -26,7 +26,7 @@ func TestAStoppedTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 			r, kindsOf(effects))
 	}
 
-	released.Tasks[1].State = TaskRunning // its stop's release
+	released.Tasks[1].State = TaskRunning
 	after, effects := Step(released, NewSettle(600))
 	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != WaitJoin || r.At != 1 || !joins(effects) {
 		t.Errorf("r after its stop's release and a settle = %+v, effects %v; want it rejoined at its step, waiting for its join",

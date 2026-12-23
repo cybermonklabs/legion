@@ -259,11 +259,11 @@ type ChildrenWait struct {
 	Children []string
 	// Readmission is the person's re-admission the held start would have named, which the start
 	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
-	// (issues.children_wait_readmission): the start of a member a re-admitted tree's first run
-	// brought back (StartPromotedWorker) and the first step of a task left waiting at no act with
-	// a re-admission of its own (startReady), each held for the open children. So the return
-	// launches the claim without waiting out the hour of its failed launches, as the held start
-	// would have.
+	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
+	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
+	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
+	// return launches the claim without waiting out the hour of its failed launches, as the held
+	// start would have.
 	Readmission *Readmission
 }
 

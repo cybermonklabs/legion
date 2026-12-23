@@ -232,8 +232,8 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		spSeedParent(t, pool, spParent, phase.Testing, false, nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 		// The retry of a held testing whose worker's start waits for the slot the parent no
-		// longer holds: the retry wrote its own task on the tester's run as the task the tester
-		// was given for entry 2 in generation 1 (a retry of an earlier release wrote it), and
+		// longer holds: the retry writes its own task on the tester's run as the task the tester
+		// was given for entry 2 in generation 1 (workflow's restart, record.Store.GiveRunTask), and
 		// its start carries it.
 		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: "tester"})
 		seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 2,

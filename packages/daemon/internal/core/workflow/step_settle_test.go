@@ -152,7 +152,6 @@ func settleSequences() []sequence {
 	testerLeft, reviewerStands := openRun(3, 3, Tester, cTester, 1), openRun(3, 4, Reviewer, cReviewer, 1)
 	leftAndStanding := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{testerLeft, reviewerStands} })
 
-	// The reviewer awaits attestation, b awaits its child before starting, and h runs at its place.
 	stepOf := func(claim string) []LineStep {
 		return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 	}
@@ -202,9 +201,6 @@ func settleSequences() []sequence {
 		s.LastEffect = 1
 	})
 
-	// boundWaiting is task a, whose start of its review the issue's open child holds, in a tree
-	// that holds an issue beneath it, an open Dispatch child and a linked pull request of another
-	// issue's.
 	boundWaiting := with(reviewing, func(s *State) {
 		s.Tasks[0].State = TaskAwaitingChildren
 		s.ChildrenWait = ChildrenWait{Owner: "a", Start: Reviewing, Since: 200, Children: []string{"LEG-8", "LEG-9"}}

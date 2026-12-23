@@ -43,7 +43,7 @@ func (w *movingWorkflow) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 
 // testerStarts is the entry each start of the tester LEGION-209's outbox holds carries, oldest
 // first: the start a phase's restart queues hands the entry the tester's row names to the claim of
-// the agent on that step, so its entry says whose step it starts.
+// the agent on that step (workflow.Engine.restart), so its entry says whose step it starts.
 func testerStarts(t *testing.T, h *harness) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select coalesce(payload->>'entry', '') from outbox

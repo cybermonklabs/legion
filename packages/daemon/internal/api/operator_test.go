@@ -685,7 +685,6 @@ func TestTheOperatorsRetryPreservesTheWorkflowsRefusal(t *testing.T) {
 	}
 }
 
-// childrenWaiter models the workflow committing a restart that waits for a child input.
 type childrenWaiter struct{ factRecorder }
 
 func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {

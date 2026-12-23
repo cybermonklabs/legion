@@ -110,8 +110,6 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		return ""
 	}
 	if row.Kind == record.OutboxKindNotice {
-		// Read the kind by the historical list, not by this release's decode: this release no longer
-		// writes retro-held and refuses it (record.validNoticeKinds), but an earlier release queued it.
 		var notice record.Notice
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
 			t.Fatalf("decode notice %d: %v", row.ID, err)
@@ -217,8 +215,6 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					case isNotice && notice.Kind == "retro-held":
-						// Only an earlier release queued a retro-held notice, a kind the current
-						// writer refuses (record.validNoticeKinds), so a rollback can find one.
 						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					default:
@@ -313,9 +309,6 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
-				// No seed of this release holds an issue for its children (recordtest.SeedAt): such an
-				// issue is held for a failed claim first, and the reason its release wrote goes over
-				// its rows after (seedChildrenHold).
 				if hold.Reason == record.HoldForChildren {
 					hold.Reason = ""
 				}

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// sinksSeen is what the tests below read of key once a fact applied, for a failure's message: where
-// it stands, its linger, each task, the starts of the merger and the held notices.
 func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) string {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -31,19 +29,11 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 		noticesOf(t, pool, key, "held"))
 }
 
-// mergeShape is a plan the merge tests below seed on LEGION-208 at merging: each task one
-// implementer's step, each standing as the shape gives it, and each task at its merge with its own
-// open pull request (seedTaskPRs, numbered from 44 in the order of tasks) and its merger's run open
-// at the merge under a claim of its own. The plan's rows are written directly, so a shape may hold
-// two or more tasks that no task needs, which intake refuses (plan.Supported). The issue's copy is
-// written at merging with no hold, and the boot runs over it.
 type mergeShape struct {
 	attests bool
 	tasks   []planTask
 }
 
-// seedMergeShape seeds shape and boots over it, and answers the engine, the issue and the merger
-// claim of each task at its merge, by task.
 func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, record.Issue, map[string]claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -89,13 +79,11 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	return pool, engine, root, mergers
 }
 
-// atMerge is task id, one implementer's step of an agent of its own, standing at its merge in state.
 func atMerge(id string, state record.TaskState, needs ...string) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, needs: needs,
 		state: state, place: record.TaskPlace{Kind: record.PlaceMerge}}
 }
 
-// atStep is task id at its first step in state.
 func atStep(id string, state record.TaskState) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, state: state, place: stepPlace(1)}
 }

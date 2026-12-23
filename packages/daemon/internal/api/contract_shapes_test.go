@@ -743,7 +743,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// object: READY and the daemon's merge went, and the `note` that reported them with
 		// them, so the body this route writes carries no key at any contract from 86 on.
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
-		// The empty object the fact routes answer.
 		AnswerEmptyObject: {
 			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
 				PhaseBackwardResponse{}, SignOffResponse{}),

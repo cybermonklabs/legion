@@ -1815,9 +1815,6 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-// removedRetryRoute answers an older plugin's call of retry_or_escalate's route, which this daemon
-// no longer serves (RemovedRoutes): it reads no body, applies no fact and answers 410
-// ROUTE_REMOVED, as removedChildRoute does.
 func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed; to retry a failed worker, use legion claims retry for that worker.")
 }
@@ -2309,7 +2306,7 @@ func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJud
 	var refusal *intake.Refusal
 	writes := true
 	// One snapshot for the whole judgement, as the plan route's read (plan.go): the request's
-	// fences and the act's own refusals read the same record.
+	// fences, the plan's hold and the act's own refusals read the same record.
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil {

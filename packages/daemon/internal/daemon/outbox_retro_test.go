@@ -525,8 +525,6 @@ func TestAnOwedRetroLaunchesInARunningTree(t *testing.T) {
 	owedRetroLaunches(t, retroRunningTree(), true)
 }
 
-// owedRetroLaunches records root and a member of its tree at its retro phase, requires the tree to
-// run as running says, and runs the start of the member's retro phase.
 func owedRetroLaunches(t *testing.T, root record.Issue, running bool) {
 	t.Helper()
 	member := retroClosedChild()

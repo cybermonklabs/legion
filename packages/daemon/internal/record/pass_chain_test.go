@@ -77,10 +77,10 @@ func allocated(do func()) uint64 {
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	const (
 		started      = "LEGION-960" // a root in implementing, filed under a done issue
-		held         = "LEGION-961" // a root waiting on its children (awaiting_children)
+		held         = "LEGION-961"
 		filedUnder   = "LEGION-962" // the done issue the started root was filed under
-		startedChild = "LEGION-963" // filed under the started root, never released, blocked by filedUnder
-		heldChild    = "LEGION-964" // filed under the waiting root, never released
+		startedChild = "LEGION-963"
+		heldChild    = "LEGION-964"
 		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
 		merging      = "LEGION-966" // a member of that tree in merging, so accepted
 		doneParent   = "LEGION-967" // done under the merging member: a record above the pass

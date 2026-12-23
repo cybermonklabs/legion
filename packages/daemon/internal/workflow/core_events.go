@@ -25,7 +25,8 @@ type CoreEvents interface {
 	// time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
-	// attestations, its own runs that are over, and its own carried join waits.
+	// attestations, its own runs that are over, its own retro held for its children, and its own
+	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent

@@ -501,7 +501,7 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 
 // stoppedAtAcceptance is whether s's task, the task that stands where its issue stands
 // (standingScope), was stopped at its acceptance (stop_task): held for its stop from accepting
-// (record.HeldForOf, record.StandsAtOf), which is how the architect above a child stops an owner
+// (TaskScope.heldFor, TaskScope.placedAt), which is how the architect above a child stops an owner
 // that fails at each start: a later failure of the owner's claim starts nothing.
 func stoppedAtAcceptance(s TaskScope) bool {
 	at, hold := s.standing()

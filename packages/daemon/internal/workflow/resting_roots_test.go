@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// P is LEGION-100 (basisAncestor) and R is LEGION-208 (gatedRoot), a root whose spec step rests on
-// P's approval. S (restingOwnChild) is a root of its own that is a Dispatch child of P and opened
-// its step on a person's approval of its own document, C (restingCarried) a child a linger handed
-// over from R's tree with R's step carried, U (restingNeverLet) a Dispatch child of P filed and
-// never released, and M (restingMember) a member of P's own tree.
 const (
 	restingOwnChild = "LEGION-301"
 	restingCarried  = "LEGION-302"
@@ -169,8 +164,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 			t.Fatalf("P = %s after the accepted sign-off, want retro", got)
 		}
 
-		// A separate root on the approval is not a child. Close still waits for the ancestor's
-		// own production check and the post-merge read.
 		standsAgainAt(t, pool, basisAncestor, phase.Merging, "retro")
 		applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41"})
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Verifying {
@@ -300,7 +293,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedAcceptingAncestor(t, pool)
 		seedBeneath(t, pool, restingMember, basisAncestor, basisAncestor, phase.Implementing, "in_progress")
 		registerResting(t, pool, applyFacts(t, pool, engine))
-		// R is a Dispatch child of P as well, so it holds sign-off as a real child.
 		seedMirrorChild(t, pool, gatedRoot, "in_progress", basisAncestor)
 		seedOwnApprovalChild(t, pool)
 
@@ -335,7 +327,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 			t.Fatalf("resting-root notices = %#v, want none for an ancestor the daemon does not record", got)
 		}
 
-		// The ancestor's admission gives its architect the normal first task.
 		ancestor := record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
 			HandedOver: true, LastDispatchSeq: 1}
@@ -347,7 +338,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 			t.Fatalf("P's start = task %q naming %#v at entry %d, want %q naming no decision, at the entry it raised", start.Task, start.Kept, start.Entry, fresh)
 		}
 
-		// A narrower delivery still uses the current start derivation.
 		var narrowed string
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			read, err := ArchitectStartOf(t.Context(), tx, engine.store, engine.RepositoryRenames(), engine.GatedSteps(), ancestor)

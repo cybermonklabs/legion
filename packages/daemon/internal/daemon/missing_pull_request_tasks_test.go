@@ -28,7 +28,7 @@ import (
 // run under that step's claim. The last implementing task's own phases row completed at
 // handoff-<task>. Each of prs is recorded. A plan of several tasks ends with z, needing each of
 // them and never started, its one task that no task needs, as intake requires
-// (plan.Supported).
+// (record.HoldPlanSinks).
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()

@@ -331,8 +331,6 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 	return out, nil
 }
 
-// lostPoint names the run a worker-loss mark is of: the issue, its generation, the claim, the plan
-// place, the entry and the task (parseLostWorkerKey reads them from the mark).
 type lostPoint struct {
 	issue        string
 	generation   uint64
@@ -341,8 +339,6 @@ type lostPoint struct {
 	task         string
 }
 
-// A loss point for this run means the core, not the legacy behind-entry test,
-// governs the restart. A genuine open obligation still takes precedence.
 func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, lossKeys map[lostPoint]record.StepRef,
 	repairs map[record.StepRef]StepEntryRepair,
 ) error {

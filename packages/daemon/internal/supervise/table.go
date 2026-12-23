@@ -987,7 +987,7 @@ type RequestDeliver struct {
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
-	// already names (record.SuperviseRequest.ResendEntry, set by a retry of its step): the
+	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row
 	// alone.
 	ResendEntry bool

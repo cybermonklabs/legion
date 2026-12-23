@@ -126,13 +126,6 @@ func MovePairs() []string {
 	return slices.Clone(movePairs)
 }
 
-// sameStepPhases is each phase of Order whose step can return to itself, the pair of which with
-// itself MovePairs holds (IsMovePair): implementing, where an attester's fail returns a task whose
-// last step is its implementation step, and testing and reviewing, where the tester or the
-// reviewer of a task that needs another and runs no implementation step fails (plan's
-// readsPullRequest). Step, which pairs with itself already, stands outside Order. No other step of
-// Order returns: the planner and the owner's acceptance report no fail, and the retro and the
-// merge are no step.
 var sameStepPhases = []Phase{Implementing, Testing, Reviewing}
 
 // IsMovePair says whether from-to is a pair MovePairs holds: two different phases of Order and
@@ -168,8 +161,7 @@ func Pair(from, to Phase) string {
 var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
-// it, then step to each phase of Order, each phase of Order to step, and step-step, then each phase
-// of sameStepPhases with itself, 60 pairs.
+// it, then step to each phase of Order, each phase of Order to step, and step-step, 57 pairs.
 var movePairs = buildMovePairs()
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.

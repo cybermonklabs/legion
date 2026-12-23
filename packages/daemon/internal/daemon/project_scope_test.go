@@ -739,7 +739,6 @@ func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 		}
 		return refusal
 	}
-	// The premise: OTHR-2's spec step stands open on LEGION-1's approval, so OTHR-2 rests on it.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		gates, err := raw.GatesRestingOn(ctx, tx, "LEGION-1")
 		if err == nil && (len(gates) != 1 || gates[0].Issue != "OTHR-2") {

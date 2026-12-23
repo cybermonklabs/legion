@@ -86,8 +86,6 @@ func TestReviewAndAttestationBoundariesWithNoOtherRoot(t *testing.T) {
 	runBoundaryCases(t, false)
 }
 
-// runBoundaryCases runs each boundary case as a subtest of t, with the other root resting on the
-// ancestor's approval where otherRoot asks for it.
 func runBoundaryCases(t *testing.T, otherRoot bool) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -109,11 +107,6 @@ func runBoundaryCases(t *testing.T, otherRoot bool) {
 	}
 }
 
-// ancestorAtReview records the ancestor as the root of a tree of its own on its open pull request
-// #41, registers the other root on the ancestor's approval where otherRoot asks for it, and walks
-// the ancestor's line `implementer reviewer`, which has no acceptance step, to its review: on the
-// line where the retro runs before the merge where todaysLine asks for it (reviewingWithoutAcceptance),
-// else on the line where the retro runs beside the merge, which a run's start writes today.
 func ancestorAtReview(t *testing.T, otherRoot, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -140,8 +133,6 @@ func ancestorAtReview(t *testing.T, otherRoot, todaysLine bool) (*pgxpool.Pool, 
 	return pool, engine
 }
 
-// reviewEntersRetro approves the review of the ancestor at its review on the line where the retro
-// runs before the merge (ancestorAtReview), and requires one start of the ancestor's retro.
 func reviewEntersRetro(t *testing.T, otherRoot bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, true)
@@ -155,9 +146,6 @@ func reviewEntersRetro(t *testing.T, otherRoot bool) {
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-// reviewEntersMerge approves the review of the ancestor at its review on the line where the retro
-// runs beside the merge: the ancestor enters its merge at its place, and the approval owes the
-// merger's one start and the retro beside the merge (assertMergerBesideTheRetro).
 func reviewEntersMerge(t *testing.T, otherRoot bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, false)
@@ -170,9 +158,6 @@ func reviewEntersMerge(t *testing.T, otherRoot bool) {
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-// requestForChangesReturns ends the ancestor's review, on the line todaysLine names
-// (ancestorAtReview), with a request for changes: the work returns to the implementer's step, one
-// return counted, with the implementer's one start of implementing, and no retro of any kind starts.
 func requestForChangesReturns(t *testing.T, otherRoot, todaysLine bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, todaysLine)
@@ -194,11 +179,6 @@ func requestForChangesReturns(t *testing.T, otherRoot, todaysLine bool) {
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-// completedRetroStaysCompleted approves the ancestor's review on the line where the retro runs
-// before the merge and completes its retro: the ancestor enters its merge at its place with the
-// merger's one start, its one run of the retro ended, and no new start of a retro. Where the other
-// root rests on the ancestor's approval, that root then leaves the workflow, done, and the ancestor
-// stays in its merge: no start of any kind, and the retro's one run still ended.
 func completedRetroStaysCompleted(t *testing.T, otherRoot bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, true)
@@ -233,9 +213,6 @@ func completedRetroStaysCompleted(t *testing.T, otherRoot bool) {
 	assertRetroRanOnce(t, pool)
 }
 
-// openChildDoesNotHoldTheRetroStart approves the ancestor's review while a Dispatch child of it,
-// never released, is open in backlog: no hold waits for that child before the retro, so the
-// approval moves the ancestor into its retro and queues one start of the retro there.
 func openChildDoesNotHoldTheRetroStart(t *testing.T, otherRoot bool) {
 	t.Helper()
 	pool, engine := ancestorAtReview(t, otherRoot, true)
@@ -250,10 +227,6 @@ func openChildDoesNotHoldTheRetroStart(t *testing.T, otherRoot bool) {
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-// openChildHoldsTheSignOff signs off the ancestor in accepting while a Dispatch child of it, never
-// released, is in progress: the sign-off is refused SIGNOFF_CHILD_OPEN, naming the child and never
-// the other root, and moves nothing. Once Dispatch shows the child done the sign-off is accepted
-// and starts the retro once (assertBasisSignOffStartsRetro).
 func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	t.Helper()
 	var basis *record.GateBasis
@@ -282,10 +255,6 @@ func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
 	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-// openChildHoldsTheClose closes the ancestor's tree (close_root) while a Dispatch child of it,
-// never released, is in backlog: the close is refused SIGNOFF_CHILD_OPEN, naming the child and
-// never the other root, and the ancestor stays admitted. Once Dispatch shows the child in icebox
-// the close is accepted and the ancestor is done.
 func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -317,8 +286,6 @@ func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
 	}
 }
 
-// assertOtherRootStillImplementing fails, where otherRoot says the other root was registered,
-// unless that root still stands in implementing, at work on its own tree.
 func assertOtherRootStillImplementing(t *testing.T, pool *pgxpool.Pool, otherRoot bool) {
 	t.Helper()
 	if !otherRoot {
@@ -329,8 +296,6 @@ func assertOtherRootStillImplementing(t *testing.T, pool *pgxpool.Pool, otherRoo
 	}
 }
 
-// retroRunsOf is how many runs of its retro step_starts holds for key's run 1, and how many of
-// them are open.
 func retroRunsOf(t *testing.T, pool *pgxpool.Pool, key string) (rows, open int) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `select count(*), count(*) filter (where run = 'open')
@@ -340,7 +305,6 @@ func retroRunsOf(t *testing.T, pool *pgxpool.Pool, key string) (rows, open int) 
 	return rows, open
 }
 
-// assertRetroRanOnce fails unless the ancestor's run holds exactly one run of its retro, ended.
 func assertRetroRanOnce(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if rows, open := retroRunsOf(t, pool, basisAncestor); rows != 1 || open != 0 {
@@ -348,9 +312,6 @@ func assertRetroRanOnce(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertOtherRootRestsOnTheAncestor fails unless every gate resting on the ancestor's approval is
-// the other root's, and that root is in the workflow on a tree of its own with no parent: it is
-// neither a member nor a child of the ancestor.
 func assertOtherRootRestsOnTheAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	var gates []record.DesignGate

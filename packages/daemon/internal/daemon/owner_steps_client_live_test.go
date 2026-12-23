@@ -137,8 +137,6 @@ func heldOlder(outcome clientOutcome, contract int) error {
 		return fmt.Errorf("it answered %s: holdReason %q arrived at contract %d, which contract %d does not know", outcome.Answer, reason, api.OwnerPlanContract, contract)
 	}
 	for _, row := range read.Held {
-		// children_before_retro is the contract's word for a parent an earlier release held before
-		// its retro, which arrived at the same contract (api's heldChildrenBeforeRetro).
 		if row.Reason == string(record.HeldTaskStopped) || row.Reason == "children_before_retro" {
 			return fmt.Errorf("it answered %s: the held word %q arrived at contract %d, which contract %d does not know", outcome.Answer, row.Reason, api.OwnerPlanContract, contract)
 		}

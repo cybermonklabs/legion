@@ -211,7 +211,8 @@ func mergeContract(tasks []workflow.Task) error {
 
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start.
+// takes a merge already made and owes no merger start; else
+// a task held for its children.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
@@ -234,12 +235,6 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 	return l.place(place)
 }
 
-// occupyAsRun gives each running step of s (State.RunningAgents) the agent of the claim its open
-// run of the issue's generation at that place stores (State.OpenRuns), where one does: a run keeps
-// the claim it started on, which can name another agent than its plan step (record.PlaceAgents),
-// as a retro or a merge run on a task's own claim does, and that claim's agent is the one the run
-// occupies until it ends (startIdentity), as the engine's own read of its running steps takes it
-// (workflow's Engine.running). A step with no open run keeps the claim its start would run on.
 func occupyAsRun(s *workflow.State) {
 	for i, o := range s.RunningAgents {
 		at := slices.IndexFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
@@ -284,11 +279,11 @@ func reportTask(s workflow.State, r workflow.Report) string {
 }
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro, its needs, heads and joins, what its step waits for, whether a running task's join
-// wait has no task_branch row of the issue's generation and the task's attempt to make it
-// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request,
-// and whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase, which
-// the engine decides when it records the merge).
+// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
+// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
+// of its own pull request, and whether it merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -352,8 +347,6 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	return err
 }
 
-// tree reads what the issue's tree holds of it: the open Dispatch children that hold a start and the
-// work beneath it still to happen.
 func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
 	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
 	if err != nil {
@@ -457,8 +450,6 @@ func lostWorkerKey(issue record.Issue, p workflow.LostWorker) string {
 	return fmt.Sprintf("%s:%d:%s:%d:%d:%d:%d:%s", issue.Key, issue.Generation, p.Claim, p.Place, p.Entry, p.N, p.At, p.Task)
 }
 
-// parseLostWorkerKey reads a mark lostWorkerKey wrote: the issue's key and generation, then the
-// point. It is the one reader of the mark's layout; every reader of a loss mark goes through it.
 func parseLostWorkerKey(key string) (string, uint64, workflow.LostWorker, error) {
 	parts := strings.SplitN(key, ":", 8)
 	if len(parts) != 8 {

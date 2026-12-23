@@ -1316,7 +1316,8 @@ type withdrawnAt struct {
 // withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
 // the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
 // (pullRequestScopeIn), as every fact of the pull request is. The place is the one
-// record.StandsAt names, as mergeForward reads it.
+// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
+// its task does on the line of the retro beside the merge.
 func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {

@@ -52,9 +52,6 @@ func proveV87EarlyCohort(t *testing.T) {
 	default:
 		t.Fatalf("v-in-flight has no seed %q (writers or %s)", seed, v87SeedCopy)
 	}
-	// LEGION_E2E_COMPOSED_SEED_DUMP keeps the seed as the earlier releases' writers and boots left
-	// it, before any control plant and before this release's first Store.Migrate, for other drivers
-	// to start from. Hosted runs leave it unset.
 	if os.Getenv("LEGION_E2E_COMPOSED_SEED_DUMP") != "" {
 		composedDump(t, "v87-seed-daemon.dump", db.daemon)
 		composedDump(t, "v87-seed-dispatch.dump", db.dispatch)
@@ -65,8 +62,6 @@ func proveV87EarlyCohort(t *testing.T) {
 	if control == "v87-overlap" {
 		controlV87Overlap(t, db)
 	}
-	// Every run reads the paused copy's premise before the candidate touches it; the ended-pause
-	// control trips this comparison, not a branch of its own.
 	assertV87StoredPause(t, db)
 	before := snapshotV87(t, db.daemon, db.project)
 	pausedBefore := snapshotV87(t, db.pausedDaemon, db.project)
@@ -163,10 +158,6 @@ func proveV87EarlyCohort(t *testing.T) {
 	assertV87Pause(t, paused.Pool(), pausedRig, db, "candidate")
 	pausedRig.d.stop()
 	pausedBoard.stop()
-	// No claim launches twice across the two boots: the check reads each launch the paused boot's
-	// runtime recorded, the runtime that boot's daemon launched through. The repeated-launch
-	// control has that runtime take each launch of the first boot again, through its own Spawn and
-	// Resume (replayLaunches), so the paused boot's own record holds the first boot's launches too.
 	if control == "v87-repeat-launch" {
 		replayLaunches(t, pausedRig.rt, r.rt.Calls())
 	}
@@ -187,19 +178,11 @@ func proveV87EarlyCohort(t *testing.T) {
 	})
 }
 
-// v87RealAgentNotRun is what a receipt says of v-in-flight's continuation with real agents where
-// the run names no route for it; such a run stays provisional and is never v-in-flight's pass.
 const v87RealAgentNotRun = "real-agent step not run"
 
-// v87RealAgentInputs is the staging route the continuation with real agents takes, each from the
-// environment: the model gateway's URL, the file holding its credential, and the staging Dispatch.
 var v87RealAgentInputs = []string{"LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL", "LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE",
 	"LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL"}
 
-// v87RealAgentStep is the state of the continuation with real agents: not run where the
-// environment names none of its route. A route named in part, or named at all while no route exists
-// to continue a preserved session of the earlier release with real agents, fails the run rather
-// than passing without it.
 func v87RealAgentStep(t *testing.T) string {
 	t.Helper()
 	var named []string
@@ -254,8 +237,6 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 				"omitted_version": 20261207052831, "first_failure": message, "applied": n,
 				"reached_boot": false, "loaded_revision": obsoleteHoldsLoadedRevision,
 			})
-			// A later migration that needs the default task refuses an issue in implementing that
-			// has none: the reason the control removes the default plan, observed at the chain.
 			for _, old := range db.issues {
 				if old.Phase == "implementing" && strings.Contains(message, "issue "+old.Issue+" at generation") &&
 					strings.Contains(message, "holds 0 tasks") {
@@ -297,8 +278,6 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	s := v87Snapshot{Rows: map[string]json.RawMessage{}}
 	for _, tab := range slices.Sorted(maps.Keys(v87RecordKeys)) {
-		// An evidence table a later migration creates is absent from an earlier release's
-		// database: it holds no record there.
 		var exists bool
 		if err := tx.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, tab).Scan(&exists); err != nil {
 			t.Fatalf("look for the v87 %s table: %v", tab, err)
@@ -313,9 +292,6 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 		case "issues", "project_pauses":
 			where = "project = $1"
 		case "claims":
-			// A claim's row leaves out the hashes of its secrets: boot_token_hash, capability_hash
-			// and terminal_capability_hash, where 20261222212959 keeps a stopped claim's
-			// capability_hash.
 			where = "lower(project) = lower($1)"
 			value += " - 'boot_token_hash' - 'capability_hash' - 'terminal_capability_hash'"
 		}
@@ -339,15 +315,6 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 	return s
 }
 
-// v87RecordKeys names, for each table the snapshot reads, the columns that say which record a
-// row is: the primary key where no migration of this release rewrites it. A step start keeps its
-// issue alone, since 20261207052831 rekeys step_starts by generation, task, kind, place and
-// starts, gives a no-plan issue's starts its default task and place, and 20261215102522 folds a
-// generation-0 copy of a run into its generation-1 twin; a phase keeps its issue and role. Each
-// table of v87EvidenceTables is keyed by its primary key, the same columns in the earlier
-// releases' schema as in this one's where the table is in both. An attestation keeps the five
-// columns of its key before 20261222161400_attestation_block_identity, which keeps every row and
-// adds task_block_id and attester_block_id to that key.
 var v87RecordKeys = map[string][]string{
 	"issues": {"key"}, "claims": {"token"}, "project_pauses": {"id"},
 	"issue_plans": {"issue", "generation", "version"}, "plan_tasks": {"issue", "generation", "task"},
@@ -357,16 +324,8 @@ var v87RecordKeys = map[string][]string{
 	"close_reads": {"issue"}, "close_comments": {"key"}, "production_checks": {"issue", "opened_at"},
 }
 
-// v87EvidenceTables are the tables of evidence main holds, beside the seven of v-in-flight's
-// records: attestations, defects, check states and their sets, close reads and comments, and
-// production checks. Each record of them before the migrations is still there after the
-// migrations and after the first candidate boot. Only defects, close_reads and production_checks
-// exist in the earlier releases' schema; the rest hold no record before the migrations.
 var v87EvidenceTables = []string{"check_state_sets", "check_states", "close_comments", "close_reads", "defects", "production_checks", "task_attestations"}
 
-// assertV87NoRecordDeleted fails where a record of before, in one of tables, has no record of
-// after (v87RecordKeys), naming boundary, what came between the two: "no record is deleted" of
-// v-in-flight's expected result.
 func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot, boundary string, tables ...string) {
 	t.Helper()
 	for _, table := range tables {
@@ -382,7 +341,6 @@ func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot, boundary 
 	}
 }
 
-// v87RecordIdentities is each row of rows, as snapshotV87 read table, by its v87RecordKeys columns.
 func v87RecordIdentities(t *testing.T, table string, rows json.RawMessage) []string {
 	t.Helper()
 	var decoded []map[string]json.RawMessage
@@ -490,7 +448,6 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 		tokens = append(tokens, f.Entry.Claim, f.Architect.Claim)
 		plans = append(plans, f)
 	}
-	// The process each claim of the carried issues recorded while the earlier releases ran.
 	keys := make([]string, 0, len(db.issues)+len(plans))
 	for _, old := range db.issues {
 		keys = append(keys, old.Issue)
@@ -521,11 +478,6 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 	}
 	r.boot()
 	if !paused {
-		// The earlier releases' agent processes ended with them. This release keeps a recorded
-		// process it did not launch until the runtime's own sweep (probe_interval_seconds) reports
-		// it gone, which the fake runtime reports only when told: a claim left in a turn waits for
-		// the turn's end, and one left launching waits for its registration. A claim this boot
-		// already launched again holds a process of its own and is not told anything.
 		for token, incarnation := range earlier {
 			if c := r.d.claim(token); c.Locator != nil && c.Locator.Incarnation == incarnation {
 				r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
@@ -535,23 +487,12 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 	return r, board, plans
 }
 
-// verifyV87ParentWaitsOnItsOpenChild pins #11699's behaviour for the no-plan parent the earlier
-// release left waiting on its open Dispatch child, a wait the release keeps (dispatch://INFRA-3320
-// R9, workflow's awaiting_children.go): while `dispatch read` shows the child open, the parent
-// stands in awaiting_children, its wait on the child holding the start of implementing. The
-// person then closes the child with the command line client, and the parent returns to
-// implementing, where its implementer claim continues: the same claim, in the session it held
-// while the parent waited, neither failed nor retired, which the walk that follows resumes
-// (verifyV87Continuation). It counts no launch of the parent's claims either way: whether the
-// boot launches again a claim whose earlier process ended is main's behaviour, not the wait's.
 func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *scratchDispatch, db earlyV87Databases) {
 	t.Helper()
 	for _, old := range db.issues {
 		if old.Form != "legacy-parent" {
 			continue
 		}
-		// The person reads and closes the child with the command line client, which sends
-		// Dispatch's own routes, as a person's shell does (v87PersonShell).
 		person, child := v87PersonShell(t, board), db.settled["open-child"]
 		if child == "" || v87CLIStatus(t, person, child) == "done" {
 			t.Fatal("v87 legacy parent check requires the seed's still-open child")
@@ -628,12 +569,10 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	}
 	resumeV87Claim(t, r, old.Issue, claim.RoleArchitect)
 	r.accept()
-	// The retro is the implementer's, which an issue carried in reviewing has not registered yet.
 	resumeV87Claim(t, r, old.Issue, claim.RoleImplementer)
 	r.retro()
 	r.merge()
 	r.waitPhase(phase.Done)
-	// A parent's continuing claim is counted nowhere (verifyV87ParentWaitsOnItsOpenChild).
 	if old.Form != "legacy-parent" {
 		if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
 			t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
@@ -646,9 +585,6 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	}
 }
 
-// v87PersonShell is the person's own `dispatch` shell on board: a personal token Dispatch minted
-// for the person the harness acts as there (`smoke`, dispatchCall), with the person scope, so the
-// command line client acts as that person through Dispatch's own routes.
 func v87PersonShell(t *testing.T, board *scratchDispatch) cliShell {
 	t.Helper()
 	minter := &personHandoverRig{t: t, baseURL: board.base, scratch: board}
@@ -656,7 +592,6 @@ func v87PersonShell(t *testing.T, board *scratchDispatch) cliShell {
 		token: minter.mintPersonalToken("v87-person", "person")}
 }
 
-// v87CLIStatus is key's status as `dispatch read --issue` prints it on its Status line.
 func v87CLIStatus(t *testing.T, shell cliShell, key string) string {
 	t.Helper()
 	out, code := shell.bun(nil, dispatchCLI(liveCLICheckout(t)), "read", "--issue", key)
@@ -672,12 +607,6 @@ func v87CLIStatus(t *testing.T, shell cliShell, key string) string {
 	return ""
 }
 
-// resumeV87Claim registers role's claim on issue, the walk's issue, where this release resumed a
-// session an earlier release recorded: in the session the launch's Resume spec names
-// (runtime.SpawnSpec.ResumeSessionID), as the resumed session's own process does, since a respawn
-// in another session is refused (`Worker respawn must resume the same agent session`). A claim the
-// walk already holds, or one this release spawned afresh, is left to the walk's next step, which
-// registers a session of its own (workerOf).
 func resumeV87Claim(t *testing.T, r *stepRecordsRig, issue string, role claim.Role) {
 	t.Helper()
 	token := r.tokenOf(issue, role)
@@ -718,7 +647,6 @@ func v87SchemaArtifact(t *testing.T, name string, value []string) {
 	}
 }
 
-// v87Launches is each Spawn and Resume one boot's fake runtime took, in order.
 func v87Launches(rt interface{ Calls() []fake.Call }) []map[string]string {
 	launches := []map[string]string{}
 	for _, call := range rt.Calls() {

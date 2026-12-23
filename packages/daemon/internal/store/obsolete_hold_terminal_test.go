@@ -31,7 +31,6 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 	if holds < 1 {
 		t.Fatalf("the obsolete holds migration stands at index %d of %d migrations, want one after the others", holds, len(all))
 	}
-	// The rows below are seeded on the schema every migration but the holds migration leaves.
 	if n, err := st.migrate(ctx, all[:holds]); err != nil || n < 1 {
 		t.Fatalf("migrate to the schema before the holds migration: %d, %v", n, err)
 	}
@@ -88,9 +87,6 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 		`["LEGION-801", "retro", null, null, "running", "", "retro", 0, null, null, null, null, null, null, "2026-12-19 09:00:00.000000"]`,
 		`["LEGION-802", "merging", null, null, "running", "", "merge", 0, null, null, null, null, null, null, null]`,
 	}
-	// Each released task's wait for its agent, on the one start obligation of its issue: its mark
-	// names that obligation's episode, LEGION-801's wait is dated at its issue's hold, and
-	// LEGION-802, with no hold time, is dated at the migration's own moment.
 	const starts = `select jsonb_build_array(t.issue,t.step_wait,t.agent_wait_effect=l.episode,l.subject,
 		case when t.issue='LEGION-801' then to_char(t.step_wait_since at time zone 'UTC','YYYY-MM-DD HH24:MI:SS.US')
 			else (t.step_wait_since is not null)::text end,
@@ -123,8 +119,6 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 		}
 	}
 
-	// With the holds migration omitted, both held tasks are still visible, so the conversion
-	// assertions cannot pass on an empty fixture.
 	check("with the holds migration omitted", places, wantHeld)
 	wantRetained := rowsAsText(t, st, retained)
 	if got := rowsAsText(t, st, `select key from issues where children_wait_owner='verify' and children_wait_start='testing'`); !slices.Equal(got, []string{"LEGION-803"}) {
@@ -133,8 +127,6 @@ func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 	wantWrites := []string{"[0, 0, 0, 0, 0, 0, 0]"}
 	check("worker writes before holds conversion", workerWrites, wantWrites)
 	check("starts before holds conversion", starts, nil)
-	// The two start obligations, their six points and their issues' two counters, and no run, entry,
-	// delivery, queued start or owed entry.
 	wantStarted := []string{"[0, 0, 0, 6, 2, 0, 2]"}
 	applyAndCheck := func(where string, count int) {
 		t.Helper()

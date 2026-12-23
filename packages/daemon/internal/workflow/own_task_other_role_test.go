@@ -7,7 +7,7 @@ package workflow
 // the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
 // owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
 // request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
-// an operator's retry starts the named task's worker told its own task's pull request.
+// the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
 
 import (
 	"context"
@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// retriedBy says whether starts holds a resend of an existing entry (record.SuperviseRequest.ResendEntry)
+// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
 // that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
 // whose task names the pull request number.
 func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {

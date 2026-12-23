@@ -70,8 +70,8 @@ type oneTaskStanding struct {
 }
 
 // oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
-// task takes: a failed claim's and an escalation's, which earlier releases wrote, and its owner's
-// stop of its task.
+// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
+// its owner's stop of its task.
 func oneTaskStandings() []oneTaskStanding {
 	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
 	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}

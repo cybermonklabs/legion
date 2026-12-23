@@ -3600,7 +3600,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	// A failed process can leave the current step's task pending on its claim.
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
@@ -3636,10 +3635,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
 		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
 	}
-	// The lane leases the row it runs (claimedRow) and executes it without settling, to model a stop
-	// after the launch but before the row is finished: the lease the lane took keeps the row where it
-	// is when the tester's start is queued (record.Store.EnqueueStart takes out only a row no live
-	// lease holds), and the row runs again once that lease lapses.
 	retry := claimedRow(t, runner, starts[0].row.ID)
 	if err := runner.execute(ctx, retry); err != nil {
 		t.Fatalf("execute the retry's start: %v", err)
@@ -3692,7 +3687,6 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	launches, suspends := implementerLaunches(), len(rt.CallsOf("Suspend"))
 	prompts := len(conn.Prompts())
 
-	// Run the outbox with the old retry still queued beside the new step's effects.
 	clock = time.Now().Add(10 * time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the transition's effects: %v", err)

@@ -300,7 +300,6 @@ func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	return r.heldStartTask(key), state
 }
 
-// restsOn checks the open approval on the root's own spec record.
 func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -1028,8 +1027,13 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 // pendingRegistered is what k11's negative control reads after a pending registration of run's
 // root: its step is closed, the state and the row read it as pending on P's document, the version
 // and the request ask, its catch-up names that request, it keeps its phase (standing) and its
-// slot, or holds none while in awaiting_children. A pending registration opens nothing and
-// sends no notice to the root's architect.
+// slot, or holds none where it waits on its open children in awaiting_children, and its
+// architect is told nothing of a basis; P's architect is told the pending registration (the
+// daemon's mark of that resting-root notice, restingTold, and a resting-root notice written on the
+// version the root waits on) wherever the daemon records P in a live tree (told), and no
+// resting-root notice at all elsewhere. The notices are read as they were written (writtenNotices),
+// whatever the outbox did with their rows since, so a notice wrongly queued and then finished
+// undelivered is read as well.
 func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -1066,7 +1070,8 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 // pendingEnded is what k11's negative control reads after an act that ends run's root's wait
 // without opening its step: the step is closed and registered on the root's own document with no
 // basis in the state, the row and the catch-up, the root stands where it stood, nothing opened,
-// and the end is told to the root's architect, with the act's maker named as actor.
+// and the end is told (basisEndedTold) to the root's architect, the act's maker named as actor,
+// and to P's architect wherever the daemon records P in a live tree (told).
 func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -1094,7 +1099,6 @@ func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standi
 	t.Logf("the wait of %s ended, its step %s; the end was told with actor %q", run.root.Key, step.Status, actor)
 }
 
-// basisEndedTold checks the root architect's recorded notice, even after delivery.
 func (r *personHandoverRig) basisEndedTold(run basisRun, ask, actor string) {
 	t := r.t
 	t.Helper()

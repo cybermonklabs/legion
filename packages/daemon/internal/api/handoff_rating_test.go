@@ -618,10 +618,10 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 
 // unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
 // transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
-// gives the issue back the phase it was held from, as a release of the hold in place leaves it
-// (recordtest.SeedAt, which releases its task there): the release committing after the completion
-// route read the issue held and before the fact took the lock every fact applies under. So the
-// route reads one phase and the workflow core another.
+// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
+// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
+// after the completion route read the issue held and before the fact took the lock every fact
+// applies under. So the route reads one phase and the workflow core another.
 type unholding struct {
 	workflowcore.CompletionRunner
 	pool  store.TxPool
@@ -686,9 +686,6 @@ func ratedStepRecords(t *testing.T, h *harness, key string) int {
 //     for its owner's stop, the hold this release writes there, and the workflow's own refusal of
 //     a stopped task (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
-	// standing is how the issue stands when its completion is sent: held from its phase for its
-	// owner's stop, or held from it and retried inside the fact's transaction before the workflow
-	// reads it.
 	type standing int
 	const (
 		held standing = iota

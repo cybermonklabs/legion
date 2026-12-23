@@ -47,8 +47,6 @@ func TestComposedWorkflowsSealV87(t *testing.T) {
 	p, board, dir := openV87Writer(t)
 	mode := os.Getenv("LEGION_E2E_COMPOSED_EARLY_SEAL")
 	if mode == "migrate" {
-		// openV87Writer has brought the restored copy of a real project to this release's schema
-		// with this release's own Store.Migrate, and its Dispatch has made its own database.
 		var newest int64
 		if err := p.st.Pool().QueryRow(t.Context(), `select max(version) from schema_version`).Scan(&newest); err != nil {
 			t.Fatalf("read the migrated copy's schema version: %v", err)
@@ -61,8 +59,6 @@ func TestComposedWorkflowsSealV87(t *testing.T) {
 	}
 	prior := readV87PrePlan(t, dir)
 	r := &ownerStepsRig{stepRecordsRig: v87SharedSteps(t, p, board, prior)}
-	// The daemon launches the project's controller here, which reads the controller's role file and
-	// skills from its repository's tree; the stand-in GitHub of this release answers no tree.
 	tree := v87ControllerTreeGitHub(t, r.github.url)
 	r.tune = func(o *overrides) { o.githubAPI = tree }
 	var settled map[string]string
@@ -74,7 +70,6 @@ func TestComposedWorkflowsSealV87(t *testing.T) {
 	case "unpaused":
 		settled = sealV87EarlyProject(t, r, prior)
 	case "schema":
-		// openV87Writer has applied only the pinned release's migrations to the blank store.
 		var records int
 		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from issues`).Scan(&records); err != nil || records != 0 {
 			t.Fatalf("fresh v28.13.1 schema contains %d issues: %v", records, err)
@@ -101,9 +96,6 @@ func TestComposedWorkflowsSealV87(t *testing.T) {
 	})
 }
 
-// v87ControllerTreeGitHub answers the controller launch's read of liveRepo's tree at the commit its
-// main stands at (base-main in the stand-in) with an empty tree, a repository with no role file or
-// skills, as GitHub answers such a repository; every other request goes to upstream unchanged.
 func v87ControllerTreeGitHub(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -158,9 +150,6 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		return made
 	}
 
-	// On a copy of a real project, the candidate's census names each case the copy already holds
-	// (LEGION_E2E_COMPOSED_V87_PRESENT, case to key) and each claim state it holds
-	// (LEGION_E2E_COMPOSED_V87_PRESENT_STATES); this release writes only the others.
 	present := map[string]string{}
 	if raw := os.Getenv("LEGION_E2E_COMPOSED_V87_PRESENT"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &present); err != nil {
@@ -181,8 +170,6 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 	if wroteWaiting {
 		r.walkIssue = walkIssue{key: waiting.Key, number: 11900}
 		r.seedAdmitted(waiting.Rank, waiting.LastSeq)
-		// A root waits on a person only while it holds its slot (record.CanWaitOnPerson): this
-		// release's own slot writer gives the started root the next free one, as admission does.
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			slots, err := records.Slots(ctx, tx)
 			if err != nil {
@@ -203,8 +190,6 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		r.cfg.Project, r.project, r.cfg.ControllerLaunch, controller, waiting.Key, architect, waiting.Rank, waiting.LastSeq)
 	r.boot()
 	waitV87SealLaunch(t, r, waiting.Key, controller, false)
-	// A running project's controller has registered; one left launching is a state the next boot
-	// of this release never launches again (controllerKeeper.keep).
 	registration := readyV87Controller(t, r, lastLaunch(t, r.rt, controller))
 	if err := os.WriteFile(v87ControllerSecret(t), []byte(registration.Secret), 0o600); err != nil {
 		t.Fatalf("keep the earlier controller's secret for its paused copy: %v", err)
@@ -282,8 +267,6 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 	}); err != nil {
 		t.Fatalf("earlier typed issue writers: %v", err)
 	}
-	// An admitted root at in_progress runs in a tree its admission opened under the workflow
-	// (seedAdmitted). Without that lifecycle, admission releases the root at its next pass.
 	if wroteAdmitted {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, admitted.Key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of the admitted root %s: %v", admitted.Key, err)
@@ -381,12 +364,8 @@ func askV87SealQuestion(t *testing.T, board *scratchDispatch, session, issue str
 	t.Logf("seal unpaused: Dispatch accepted question issue=%s session=%s", issue, session)
 }
 
-// v87ControllerSession is the earlier project's controller session, which the unpaused seal
-// registers and the paused copy's controller resumes.
 const v87ControllerSession = "ses_earlier_project_controller"
 
-// readyV87Controller registers launch's agent as the project's controller session and brings it to
-// ready, as the controller's pod does, and answers its registration.
 func readyV87Controller(t *testing.T, r *ownerStepsRig, launch runtime.SpawnSpec) api.ControllerRegisterResponse {
 	t.Helper()
 	_, registration := registeredLaunch(t, r.d, r.built, launch, v87ControllerSession)
@@ -399,8 +378,6 @@ func readyV87Controller(t *testing.T, r *ownerStepsRig, launch runtime.SpawnSpec
 	return registration
 }
 
-// v87ControllerSecret is the file under the chain's private directory (never the evidence, which
-// a hosted run uploads) that keeps the registered controller's secret across the stopped daemon.
 func v87ControllerSecret(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("LEGION_E2E_COMPOSED_EARLY_PRIVATE")
@@ -415,8 +392,6 @@ func pauseV87OldProject(t *testing.T, r *ownerStepsRig) (int64, string) {
 	const session = v87ControllerSession
 	token := claim.ControllerToken(r.project)
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	// The copy holds the controller the unpaused seal registered and readied. A controller's
-	// process outlives a restart of its daemon, so it acts with the secret it was registered with.
 	secret, err := os.ReadFile(v87ControllerSecret(t))
 	if err != nil || len(secret) == 0 {
 		t.Fatalf("seal paused: the unpaused seal left no controller secret: %v", err)
@@ -430,10 +405,6 @@ func pauseV87OldProject(t *testing.T, r *ownerStepsRig) (int64, string) {
 	if status != http.StatusOK || json.Unmarshal(body, &grant) != nil || grant.GrantID == "" {
 		t.Fatalf("the earlier controller's grant got %d: %s", status, body)
 	}
-	// v28.13.1's pause service refuses a pause under the tmux runtime this rig runs
-	// (pause.Unavailable), so once the registered controller has shown its grant, the stopped
-	// project takes the controller's pause through the same store writer and stop rows that
-	// service commits under the Kubernetes runtime.
 	r.d.stop()
 	by := store.PauseActor{Kind: store.PauseByController, Session: session}
 	paused, _, err := r.st.Pause(t.Context(), store.PauseRequest{Project: r.cfg.Project, By: by, At: time.Now().UTC(),

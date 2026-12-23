@@ -54,9 +54,6 @@ func TestAPlanOfTwoTasksWithNoNeedsStopsTheMigration(t *testing.T) {
 	}
 }
 
-// planOfTwoTasksThroughMigration seeds the plan of tasks a and b, b needing a where needs says so,
-// with task a held for its implementer's failed claim on its open run and the issue's copy held
-// from implementing for reason. It migrates once and reads the rows before any daemon boots.
 func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	t.Helper()
 	const key, task, role = "LEGION-415", "a", claim.RoleImplementer

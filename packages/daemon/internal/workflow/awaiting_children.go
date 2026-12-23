@@ -22,8 +22,8 @@ import (
 // admission slot and no role of it works, once no other task of it runs; another task's work goes
 // on beside the wait, under the admission it would have with no child open, and inherits nothing of
 // it. This file holds the one move every door takes — the transition's guard (Engine.transition),
-// the restart of a stopped task (startAtFirstStep), the first step of a task that comes due while
-// the run is under way (startReady, holdFirstStep) and the
+// the release of a hold (retryPhase), the restart of a stopped task (startAtFirstStep), the first
+// step of a task that comes due while the run is under way (startReady, holdFirstStep) and the
 // admission pass (StopForChildren, HoldPromotedStart) — what the move says, and the return the
 // admission pass makes once no open child is left (ReturnFromChildren).
 
@@ -93,8 +93,9 @@ type childrenHold struct {
 	EndedClaim claim.Token
 	// Readmission is the person's re-admission the held start would have named, which the wait
 	// keeps (record.ChildrenWait.Readmission) and the return's start
-	// names (ReturnFromChildren, start), nil for none: a stopped root's
-	// restart names its todo (startAtFirstStep, reading withReadmission), a re-admitted tree's member brought
+	// names (ReturnFromChildren, start), nil for none: a held root's
+	// release names its todo (retryPhase, startAtFirstStep, and a move of a review round the release
+	// settled, holdForChildren, each reading withReadmission), a re-admitted tree's member brought
 	// back names the tree's (HoldPromotedStart), a task's first step names what its start would
 	// have (holdFirstStep), and the admission pass's stop names the one its queued start named
 	// (StopForChildren, queuedReadmission).
@@ -102,8 +103,8 @@ type childrenHold struct {
 }
 
 // awaitChildren holds the start hold names of the task of s, its owner, on the issue's one wait on
-// its open children, and is the one move into that wait: the transition's guard, the restart of a
-// stopped task at its first step (startAtFirstStep), the first step of a
+// its open children, and is the one move into that wait: the transition's guard, the release of a
+// hold, the restart of a stopped task at its first step (startAtFirstStep), the first step of a
 // task that comes due (holdFirstStep) and the admission pass all write it here. s's walk is where
 // the caller holds its task, after any move of it (moveTask): each door has read it already, so
 // the move reads it no second time. In one transaction it
@@ -416,7 +417,7 @@ func unboundChildrenHold(stored *record.StoredPlan) bool {
 }
 
 // childrenHoldingTaskStart reads the open Dispatch children that hold a start of this task at to,
-// judged on this task's pull request: a merged pull request holds no start.
+// and this task's pull request. A merged pull request holds no start.
 func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
@@ -425,10 +426,6 @@ func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s Task
 	return e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
 }
 
-// childrenHoldingSamePhaseStart is R9's guard on a start of the phase this task stands in, which
-// the promotion of a re-admitted tree's mid-phase worker makes (HoldPromotedStart): the open
-// Dispatch children of the issue that hold it (childrenHoldingTaskStart), none where the role of
-// that step stands on an entry R9 exempts (samePhaseExempt).
 func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, error) {
 	open, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
@@ -466,7 +463,8 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // start adds once after the words naming the return and children that merged. A rebuilt testing
 // task carries the implementer's handoff and the return's reason (taskReported). For a move of a
 // join, reports contains every step's row, and the held task tells each report (moveReport). The
-// notice carries what noticeFor would have carried, with ended, the role whose step the move ends.
+// release of a hold (retryPhase) holds the task the same way. The notice carries what noticeFor
+// would have carried, with ended, the role whose step the move ends.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 	reports []record.PhaseRow, disclosure ...string,

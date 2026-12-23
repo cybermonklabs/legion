@@ -76,9 +76,6 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 	return plan
 }
 
-// seedHeldTask is recordtest.SeedHeldTask for the tests of package record, which cannot import
-// recordtest: it writes task, running or held, held at the place it stands for reason, as an
-// earlier release's hold left the row.
 func seedHeldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
 	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task.id, task.issue, task.generation, reason)
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4

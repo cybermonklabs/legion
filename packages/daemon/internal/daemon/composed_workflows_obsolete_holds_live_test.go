@@ -102,8 +102,6 @@ func composedObsoleteHolds(t *testing.T) {
 			return
 		}
 	}
-	// A run whose continuation with real agents did not run (v87RealAgentStep) is provisional: never
-	// v-in-flight's pass.
 	realAgent := v87RealAgentStep(t)
 	composedCapture(t, "obsolete-holds-complete.json", map[string]any{
 		"case": "obsolete-holds", "complete": true, "writer": obsoleteHoldsWriter, "early_in_flight": early,
@@ -218,7 +216,6 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 			assertObsoleteHoldsStart(t, pool, before, durable)
 		}
 	}
-	// writerProcess is the process the writer's daemon left in a turn on the busy agent's claim.
 	var writerProcess string
 	if before.Form == "agent-wait" {
 		if control == "drop-holds-wait" {
@@ -285,8 +282,6 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 		endObsoleteHoldsWriterTurn(t, r, before.Blocker.Claim, writerProcess)
 		worker := r.workerForObsoleteHoldsClaim(before.Blocker)
 		worker.take()
-		// The preceding implementer reports through the same route as a normal worker; the
-		// waiter must then get its first delivery, not the blocker's entry.
 		r.github.open(before.Blocker.Branch, r.number)
 		req := api.HandoffCompleteRequest{Summary: "The first task's change is ready", Commit: stepRecordsHead}
 		r.finish(worker, "implement", req, phase.Implementing)
@@ -334,11 +329,6 @@ func proveObsoleteHoldsForm(t *testing.T, pins obsoleteHoldsPins, before obsolet
 	})
 }
 
-// assertObsoleteHoldsTerminalStart holds the terminal place the writer held for its children to
-// the migration's ordinary start: the task runs at its original place and generation, its start
-// waits for its agent on the core's start obligation (agent_wait_effect), the issue stands at the
-// place's phase with no wait on its children, the prior-entry fence stands as it was, and no run or
-// queued start of the place stands yet.
 func assertObsoleteHoldsTerminalStart(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, previousFence string) {
 	t.Helper()
 	var at, phase, state, wait, fence string
@@ -372,9 +362,6 @@ func countObsoleteHoldsTerminalRuns(t *testing.T, pool *store.Pool, f obsoleteHo
 	return n
 }
 
-// observeObsoleteHoldsTerminalStart holds the booted daemon to starting the original terminal place
-// once while the writer's child is still open: the migration wrote no wait on the children, so the
-// start waits for nothing but its agent.
 func observeObsoleteHoldsTerminalStart(t *testing.T, r *stepRecordsRig, board *scratchDispatch, f obsoleteHoldsFixture) int {
 	t.Helper()
 	child := scratchIssueOf(t, board.base, f.Child)
@@ -544,8 +531,6 @@ func assertObsoleteHoldsPausedOrQueued(t *testing.T, pool *store.Pool, f obsolet
 	}
 }
 
-// assertObsoleteHoldsNoReviewDebt holds a reviewer the writer held after its handoff to the release
-// of any completed step: the migration wrote no step obligation, no point and no start for it.
 func assertObsoleteHoldsNoReviewDebt(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) {
 	t.Helper()
 	if starts := obsoleteHoldsStarts(t, pool, f.Issue, f.Task); len(starts) != 0 {
@@ -666,8 +651,6 @@ func (r *stepRecordsRig) workerForObsoleteHoldsClaim(e obsoleteHoldsEntry) *step
 	return c
 }
 
-// obsoleteHoldsIncarnation is the process the store records for token's claim: the incarnation
-// of its locator, which the writer's daemon wrote when it launched that process.
 func obsoleteHoldsIncarnation(t *testing.T, pool *store.Pool, token claim.Token) string {
 	t.Helper()
 	var incarnation string
@@ -678,16 +661,6 @@ func obsoleteHoldsIncarnation(t *testing.T, pool *store.Pool, token claim.Token)
 	return incarnation
 }
 
-// endObsoleteHoldsWriterTurn reports through the runtime's sweep that the process the writer's
-// daemon left in a turn on token's claim ended with that daemon. The candidate holds the
-// stale-plugin relaunch of a claim in a turn until the turn ends (supervise's refreshPlugin). It
-// probes a claim's process only when the claim's connection closes or a launch's boot or
-// registration deadline passes, and a claim stored working with no connection to this daemon
-// meets none of them, so a probe answer scripted for it is never asked for. It learns of that
-// process's end from the runtime's sweep alone, as the v87 boot's claims do (bootV87Candidate),
-// and the fake runtime's sweep reports only what the test emits (fake.Runtime.Emit). The claim
-// must still be working on the writer's process: anything else is a boot this proof does not
-// expect.
 func endObsoleteHoldsWriterTurn(t *testing.T, r *stepRecordsRig, token claim.Token, incarnation string) {
 	t.Helper()
 	c := r.d.claim(token)
@@ -742,8 +715,6 @@ func observeObsoleteHoldsLaunch(t *testing.T, r *stepRecordsRig, f obsoleteHolds
 	}
 	r.d.stop()
 	if os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "repeat-holds-launch" && f.Form == "failed" {
-		// The runtime the daemon launched through takes the claim's launch again, through its own
-		// Spawn or Resume (replayLaunches), so its record holds a second launch of the claim.
 		replayLaunches(t, r.rt, launchesSince(r.rt, f.Entry.Claim, 0))
 	}
 	n := len(launchesSince(r.rt, f.Entry.Claim, 0))
@@ -781,10 +752,6 @@ func obsoleteHoldsDelivery(t *testing.T, pool *store.Pool, token claim.Token) ob
 	})
 }
 
-// runObsoleteHoldsPredecessor runs test in role's archived daemon driver, with env after this
-// process's environment, and keeps the driver's output as log. refused, when set, is asked each
-// second while the driver runs; its first nonempty answer, a refusal a server of this process gave
-// the driver's daemon, ends the driver and fails the test with that answer.
 func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, log string, refused func() string) {
 	t.Helper()
 	prefix := "LEGION_E2E_COMPOSED_" + role
@@ -794,7 +761,6 @@ func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, 
 	}
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	// The watch has ended (watched) before refusal is read or refused's server is touched again.
 	var refusal string
 	watched := make(chan struct{})
 	go func() {

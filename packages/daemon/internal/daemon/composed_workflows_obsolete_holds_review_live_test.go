@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// obsoleteReviewQuiet is how long the booted daemon is watched for a reviewer start or launch it
-// must not make.
 const obsoleteReviewQuiet = 30 * time.Second
 
 func assertObsoleteReviewBeforeBoot(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, old obsoleteReviewHandoff) {
@@ -29,12 +27,6 @@ func assertObsoleteReviewBeforeBoot(t *testing.T, pool *store.Pool, f obsoleteHo
 	}
 }
 
-// observeObsoleteReview holds the booted daemon to what follows the release of a reviewer whose
-// handoff stood when the writer held it, in each of the three forms. The migration wrote no debt
-// for that reviewer, so nothing owes its failed claim an entry, and no reviewer start or launch
-// comes while the daemon runs, until a `legion claims retry` [INFERENCE from code reading of the
-// entry sweep: with no obligation the claim's given and served entry equal the run's, so it owes
-// nothing]. The accepted handoff stays as it was.
 func observeObsoleteReview(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture, saved obsoleteReviewHandoff) int {
 	t.Helper()
 	pool := r.st.Pool()

@@ -317,10 +317,11 @@ type PlanTask struct {
 	// rather than reading into it the admitted its place at no act derives. Such a task stands held
 	// from no phase (TaskStanding, Hold.From ""), so its issue stands at held itself (StandsAt). It
 	// is false for every other task, a task held from admitted among them, whose origin the record
-	// knows. A stop keeps it, as it keeps the task's place (StopTask); the end of the hold ends it
-	// (ReleaseTask, MoveTask); a carry that carries its run copies it (CarryPlan); a new task, and a
-	// copy that starts its plan from its start, holds none. The table holds it to a held or stopped
-	// task at no act whose hold is not for its children (plan_tasks_hold_origin_unknown_check).
+	// knows. A new reason of the hold keeps it (HoldTask), and so does a stop, which keeps the
+	// task's place (StopTask); the end of the hold ends it (ReleaseTask, MoveTask); a carry that
+	// carries its run copies it (CarryPlan); a new task, and a copy that starts its plan from its
+	// start, holds none. The table holds it to a held or stopped task at no act whose hold is not
+	// for its children (plan_tasks_hold_origin_unknown_check).
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time

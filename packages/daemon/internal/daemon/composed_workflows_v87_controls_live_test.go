@@ -39,8 +39,6 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	}
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log
-	// A process the probe starts can keep the output pipes open after the probe exits; its
-	// return must not wait on them.
 	cmd.WaitDelay = 30 * time.Second
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -64,9 +62,6 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	}
 	t.Logf("v87 overlap: v28.13.1 serves %s at %s; reading its rows", ready.Project, ready.Daemon)
 	before := snapshotV87(t, db.daemon, db.project)
-	// The two daemons meet at the project's hold in PostgreSQL, which the candidate's boot takes
-	// after it settles its Dispatch credential. That credential is the broker's, which the earlier
-	// release's Dispatch does not hold, so the candidate settles it against a Dispatch of its own.
 	nats := os.Getenv(liveNATSURLEnv)
 	board := newScratchDispatch(t, liveCLICheckout(t), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
 		testdb.PlainDatabase(t, "dispatch_v87_overlap"), t.TempDir())
@@ -144,9 +139,6 @@ func plantV87LostReviewClaim(t *testing.T, db earlyV87Databases) {
 	}
 }
 
-// plantV87LostIssueRecord deletes the admitted boundary issue, which holds no claim, after the
-// before snapshot read it: the red of the "no record is deleted" check (assertV87NoRecordDeleted),
-// which must name it.
 func plantV87LostIssueRecord(t *testing.T, db earlyV87Databases) {
 	t.Helper()
 	key := db.settled["admitted"]
@@ -162,8 +154,6 @@ func plantV87LostIssueRecord(t *testing.T, db earlyV87Databases) {
 	}
 }
 
-// assertV87StoredPause compares the paused copy with the earlier controller's receipt: the same
-// pause, still open, by that controller's session. The v87-ended-pause control ends it first.
 func assertV87StoredPause(t *testing.T, db earlyV87Databases) {
 	t.Helper()
 	conn, err := connectV87Database(t, db.pausedDaemon, "")
@@ -181,8 +171,6 @@ func assertV87StoredPause(t *testing.T, db earlyV87Databases) {
 	}
 }
 
-// assertV87LaunchesOnce fails when a claim that the first boot launched launches again in the
-// second boot: the claim would then launch two times.
 func assertV87LaunchesOnce(t *testing.T, first, second []fake.Call) {
 	t.Helper()
 	launched := map[string]int{}
@@ -199,10 +187,6 @@ func assertV87LaunchesOnce(t *testing.T, first, second []fake.Call) {
 	}
 }
 
-// replayLaunches has rt take each Spawn and Resume of calls again, with the same spec and the same
-// previous locator, through rt's own call path, which records each call before it answers: a
-// control's second launch of a claim, in the record that a launch check reads. The answers do not
-// matter.
 func replayLaunches(t *testing.T, rt *fake.Runtime, calls []fake.Call) {
 	t.Helper()
 	for _, call := range calls {

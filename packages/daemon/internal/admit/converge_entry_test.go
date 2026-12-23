@@ -595,7 +595,6 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 	}
 }
 
-// Seed the durable state the hold conversion leaves before the first sweep.
 func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, subject string, episode int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -755,9 +754,6 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			}
 			starts := convergeStarts(t, pool, key)
 			if tc.technical {
-				// The reviewer's own completion stands on its member run, so its debt has nothing to
-				// resend (workflowcore.StepEntryRepair's NoLegacySend): the sweep sends nothing, takes
-				// no report of the join and finishes no debt, whatever the reviewer's row decides.
 				if !slices.Equal(starts, before) {
 					t.Fatalf("the sweep changed the joined starts for a reviewer whose completion stands on its run: before %+v, after %+v", before, starts)
 				}

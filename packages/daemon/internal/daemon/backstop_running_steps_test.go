@@ -158,7 +158,7 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 					ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 				// b waits on a, so the plan has one task that no task needs, as intake requires
-				// (plan.Supported).
+				// (record.HoldPlanSinks).
 				tasks := []record.PlanTask{
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},

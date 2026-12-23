@@ -2381,8 +2381,6 @@ test("an operator's claim carries what the daemon last saw its agent do", () => 
   expect(LegionOperatorClaimResponse.safeParse(claim).error?.issues ?? []).toEqual([]);
 });
 
-// The state and operator goldens carry the cause, detail, time and attempts of a failed claim.
-// Older records can also carry the phase and reason of a hold. The two do not depend on one another.
 test("a failed claim carries its cause", () => {
   const state = fixture("state.json") as {
     issues: Record<
@@ -2411,7 +2409,6 @@ test("a failed claim carries its cause", () => {
     LegionStateResponse.parse(state).issues["LEGION-210"]?.workers?.implementer?.claim?.failure
   ).toEqual(record);
 
-  // A failure the migration backfilled carries no time. A cause outside the supported set is refused.
   failed.failure = {
     cause: "unrecorded",
     detail: "launch failures ran out",

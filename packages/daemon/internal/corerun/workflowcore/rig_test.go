@@ -79,7 +79,6 @@ type rig struct {
 	log *slog.Logger
 }
 
-// newRig seeds the issue standing at at on a migrated database of its own.
 func newRig(t *testing.T, at phase.Phase) *rig {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
@@ -205,7 +204,8 @@ func (r *rig) requireTableEntry(id composed.ID, open bool) {
 }
 
 // load is the state a new adapter loads for e, with what the runner keeps for the issue, in a
-// transaction with a commit scope, as the runner's apply loads (transact).
+// transaction with a commit scope, as the runner's apply loads (transact): a load that holds the
+// issue writes it and logs at the commit.
 func (r *rig) load(e workflow.Event) workflow.State {
 	r.t.Helper()
 	var s workflow.State

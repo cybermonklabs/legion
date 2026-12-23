@@ -2116,7 +2116,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		}
 		stuckPR := r.stuckPull(pulls)
 		if r.cause == stuckUndecided && stuckPR != nil && !reviewerAnswered {
-			// A different head cannot carry the earlier head's deadline back into this round.
 			if row.Decision != nil && row.Decision.DeferredStuck != nil && deferredReviewOf(row, stuckPR) == nil {
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return false, err
@@ -2137,8 +2136,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	return false, nil
 }
 
-// stuckPull is the pull request r, a round of pulls, is stuck on: the linked one it names
-// (round.other), else the task's own.
 func (r round) stuckPull(pulls roundPulls) *record.PullRequest {
 	if r.other != nil {
 		return r.other
@@ -2146,12 +2143,6 @@ func (r round) stuckPull(pulls roundPulls) *record.PullRequest {
 	return pulls.own
 }
 
-// undecidedRoundWaits says whether an undecided round of pr, judged on row, its reviewer's row,
-// waits on something other than its reviewer, so nothing is told of it and no reviewer is owed
-// again: a read of GitHub its reviewer's completion deferred the round's notice to, at pr's head
-// (deferredReviewOf), or a merge forward another role owes for the conflicted head the reviewer
-// reviewed (classify.ReviewedConflictingHead, record.OwedMergeForward), issue standing at at. The
-// round's settlement (settleReview) reads it, after it clears a deferral of another head.
 func undecidedRoundWaits(row record.PhaseRow, pr *record.PullRequest, issue record.Issue, at phase.Phase) bool {
 	if deferredReviewOf(row, pr) != nil {
 		return true
@@ -2522,10 +2513,6 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	// A return of a step to its own place counts as its pair, the phase with itself
-	// (phase.IsMovePair, step-step), so a hook counts a step that runs again as it counts every
-	// other return. A return into a phase it leaves that no pair names (phase.IsMovePair), which no
-	// step of a line this release takes makes, counts the pass alone.
 	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}

@@ -81,7 +81,7 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 	}
 	check("after deploy")
 	if version == 0 {
-		return // The old release is the control; there is no way-back header to read at that head.
+		return
 	}
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 	check("after way back")
 	for i, row := range rows {
 		if row.retire {
-			queue(i) // The old release can queue these 2 notice shapes again.
+			queue(i)
 		}
 	}
 	if _, err := st.Migrate(ctx); err != nil {

@@ -505,8 +505,6 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// Finish the real merger start as the outbox does, then report its failed launch
-// with a limit of one. The merger stays at the same entry but owns no queued retry.
 func exhaustMergerLaunch(t *testing.T, r *retroRig, key string) record.Run {
 	t.Helper()
 	run := roleEntryOf(t, r.pool, r.engine, key, claim.RoleMerger)

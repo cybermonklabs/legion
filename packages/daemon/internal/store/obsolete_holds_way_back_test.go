@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// obsoleteHoldsVersion is the version of 20261223082430_obsolete_holds, whose header carries the
-// way back to the release before a step's return to itself became a move (phase.IsMovePair).
 const obsoleteHoldsVersion = 20261223082430
 
-// obsoleteHoldsRelease names the release whose way back the header of 20261223082430_obsolete_holds
-// carries, as a failure to read that block names it.
 const obsoleteHoldsRelease = "the release that releases obsolete holds"
 
-// movePairBeforeSameStep is the preceding release's phase.IsMovePair, which its
-// validateOutboxPayload holds a hook prompt's move to: two different phases of its line or step,
-// or step-step. A phase of the line paired with itself is no move there, so that release refuses
-// such a row at every attempt. Its code is not in the tree, so this is a copy.
 func movePairBeforeSameStep(from, to phase.Phase) bool {
 	onLine := func(p phase.Phase) bool {
 		return slices.Contains([]phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing,

@@ -30,20 +30,12 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 	t.Parallel()
 	const head, earlier = "review-head", "earlier-head"
 	for _, tc := range []struct {
-		name string
-		// decision is the verdict the reviewer's row holds, "" for none; decided is the head it
-		// decides and completed the head the reviewer completed at, the pull request's head
-		// where "".
+		name                         string
 		decision, decided, completed string
 		person                       bool
-		// waitingRead leaves GitHub's answer whether the head merges unread.
-		waitingRead bool
-		// earlierRound has the reviewer's completion stand from before this run was raised.
-		earlierRound bool
-		// deferredRead has the reviewer's completion defer the round's notice to a read of GitHub
-		// at the pull request's head; mergeForward has the head conflict, with its merge forward
-		// asked of the implementer.
-		deferredRead, mergeForward bool
+		waitingRead                  bool
+		earlierRound                 bool
+		deferredRead, mergeForward   bool
 	}{
 		{name: "missing-verdict"},
 		{name: "approved-current-head", decision: "approved", person: true},
@@ -122,8 +114,6 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				}
 				return open
 			}
-			// The handoff the reviewer gave is its work of this entry; no sweep takes it back or
-			// rewrites it.
 			handoff := func() string {
 				t.Helper()
 				var got string

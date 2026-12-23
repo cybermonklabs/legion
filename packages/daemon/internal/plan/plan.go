@@ -705,10 +705,6 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	}
 	d := Deployment{Roles: BuiltinRoles()}
 	found := map[string]bool{}
-	// take adds the moves of a task whose steps Refusals takes: each move back of its line, which
-	// ends with the retro and the merge as the line of the task no task needs does (a task another
-	// task needs walks the same line without them), and each step that reports a fail with no step
-	// of the type implementation before it, which returns to itself.
 	take := func(steps []Step) {
 		line := Line(steps, true)
 		for at, from := range line {
@@ -753,6 +749,4 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	return found
 })
 
-// reportsFail is each phase whose step reports pass or fail and so can send its work back: the
-// tester's, the reviewer's, and a step of a role the issue's plan defines (readsPullRequest's doc).
 var reportsFail = map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: true, phase.Step: true}

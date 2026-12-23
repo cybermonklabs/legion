@@ -76,14 +76,12 @@ type Walk struct {
 	// StoppedReason is why a stopped task was stopped (record.PlanTask.StoppedReason), by its owner
 	// or by a failed step; "" for a task that is not stopped.
 	StoppedReason string
-	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim or
-	// record.HoldEscalated, as earlier releases held it; "" for a task that is not held.
-	HoldReason record.HoldReason
+	HoldReason    record.HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
 	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
-	// (taskStanding). A stop keeps it (stopTask); the end of the hold ends it on the walk as on the
-	// row (moveTask, closeMerged), and so does a walk that stands the task at another place
-	// (retroWalk). False where the run has no plan rows.
+	// (taskStanding). A new reason of the hold and a stop keep it (holdTask, stopTask); the end of
+	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
+	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
 	HoldOriginUnknown bool
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
@@ -207,7 +205,7 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 // with no plan rows, and for a stored task at no act whose issue already stands in a step (plan
 // rows written while the issue stood there, before any move named a place), the place of p on the
 // line (PlaceOf), the first that runs as p. Its callers hand it the phase the task's scope stands
-// at (TaskScope.at, standsAt), so the place and the phase are read from one walk.
+// at (TaskScope.at, standsAt, placedAt), so the place and the phase are read from one walk.
 func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	if !w.Stored || w.Place.Kind == "" {
 		return w.PlaceOf(p)
@@ -258,7 +256,7 @@ func (w Walk) runPlace(role claim.Role) (record.StepPlace, bool) {
 
 // planTask is w's task as its plan row holds it where it stands: its stored identity, id, state,
 // place, hold reason and whether its hold's origin is unknown, as the caller's moves left them on w
-// (moveTask), which is what record.StandingOfTask reads.
+// (moveTask, holdTask, releaseTask), which is what record.StandingOfTask reads.
 func (w Walk) planTask() record.PlanTask {
 	return record.PlanTask{ID: w.ID, Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
 }
@@ -517,10 +515,11 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // the role and the phase of that place, and none for a task moved to no act, done or left. The
 // steps are read with no hold, whatever hold the task carried into the move: each caller sets a
 // hold after the move where it holds one, and a hold reads other steps than this read gives
-// (record.RunningOf): a task's hold marks its step held (record.RunningStep.Held). So the move
-// that holds its task reads them again under the hold it sets (arrive, readRunning). s's walk then
-// stands where the task does, so s stands there too (TaskScope.standing), for whatever the caller
-// reads of it after the move.
+// (record.RunningOf): a task's hold marks its step held (record.RunningStep.Held), and a parent's
+// hold for its children from merging reads its step at its retro. So the move that holds its task
+// reads them again under the hold it sets (arrive, readRunning). s's walk then stands where the
+// task does, so s stands there too (TaskScope.standing), for whatever the caller reads of it after
+// the move.
 //
 // A move to verifying is refused as a move to done is: its place and state must derive done
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then
@@ -753,10 +752,10 @@ func failsIn(p phase.Phase, trigger TriggerKind) bool {
 // returnTarget is the place the failed step of w's task standing at at returns the work to when
 // the completion names none: the first step before it whose recorded type is implementation
 // (record.PlanStep.Type), as that step's place. ok is false where no step before it has that type:
-// the step then runs again at its own place (returnOf). A step of a role the issue's plan defines
-// may stand before its task's implementer, a task with no step of the type implementation, which
-// needs other tasks and whose steps read the pull request Legion opens for it, has none, and a
-// stored type that no plan gives may stand anywhere; each reaches that answer.
+// the task then stops (stopUnreturned). A step of a role the issue's plan defines may stand before
+// its task's implementer, a task with no step of the type implementation, which needs other tasks
+// and whose steps read the pull request Legion opens for it, has none, and a stored type that no
+// plan gives may stand anywhere; each reaches that answer.
 func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 	if at.Kind != record.PlaceStep || at.Position < 1 || at.Position > len(w.Steps) {
 		return record.TaskPlace{}, false
@@ -772,7 +771,7 @@ func (w Walk) returnTarget(at record.TaskPlace) (record.TaskPlace, bool) {
 // returnsUnnamed says whether trigger is the fail of the step of w's stored task that stands in
 // from, whose report names no step to return to (target the zero place): its work returns to the
 // step its plan reads from the steps' recorded types (returnOf). A step with no step before it has
-// no row of its fail in the table at all, and runs again the same way.
+// no row of its fail in the table at all, and its task stops the same way.
 func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target record.TaskPlace) bool {
 	return w.Stored && returnsWork(trigger) && target == (record.TaskPlace{}) && failsIn(from, trigger)
 }
@@ -780,12 +779,11 @@ func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target recor
 // returnOf is the row the failed step of w's task, of the issue keyed key, standing in from moves
 // by on trigger when its completion names no step to return to (returnsUnnamed): the return of its
 // work to the step its plan reads from the steps' recorded types (returnTarget), at that step's
-// place, or, where no step before it can take the work, runs the failed step again at its own place
-// as one return (again), as the workflow core's returnPlace runs a fail with no such step again.
-// The task does not stop. A task that stands at no place of from
-// (Walk.placeIn), and a line that holds no row of a return to an earlier step, are errors: the first
-// would otherwise run a step again where the task does not stand. A run with no plan rows, and every
-// other move, keeps row, whose target for a failed step is implementing, as today's line's.
+// place, or stops, where no step before it can take the work and the task stops instead
+// (stopUnreturned). A task that stands at no place of from (Walk.placeIn), and a line that holds
+// no row of the return, are errors: the first would otherwise stop the task as though no step
+// before it could take the work. A run with no plan rows, and every other move, keeps row, whose
+// target for a failed step is implementing, as today's line's.
 func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target record.TaskPlace, row Row, snapshot Snapshot) (Row, bool, error) {
 	if !w.returnsUnnamed(from, trigger, target) {
 		return row, false, nil
@@ -897,7 +895,8 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 // lostStep is the first step w's task still has to run whose role uses an unlisted model: the step it
 // stands at and each after it, or every step of a task at no act; none for a task at its retro or
 // its merge, done, left or stopped. A held task (record.TaskHeld) still has the step it stands at
-// to run: an earlier release's hold kept it there.
+// to run: a failed claim or its escalation holds it there, and a retry or a person's todo starts
+// that step again (retryPhase).
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	if !w.Stored || !w.State.RunningOrHeld() && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false

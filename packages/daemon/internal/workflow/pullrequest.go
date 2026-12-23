@@ -956,12 +956,15 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the task whose branch it is on (pullRequestScope), so the merge is taken on that task, where it
 // stands (TaskScope.standsAt; closeMerged), which only the task that merges walks to merging: one
 // in merging, where the merger merges and the merge is what ends that phase, and one held from
-// merging, by its owner's stop of its task at its merge or by a hold an earlier release wrote,
-// since the merge is the one fact GitHub never sends again. A merge before merging is the
-// architect's to act on, as the shipped daemon routes it: it is told, and the merge is taken once
-// the issue reaches merging (transition, through startMove). A merge into another Legion issue's
-// branch (OtherIssueBase) is no merge of the issue: it records the pull request merged with that
-// decision (record.PullRequest.MergedIntoIssueBase), writes no merge
+// merging, by a failed merger's claim, an escalation, its owner's stop of its task at its merge
+// or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
+// before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
+// the merge is taken once the issue reaches merging
+// (transition, through startMove). So is a merge while a parent is held from merging for its
+// children, which awaits no merge (it stands at its retro): the release of that hold moves it into
+// merging, which takes the merge (StartHeldRetro, through startMove). A merge into another Legion
+// issue's branch (OtherIssueBase) is no merge of the issue: it records the pull
+// request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
 // request does: the review round is asked again (reaskRound) and the
@@ -2118,10 +2121,10 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // closeMerged takes the merge of s's task, the task that merges (Walk.Merges), which awaits it in
-// merging (or is held from merging, a hold the move clears: a stopped task's or the upgrade's data
-// move's), on its merged pull request pr, the issue's merge. Only that task walks a merge
-// (plan.Line), so a pull request of a task another task needs never reaches it: that task never
-// stands in merging.
+// merging (or is held from merging, a hold the move clears: a failed merger's claim, an
+// escalation, a stopped task's or the upgrade's data move's), on its merged pull request pr, the
+// issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task another
+// task needs never reaches it: that task never stands in merging.
 //
 // Its take (takeMerge) is the one function where the two conditions of a merged issue's move meet
 // (dispatch://INFRA-5910 D4 and dispatch://INFRA-5580; the second change to land puts them

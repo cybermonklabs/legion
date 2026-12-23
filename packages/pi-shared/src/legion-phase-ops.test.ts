@@ -2637,8 +2637,6 @@ test("read_record hands on what a reviewing issue's round waits on from GitHub",
   expect(working.record).not.toHaveProperty("mergeWait");
 });
 
-// Use the daemon's own golden so the reader must preserve the failure the daemon served.
-// The failed claim need not belong to a held issue.
 test("a failed claim carries its cause", async () => {
   const { ops } = runtime();
   const golden = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };

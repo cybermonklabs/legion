@@ -153,7 +153,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					place: stepPlace(1)})
 			}
 			// z, needing every other task and never started, is the plan's one task that no task
-			// needs, as intake requires (plan.Supported).
+			// needs, as intake requires (record.HoldPlanSinks).
 			var sinks []string
 			for _, task := range tasks {
 				sinks = append(sinks, task.id)
@@ -212,8 +212,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "retry", "fresh retry":
-				// The operator's retry of the claim of b's open run (`legion claims retry`), which the
-				// workflow core owes again to that claim (Engine.SendOwedEntryOfStep).
 				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retry-reviewer",
 					intake.RestartPhase{Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), FreshSession: kind == "fresh retry"}, engine, admissionStub{})
 				if err != nil || result.Refusal != nil {

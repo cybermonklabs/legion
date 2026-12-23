@@ -96,7 +96,6 @@ func currentRead(act intake.DispatchArtifact) intake.PendingBasisRead {
 var theSeed = record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: gateDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: "ask-100",
 	Generation: 1, RegisteredAt: basisEngineNow}
 
-// basisTold counts design and basis notices for the root that registered the step.
 func basisTold(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	told := 0

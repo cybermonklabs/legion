@@ -78,7 +78,6 @@ func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 				if err := json.Unmarshal(kept, &got); err != nil || got.KeptApproval != tc.approval {
 					t.Fatalf("kept approval = %s (%v), want %+v", kept, err, tc.approval)
 				}
-				// The approval's notice leads the task, and the rest follows it after a blank line.
 				notice, remaining, found := strings.Cut(task, "\n\n")
 				if !found {
 					notice, remaining = task, ""

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// walkTodaysLineToAccepting takes key, admitted at a new generation, through its first step, which stores
-// the project's default steps as every run of this release does, and along today's line to
-// accepting.
 func walkTodaysLineToAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	firstStep(t, pool, engine, key)

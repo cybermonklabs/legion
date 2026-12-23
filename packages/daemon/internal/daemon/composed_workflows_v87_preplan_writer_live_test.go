@@ -74,8 +74,6 @@ func TestComposedWorkflowsCapturePrePlan(t *testing.T) {
 	forms := []string{"legacy-implementing", "legacy-reviewing", "legacy-parent", "held-early"}
 	project := os.Getenv("LEGION_E2E_COMPOSED_V87_COPY_PROJECT")
 	if project != "" {
-		// A copy of a real project: this release writes only the forms the copy lacks, into the
-		// copy's own project.
 		absent := strings.Split(os.Getenv("LEGION_E2E_COMPOSED_FORMS"), ",")
 		for i, form := range absent {
 			if !slices.Contains(forms, form) || slices.Contains(absent[:i], form) {
@@ -150,25 +148,10 @@ func TestComposedWorkflowsCapturePrePlan(t *testing.T) {
 	}
 }
 
-// newV87PrePlanRig is this release's newStepRecordsRigWith (step_records_rig_test.go) with each
-// root's spec approved in Dispatch. Where copyProject is empty the run's project is a new one of
-// its own, as newStepRecordsRigWith makes it; else it is the copy's own project, which the copy's
-// Dispatch already holds with its issues, and the walk files issues new to it. It files issues
-// issues, each with its spec, which the person approves (v87ApprovedIssue), seeds each as this
-// release admits it with its gate open on that spec (seedV87PrePlanRoot), boots and registers
-// each tree's architect.
-//
-// The rig's own seed records the gate on "spec-<key>", an id Dispatch never gives a document, so
-// the spec gate, which this release holds under its default, stood on no document Dispatch holds.
-// A later release reads that approval in Dispatch before it starts a merger, and would hold each
-// such root's merger for ever. Later releases' rigs seed the gate on the approved spec in the same
-// way (approvedIssue and seed(rank, seq, spec)).
 func newV87PrePlanRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, copyProject string, issues int) *stepRecordsRig {
 	t.Helper()
 	project, admission := copyProject, 16
 	if project == "" {
-		// A Dispatch project key is at most ten characters, and the daemon's project is its
-		// Dispatch project, so the run's project is a short one of its own.
 		project, admission = "SR"+randomSuffix(t)[:6], 4
 	}
 	proof.cfg.Project = project
@@ -201,8 +184,6 @@ func newV87PrePlanRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		seedV87PrePlanRoot(r, created.Rank, created.LastSeq, spec)
 	}
 	r.boot()
-	// The architect's pane is met at the boot's relaunch, so it is a live session before any
-	// restart: a restarted daemon re-observes a claim it finds live and does not launch it again.
 	for _, issue := range r.issues {
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
@@ -211,11 +192,6 @@ func newV87PrePlanRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	return r
 }
 
-// v87ApprovedIssue creates an issue of the rig's project titled title with its spec, as the
-// issue's owner states it, and has the person approve version 1 of that spec through Dispatch's
-// own review route. It answers the issue as Dispatch created it and the spec's id. The approval
-// comes before the caller's own write of the issue, whose answer carries the sequence the store
-// records, so the boot's catch-up replays none of it.
 func v87ApprovedIssue(r *stepRecordsRig, title string) (createdIssue, string) {
 	r.t.Helper()
 	var created struct {
@@ -238,12 +214,6 @@ func v87ApprovedIssue(r *stepRecordsRig, title string) (createdIssue, string) {
 	return created.createdIssue, created.PrimaryArtifactID
 }
 
-// seedV87PrePlanRoot is the rig's seed with the gate on spec: it records the walk's issue as the
-// daemon holds it the moment its architect's spec is approved, a root handed to Legion at
-// admitted, its gate opened on spec, its primary document, which the person approved at version
-// 1, its lifecycle under the workflow and its architect's claim a launch a previous daemon began
-// and never recorded, which the boot relaunches. Its pull request is recorded open at
-// stepRecordsHead, which GitHub reports clean.
 func seedV87PrePlanRoot(r *stepRecordsRig, rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()

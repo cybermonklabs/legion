@@ -405,12 +405,13 @@ var stepRolePhasesSQL = builtSQL(func() string {
 // rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
 // on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
 // task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands. A hold whose origin is
-// unknown (plan_tasks.hold_origin_unknown) needs no term of its own: the table holds it to a task
-// at no act (plan_tasks_hold_origin_unknown_check), which stands at admitted, ranked 0 as no phase
-// is, and never at step. A generation with no plan rows has no task row, and stands at no step.
-// Task ids are compared in the database's own collation, as Plan orders the tasks whose order the
-// workflow's rule takes (Plan's `order by plan_tasks.task`): that rule compares no two ids itself.
+// held from where the held or stopped task first in that order stands, at its retro where it is
+// held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
+// term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
+// which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
+// rows has no task row, and stands at no step. Task ids are compared in the database's own
+// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
+// `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
 	return (`coalesce((select w.at = '` + string(phase.Step) + `'
 		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state,
@@ -451,9 +452,9 @@ var phaseOrderSQL = builtSQL(func() string {
 // to the task's current join stands at its lead run's stored role's phase, or its lead plan step's
 // phase before that run starts, and ceases to stand when its own report is taken. Other runs keep
 // their stored role's phase. issue, generation, token and current are SQL expressions; taskMatches
-// is the condition on the run's task that follows them: the selected plan task's, where an empty
-// name keeps the check claim-scoped (StepStands for a delivery or a start, queuedStartStandsSQL for
-// a queued start, which keeps legacy starts so).
+// is the condition on the run's task that follows them, empty for a reader with no selected task
+// (queuedStartStandsSQL writes the queued plan task's, where an empty name keeps legacy starts
+// claim-scoped).
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
@@ -829,7 +830,7 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
-// starts (queuedStartStandsSQL), with the selected plan task $5, "" for none.
+// starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
 var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ` and ($5::text = '' or r.task = $5::text)`))
 
 // WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission

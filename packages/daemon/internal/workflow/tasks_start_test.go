@@ -272,7 +272,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
 					sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
 					// close, needing the fixing task and the sibling and never started, is the
-					// version's one task that no task needs, as intake requires (plan.Supported);
+					// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
 					// its own tester attests it, since the version adds it.
 					closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, fixingID, "sibling")
 					// The internal fact exercises needs without changing register_plan's public gate.
