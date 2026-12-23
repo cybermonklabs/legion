@@ -645,13 +645,13 @@ func consumerGenerationMetadata() map[string]string {
 // freshness write, and with no log line unless its handler failed. One it handles records the
 // event's time, whatever its handler decided.
 //
-// The one message it does not ack is one whose handling the stop gave up (handling cancelled,
+// One message it does not ack is one whose handling the stop gave up (handling cancelled,
 // StopDelivering): that is handed back, so the next holder of the durable redoes it at once
-// rather than this event waiting five minutes for the reconcile. Its writes are the upserts
-// reconcile makes too, so redoing what had in fact finished just before the stop gave it up
-// writes the same facts again. That hand-back is withheld once the hold's loss deadline has
-// passed (intakeDelivery.handBack), as the stop's own hand-backs are, and the message is then
-// the next holder's take-over to hand over.
+// rather than this event waiting five minutes for the reconcile. Redoing what had in fact finished
+// just before the stop gave it up writes nothing again of an effect claimed for the delivery
+// (appliedOnce, claimEffect), and makes its other writes again as any redelivery of the envelope
+// does (route). That hand-back is withheld where intakeDelivery.handBack says, as the stop's own
+// hand-backs are, and the message is then left with the durable for the next holder's take-over.
 //
 // The messages below are also handed back, for as many deliveries as the bound allows,
 // when their writes fail. One is a pull request's envelope whose head row could
@@ -662,19 +662,21 @@ func consumerGenerationMetadata() map[string]string {
 // against it. The write claims the envelope's delivery in its own transaction before it writes
 // anything (claimEffect, effectPullRequestHead), so a redelivery of an envelope whose write had in
 // fact landed writes nothing, and one whose write did not land writes it whole. The next is a
-// settlement of a pull
-// request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
-// handleChecksEnvelope): no table stores an open head's CI run, so no other write marks the issues
-// when a run concludes, and an acknowledged settlement leaves the state of a check CI proves as it
-// was while its run went on, until some other write of the issue marks it. A redelivery of a
+// settlement of a pull request's checks whose issues could not be marked owed
+// (errCheckStatesNotMarked, handleChecksEnvelope): the CI intake's record of check runs
+// (ci_check_runs) marks nothing, and the CI record watch leaves the mark of a record the listener
+// settles to that settlement (recordOwesMark), so no other write marks the issues when the last
+// run concludes, and an acknowledged settlement leaves the state of a check CI proves as it was
+// while its run went on, until some other write of the issue marks it. A redelivery of a
 // settlement whose mark had in fact landed marks the issues a second time, which costs one settle
 // that publishes nothing. Each is handed back with a delay (intakeDelivery.handBackOwn), and handed
 // back now rather than at the stop: this message wants redelivering to this same process, which
 // still holds the durable's hold and still routes that key to the one goroutine it is on. The
 // delay is what keeps a failure that repeats from spinning: the write is the same write each time,
 // so asking again within the second would buy nothing. The same delay and the same bound serve
-// both (headWriteRedeliverAfter, headWriteMaxDeliveries): a mark is one statement, as a head write
-// is.
+// both (headWriteRedeliverAfter, headWriteMaxDeliveries): their reasons are a database that
+// refuses writes or hangs, which fails a mark, one statement, as it fails a head write, one
+// transaction of several (upsertPullRequestHead).
 //
 // A push of a branch the importer could not take (errPushNotHandedOver, handlePushEnvelope) is
 // handed back the same way, under the same bound: the importer's pass leaves a source a recent
@@ -688,7 +690,8 @@ func consumerGenerationMetadata() map[string]string {
 //
 // A merge, or a settlement of a merged head, whose final head's CI runs the intake could not keep
 // (errMergedHeadCINotKept, keepMergedHeadCI) is handed back the same way, under the same bound:
-// once the listener's record of the head expires nothing else holds those runs. A redelivery of a
+// the keep is the only writer of the kept runs (RecordMergedHeadCI), and it reads them from the
+// listener's record of the head, so once that record expires nothing keeps them. A redelivery of a
 // merge finds its head write claimed, so the head write writes and reads nothing for it
 // (recordPullRequestHead); the merge's completion of a delivery row, for an author in the delivery
 // population, then pages the pull request's commits itself, once, where the first delivery's head
@@ -843,12 +846,12 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 }
 
-// headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
-// request's head row, or whose merge group event's record for the merge-group cancel, could not be
-// stored (deliver). It is not zero because the write that
-// failed is the same write each time: a plain Nak would have the server redeliver at once, and
-// a database that is refusing writes would then spin the consumer against it as fast as the
-// round trip allows.
+// headWriteRedeliverAfter is how long NATS waits before it delivers again an envelope whose own
+// write failed: each case of deliver's switch that sets notStored, those notStoredHandBack bounds
+// and a GitHub authority application, which has no bound (errGitHubAuthorityNotApplied). It is
+// not zero because the write that failed is the same write each time: a plain Nak would have the
+// server redeliver at once, and a database that is refusing writes would then spin the consumer
+// against it as fast as the round trip allows.
 //
 // What the delay does not do is give the in-flight slot back. A delayed Nak leaves the message
 // in the consumer's ack-pending set — nats-server's processNak moves that pending entry's
@@ -864,30 +867,33 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 // server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
-// headWriteMaxDeliveries is how many deliveries one envelope whose head row, or merge group
-// record, could not be stored gets before deliver acknowledges it and logs the loss. A merge
-// group record is held to the same cap for the same reasons; the reasoning below is the head
-// row's, which it was measured for. Without it there is no bound
-// at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
-// consumer's ack-pending set, so a write that fails the same way every time is redelivered
+// headWriteMaxDeliveries is how many deliveries one envelope whose own write failed gets before
+// deliver acknowledges it and logs the loss: each case of deliver's switch that notStoredHandBack
+// decides. A GitHub authority application is handed back past it with no bound, and logged at
+// ERROR once past it (logGitHubAuthorityHandBack). The reasoning below is the head row's, which
+// it was measured for; the other cases are held to the same cap for the same reasons. Without it
+// there is no bound at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in
+// the consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such
 // envelopes stop the intake outright, and everything behind them — every other pull request
 // and every workflow run — waits on a row nothing was ever going to write.
 //
 // Thirty is where the two costs it sits between cross. Too few, and a database away for a
-// minute loses a head row that nothing else repairs: a minute is six deliveries at
-// headWriteRedeliverAfter, and an outage is counted in minutes rather than in seconds, so a
-// cap of five or ten would throw away heads that waiting a little longer was always going to
-// write. Too many, and four envelopes hold the consumer's whole in-flight window for longer
-// than the thing that catches every other failure up. At thirty deliveries and a ten-second
-// delay, one envelope's hand-backs are 29 × 10 s = 4 min 50 s of wall clock, plus what each
-// refused attempt itself spends. A write Postgres refuses outright spends milliseconds, so
-// the window is held for about five minutes — the reconcile's own period, which is already
-// the longest any other failure of this intake waits. A database that hangs rather than
-// refusing spends up to intakeMessageTimeout on each attempt instead, which is a minute, so
-// thirty of them hold the window for about 35 minutes. That is the worst, and the cap is what
-// bounds it: without one the window is held for ever. A database away for anything up to its
-// own case's span still gets the head row written.
+// minute loses a head row that no reconcile pass repairs, since only a later `pull_request` event
+// for the pull request, or the read-through a recorded result makes, writes it: a minute is six
+// deliveries at headWriteRedeliverAfter, and an outage is counted in minutes rather than in
+// seconds, so a cap of five or ten would throw away heads that waiting a little longer was always
+// going to write. Too many, and four envelopes hold the consumer's whole in-flight window for
+// longer than the reconcile waits between its passes (ReconcileInterval). At thirty deliveries
+// and a ten-second delay, one envelope's hand-backs are 29 × 10 s = 4 min 50 s of wall clock,
+// plus what each refused attempt itself spends. A write Postgres refuses outright spends
+// milliseconds, so the window is held for about five minutes, the reconcile's own period. A
+// database that hangs rather than refusing spends up to intakeMessageTimeout on each attempt
+// instead, which is a minute, so thirty of them hold the window for about 35 minutes. That is the
+// longest a capped envelope holds it, and the cap is what bounds it: without one the window is
+// held for ever, as a GitHub authority application that is never applied holds its slot, since it
+// has no cap. A database away for anything up to its own case's span still gets the head row
+// written.
 //
 // The count it is measured against is the consumer's. A take-over that creates the durable again
 // at its ack floor starts it afresh: the consumer it creates has delivered nothing, so an envelope
@@ -897,9 +903,9 @@ const headWriteRedeliverAfter = 10 * time.Second
 // this cap is for, which is the in-flight window of one consumer (intakeMaxAckPending): the
 // window the new holder must not have held for ever is its own. It does mean the hand-backs are
 // bounded per holder rather than for all time where the take-over creates the durable again, so a
-// head row nothing can write costs thirty deliveries again after each such take-over — at a
-// take-over per rolling release, beside a cap whose whole run is five minutes, that is a cost no
-// reader of this slice can measure.
+// head row nothing can write costs thirty deliveries again after each such take-over: one more run
+// of the cap, about five minutes of an in-flight slot where Postgres refuses the write outright and
+// about 35 where it hangs.
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
@@ -907,9 +913,8 @@ const headWriteRedeliverAfter = 10 * time.Second
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write, a merge group record, or a settlement's
-// mark, to fail in (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to
-// logger, the intake's.
+// that is every delivery the intake allows an envelope's own write to fail in (allowed, its
+// headWriteMaxDeliveries), writing a metadata read that fails to logger, the intake's.
 //
 // A message whose metadata cannot be read is not a JetStream message at all (Msg.Metadata
 // answers an error for one with no JetStream reply subject). No count can be read from it and
@@ -927,10 +932,12 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 // errCheckStatesNotMarked marks a settlement of a pull request's checks whose issues could not be
-// marked owed (handleChecksEnvelope). No table stores an open head's CI run, so a run that
-// concluded changes no row a trigger marks, and the settlement's mark is the only write that tells
-// the check states settler to read the record again: deliver hands such an envelope back for
-// redelivery rather than acknowledge it, as it hands back one whose head row was not stored.
+// marked owed (handleChecksEnvelope). The CI intake's record of check runs (ci_check_runs) marks
+// nothing, and the CI record watch leaves the mark of a record the listener settles to that
+// settlement (recordOwesMark), so no other write marks the issues when the last run concludes,
+// only a later one (markOpenHeadsOwed at a take-over or a watch's attach, or another write that
+// marks the issue): deliver hands such an envelope back for redelivery rather than acknowledge it,
+// as it hands back one whose head row was not stored.
 var errCheckStatesNotMarked = errors.New("the check states of the issues holding the settled pull request were not marked owed")
 
 // handleChecksEnvelope processes one `kind:"checks"` envelope: the settlement the listener's CI

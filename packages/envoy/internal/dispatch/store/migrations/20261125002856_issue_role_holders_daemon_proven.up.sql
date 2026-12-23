@@ -18,9 +18,10 @@
 -- Adding a column with a constant default writes the catalog alone, so it rewrites no row. The
 -- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication wrote and each read
 -- of an issue's role holders read when this migration shipped (a read of them now reads
--- issue_role_session_holders), and holds it for the catalog write alone. It must first wait
--- for each transaction that holds the table: the runner bounds that wait at pgmigrate.LockTimeout
--- and retries within the run's shared budget (`internal/pgmigrate/doc.go`).
+-- issue_role_session_holders), and holds it until the migration's transaction commits with its
+-- version record. It must first wait for each transaction that holds the table: the runner bounds
+-- that wait at pgmigrate.LockTimeout and retries within the run's shared budget
+-- (`internal/pgmigrate/doc.go`).
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
 -- (`internal/dispatch/store/README.md`): a pair that release inserts

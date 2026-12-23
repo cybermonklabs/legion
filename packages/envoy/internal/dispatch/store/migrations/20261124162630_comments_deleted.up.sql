@@ -20,9 +20,11 @@
 -- predicate, so it can read the deleted ids without fetching the matching comments. The measured
 -- copy had no deleted comments.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads the heap of comments twice. On the measured copy the heap was 230 MB, and one
 -- read of it for this predicate took 0.25 s. Inserting a new comment adds no index entry. A
@@ -42,9 +44,10 @@
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. A search at a cut stays correct, but its anti-join has
 -- to find the deleted ids without the index. The runner records the version only after
--- a build that finished. At the next boot it drops the invalid index with DROP INDEX CONCURRENTLY
--- and builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover).
--- Do not drop it by hand.
+-- a build that finished. The next attempt to apply the migration, such as at a boot with
+-- DISPATCH_MIGRATE_STEP off or in `envoy-dispatch migrate` with it on, drops the invalid index
+-- with DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). Do not drop it by hand.
 create index concurrently if not exists comments_deleted
     on comments (id)
     where deleted_at is not null;

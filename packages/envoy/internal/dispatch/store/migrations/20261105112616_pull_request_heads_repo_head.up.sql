@@ -13,8 +13,12 @@
 -- The stored-head lookup suppresses read-through for an open or merged row, except a row an
 -- incomplete write left crediting another issue than the asking one, or none
 -- (`attribution_complete` false), which may be the asking issue's pull request.
--- Pull request events update that row; `delivery.ListStalePullRequestHeads` defines the
--- reconcile's rereads and their limits, with no elapsed-time rereads. A child's result on its
+-- Pull request events update that row. A row with a read_via (20261222142000), a pull request of
+-- a fork's parent repository, gets no event until the App is installed on that parent.
+-- `delivery.ListStalePullRequestHeads` defines the reconcile's rereads of the rows with no
+-- read_via and their limits, with no elapsed-time rereads; the reconcile's parent pull requests
+-- step reads an open row with a read_via again once `delivery.ParentPullRequestReadEvery` has
+-- passed since its last read (`delivery/parent_pull_requests.go`). A child's result on its
 -- parent's tab asks as the parent, whose check it is, so the child's stored head row needs no
 -- read-through once a complete write stored it; one an incomplete write left is read through.
 -- A closed-unmerged row does not suppress read-through: the reconcile skips it, and another

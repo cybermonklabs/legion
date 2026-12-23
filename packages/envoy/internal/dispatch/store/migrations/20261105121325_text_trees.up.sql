@@ -15,16 +15,20 @@
 --   sum         the SHA-256 of the text, exactly as pmdoc keys its own cache of the trees it reads
 --               (displayCacheKey). Keying on the text rather than on the row that holds it means a
 --               quoted reply, a question an edit carried over and two identical option labels
---               share one row, and that a text written twice is read once.
+--               share one row, and that a text written twice is stored in one row. Each write's
+--               store still reads the markdown again, unless this process's cache already holds
+--               that reading (pmdoc.DisplayTreeToStore).
 --   mode        the display mode the tree was read in (pmdoc.DisplayMode). This migration shipped
 --               with two: pmdoc.DisplayLatest (0) and pmdoc.DisplayVersion (1). The column has no
 --               check on its value, so pmdoc.DisplayBody (2), added later for bodies, needed no
 --               migration (package texttrees). Each reading of one text is its own tree
 --               (pmdoc.ReadForDisplay), so the mode is part of the key.
 --   version     pmdoc.DisplayTreeVersionNow(), the display parser version of the build that read
---               it. A stored tree is served only while the version that stored it stands at the
---               number the reading build holds, so a change to what a reader is shown raises that
---               number and every tree stored under the old one is simply never read again.
+--               it. A stored tree is served only while the version that stored it equals the
+--               number the reading build holds. A change to what a reader is shown raises that
+--               number, and a build at the new number never reads a tree stored under the old one.
+--               The build before still reads those trees while it serves or after a rollback, so
+--               retention keeps its version (texttreefill's retainBoundQuery).
 --   tree        the encoded tree, the bytes pmdoc.DisplayJSON answers, which is what a read puts in
 --               the response: a hit copies them and parses nothing.
 --
@@ -39,7 +43,7 @@
 -- holds no row until a pass writes one.
 --
 -- One index beside the primary key, on version alone. A read names the whole key - the version,
--- and the sum and mode of each text it asks for (texttrees' readKeysQuery) - and reads the
+-- and the sum and mode of each text it asks for (texttrees.ReadStatement) - and reads the
 -- primary key by its leading column. Until text_trees was partitioned (20261221081302), the
 -- background retention deleted the rows of every version it did not keep, in version order and
 -- bounded batches, and the primary key leads on sum, so that delete used this index instead.

@@ -33,9 +33,11 @@
 -- this migration is an image rollback alone; the columns and the index left behind are read by
 -- nothing that release runs.
 --
--- The ALTER takes ACCESS EXCLUSIVE on document_block_versions and the CREATE INDEX SHARE, both
--- held only for the catalog write and the empty build, over the table 20261108070000 altered the
--- same way: 9,881 rows on the load-test deployment and fewer in production.
+-- The ALTER takes ACCESS EXCLUSIVE on document_block_versions and the CREATE INDEX SHARE. The
+-- migration's transaction holds both until it commits with its version record, after the catalog
+-- write and the empty build, over the table 20261108070000 altered the same way: 9,881 rows on the
+-- load-test deployment and fewer in production.
+-- replaces: 20261116221539_document_block_versions_store.up.sql sha256:36e2c5dcd1727c5092b80c34b91a86c497b4192a290e81589251eb8de7d11443
 alter table document_block_versions add column store_version integer, add column store_owed_at timestamptz;
 
 create index document_block_versions_store_owed

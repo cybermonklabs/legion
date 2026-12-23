@@ -159,8 +159,9 @@ func recreateStops(t *testing.T, c *holdrecord.Client, holdID, left string) {
 	}
 }
 
-// commandBackup is `envoy-infra buckets backup`, a held command of the buckets-recreate and
-// buckets-restore workflows; the package names it by this text, and exports no constant for it.
+// commandBackup is the journal's `buckets backup`, a held command of the buckets-recreate and
+// buckets-restore workflows that no envoy-infra command of this build runs; the package names it
+// by this text, and exports no constant for it.
 const commandBackup = "buckets backup"
 
 func journal(t *testing.T, c *holdrecord.Client, holdID string) (holdrecord.Done, uint64) {

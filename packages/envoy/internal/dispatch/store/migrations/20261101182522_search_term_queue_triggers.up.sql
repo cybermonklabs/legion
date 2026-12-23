@@ -47,18 +47,20 @@
 --
 -- Under pgmigrate.LockTimeout either side can lose that race, and the runner retries only 55P03
 -- (pgmigrate.Locking.RetryLockTimeouts, which store/store.go calls), so a deadlock either answers
--- a request 500 or fails the boot. Half a second, shorter than deadlock_timeout (1 s by default),
--- makes this migration give up first instead, before either deadlock check runs: it fails with
--- 55P03 having applied nothing, the writer finishes, and the runner retries within the run's
--- shared budget (`internal/pgmigrate/doc.go`), then at the next boot if exhausted. This is 0074's
+-- a request 500 or fails the migration run. Half a second, shorter than deadlock_timeout (1 s by
+-- default), makes this migration give up first instead, before either deadlock check runs: it
+-- fails with 55P03 having applied nothing, the writer finishes, and the runner retries within the
+-- run's shared budget (`internal/pgmigrate/doc.go`), then, once that is spent, at the next boot
+-- with DISPATCH_MIGRATE_STEP off or the next `envoy-dispatch migrate` with it on. This is 0074's
 -- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it. It
 -- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
 -- has waited deadlock_timeout, so an autovacuum of asks, comments, issues, messages or
 -- document_search outlasts this migration's statement wait if the runner's first lock did not
--- cancel it. A holder through every attempt fails that boot. Where the Deployment rolls, above one
--- replica (RollingUpdate), the release before keeps serving; at one replica it is recreated, so the
--- release before has stopped (infra/gcp/dispatch.go, dispatchStrategyFor). The next boot applies
--- it.
+-- cancel it. A holder through every attempt fails that run. Where a step-off boot fails so and the
+-- Deployment rolls, above one replica (RollingUpdate), the release before keeps serving; at one
+-- replica it is recreated, so the release before has stopped (infra/gcp/dispatch.go,
+-- dispatchStrategyFor). The next boot with the step off, or the next `envoy-dispatch migrate` with
+-- it on, applies it.
 --
 -- Every statement is a set, create function or create trigger and rewrites no stored row.
 -- The census of 2026-10-30 measured comments at 110 MiB and messages at 20 MiB;

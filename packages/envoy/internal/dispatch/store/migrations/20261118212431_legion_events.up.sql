@@ -136,10 +136,10 @@
 -- legion_event_parts holds the messages of a transaction the daemon split over several messages
 -- (each but the last carries `more: true`) until its last message arrives: the intake then applies
 -- every event of the transaction in one batch and deletes the parts, so no observation holds a
--- value of a transaction it has not read whole. A part is held only where it follows the cursor or
--- the part before it, under the same run and store. Each reset of the cursor's row deletes the
--- project's parts (legion_event_cursors.state_url above), and legion's recordWhole says which whole
--- reads delete them:
+-- value of a transaction it has not read whole. A part is held only where it follows the cursor,
+-- in the cursor's store, or continues the part before it under that part's run and store. Each
+-- reset of the cursor's row deletes the project's parts (legion_event_cursors.state_url above),
+-- and legion's recordWhole says which whole reads delete them:
 --
 -- - project and first_seq are the part's identity: the project, and the first sequence the part
 --   carries. last_seq is its last.

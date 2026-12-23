@@ -49,10 +49,12 @@
 -- the schema it installed then and keeps serving.
 --
 -- It is written after the store's backfill, as 20261123080000, 20261125125701, 20261127114415,
--- 20261128205540 and 20261129030553 are: it is
--- numbered above backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier
--- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,
--- fresh and upgraded alike. Both ways it finds what 20261129030553 left and leaves the same values.
+-- 20261128205540 and 20261129030553 are: it is numbered above backfillVersion
+-- (cmd/dispatch/supertag_nodes_test.go) and above every earlier type migration, 20261129030553
+-- the newest of them, so it runs after all of them on every store that applies the files one by
+-- one. On each store that runs it, it finds what 20261129030553 left and leaves the same values.
+-- A store whose schema_migrations records no version runs the baseline 20261222175100 instead,
+-- which covers this file: it records the file and runs none of its statements.
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it, and every migration
 -- after it, over a backfilled store and holds the resulting schema to the file as it stands now.
 --
@@ -66,7 +68,7 @@
 -- stated as the tuple it is, a `value` tuple whose kind is the attribute's name and whose far end
 -- is its value as text, since a node row's attributes column is the projection of its tuples.
 --
--- The runner applies a migration in one transaction, so the commit is the one moment the schema
+-- The runner applies this file in one transaction, so the commit is the one moment the schema
 -- changes, and the triggers of 20261109051232 announce it once, at that commit, so every running
 -- server installs the new types and the new version together.
 --
@@ -74,9 +76,10 @@
 -- (20261109013400), setting columns to literals. No statement reads a row to write one: each node and
 -- each tuple is written out below as the row it is, a tuple states the value the node row above
 -- it carries, and an update sets a node's whole `attributes`, the value the node held before this
--- migration with this migration's values in it. Every row carries now(), the start of the runner's
--- transaction, as the moment it was made or stated, as the rows of 20261123080000, 20261125125701,
--- 20261127114415, 20261128205540 and 20261129030553 do. 20261129030553 stamps its `version`
+-- migration with this migration's values in it. Every row it inserts carries now(), the start of
+-- the runner's transaction, as the moment it was made or stated, as the rows of 20261123080000,
+-- 20261125125701, 20261127114415, 20261128205540 and 20261129030553 do; a node it updates keeps
+-- the `made_at` and `made_by` it had. 20261129030553 stamps its `version`
 -- tuples with now() at its own apply, so this file's, stamped with now() at a later apply, carry a
 -- later `at`. A reader at a moment (graphstore.AsOfOut, in graphstore/read.go) keeps the newest
 -- tuple at or before that moment for each far end (`order by kind, to_kind, to_id, at desc, seq

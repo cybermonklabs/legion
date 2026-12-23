@@ -51,7 +51,8 @@
 -- stay in `spec_check_results`; without the receipts, a release carrying this migration could read
 -- each run again while GitHub still holds its report and write its results a second time. If the
 -- table is empty, the down migration drops it and deletes the version row in the same transaction,
--- so the next boot of a release carrying this migration applies it again.
+-- so a release carrying this migration applies it again at its next boot with
+-- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on.
 
 create table spec_check_run_reads (
     repository text not null check (repository = lower(repository)),

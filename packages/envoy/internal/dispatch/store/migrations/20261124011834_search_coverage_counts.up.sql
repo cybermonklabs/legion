@@ -136,11 +136,12 @@
 -- and against such a writer (the server's own, the earlier build's while it serves during a rolling
 -- deployment, or an external writer's) the migration usually gives up first: it fails with 55P03
 -- having applied nothing, the writer finishes, and pgmigrate retries within the run's shared
--- budget, then at the next boot if exhausted (internal/pgmigrate/doc.go). lock_timeout bounds each
+-- budget, then, once that is spent, at the next boot with DISPATCH_MIGRATE_STEP off or the next
+-- `envoy-dispatch migrate` with it on (internal/pgmigrate/doc.go). lock_timeout bounds each
 -- wait alone, so where the migration's waits for the tables before the writer's put its request for
 -- the writer's table 500 ms to 1 s after the writer began to wait for the migration, the writer's
 -- deadlock check runs first and ends the writer with 40P01. An uncancellable vacuum holder through
--- every first-lock attempt can still fail boot. Other sessions cannot reach the four new tables
+-- every first-lock attempt can still fail the run. Other sessions cannot reach the four new tables
 -- before commit. Once applied, a write that refreshes an issue holds that issue's state row until
 -- it commits, so two writers of one issue's inputs take that row in turn; the writes of Dispatch
 -- that change an issue's text take its embeddings row first (embeddings_enqueue), as the embed
@@ -160,7 +161,7 @@
 --
 -- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
 -- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.
--- An uncancellable holder through every first-lock attempt can still fail boot.
+-- An uncancellable holder through every first-lock attempt can still fail the run.
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:191e36a646e32ba1e87f33c067b94ac47b90090819572d041ccf90a08b590d2f
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:e492a6ad141f5da6882b8668105f8f4b152b8a29855aca12267b81526ce62f20
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:ab354757f92b0f59f396b5949248abf3a6fd818507ad5b46253cd68ebe3c7af1

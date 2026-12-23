@@ -63,8 +63,8 @@
 -- store/embedding_project_key_fill.go).
 --
 -- This migration creates one function and one trigger. CREATE TRIGGER takes SHARE ROW EXCLUSIVE
--- on embeddings for the catalog write alone - a write of the table waits behind it, a read does
--- not - and rewrites no row.
+-- on embeddings and holds it until the migration's transaction commits with its version record -
+-- a write of the table waits behind it, a read does not - and rewrites no row.
 -- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:7657bf5ca360adadc76a4a4cb34b3f8308d57e16a5e3e9708092d79e8e7ee8a3
 -- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:71b95b7f1f171792d08d10e82b979b7662d0a1766e394acd2c71b6f8ed0dee09
 -- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:e24107bbfa84e0e2a230ac4cab2df897ce1f4cc5ef3a0cd66ad3c20c1d8b881e

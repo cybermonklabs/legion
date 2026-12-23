@@ -35,12 +35,15 @@
 -- meaning_vectors (triggers of 20261212052521), so the HNSW graph of the project's meaning_vectors
 -- partition takes an insert too once it is built.
 --
--- What it costs at boot. The build reads every heap page of embeddings in each of its two passes
+-- What the build costs. The build reads every heap page of embeddings in each of its two passes
 -- and builds the graph of the kind's vectors, which it reads out of TOAST, in
 -- maintenance_work_mem, which the runner sets for the build (pgmigrate.IndexBuildMaintenanceWorkMem
--- says why). During a rolling update, earlier pods can keep serving while it runs; under
--- `strategy: Recreate`, the old pods stop first and the build's time is downtime. Strategy
--- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- says why). During a rolling update, earlier pods can keep serving while it runs. Under
+-- `strategy: Recreate`, the old pods stop first, so the build's time is downtime where the new
+-- pod's boot builds the index (DISPATCH_MIGRATE_STEP off, the default). With the step on,
+-- `envoy-dispatch migrate` builds it, and where that step runs as a Job before the rollout, the
+-- old pods serve during the build. Strategy selection is in packages/envoy/infra/gcp/dispatch.go
+-- and dispatch_kube.go.
 --
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
@@ -54,8 +57,9 @@
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot runs this migration again, and the runner drops an invalid index
--- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
+-- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the arm plans as it did before this index, at that cost.
 create index concurrently if not exists embeddings_cosine_message_block

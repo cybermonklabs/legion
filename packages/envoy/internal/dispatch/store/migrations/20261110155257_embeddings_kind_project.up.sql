@@ -13,7 +13,8 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table and a wait for every older snapshot between them.
+-- over the table, each after a wait for every open transaction that has written the table, and
+-- after the second pass a wait for every snapshot older than it.
 -- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:3413c970e123ec633158a084c2307aa785e73b29f96a3f03c97e1bcd32e580ee
 -- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:8777790a8f20902afb0522f69f00d76c7c1be36d0615f624a1531e5bc4ebdcfd
 --
@@ -21,8 +22,8 @@
 -- (`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and
 -- 20261110064913's label trigger rather than between them. Nothing of the fill reads this index:
 -- the cursor is a one-row table of its own, the label trigger reads the row being inserted, and
--- the pass walks embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies
--- every version schema_migrations lacks in version order, so a database that ran a text of
+-- the pass walks embeddings_pkey by keyset (store/embedding_project_key_fill.go). The runner
+-- applies every version schema_migrations lacks in version order, so a database that ran a text of
 -- 20261109120000 from before that migration merged, one that built the index inside it, already
 -- holds a valid index of this name and IF NOT EXISTS skips the build there. No text a replaces
 -- line of 20261109120000 names builds the index. A database that ran a pre-merge text of it
@@ -62,18 +63,17 @@
 -- shipped that walk was embeddings_cosine's iterative scan - 20261109120000's LOOP plan, 289.7 ms
 -- for a large project - where this index would have given a small project's rows an exact read
 -- at 13.7 ms. That is the whole of what an invalid index costs the read path, and it is why this
--- build is safe to leave to the next boot.
+-- build is safe to leave to the next run of the migrations.
 --
 -- Nothing has to be repaired by hand. The version is recorded only after a build that finished,
--- so the next boot runs this migration again, and the runner drops an invalid index of this
--- name on this table with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS
--- alone would not cure
--- it: Postgres skips the statement for any relation of that name, an invalid index included,
--- and a boot that skipped it that way would record the version over a half-built index for
--- good. A build that keeps failing is a lock or an old snapshot the boot's log names, not an
--- index to drop by hand - and a hand that does drop it is left with the plan above until the
--- next boot builds it again.
+-- so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch migrate` with it
+-- on, runs this migration again, and the runner drops an invalid index of this name on this table
+-- with DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone would not cure it: Postgres skips
+-- the statement for any relation of that name, an invalid index included, and a run that skipped
+-- it that way would record the version over a half-built index for good. A build that keeps
+-- failing is a lock or an old snapshot the runner's log names, not an index to drop by hand - and
+-- a hand that does drop it is left with the plan above until the next run builds it again.
 create index concurrently if not exists embeddings_kind_project
     on embeddings (kind, project_key)
     where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part');

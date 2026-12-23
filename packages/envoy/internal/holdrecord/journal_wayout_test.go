@@ -277,11 +277,13 @@ func wayOutRows(t *testing.T) {
 		}
 	})
 
-	// envoy-infra buckets backup takes a snapshot of each copied bucket, so it runs under a hold:
-	// the first command of buckets-recreate and buckets-restore, Repeatable, and Stoppable with a
-	// stop that left nothing changed, since it writes only the archive outside the hub. The
-	// recreate, which deletes the bucket, needs the backup's done entry; the restore does not, since
-	// a lost bucket cannot be backed up and restores from an archive an earlier hold took.
+	// buckets backup is the journal's step that takes a snapshot of each copied bucket, which no
+	// envoy-infra command of this build runs. The operator's grant holds a snapshot only while a
+	// hold is set (natsgrant.Operator), so it is a held command: the first of buckets-recreate and
+	// buckets-restore, Repeatable, and Stoppable with a stop that left nothing changed, since it
+	// writes only the archive outside the hub. The recreate, which deletes the bucket, needs the
+	// backup's done entry; the restore does not, since a lost bucket cannot be backed up and restores
+	// from an archive an earlier hold took.
 	t.Run("buckets backup runs first in a buckets-recreate hold, again and again, and the recreate needs it", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)

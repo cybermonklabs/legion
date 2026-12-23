@@ -3,9 +3,9 @@
 -- INFRA-3994: a result's stored role is the role its session holds on the recording issue, as
 -- the Legion daemon published it (issue_role_holders at this release, issue_role_session_holders
 -- since 20261203183106), never the role the request names. A session or a person that holds no
--- role of the issue records its result with no role, stored as the empty string (api/results.go,
--- resultRoleOf). The role check of 20261102122200_check_results refuses '', so it is widened to
--- take it beside every role it took.
+-- role of the issue records its result with no role, stored as the empty string
+-- (api/issue_role_holders.go, readIssueActorRole). The role check of 20261102122200_check_results
+-- refuses '', so it is widened to take it beside every role it took.
 --
 -- The statement widens what the schema allows and narrows nothing, which a rolling update
 -- requires (`internal/dispatch/store/README.md`): the release before

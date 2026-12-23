@@ -10,13 +10,16 @@
 -- open asks at a cut do this read for every ask of every project. On a copy of production's event
 -- log (813,034 events, 2026-11-19), the read of the state of every ask at a cut took 2,382 ms with
 -- the indexes that production had, and 1,534 ms with this index. The index holds only the events
--- of those types, keyed by the ask's id in the payload and in id order for each ask. So the read
--- finds the newest of them at the cut with no sort. The index includes created_at, which the read
--- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
--- first key, but its predicate names four of these seven types, so it cannot serve this read.
--- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
--- opening event ids (events.openedEventIDsQuery), a copied ask's history
--- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
+-- of those types, keyed by the ask's id in the payload and in id order for each ask. The read
+-- fetches each of the ask's state events through it and sorts them: askEvents reads them in a
+-- subquery that OFFSET 0 keeps apart, and PostgreSQL pushes no order or limit into it (asof's
+-- ownEvents). The index includes created_at, which the read compares with the cut. On the copy it
+-- was 1.7 MB. events_ask_payload_id (0030) has the same first key, but its predicate names four of
+-- these seven types, so it cannot serve this read.
+-- It also serves reads built on asof.AskEventsAtCut: ask edits and answers
+-- (inboxsql.AskEventsSource), opening event ids (events.openedEventIDsQuery,
+-- events.AskOpenedEventIDSQL), a copied ask's history (docs.copiedAskHistoryStatement) and a
+-- session's answers (sessionanswers.cutAnswerEvents).
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),
@@ -27,9 +30,11 @@
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads reads this file and compares the two lists,
 -- and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --
--- Why `created_at is not null`. Every read of this index compares created_at with a cut (the asks
--- shadow's `created_at <= cut`, asof.AsksWordingUnknownStatement's `created_at > $2`), which
--- implies it, since the comparison is strict. A present read of an ask's events names no time, so
+-- Why `created_at is not null`. Every read of this index goes through asof's askEvents, whose
+-- subquery tests `created_at > '-infinity'`: every event passes that test, and it implies the
+-- predicate, since the comparison is strict. The reads compare created_at with the cut outside
+-- that subquery (the asks shadow's `created_at <= cut`, asof.AsksWordingUnknownStatement's
+-- `created_at > $2`). A present read of an ask's events names no time, so
 -- it cannot take this index, and its plan stays the plan it had before this index. With the type
 -- list alone, three present reads (the edits and answers of an issue's asks and of one ask, and an
 -- agent's answers) read an ask's events through this index in place of events_ask_payload_id, the
@@ -41,27 +46,31 @@
 -- serves a read that compares created_at, and not one that does not, though the column is not
 -- null, because the planner does not count the column's constraint as proving the predicate.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads all of events two times; on the copy, events and its indexes were 1,359 MB.
 -- This change did not measure the build's time, which depends on the machine.
 --
 -- replaces: 20261120004316_events_ask_state.up.sql sha256:131fd3f971eb36c33c2b99213d8cedbefd10a3085168b1f509e73c8ad48df223
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:a98c6f0d37510a6bd59f75ce41178e56894eec17d567ffe3afca432d22ba99f0
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next attempt to
+-- apply the migration, such as at a boot with DISPATCH_MIGRATE_STEP off or in
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_ask_state
     on events ((payload->>'id'), id desc) include (created_at)
     where type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and created_at is not null;

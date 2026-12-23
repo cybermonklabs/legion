@@ -35,19 +35,17 @@ func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 // A boot judges and applies what its prepare did not read as recorded, and nothing else. The
 // prepare reads every row of schema_migrations and judges each against the whole set, in one
 // transaction under the runner's advisory key (prepareVersionTable, pgmigrate.ReconcileRecorded);
-// a migration that judgment read as recorded is applied, so the runner takes no locked
-// transaction or connection of its own for it. Before this, a boot of an already-migrated
-// database took one for every migration of the set, on every boot of every process, and 339
-// times over in cmd/dispatch's memory suite (dispatch_memory_test), which starts a server per
-// measured window.
+// the runner applies nothing for a migration that judgment read as recorded, so it takes no
+// locked transaction or connection of its own for it. Without that skip, every boot of every
+// process would take one for each migration of the set, even on a database that records them all.
 //
 // The three migrates below are the three cases: an empty database, where every migration is
 // applied and judged; the same set again, where nothing is; and a set with one migration more,
 // where that one alone is applied and judged, so the skip cannot be a boot that does nothing.
 //
-// Control: take the `recorded[migration.Version]` skip out of applyPending and the second
-// migrate judges all five again (5, not 0), and the third all six (6, not 1), and this fails on
-// the first of them.
+// Control: take the `case recorded[m.Version]:` skip out of pgmigrate.PlanRun, whose plan
+// applyPending runs, and the second migrate judges all five again (5, not 0) and the third all six
+// (6, not 1), and this fails on both.
 func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,10 +1,11 @@
 -- 20261130120654_search_records.up.sql
 -- replaces: 20261130120654_search_records.up.sql sha256:ce0b842c25950bbda79be338a76b6c167ba4d516e74de7b75970248e65ffec59
 --
--- A record of each search Dispatch answers, from every caller, and of each hit a person opens
--- from a search in the command bar. The request log holds no query text (accesslog's package
--- comment), so these tables are where what a search asked, who asked it, which client sent it,
--- why it fell back to keywords and how long each step took are kept.
+-- A record of each search runSearch handles, which search_records below lists, and of each hit a
+-- person opens from a search in the command bar. A related-item check searches outside runSearch
+-- and stores no record. The request log holds no query text (accesslog's package comment), so
+-- these tables are where what a search asked, who asked it, which client sent it, why it fell
+-- back to keywords and how long each step took are kept.
 --
 --   search_records
 --                      one row per search runSearch handles: GET /api/v1/search, GET
@@ -30,10 +31,12 @@
 -- beside this one while the release rolls. Its searches store no record, and its answers carry no
 -- search_id, so the command bar reports no hit opened from one of them.
 -- replaces: 20261130120654_search_records.up.sql sha256:e1eab9db9d80811cae3d7bb424768fd5e822c2a27be5c866e87a910aeef6899f
+-- replaces: 20261130120654_search_records.up.sql sha256:66a1990cb58fce845a619a0c627a00d0a791027960f778c22e0692c05afdb4dd
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every search's record and every opened hit,
--- and its last statement makes the next boot of this release apply this migration again.
+-- and its last statement makes this release apply this migration again at its next boot with
+-- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on.
 --
 -- drop table search_opened_hits;
 -- drop table search_records;

@@ -4,17 +4,20 @@
 -- one build is served its chunks by a process running another. A rolling update and a rollback run
 -- two builds behind one load balancer at once, and each image carries its own build's web dist
 -- alone: a tab holding build A's page asks for A's content-hashed chunks, and whichever process
--- answers must have them. Every process publishes its dist's assets at boot, before it listens
--- (internal/dispatch/dashboard.Publish), and answers a local miss under /assets/ from here
--- (routes.AssetStore).
+-- answers must have them. Each build's assets are published before any process of that build
+-- serves (internal/dispatch/dashboard.Publish): by `envoy-dispatch migrate`, or, with
+-- DISPATCH_MIGRATE_STEP off, by each process at boot, before it listens. Every process answers a
+-- local miss under /assets/ from here (routes.AssetStore).
 --
--- dashboard_builds is one row per build that has served: its build id (the hex of the first 16
--- bytes of sha256 of its compiled index.html, routes.DashboardBuild), the entry chunk its page
--- names (`/assets/index-*.js`, which a tab compares to tell builds apart), the commit its image was
--- stamped with ('' for an unstamped build), and when a process first and last started on it, on
--- the database clock. The page's ETag hashes those index.html bytes only when the server inserts
--- no RUM head into the page: routes' servePage inserts that head before it hashes the page. The
--- boot's prune keeps the builds a live process runs and the 20 started most recently
+-- dashboard_builds is one row per published build: its build id (the hex of the first 16 bytes of
+-- sha256 of its compiled index.html, routes.DashboardBuild), the entry chunk its page names
+-- (`/assets/index-*.js`, which a tab compares to tell builds apart), a commit column that
+-- dashboard.Publish leaves at its default '' (each process records its own commit in
+-- server_processes), and when a process first and last started on it, on the database clock. A
+-- publication sets both times when it inserts the row and renews last_started_at when the row is
+-- there. The page's ETag hashes those index.html bytes only when the server inserts no RUM head
+-- into the page: routes' servePage inserts that head before it hashes the page. The prune that
+-- follows each publication keeps the builds a live process runs and the 20 started most recently
 -- (dashboard.Prune), so last_started_at is what a restart renews.
 --
 -- At this release dashboard_assets held each file once by its path below the dist
@@ -39,8 +42,9 @@
 -- replaces: 0136_dashboard_assets.up.sql sha256:7b35f616ece1d22a4e4189956693b9e9c72bd00bd1ce6ac8f8586bac05851c9a
 -- replaces: 0136_dashboard_assets.up.sql sha256:952bfd84dfa1052058c777e7926611ed33bf974f623f4a9ebe92aa1fd1e8380f
 -- The preceding release still served its own pages from its image. An image
--- rollback leaves these tables in place for the next release that uses them; that release's boot
--- prunes unused assets subject to `dashboard.Prune`'s build retention rule.
+-- rollback leaves these tables in place for the next release that uses them; that release's
+-- dashboard pass, run by its `envoy-dispatch migrate` or, with DISPATCH_MIGRATE_STEP off, by each
+-- boot, prunes unused assets subject to `dashboard.Prune`'s build retention rule.
 create table dashboard_builds (
     build text primary key,
     entry text not null,

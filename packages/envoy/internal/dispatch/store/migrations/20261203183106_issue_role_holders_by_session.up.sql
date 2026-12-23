@@ -22,12 +22,14 @@
 -- and the stored recorded_at: a row the release before wrote names neither claim nor works_step.
 --
 -- A server of this release writes both tables (api/issue_role_holders.go, putIssueRoleHoldersFrom):
--- it replaces the issue's rows in issue_role_session_holders, then writes issue_role_holders one
--- row per role — the holder whose claim works the role's step, else the newest (recorded_at, then
--- session), the fold it keeps. A server of the release before writes issue_role_holders
--- alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept primary key still
--- takes, so while both builds serve during this release's roll that server answers 200 and loses
--- nothing. Its write reaches issue_role_session_holders through the trigger below.
+-- one statement deletes the issue's rows of issue_role_session_holders and of issue_role_holders,
+-- and, where the body names a holder, a second inserts the new by-session set together with one
+-- issue_role_holders row per role — the holder whose claim works the role's step, else the newest
+-- (recorded_at, then session), the fold it keeps. A server of the release before writes
+-- issue_role_holders alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept
+-- primary key still takes, so while both builds serve during this release's roll that server
+-- answers 200 and loses nothing. Its write reaches issue_role_session_holders through the trigger
+-- below.
 --
 -- role_holders_mirror fires after every insert, update and delete on issue_role_holders and mirrors
 -- the row into issue_role_session_holders: an insert or update upserts the (issue_key, session) row
@@ -62,8 +64,10 @@
 -- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
 -- previous fold a publication's event names read issue_role_session_holders and fold it to one
 -- session per role (api/issue_role_holders.go, readIssueRoleHolders). The release that moved those
--- reads added no migration: the dual write, the transaction marker, the trigger and its function,
--- both tables and issue_role_holders' primary key stay as this file made them, and servers of
+-- reads added no migration. Since then, 20261222141800_role_holder_session_proof has added
+-- issue_role_session_holders.daemon_proven and replaced the body of role_holders_mirror(), which
+-- also sets daemon_proven false on a row it updates. The dual write, the transaction marker, the
+-- trigger, issue_role_holders and its primary key stay as this file left them, and servers of
 -- earlier releases still read issue_role_holders while a release rolls out. The contract half
 -- ends the dual write and the trigger and drops issue_role_holders' own key, no earlier than every
 -- running Dispatch server runs a release that reads nothing from issue_role_holders and every
@@ -84,11 +88,15 @@
 -- silence (the decode ignores a field the shape does not declare), and two sessions of one role
 -- are refused a coded `400`.
 -- There is no down file. The way back is the one transaction that closes this header, run against
--- Dispatch's database with this release's servers stopped,
+-- Dispatch's database with every server of this release or a later one stopped,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
 -- migration. It drops the trigger, its function and the new table, and deletes this migration's
--- version row, so the roll forward runs this file again. It costs nothing the release before holds:
--- issue_role_holders is untouched, so the sessions it names and their roles stand.
+-- version row, so the roll forward runs this file again. Where
+-- 20261222141800_role_holder_session_proof is recorded, add `delete from schema_migrations where
+-- version = 20261222141800;` to that transaction: the drop of the table drops the daemon_proven
+-- column that migration added, and only a run of that migration adds it again. It costs nothing
+-- the release before holds: issue_role_holders is untouched, so the sessions it names and their
+-- roles stand.
 --
 -- begin;
 -- drop trigger role_holders_mirror on issue_role_holders;

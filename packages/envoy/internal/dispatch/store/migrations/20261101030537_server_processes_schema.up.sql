@@ -17,10 +17,11 @@
 -- as lacking the bucket.
 --
 -- Three columns with constant defaults, which Postgres records in the catalog, and file_store,
--- nullable with no default: adding them rewrites no row, so the ALTER takes ACCESS EXCLUSIVE on
--- server_processes only for the catalog write. The release before this one names its columns in
--- every insert and select it makes on the table, so it neither reads nor writes these, which is
--- what a rolling update requires of a migration (`internal/dispatch/store/README.md`).
+-- nullable with no default: adding them rewrites no row. The ALTER takes ACCESS EXCLUSIVE on
+-- server_processes and holds it until the migration's transaction commits with its version
+-- record. The release before this one names its columns in every insert and select it makes on
+-- the table, so it neither reads nor writes these, which is what a rolling update requires of a
+-- migration (`internal/dispatch/store/README.md`).
 --
 -- Nothing else is read, locked or rewritten.
 -- replaces: 20261101030537_server_processes_schema.up.sql sha256:3e46e88a911489957da10e9d3243d86f9711f6ffcce168ff364151e22ca486cb

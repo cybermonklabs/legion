@@ -33,12 +33,12 @@
 -- The body's comment above the index's `create index` says "the runner applies each migration
 -- inside one transaction"; the runner does so for an unmarked migration such as this one, and runs
 -- one whose first line is the `pgmigrate:non-transactional` marker outside a transaction. That
--- comment says the build reads the table's rows,
--- "which the census holds to its size limit"; no census checks this migration now. The runner
--- bounds the build as it bounds each statement of an unmarked migration, by
--- `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut there rolls the
--- migration back and fails the boot. That comment also names "latestReviewBy" among the index's
--- reads; no function of that name exists now, and the reads are the two named above.
+-- comment says the build reads the table's rows, "which the census holds to its size limit"; no
+-- census checks this migration now. The runner bounds the build as it bounds each statement of an
+-- unmarked migration, by `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut
+-- there rolls the migration back and fails the run that applies it, a boot or `envoy-dispatch
+-- migrate`. That comment also names "latestReviewBy" among the index's reads; no function of that
+-- name exists now, and the reads are the two named above.
 --
 -- During the roll, and during any image rollback, a review written by the earlier release without
 -- `event_seq` would have ranked below even older sequenced reviews: an approval would read as the
@@ -55,10 +55,10 @@
 -- Except for inserts with no matching event, an unsequenced review therefore predates `0120`; its
 -- `ACCESS EXCLUSIVE` lock waits for transactions that already inserted a review.
 -- The body's comment above `create function artifact_reviews_own_row` names `docs.WriteReview`
--- twice; no function of that name exists now. The review writes are `docs.QueueReview` and
--- `docs.Ledger.QueueReview`: each inserts the review before it appends the review's event, then
--- writes the row's `event_seq` itself in the same transaction, so the trigger finds the row
--- sequenced and leaves it.
+-- twice; no function of that name exists now. Every review write goes through `docs.queueReview`,
+-- which `docs.QueueReview`, `docs.Ledger.QueueReview` and the carry's `docs.writeCarriedReview`
+-- call: it inserts the review before it appends the review's event, then writes the row's
+-- `event_seq` itself in the same transaction, so the trigger finds the row sequenced and leaves it.
 --
 -- The trigger adds no second table lock. A trigger on `events` would need its `SHARE ROW EXCLUSIVE`
 -- while holding `artifact_reviews`, against a carried approval that appended an event and then

@@ -4,11 +4,12 @@
 -- Two branches open at once each re-stated graph_edges from 0142's arms: 20261101143211 added an
 -- ask's parts (each current part's part_of edge to its ask, each link a current part holds, and
 -- the split of 0142's comments.replies_to_block arm by the node id's prefix), and 20261101144855
--- filtered the block_refs arm by block_ref_listed, so a typed block's pointer is listed only
--- while its target has a type the attribute allows. Timestamps sort them, so the later one
--- replaced the view the earlier one wrote and the ask arms went with it. This states the view
--- once, with every arm of both. 20261105014808, the next migration to re-state graph_edges,
--- starts from this arm list.
+-- filtered the block_refs arm by block_ref_listed, so a typed block's pointer to a document's
+-- block is listed only while that block has a type the attribute allows; block_ref_listed reads
+-- document_blocks alone, so a pointer into a block of an ask, a comment or a message is listed
+-- whatever that block's type. Timestamps sort them, so the later one replaced the view the
+-- earlier one wrote and the ask arms went with it. This states the view once, with every arm of
+-- both. 20261105014808, the next migration to re-state graph_edges, starts from this arm list.
 --
 -- It creates nothing and rewrites no row. Of what its arms read, the tables ask_blocks and
 -- ask_block_refs are 20261101143211's, and the column block_refs.to_types and the function

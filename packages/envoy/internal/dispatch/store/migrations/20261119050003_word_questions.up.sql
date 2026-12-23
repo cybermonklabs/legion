@@ -18,10 +18,11 @@
 -- of written_at.
 --
 -- state tracks whether a row is pending, done or failed (with attempts, next_attempt_at and
--- last_error for retryable event classification). A done row holds its verdict, model (the model
--- the provider served), and words (the words the person asked about). about_words is true when
--- verdict is one of the three about words ('asks_word_meaning', 'cannot_understand',
--- 'jargon_complaint'), which store.ReaderWords reads.
+-- last_error for retryable event classification). A done row holds its verdict, model (for a
+-- Define use, the model the provider says served its define call, else the configured deployment
+-- that call names; null where neither is known), and words (the words the person asked about).
+-- about_words is true when verdict is one of the three about words ('asks_word_meaning',
+-- 'cannot_understand', 'jargon_complaint'), which store.ReaderWords reads.
 --
 -- word_records_cursor is a singleton table (singleton = true, event_id starting null) reserved
 -- for tracking the highest events.id read by an event-classification pass. Nothing at this head
@@ -33,10 +34,12 @@
 -- (internal/dispatch/store/README.md, "A migration must leave the release before it able to read
 -- and write the schema"). Its identifier is a UTC timestamp;
 -- replaces: 20261119050003_word_questions.up.sql sha256:aaa3b53831609093f79e4e73762630880fb31a3cbef3b933531369eadfdec9e5
+-- replaces: 20261119050003_word_questions.up.sql sha256:0ff155a7d68eaa754be3d007c61563c0b32dcb277bd670921904492033cc03b1
 -- `migrationid` requires such a timestamp, not an order: migrations main took since sort after it,
 -- and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- next boot with DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on
+-- (internal/dispatch/store/migrate_out_of_order_test.go).
 create table word_questions (
   id bigint generated always as identity primary key,
   source text not null check (source in ('event', 'define')),

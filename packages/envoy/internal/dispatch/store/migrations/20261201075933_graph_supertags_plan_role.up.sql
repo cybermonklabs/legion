@@ -19,9 +19,10 @@
 -- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
 -- `uncertainty_reason`, `shaped`, `from_ask`, `replaced`, `decided_by`, `kept_by` and
 -- `kept_text_sum`) and `ask`'s `shaped`, each read from version 12. A raise of the version by a
--- change that is not an element's writer sets that element's `creatable_since` to the new version
--- plus one where it was the new version or less, so none of them is created before the release
--- that holds the pass that writes their nodes. This migration moves the `creatable_since` of each
+-- change that is not the writer of a staged element sets that staged element's `creatable_since`
+-- to the new version plus one where it was the new version or less, so none of them is created
+-- before the release that holds the pass that writes their nodes; an element a build already
+-- creates keeps its `creatable_since`. This migration moves the `creatable_since` of each
 -- of their nodes from 13 to 14 and leaves its `since` at 12: a store at version 13 whose nodes
 -- kept 13 would have every build of this release create them.
 --
@@ -30,7 +31,9 @@
 -- that handles its version (20261109051232): without this one a binary built for version 13
 -- installs version 12, which declares no `plan_role`. This migration sorts above 20261129151022,
 -- which moves every block type to 12, so the runner, which applies the pending migrations in
--- ascending order, runs it after that one on every store, and it moves them from 12 to 13.
+-- ascending order, runs it after that one on every store that applies the files one by one, and
+-- it moves them from 12 to 13. A store whose schema_migrations records no version runs neither
+-- file: it runs the baseline 20261222175100, which covers both.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and writes each node and its
 -- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an
@@ -44,7 +47,7 @@
 -- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are the
 -- first three pending type migrations. It checks every block type's version after this file and
 -- after 20261201193844, then applies every later migration and holds the resulting schema to the
--- file. The runner applies each file once, in one transaction, and the triggers of 20261109051232
+-- file. The runner applies this file once, in one transaction, and the triggers of 20261109051232
 -- announce the change at its commit; its inserts are not repeatable, so it joins no second run
 -- (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A run by hand under
 -- `psql -v ON_ERROR_STOP=1` stops at its first insert, on graph_nodes' primary key (kind, id), and

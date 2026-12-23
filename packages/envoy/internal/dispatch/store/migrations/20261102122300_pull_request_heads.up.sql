@@ -16,12 +16,18 @@
 --   attribution_source the persisted source category of the deciding rank, or 'none'.
 --   title, url         what the event or the App read said, for a reader.
 --   event_at           the pull request's updated_at as the event reported it; an older event
---                      arriving after a newer one leaves the row as it is.
+--                      arriving after a newer one leaves the row as it is but for closed_at and
+--                      opened_at (20261206090014): an older close still advances closed_at, and
+--                      an older reopen opened_at, to its event time where that is later than the
+--                      stored one (writeHeadLifetime).
 --   checked_at         when Dispatch last read the pull request from GitHub: the reconcile or a
 --                      read-through reading it through the App, or a `pull_request` event whose
 --                      own read was complete. On an open or merged row, null asks the reconcile
 --                      to read it at its next pass; `delivery.UpsertPullRequestHead` lists the
---                      writes that leave it null. Elapsed time alone does not trigger another read.
+--                      writes that leave it null. Elapsed time alone does not trigger another
+--                      read of a row with no read_via (20261222142000); the reconcile's parent
+--                      pull requests step reads an open row with a read_via again once
+--                      `delivery.ParentPullRequestReadEvery` has passed since its last read.
 --
 -- A new table: nothing existing is read or rewritten. Its foreign key takes SHARE ROW EXCLUSIVE on
 -- issues until the commit, so a write of issues waits for the commit and a read does not. The
@@ -42,13 +48,20 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:915050394be01c6c8e717c6ea994ff6173e515ece5e2c5f66260a6aa133ac999
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:0a7dbf52cb85b56c02623ad50c1bfac0f965342a5175b4700bf0636b4d6ef1cd
 --
--- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
--- rows without a `pull_request` event.
+-- `repo` is the repository as the pull request's first write spelled it: a later write that spells
+-- it in another letter case lands on that stored row and keeps its spelling (storedHeadSpelling).
+-- The reconcile's parent pull requests step moves a row an earlier release keyed under a fork to
+-- the key of the fork's parent (delivery.Reconcile.ReadParentPullRequests). Read-throughs can also
+-- create head rows without a `pull_request` event.
 --
--- The first of the ranks declared in `delivery/attribution.go` that names an issue Dispatch holds
--- supplies the candidates (`attributionCandidates`). Of those candidates, attribution picks the
--- first whose issue resolves to the pull request's repository (`firstHeldCandidate`,
--- `attributionHeld`). A key naming no stored issue does not stop the walk. Rule 14 distinguishes
+-- The ranks are declared in `delivery/attribution.go`, and the first rank that yields a candidate
+-- supplies the candidates (`attributionCandidates`). An issue's external link to the pull request
+-- names that issue, and a trailer names every key it holds, whether or not an issue has that key;
+-- a citation, a branch's key or a mention names an issue only where that issue resolves to the
+-- pull request's repository. Of those candidates, attribution picks the first whose issue resolves
+-- to the pull request's repository (`firstHeldCandidate`, `attributionHeld`). So the walk goes on
+-- past a branch's key or a mention that names no stored issue, and stops at a trailer's key even
+-- where it names no stored issue. Rule 14 distinguishes
 -- trailers from mentions: a body's `Dispatch:` trailer ranks above commit trailers, and commit
 -- trailers above title/body mentions. The rank constants are the one statement of the order;
 -- they keep the five persisted source categories, with both body ranks stored as `title_body`
@@ -59,11 +72,12 @@
 -- and keys in a subject are mentions.
 --
 -- A pull request with no trailer and a title naming another repository's issue before its own
--- can still take its own when no higher rank names an issue, since both title keys are in one
--- rank. If the first naming rank names no issue of the pull request's repository, the pull
--- request is attributed to nobody (`none`), not to an issue a later rank mentions. The App fetches
--- commit messages when no rank above commit trailers names an issue, even when title/body
--- mentions already do (`attributeHead`); `fetchCommitMessagesWithToken` owns the paging bounds.
+-- can still take its own when no higher rank names an issue, since a mention of another
+-- repository's issue is no candidate (`attributionKeysHeld`). If the first naming rank names no
+-- issue of the pull request's repository, the pull request is attributed to nobody (`none`), not
+-- to an issue a later rank mentions. The App fetches commit messages when no rank above commit
+-- trailers names an issue, even when title/body mentions already do (`attributeHead`);
+-- `fetchCommitMessagesWithToken` owns the paging bounds.
 -- A body citation of a GitHub issue is not a candidate if its linking issue resolves to another
 -- repository or to none (`attributionCitedHeld`): a bare `#N` names whoever links that number.
 -- The walk goes on to the branch and trailers instead of clearing the attribution:
@@ -85,12 +99,15 @@
 -- request's issue and the delivery row its copy (`followHeadIssue`, `storeCompletedPullRequest`),
 -- and had `ForgetAttributionInputs` mark every delivery row of the pull request, the repository
 -- compared without case.
--- Raising `delivery.AttributionRuleVersion` rejudges stored open and merged rows, as rule 10 did
--- when it stopped at the first naming source. No write un-merges a merged row.
+-- Raising `delivery.AttributionRuleVersion`, as rule 10 did when it stopped at the first naming
+-- source, rejudges stored open and merged rows with no read_via; it rejudges no merged row with a
+-- read_via that a read has stamped. No write un-merges a merged row.
 --
 -- `delivery.ListStalePullRequestHeads` offers an open or merged row once after a write leaves it
--- unread, whatever its issue, and once per newer rule version. It does not re-read a stamped row
--- on a timer. `delivery.UpsertPullRequestHead` lists the writes that leave it unread. After unread
+-- unread, whatever its issue, and once per newer rule version. It never offers a row with a
+-- read_via (20261222142000), a pull request of a fork's parent, which the reconcile's parent pull
+-- requests step reads instead. It does not re-read a stamped row on a timer.
+-- `delivery.UpsertPullRequestHead` lists the writes that leave it unread. After unread
 -- rows, the older-rule arm offers open before merged heads, up to `delivery.RejudgedHeadsPerPass`
 -- (50) in all. `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilt the merged
 -- unread index; `20261105070440_pull_request_heads_attribution_rule` added the rule column. Without

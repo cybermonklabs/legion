@@ -32,10 +32,11 @@
 --
 -- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
 -- takes ACCESS EXCLUSIVE on check_results, which every recorded result writes and every results
--- read reads, and holds it only for the catalog write. It must first wait for every transaction
--- that holds the table: the runner bounds the wait at pgmigrate.LockTimeout and retries within
--- the run's shared budget (pgmigrate/doc.go). Exhaustion fails the boot; queued writes wait
--- through the ALTER's lock waits and work until the transaction ends.
+-- read reads, and holds it until the migration's transaction commits with its version record. It
+-- must first wait for every transaction that holds the table: the runner bounds the wait at
+-- pgmigrate.LockTimeout and retries within the run's shared budget (pgmigrate/doc.go). Exhaustion
+-- fails the migration run; queued writes wait through the ALTER's lock waits and work until the
+-- transaction ends.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
 -- (`internal/dispatch/store/README.md`): a result that release records

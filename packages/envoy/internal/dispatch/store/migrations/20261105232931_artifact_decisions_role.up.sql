@@ -16,9 +16,10 @@
 -- (`internal/dispatch/store/README.md`).
 --
 -- No row is backfilled. A decisions document stored before the role existed keeps its null role.
--- The slug fallback in documentRolePredicate and documentPlays and the next-version repair in
--- storeArtifact read model.RoleDocumentSlugs, which names only `verification` and `plan`, so
--- none of them, on a read or on an upload of a version, gives such a row the `decisions` role.
+-- The slug fallback in inboxsql.DocumentRolePredicate and api's documentPlays and the next-version
+-- repair in storeArtifact read model.RoleDocumentSlugs, which names only `verification` and
+-- `plan`, so none of them, on a read or on an upload of a version, gives such a row the
+-- `decisions` role.
 -- The decisions lookup is the exception: refs.DecisionsDocumentShape, which
 -- refs.DecisionsDocumentOf and docs' retiredDecisionsOwed read, matches a row with no role and
 -- the slug refs.RetiredDecisionsSlug, as decisions_documents() (20261117093337) does, so it reads
@@ -30,7 +31,7 @@
 -- The partial unique index artifacts_issue_role (20261102110000) covers every non-null role, so it
 -- now holds an issue to one decisions document, the one document the gate's `decisions` step
 -- bound to when this migration shipped. That step is retired: model.GatedStepsKnown does not
--- name it, and the writes of gate lists and gate rows drop it (api's retiredDecisionsStep).
+-- name it, and the writes of gate lists and gate rows drop it (inboxsql.RetiredDecisionsStep).
 -- artifacts_role_is_an_issue_document is untouched and holds the new role to an issue's
 -- markdown document, as it holds the other two.
 --

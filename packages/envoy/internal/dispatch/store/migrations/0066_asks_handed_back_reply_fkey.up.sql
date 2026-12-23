@@ -20,15 +20,16 @@
 -- migration, and one that closes it later fails itself, answered 500. Half a second, shorter than
 -- deadlock_timeout, makes this migration give up first instead, before either check runs: it
 -- gives up with 55P03, applying nothing, the comment write finishes, and the runner's next attempt
--- (pgmigrate.RetryLockTimeouts), or the next boot, applies it. The cost is that a comment write
--- holding comments past half a second on every attempt fails the boot those attempts belong to.
+-- (pgmigrate.RetryLockTimeouts), or the next boot with DISPATCH_MIGRATE_STEP off or the next
+-- `envoy-dispatch migrate` with it on, applies it. The cost is that a comment write holding
+-- comments past half a second on every attempt fails the migration run those attempts belong to.
 --
 -- Migrations `0064`–`0066` let an approval request follow its document's versions. This migration
--- sets its own `lock_timeout` of 500 ms. An autovacuum of either table fails the boot if it holds
--- the table through every attempt at the runner's first lock and Postgres does not cancel it: an
--- anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first
--- lock's effective bound (`pgmigrate.FirstLockTimeout`, capped by `pgmigrate.LockTimeout`). In the
--- routine case the first lock gives up before Postgres cancels the autovacuum.
+-- sets its own `lock_timeout` of 500 ms. An autovacuum of either table fails the migration run if
+-- it holds the table through every attempt at the runner's first lock and Postgres does not cancel
+-- it: an anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the
+-- first lock's effective bound (`pgmigrate.FirstLockTimeout`, capped by `pgmigrate.LockTimeout`).
+-- In the routine case the first lock gives up before Postgres cancels the autovacuum.
 --
 -- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
 -- migrations in `0064`–`0066` change no row.
