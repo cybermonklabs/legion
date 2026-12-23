@@ -129,10 +129,14 @@ type measuredBlock struct {
 // partialRecords is what an edit's copy of a layout holds of its blocks' records where they are
 // not measured: the totals of every block's record, and the records of the blocks the edit
 // measured itself, by index. It belongs to that one edit, which measures blocks into it as it
-// reads them, so it is never shared with another layout.
+// reads them, so it is never shared with another layout. rerendered is, for a splice's copy, the
+// stored readings the kept blocks it rendered again (G5) held before it, under their old indexes:
+// the old copy holds no record of a block the edit kept, and the stored verdict excuses each of
+// their new readings by those (storedVerdictFromTotals).
 type partialRecords struct {
-	totals DocumentTotals
-	blocks map[int]measuredBlock
+	totals     DocumentTotals
+	blocks     map[int]measuredBlock
+	rerendered []blockStored
 }
 
 // writtenBlock is Layout.writtenBlock for a layout whose records are not measured: a block is a

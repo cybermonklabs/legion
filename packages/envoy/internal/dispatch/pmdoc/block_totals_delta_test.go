@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -148,5 +149,59 @@ func TestTotalsKeptByDeltaEqualAFreshMeasure(t *testing.T) {
 	t.Logf("shapes %d, steps kept by delta: agent %d, room %d; declined %d; kept over a document holding an unheld spread %d", len(shapes), kept[true], kept[false], declined, unheld)
 	if kept[true] == 0 || kept[false] == 0 || unheld == 0 {
 		t.Fatalf("the runs kept totals by delta %d times on the agent path, %d on the room's, %d over an unheld spread: the test compares nothing", kept[true], kept[false], unheld)
+	}
+}
+
+// An edit's copy holding totals decides the stored verdict wherever the measured layouts decide
+// it, in a document whose untouched blocks hold spread readings - every list the browser's editor
+// writes holds no spread - over every shape of the corpus with spreads unheld and every
+// single-block change: an untouched block's readings stand before and after alike, so only the
+// readings of the blocks the edit measured need an excuse, and those it excuses by the measured
+// blocks' own readings before the change. Where it decides, every misread it excuses is one the
+// measured verdict excuses.
+func TestATotalsCopyDecidesTheStoredVerdictBesideUntouchedSpreadReadings(t *testing.T) {
+	t.Parallel()
+	mint := countingMint("beside")
+	decided, beside := 0, 0
+	for _, shape := range editCostCorpus(t) {
+		tree := unheldSpreads(shape.tree)
+		markdown, _, plain, err := RenderWithLayout(tree)
+		if err != nil || !plain.measuredBlocks {
+			continue
+		}
+		measured := renderingOf(t, tree)
+		totals, _ := measured.layout.DocumentTotals()
+		for _, change := range editCostChanges(t, tree, mint) {
+			name := shape.name + " (spreads unheld): " + change.name
+			r, copy := totalsCopy(t, name, tree, totals, change)
+			read := func(index int) (*Node, error) { return change.next.Children[index], nil }
+			_, _, copyNext, copyOK, _, _ := r.layout.AgentSplice(markdown, r.offsets, change.runs, read)
+			_, _, measuredNext, measuredOK, _, _ := measured.layout.AgentSplice(measured.markdown, measured.offsets, change.runs, read)
+			if !copyOK || !measuredOK {
+				continue
+			}
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, tree, change.next)
+			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, tree, change.next)
+			if wantCause != "" {
+				continue
+			}
+			if gotCause != "" {
+				t.Errorf("%s: the copies' stored verdict takes the whole judgment for %q; the measured layouts' decides %+v", name, gotCause, wantVerdict)
+				continue
+			}
+			for _, misread := range gotVerdict.Excused {
+				if !slices.Contains(wantVerdict.Excused, misread) {
+					t.Errorf("%s: the copies' stored verdict excuses %+v, which the measured layouts' does not", name, misread)
+				}
+			}
+			decided++
+			if totals.Spreading > 0 {
+				beside++
+			}
+		}
+	}
+	t.Logf("stored verdicts the copies decided %d, of them beside a spread reading %d", decided, beside)
+	if beside == 0 {
+		t.Fatal("no change decided its stored verdict beside a spread reading: the test compares nothing")
 	}
 }

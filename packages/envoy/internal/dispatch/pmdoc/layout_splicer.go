@@ -362,8 +362,14 @@ func (s *splicer) rerender(old int) bool {
 	if s.partial != nil {
 		// The splice renders this kept block again (measure adds its new record to the totals), so
 		// its record as the old layout held it is taken away first, measured from its old bytes:
-		// the totals' kept share counted it as kept.
-		s.partial.totals.add(measureOneBlock(old, written, s.markdown[s.l.start(old):s.l.ends[old]], s.footnotes.keys), s.l.writtenAt(old), -1)
+		// the totals' kept share counted it as kept. Its old readings are kept for the stored
+		// verdict, which the old layout holds no record of them for.
+		oldBlock := measureOneBlock(old, written, s.markdown[s.l.start(old):s.l.ends[old]], s.footnotes.keys)
+		s.partial.totals.add(oldBlock, s.l.writtenAt(old), -1)
+		if oldBlock.stored.nonEmpty() {
+			oldBlock.stored.block = int32(old)
+			s.partial.rerendered = append(s.partial.rerendered, oldBlock.stored)
+		}
 	}
 	return s.render(touchedBlock{node: node, written: written, labels: labels}, old)
 }
