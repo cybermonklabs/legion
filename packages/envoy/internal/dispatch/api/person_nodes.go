@@ -90,9 +90,10 @@ type personNodes struct {
 // personNodeTies is what both statements of the page read first: the ties of one person to the
 // nodes they hold, one row a tie. $1 is the canonical login.
 //
-// Both arms read the tuples whose far end is the person's node or a session of theirs, which is
-// the inbound read graph_tuples_as_of_in serves, and each keeps the newest tuple per far end
-// while that newest one asserts - the current-tuple rule graphstore.CurrentIn and
+// Both arms read the tuples whose far end is the person's node or a session of theirs, which
+// store.GraphTuplesTiesInIndex holds in the order the read takes them, with asserted, once the
+// boot has built it, and graph_tuples_as_of_in serves until then; each keeps the newest tuple per
+// far end while that newest one asserts - the current-tuple rule graphstore.CurrentIn and
 // graphstore.CurrentOut read a node by, spliced here as graphstore.CurrentTupleRead.
 //
 //   - authored: the authored_by tuples into the person. A thing a session wrote stays that

@@ -48,7 +48,7 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the eighteen indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the nineteen indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
@@ -154,6 +154,19 @@ type SearchIndex struct {
 // day, that read took 0.99 to 1.09 s with no index and 0.42 to 0.45 s through it, and the index
 // built concurrently in 455 ms. No search reads it, and until it is valid the day read scans.
 //
+// Then graph_tuples_ties_in, the ties into people and their sessions the person page reads (api's
+// personNodeTies): each authored_by tie into a person, each alias_of tie of a session to one, and
+// each delivered_to tie into a session, keyed by the far end, the kind and the near end with the
+// newest first, and carrying asserted, so the page takes each relation's newest tie off the index
+// alone. graph_tuples_as_of_in keys the far end by time, so through it the page reads every tie's
+// row from the heap and sorts them: on a copy of production's store, at its top person's 37,500
+// ties, whether the page shows took 7.7 to 8.4 s cold through graph_tuples_as_of_in and 90 to 120
+// ms through this index, with the same answer under both plans. It is partial on those ends and
+// kinds, so no other tuple pays for it: on that copy it held 222,531 of graph_tuples' 25,220,690
+// rows in 29.8 MB and built concurrently in 13 to 32 s, which at production's 70.8 million rows is
+// about 84 MB and 90 s. No search reads it, and until it is valid the page reads
+// graph_tuples_as_of_in.
+//
 // The last two are the seek indexes of an owner repair's batches (meaning_vectors_repair_owner_batch,
 // migration 20261220161500), which read an owner's next copies or windows after the batch's cursor
 // in id order: meaning_vectors_default_owner_seek, the default partition's, which the delete phase
@@ -220,6 +233,9 @@ var searchIndexes = []SearchIndex{
     on document_search (created_at);`},
 	{WorkflowTuplesAtIndex, "workflow_tuples", `create index concurrently if not exists workflow_tuples_at
     on workflow_tuples (at);`},
+	{GraphTuplesTiesInIndex, "graph_tuples", `create index concurrently if not exists graph_tuples_ties_in
+    on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted)
+    where to_kind in ('person', 'session') and kind in ('authored_by', 'alias_of', 'delivered_to');`},
 	{MeaningVectorsDefaultOwnerSeekIndex, "meaning_vectors_default", `create index concurrently if not exists meaning_vectors_default_owner_seek
     on meaning_vectors_default (kind, owner_id, id);`},
 	{EmbeddingsWindowOwnerSeekIndex, "embeddings", `create index concurrently if not exists embeddings_window_owner_seek
@@ -230,14 +246,15 @@ var searchIndexes = []SearchIndex{
 // The three indexes the capped read of a search at a past time reads, newest first (api's
 // searchAsOfCappedQuery): each kind's versions of every project by the time each started, each
 // kind's versions of one project so, and every document by the time its newest version was made;
-// the index of each workflow tuple's time the workflow day read reads; then the two seek indexes of
-// an owner repair's batches; and the index of each post's project and vector the related-item check
-// reads.
+// the index of each workflow tuple's time the workflow day read reads; the index of the ties into
+// people and their sessions the person page reads; then the two seek indexes of an owner repair's
+// batches; and the index of each post's project and vector the related-item check reads.
 const (
 	SearchTextVersionsNewestIndex        = "search_text_versions_kind_started"
 	SearchTextVersionsProjectNewestIndex = "search_text_versions_project_kind_started"
 	SearchDocumentsNewestIndex           = "document_search_created_at"
 	WorkflowTuplesAtIndex                = "workflow_tuples_at"
+	GraphTuplesTiesInIndex               = "graph_tuples_ties_in"
 	MeaningVectorsDefaultOwnerSeekIndex  = "meaning_vectors_default_owner_seek"
 	EmbeddingsWindowOwnerSeekIndex       = "embeddings_window_owner_seek"
 	SearchItemsPostSearchIndex           = "search_items_post_search"

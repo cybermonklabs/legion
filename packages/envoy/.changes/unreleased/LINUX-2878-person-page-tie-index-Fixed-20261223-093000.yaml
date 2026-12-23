@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A person's page (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes`) reads the ties into the
+  person and their sessions through a new partial index of `graph_tuples`, `graph_tuples_ties_in`:
+  the `authored_by`, `alias_of` and `delivered_to` tuples into a person or a session, keyed by the
+  far end, the kind and the near end with the newest first, and carrying `asserted`. On a copy of
+  production's store, at its top person's 37,500 ties, the page's read of whether it shows took 7.7
+  to 8.4 s cold through `graph_tuples_as_of_in` and 90 to 120 ms through the index, with the same
+  answer. Dispatch builds the index concurrently after its migrations, with the search indexes
+  (`store.BuildSearchIndexes`), so no write waits for its build: about 84 MB and 90 s at
+  production's 70.8 million tuples, scaled from 29.8 MB and 13 to 32 s on that copy. Until it is
+  built the page reads as before.
+time: 2026-12-23T09:30:00Z
+custom:
+  Issue: LINUX-2878
