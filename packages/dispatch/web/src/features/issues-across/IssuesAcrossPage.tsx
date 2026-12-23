@@ -2,6 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
+import type { Json200, Op } from "../../api/paths";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -170,7 +171,7 @@ function IssuesAcrossTable({
 export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
   const issues = useInfiniteQuery({
-    getNextPageParam: (page) => page.next_cursor,
+    getNextPageParam: (page: Json200<Op<"/api/v2/issues", "get">>) => page.next_cursor,
     initialPageParam: undefined as string | undefined,
     queryKey: ["issues-across", "open-rank"],
     queryFn: ({ pageParam }) =>
