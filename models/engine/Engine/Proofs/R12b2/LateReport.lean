@@ -224,7 +224,7 @@ def reportAcceptedPrefix (merge : OpaqueMerge.State) : Prefix mutant 20 :=
 
 #print axioms reportAcceptedPrefix
 
-private def reportEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+def reportEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := ended merge
   capture s answerLabel (if fault then committed s.fleet else denied s.fleet)
 

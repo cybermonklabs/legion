@@ -141,6 +141,16 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
   exact .fleet s (.native actual) (by intro i h; rw [ready.unattached] at h; cases h) ready.untracked
     trivial (Or.inl rfl) native drain
 
+theorem stoppedIssues (s : RuleRunner.State) (onlyRoot : ∀ i, i ≠ 0 → (world s).dispatch.issues i = none)
+    (i : IssueId) : (world (stopped s)).dispatch.issues i =
+      put (fun _ => none) 0 (some (row.withStop key (.person 0))) i := by
+  by_cases hit : i = 0
+  · subst i; rfl
+  · change ((world s).stopFamily key row (.person 0)).dispatch.issues i = _
+    simp [World.stopFamily, put, hit, onlyRoot i hit]
+
+#print axioms stoppedIssues
+
 def stopBuffered (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := s.native.ingest s.fleet.now (.stopFeed stop) }
 

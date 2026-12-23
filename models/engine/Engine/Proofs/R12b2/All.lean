@@ -19,4 +19,4 @@ import Engine.Proofs.R12b2.WorkerLaunch
 import Engine.Proofs.R12b2.WorkerClockControls
 import Engine.Proofs.R12b2.WorkerMeter
 import Engine.Proofs.R12b2.WorkOriginal
-import Engine.Proofs.R12b2.WorkTail
+import Engine.Proofs.R12b2.WorkInputs

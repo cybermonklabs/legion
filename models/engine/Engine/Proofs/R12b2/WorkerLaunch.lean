@@ -285,7 +285,7 @@ def duplicateAppliedPrefix (merge : OpaqueMerge.State) : Prefix redelivers 18 :=
 
 #print axioms duplicateAppliedPrefix
 
-private def duplicateEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+def duplicateEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
   if fault then replayApplied merge else replayDiscarded merge
 
 private theorem duplicateStopReady (fault : Bool) (merge : OpaqueMerge.State) :

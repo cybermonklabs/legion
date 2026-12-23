@@ -59,20 +59,23 @@ private theorem attempts (kind : Case) (fault : Bool) (merge : OpaqueMerge.State
       let ready := put (put first 7 (some ⟨key, .worker, .pending⟩)) 7 (some ⟨key, .worker, .running⟩)
       let beforeStop := match kind with | .duplicate => ready | .report => put ready 7 (some worker)
       have blank : beforeStop id = none := by cases kind <;> simp [beforeStop, ready, first, put, atArch, atWorker]
-      change (beforeStop id).map (fun a => if NativeTiming.retires WorkStop.stop a then { a with phase := .ended } else a) = _
-      rw [blank]
-      simp [put, atArch, atWorker]
+      cases kind <;> cases fault <;>
+        change (beforeStop id).map (fun a =>
+          if NativeTiming.retires WorkStop.stop a then { a with phase := .ended } else a) = _ <;>
+        rw [blank] <;> simp [put, atArch, atWorker]
 
 private theorem issues (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) (n i : Nat) :
     (world (view kind fault merge n).state).dispatch.issues i = put (fun _ => none) 0 (some stoppedRoot) i := by
-  by_cases atRoot : i = 0
-  · subst i
-    cases kind <;> cases fault <;> rfl
-  · let earlier := put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some root)
-    have blank : earlier i = none := by simp [earlier, put, atRoot]
+  let source := WorkStop.submitted (match kind with
+    | .duplicate => WorkerLaunch.duplicateEnd fault merge
+    | .report => LateReport.reportEnd fault merge)
+  have same : (world (view kind fault merge n).state).dispatch.issues =
+      (world (WorkStop.stopped source)).dispatch.issues := by cases kind <;> cases fault <;> rfl
+  rw [same]
+  exact WorkStop.stoppedIssues source (fun j away => by
     cases kind <;> cases fault <;>
-      change put (fun j => if _ then (earlier j).map _ else earlier j) 0 (some stoppedRoot) i = _ <;>
-      rw [put, ite_eq_right atRoot, blank] <;> simp [put, atRoot]
+      change put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue))) 0 (some root) j = none <;>
+      simp [put, away]) i
 
 private theorem isEnded (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat) (a : Attempt)
     (found : (world (view kind fault merge n).state).daemon.attempts id = some a) : a.phase = .ended := by
@@ -107,7 +110,9 @@ private theorem noWorkerDecisions (kind : Case) (fault : Bool) (merge : OpaqueMe
       · cases authored
   | commit i req =>
     rintro ⟨owed, _, _, decision, _, _, _, _, written, _, _, _, blank, _⟩
-    have known : w.agents.decisions owed = put (fun _ => none) 9 (some _) owed := by cases kind <;> cases fault <;> rfl
+    let recorded : AuthoredDecision := ⟨0, 3, key, 0, WorkCommit.workKey, WorkCommit.workRequest⟩
+    have known : w.agents.decisions owed = put (fun _ => none) 9 (some recorded) owed := by
+      cases kind <;> cases fault <;> rfl
     change w.agents.decisions owed = some decision at written
     rw [known] at written
     unfold put at written
@@ -167,7 +172,8 @@ private theorem noNativeWork (kind : Case) (fault : Bool) (merge : OpaqueMerge.S
       rw [issues] at found
       unfold put at found
       split at found <;> cases found
-      cases route <;> have bad := offer.2.1 <;> cases bad
+      have status := offer.2.1
+      cases route <;> simp [Admission.Issue.route, Issue.active, stoppedRoot, Issue.withStop, V3.IssueRow.edit] at status
     case noFailedChild =>
       intro parent retry _ openParent
       have noParent : (world s).dispatch.parents parent.child.issue = none := by
@@ -192,7 +198,9 @@ private theorem noNativeWork (kind : Case) (fault : Bool) (merge : OpaqueMerge.S
         cases kind <;> cases fault <;> cases blank
       · by_cases second : id = 12
         · subst id
-          cases kind <;> cases fault <;> first | cases blank | cases sent
+          cases kind
+          · cases fault <;> cases sent
+          · cases fault <;> cases blank
         · let common := put (fun _ => none) 11 (some (DispatchDuty.commit 0 WorkCommit.workKey))
           let report := put common 12 (some (DispatchDuty.deliver 5))
           have row : (fleet s).workRequests id = (match kind with | .duplicate => common | .report => report) id := by
@@ -238,7 +246,8 @@ private theorem tick (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) (n
       (noNativeWork kind fault merge n).noGap trivial (Or.inl rfl) native drain
   rw [frame] at edge
   refine ⟨edge, rfl, ?_⟩
-  cases kind <;> cases fault <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, buffered]))
+  have normal : (kind.rules fault).allowsNormal s := by unfold RuleRunner.Rules.allowsNormal; rw [buffered]; trivial
+  cases kind <;> cases fault <;> exact Or.inr (Or.inl normal)
 
 theorem workSettledTail (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) :
     SettledCuts (kind.rules fault) (view kind fault merge) := by
