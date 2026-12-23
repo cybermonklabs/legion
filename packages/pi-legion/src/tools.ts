@@ -1346,7 +1346,7 @@ export function createLegionTool(deps: {
         "The operation stops no role and ends no turn. " +
         "Its answer does not show that the pod went: read locator.sandbox.podUid on the issue's claims for that. " +
         "A daemon older than this operation has no route for it, and the tool says so. " +
-        "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
+        "fresh_session starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
         "The answer is empty when the agent came back and its start is under way or queued: the daemon answers once it has " +
@@ -1381,7 +1381,7 @@ export function createLegionTool(deps: {
         "claim recorded. The one exception is a fresh_session of an agent that was suspended before it, whose session " +
         "was already left behind when that suspension refused its resume: the answer is a success with the refusal, " +
         "naming the operator's command, in phaseNotRestarted. " +
-        "compact (issue, role) shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
+        "compact shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
         "session so far, and the agent keeps its session, its workspace and everything it knows of its issue and is sent " +
         "whatever task it owes again. Try compact first for an agent whose session a provider keeps refusing, and " +
         "fresh_session for an agent whose claim no process stands behind, which compact refuses and fresh_session reaches. The answer " +
