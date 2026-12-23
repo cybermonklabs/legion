@@ -19,6 +19,7 @@ inductive Variant where
   | dropsReportObligation | acceptsUnapprovedLateReport
   | restartsDeadlineOnActivity
   | ignoresReadyPriority | delaysStopIntake
+  | dropsDutyReceipt
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -334,10 +335,10 @@ theorem sentReceiptFixture :
     ∃ before after : TimedFleet.State, ∃ ticket : StartClock, ∃ next : World,
       Reachable before ∧ TimedFleet.Step before .daemon (.send 8) after ∧
       after.pending 8 ticket ∧ after.sent 8 = some () ∧ after.current ticket.key ∧
-      after.now + 1 = ticket.dueAt ∧
+      after.now + 1 = ticket.dueAt ∧ ticket.role = .architect ∧
       Move after.fleet.engine.world .daemon (.receiveRunning 8) next := by
   exact ⟨pending, sent, clock, runningFleet.engine.world, .next reachedGranted nativeStart,
-    nativeSend, ⟨rfl, rfl, rfl⟩, rfl, ⟨active, rfl, rfl, Or.inl rfl⟩, rfl,
+    nativeSend, ⟨rfl, rfl, rfl⟩, rfl, ⟨active, rfl, rfl, Or.inl rfl⟩, rfl, rfl,
     .receiveRunning _ 8 ⟨root, .architect, .pending⟩ active rfl rfl rfl rfl rfl⟩
 
 private theorem reachedRunning : Reachable running := by

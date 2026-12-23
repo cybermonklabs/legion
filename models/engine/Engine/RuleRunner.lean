@@ -9,6 +9,7 @@ import Engine.ParentCapacityControls
 import Engine.NativeTiming
 import Engine.WorkerDueSource
 import Engine.NativeDrain
+import Engine.NativeDuties
 
 namespace Engine.V7.RuleRunner
 
@@ -29,6 +30,8 @@ structure NativeState where
   workers : NativeWorker.State := {}
   workerSources : WorkerDueSource.State := {}
   drain : NativeDrain.State := {}
+  duties : NativeDuties.State := {}
+  finalization : NativeFinalization.State := {}
 
 def NativeState.ingest (s : NativeState) (now : Nat) (event : Ingress) : NativeState :=
   let buffered := { s with pendingInput := some event }
@@ -46,7 +49,8 @@ def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) :
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
-    drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain }
+    drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
+    duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -56,6 +60,9 @@ def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event 
     match event with
     | .fleet event => s.captureFleet before event after
     | _ => s.afterFleet before after
+
+def NativeState.sessionProvenance (s : NativeState) (id : Nat) : Option (SessionId × Nat) :=
+  (s.workerSources.sourceFor id).orElse fun _ => s.duties.sourceFor id
 
 theorem NativeState.captureGapKeepsLimits (s : NativeState) (before after : TimedFleet.State)
     (event : GapControls.Event) : (s.captureGap before event after).limits = s.limits := by
@@ -111,6 +118,12 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .connected _ => False
     | .timeout id => s.fleet.sent id = some ()
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
+    | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
+    | .base (.engine (.engine (.basisRecorded issue))) =>
+      ∀ x y, s.fleet.fleet.engine.world.dispatch.issues issue = some x →
+        t.fleet.engine.world.dispatch.issues issue = some y →
+        y.closeBasis.results = x.closeBasis.results ∧
+          y.closeBasis.deliveryResults = x.closeBasis.deliveryResults
     | _ => True
 
 def Rules.permitsNativeGap (rules : Rules) (s : State) (e : GapControls.Event) (t : TimedFleet.State) : Prop :=
@@ -322,6 +335,10 @@ inductive Event where
   | workerDueSource (event : WorkerDueSource.Event)
   | replaceSilent (obligation : Nat) (attempt : SessionId)
   | drain (event : NativeDrain.Event)
+  | dutyInput (duty : NativeDuties.Duty) (attempt : SessionId)
+  | trainInput (input : NativeFinalization.Event)
+  | duties (event : NativeDuties.Event)
+  | finalization (event : NativeFinalization.Event)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
@@ -395,6 +412,11 @@ def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
     s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next) ∧
     rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id ticket next)
 
+private def expireQueueState (s : State) (id : SessionId) (ticket : StartClock) : State :=
+  let fleet := NativeTiming.expireQueue s.fleet id ticket
+  let duties := s.native.duties.captureFailedWorker s.fleet fleet .queueExpiry id
+  { s with fleet, native := { s.native with duties } }
+
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
@@ -467,10 +489,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
       (pending : s.fleet.pending id ticket) (unsent : s.fleet.sent id = none)
       (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
-      Step rules s .daemon (.queueExpired id) { s with fleet := NativeTiming.expireQueue s.fleet id ticket }
+      Step rules s .daemon (.queueExpired id) (expireQueueState s id ticket)
   | workerClock (s : State) {p event workers next} (limits : NativeTiming.Limits)
       (configured : s.native.limits = some limits)
-      (move : NativeWorker.Step limits s.native.spent s.native.workerSources.sourceFor
+      (move : NativeWorker.Step limits s.native.spent s.native.sessionProvenance
         s.native.workers s.fleet p event workers next) (keepsMode : s.keepsMode next) :
       Step rules s p (.workerClock event) { s with fleet := next, native := { s.native with workers } }
   | workerDueSource (s : State) {p event source next}
@@ -487,6 +509,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (current : s.fleet.current owed.key)
       (architect : s.fleet.fleet.engine.world.currentArchitect owed.key attempt)
       (nudged : s.fleet.fleet.engine.world.daemon.nudged id = some nudge)
+      (noPersonWait : ¬ s.fleet.fleet.engine.world.openPersonWait owed.key)
       (due : nudge + limits.replace owed.key.issue ≤ s.fleet.now)
       (notRetained : s.native.workers.retained (id, owed.deadline) = none) :
       Step rules s .daemon (.replaceSilent id attempt) { s with
@@ -501,6 +524,55 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         native := { s.native with drain := next }
         gap := s.gap.map fun cursor =>
           { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
+  | dutyInput (s : State) {p duty attempt next fleet finalization}
+      (move : NativeDuties.DutyIntake (decide (rules.fleet = .dropsDutyReceipt))
+        s.native.duties s.fleet s.native.finalization p duty attempt next fleet finalization)
+      (keepsMode : s.keepsMode fleet) :
+      Step rules s p (.dutyInput duty attempt) { s with
+        fleet
+        native := { s.native with duties := next, finalization } }
+  | trainInput (s : State) {p event next fleet}
+      (move : NativeFinalization.Intake s.native.finalization s.fleet p event next fleet)
+      (keepsMode : s.keepsMode fleet) :
+      Step rules s p (.trainInput event) { s with fleet, native := { s.native with finalization := next } }
+  | duties (s : State) {p event next fleet finalization}
+      (internal : match event with | .delivery .. => False | _ => True)
+      (move : NativeDuties.Step s.native.duties s.fleet s.native.finalization p event next fleet finalization)
+      (keepsMode : s.keepsMode fleet) :
+      Step rules s p (.duties event) { s with
+        fleet
+        native := { s.native with duties := next, finalization } }
+  | finalization (s : State) {p event next fleet}
+      (internal : match event with | .approve .. | .publish .. => True | _ => False)
+      (move : NativeFinalization.Step s.native.finalization s.fleet p event next fleet)
+      (keepsMode : s.keepsMode fleet) :
+      Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
+
+theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
+    (step : Step rules s p (.dutyInput duty attempt) t) :
+    NativeDuties.DutyIntake (decide (rules.fleet = .dropsDutyReceipt)) s.native.duties s.fleet
+      s.native.finalization p duty attempt t.native.duties t.fleet t.native.finalization := by
+  cases step
+  assumption
+
+theorem Step.dutyEffect {rules : Rules} {s t : State} {p event}
+    (step : Step rules s p (.duties event) t) :
+    NativeDuties.Step s.native.duties s.fleet s.native.finalization p event
+      t.native.duties t.fleet t.native.finalization := by
+  cases step
+  assumption
+
+theorem Step.trainIntakeEffect {rules : Rules} {s t : State} {p event}
+    (step : Step rules s p (.trainInput event) t) :
+    NativeFinalization.Intake s.native.finalization s.fleet p event t.native.finalization t.fleet := by
+  cases step
+  assumption
+
+theorem Step.finalizationEffect {rules : Rules} {s t : State} {p event}
+    (step : Step rules s p (.finalization event) t) :
+    NativeFinalization.Step s.native.finalization s.fleet p event t.native.finalization t.fleet := by
+  cases step
+  assumption
 
 theorem Step.drainEffect {rules : Rules} {s t : State} {p event}
     (step : Step rules s p (.drain event) t) :
@@ -512,7 +584,8 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     (step : Step rules s p event t) (configured : s.native.limits.isSome = true)
     (captured : event.capturedFleet = some e) :
     s.native.drain.permitsFleet s.fleet e t.fleet rules.mode ∧
-      t.native.drain = s.native.drain.afterFleet s.fleet e t.fleet := by
+      t.native.drain = s.native.drain.afterFleet s.fleet e t.fleet ∧
+      t.native.duties = s.native.duties.captureFleet s.fleet t.fleet e := by
   cases step <;> simp [Event.capturedFleet] at captured
   case gap =>
     cases ‹GapControls.Event› <;> simp at captured
@@ -522,6 +595,7 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     | some limits =>
       expose_names
       exact ⟨by simpa [Rules.permitsDrainGap, Rules.permitsDrainFleet, chosen] using drain,
+        by simp [NativeState.captureGap, NativeState.captureFleet, chosen],
         by simp [NativeState.captureGap, NativeState.captureFleet, chosen]⟩
   all_goals
     subst e
@@ -530,7 +604,14 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     | some limits =>
       expose_names
       exact ⟨by simpa [Rules.permitsDrainFleet, chosen] using drain,
+        by simp [NativeState.captureFleet, chosen],
         by simp [NativeState.captureFleet, chosen]⟩
+
+theorem Step.expiryFailureRecord {rules : Rules} {s t : State} {p id}
+    (move : Step rules s p (.queueExpired id) t) :
+    t.native.duties = s.native.duties.captureFailedWorker s.fleet t.fleet .queueExpiry id := by
+  cases move
+  rfl
 
 theorem Step.queueExpiry {rules : Rules} {s t : State} {p id}
     (move : Step rules s p (.queueExpired id) t) :
@@ -557,7 +638,7 @@ theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
 theorem Step.workerClockEffect {rules : Rules} {s t : State} {p e}
     (move : Step rules s p (.workerClock e) t) :
     ∃ limits, s.native.limits = some limits ∧
-      NativeWorker.Step limits s.native.spent s.native.workerSources.sourceFor
+      NativeWorker.Step limits s.native.spent s.native.sessionProvenance
         s.native.workers s.fleet p e t.native.workers t.fleet := by
   cases move
   exact ⟨_, by assumption, by assumption⟩
@@ -627,6 +708,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
+  all_goals exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
 

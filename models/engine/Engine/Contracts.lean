@@ -155,7 +155,10 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
   s.native = { limits := s.native.limits }
 
 -- Recognize both routings of a timed input; neither is a projected run.
-def timedEvent := RuleRunner.Event.capturedFleet
+def timedEvent : RuleRunner.Event → Option TimedFleet.Event
+  | .duties e => e.timedEvent
+  | .dutyInput (.parent id) attempt => some (.parentDelivered id attempt)
+  | event => event.capturedFleet
 
 def Seen {rules : Rules} (r : Runner rules) (n : Nat) (e : TimedFleet.Event) : Prop :=
   timedEvent (r.event n) = some e
@@ -224,6 +227,33 @@ inductive ActionId where
   | worker (request : V3.RequestKey) | terminal (request : Nat)
   | ask (request : Nat) | cancel (request : Nat)
   deriving DecidableEq
+
+def TrainResult.native : TrainResult → NativeFinalization.Result
+  | .landedProtected => .landedProtected
+  | .landedOutsideProtected => .landedOutsideProtected
+  | .rejected => .rejected
+
+def TrainResult.ofNative : NativeFinalization.Result → TrainResult
+  | .landedProtected => .landedProtected
+  | .landedOutsideProtected => .landedOutsideProtected
+  | .rejected => .rejected
+
+def DutyId.native : DutyId → NativeDuties.Duty
+  | .work id => .work id
+  | .refusal id => .refusal id
+  | .parent id => .parent id
+
+def ActionId.native : ActionId → NativeDuties.Action
+  | .worker k => .worker k
+  | .terminal id => .terminal id
+  | .ask id => .ask id
+  | .cancel id => .cancel id
+
+def SourceId.ofNative : NativeDuties.Source → SourceId
+  | .answer id => .answer id
+  | .check subject => .check subject
+  | .finalized key result => .finalized key.pr key.revision (TrainResult.ofNative result)
+  | .session attempt sequence => .session attempt sequence
 
 abbrev RetentionRecord := NativeTiming.RetentionRecord
 
@@ -1194,7 +1224,7 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
       rfl
     refine ⟨?_, rfl, Or.inr (Or.inl trivial)⟩
     simpa [s, t, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
-      NativeDrain.captureBlank (e := .tick) .tick, idleMeter] using move
+      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, idleMeter] using move
 
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
@@ -1311,7 +1341,7 @@ def CapturedModeCommit {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
   let before := (r.state n).native.drain.rows issue
   let after := (r.state (n + 1)).native.drain.rows issue
   let addr := NativeDrain.address effect
-  (∃ e, Seen r n e ∧
+  (∃ e, (r.event n).capturedFleet = some e ∧
     NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e issue addr = true) ∧
   before.effects addr = some effect ∧ before.receipts addr = none ∧ after.receipts addr = some effect.epoch
 
@@ -1403,22 +1433,28 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
   let eligibility := fun n issue => latest (fun m => match input.at m with
     | some (.eligibility i rev holds src) => if i = issue then some ((rev, holds), src) else none
     | _ => none) (n + 1)
-  let author := fun issue pr rev task who => ∃ n, input.at n = some (.implementation issue pr rev task who)
+  let author := fun issue pr rev task who => ∃ n,
+    (r.state n).native.finalization.isImplementer ⟨issue, pr, rev⟩ task who
   exact {
     blockers := fun n i => (eligibility n i).map Prod.fst
     verdictSource := fun n i => (eligibility n i).map Prod.snd
     creationOrder := fun i => (selectObserved fun n => Seen r n (.base (.engine (.engine (.create i))))).getD 0
     runtimeReady := fun n id => r.event n = .ingress (.ready id)
-    deliveryReceipts := fun _ _ _ => False
+    deliveryReceipts := fun n duty attempt =>
+      r.event n = .dutyInput duty.native attempt ∧
+      NativeDuties.deliveryReceipt (r.state n).native.duties (r.state (n + 1)).native.duties duty.native attempt
     sourceCommit := fun n => match r.event n with
       | .workerDueSource event =>
         (WorkerDueSource.sourceCommit event (r.state (n + 1)).native.workerSources).map
           fun ((attempt, sequence), key, id) => (.session attempt sequence, key, id)
+      | .duties event =>
+        (NativeDuties.sourceCommit event (r.state (n + 1)).native.duties).map
+          fun (source, key, id) => (SourceId.ofNative source, key, id)
       | _ => selectObserved fun (source, key, owed) =>
         ∃ report, source = .report report ∧ ActualReport r n report key owed
-    failureSequence := fun _ _ => none
-    actionOf := fun i id act => ∃ n d, (world (r.state n)).agents.decisions id = some d ∧
-      d.key.issue = i ∧ act = .worker d.request
+    failureSequence := fun n id =>
+      NativeDuties.failureSequenceAt (r.state n).native.duties (r.state (n + 1)).native.duties id
+    actionOf := fun i id act => ∃ n, NativeDuties.ActionOf (timed (r.state n)) i id act.native
     actionIntent := ActionIntentAt r
     actionReceipt := ActualCommit r
     queueExpired := fun n id => r.event n = .queueExpired id
@@ -1444,36 +1480,40 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     choiceAction := fun n key => ∃ id decision, (world (r.state n)).agents.decisions id ≠ some decision ∧
       (world (r.state (n + 1))).agents.decisions id = some decision ∧ decision.key = key
     stillWorking := fun n id => r.event n = .workerClock (.heartbeat id)
-    personAnswer := fun n ask person => input.at n = some (.personAnswer ask person)
-    askEscalated := fun _ _ => False
+    personAnswer := fun n ask person => ∃ owed intent,
+      r.event n = .duties (.answer ask owed) ∧ (world (r.state n)).dispatch.personAsks ask = some intent ∧
+      intent.recipient = person ∧ (world (r.state (n + 1))).dispatch.personAnswers ask = some ()
+    askEscalated := fun n ask => r.owner n = .daemon ∧
+      (world (r.state n)).dispatch.personAsks ask = none ∧
+      (world (r.state (n + 1))).dispatch.personAsks ask ≠ none
     awaitingChoice := fun n key => (∃ a, (world (r.state n)).currentArchitect key a) ∧
       ∀ id decision, (world (r.state n)).agents.decisions id = some decision → decision.key ≠ key
-    trainApproved := CommitTrainApproval r input
-    deliveryRevision := fun n issue pr => latest (fun k => match input.at k with
-      | some (.selectedDelivery i p rev) => if i = issue ∧ p = pr then some rev else none
-      | _ => none) (n + 1)
-    finalizedRecorded := fun n issue pr rev result => ∃ before after,
-      (world (r.state n)).dispatch.issues issue = some before ∧
-      (world (r.state (n + 1))).dispatch.issues issue = some after ∧ BasisWritten r n (before.key issue) ∧
-      latest (fun k => match input.at k with
-        | some (.selectedDelivery i p v) => if i = issue ∧ p = pr then some v else none
-        | _ => none) (n + 1) = some rev ∧
-      before.closeBasis.deliveryResults pr ≠ after.closeBasis.deliveryResults pr ∧
-      match result with
-      | .landedProtected => after.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase
-      | .landedOutsideProtected => after.closeBasis.deliveryResults pr = some .mergedOutsideProtectedBase
-      | .rejected => False
-    finalizedPublished := fun _ _ _ _ _ => False
+    trainApproved := fun n issue pr rev => ∃ check,
+      r.event n = .finalization (.approve ⟨issue, pr, rev⟩ check) ∧
+      NativeFinalization.ApprovalAt (r.state n).native.finalization
+        (r.state (n + 1)).native.finalization ⟨issue, pr, rev⟩ check
+    deliveryRevision := fun n issue pr => (r.state (n + 1)).native.finalization.selected (issue, pr)
+    finalizedRecorded := fun n issue pr rev result => ∃ owed,
+      r.event n = .duties (.finalized ⟨issue, pr, rev⟩ result.native owed) ∧
+      NativeFinalization.RecordedAt (r.state n).native.finalization
+        (r.state (n + 1)).native.finalization ⟨issue, pr, rev⟩ result.native
+    finalizedPublished := fun n issue pr rev result =>
+      r.event n = .finalization (.publish ⟨issue, pr, rev⟩ result.native) ∧
+      NativeFinalization.PublishedAt (r.state n).native.finalization
+        (r.state (n + 1)).native.finalization ⟨issue, pr, rev⟩ result.native
     implementationTask := fun i pr rev task => ∃ who, author i pr rev task who
     taskImplementer := author
-    taskPass := fun n i pr rev task who => ∃ m ≤ n, input.at m = some (.pass i pr rev task who) ∧
-      ∀ k, m < k → k ≤ n → input.at k ≠ some (.retract i pr rev task who)
+    taskPass := fun n i pr rev task who =>
+      (r.state (n + 1)).native.finalization.hasPass ⟨i, pr, rev⟩ task who
     drainTransfer := fun n i addr owed => r.event n = .drain (.transfer i addr owed)
     modeLedger := ProjectedModeLedger r
     effectAt := fun n i e => if (r.state n).native.limits.isSome then
       CapturedModeCommit r n i e else ModeCommitAt r n i e
-    trainOutcome := fun n issue pr rev => match input.at n with
-      | some (.trainResult i p v result) => if i = issue ∧ p = pr ∧ v = rev then some result else none
+    trainOutcome := fun n issue pr rev => match r.event n with
+      | .trainInput (.outcome key _) =>
+        if key = ⟨issue, pr, rev⟩ ∧ (r.state n).native.finalization.outcomes key = none then
+          ((r.state (n + 1)).native.finalization.outcomes key).map TrainResult.ofNative
+        else none
       | _ => none
     lostReply := fun n req => r.senderEvent n = some (.lose req) ∨
       ∃ id, req = .work id ∧ r.event n = .request (.lose id)
@@ -1518,16 +1558,16 @@ theorem Runner.nativeStepAt {rules : Rules} (r : Runner rules) (n : Nat) (e : Ru
 
 theorem projectedModeReceipt {rules : Rules} (r : Runner rules) (input : InputTrace) (n i : Nat)
     (e : TimedFleet.Event) (effect : OpaqueModeDrain.Effect)
-    (configured : (r.state n).native.limits.isSome = true) (label : Seen r n e) :
+    (configured : (r.state n).native.limits.isSome = true) (label : (r.event n).capturedFleet = some e) :
     (project r input).effectAt n i effect ↔
       ((r.state n).native.drain.rows i).effects (NativeDrain.address effect) = some effect ∧
       NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e i
         (NativeDrain.address effect) = true := by
   have step := r.nativeStepAt n _ rfl (by
     intro action tag
-    rw [Seen, tag] at label
+    rw [tag] at label
     cases label)
-  obtain ⟨gate, snapshot⟩ := step.captureEdge configured label
+  obtain ⟨gate, snapshot, _⟩ := step.captureEdge configured label
   change (if (r.state n).native.limits.isSome then CapturedModeCommit r n i effect
     else ModeCommitAt r n i effect) ↔ _
   rw [ite_eq_left configured]
@@ -1615,6 +1655,157 @@ theorem projectedRunningWorkerSource {rules : Rules} (r : Runner rules)
   have move := r.nativeStepAt n _ taken (by intro a impossible; cases impossible)
   refine ⟨?_, move.workerDueEffect.sourceAtomic seen⟩
   simp only [project, taken, seen, Option.map]
+
+theorem projectedDutyIntake {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (duty : DutyId) (attempt : SessionId) :
+    (project r input).deliveryReceipts n duty attempt ↔
+      r.event n = .dutyInput duty.native attempt ∧
+      NativeDuties.Step (r.state n).native.duties (r.state n).fleet
+        (r.state n).native.finalization (r.owner n) (.delivery duty.native attempt)
+        (r.state (n + 1)).native.duties (r.state (n + 1)).fleet (r.state (n + 1)).native.finalization := by
+  change (r.event n = .dutyInput duty.native attempt ∧ _) ↔ _
+  constructor
+  · rintro ⟨label, receipt⟩
+    have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyInputEffect
+    exact ⟨label, move.receiptExactly.mp receipt⟩
+  · rintro ⟨label, landed⟩
+    have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyInputEffect
+    exact ⟨label, move.receiptExactly.mpr landed⟩
+
+theorem projectedNativeSource {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (e : NativeDuties.Event) (label : r.event n = .duties e) :
+    (project r input).sourceCommit n =
+      (NativeDuties.sourceCommit e (r.state (n + 1)).native.duties).map
+        (fun (source, key, id) => (SourceId.ofNative source, key, id)) ∧
+    ∀ source key id, NativeDuties.sourceCommit e (r.state (n + 1)).native.duties =
+      some (source, key, id) →
+      ∃ owed, (world (r.state (n + 1))).dispatch.obligations id = some owed ∧ owed.key = key := by
+  have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+  refine ⟨by simp only [project, label], ?_⟩
+  intro src key id commit
+  exact move.sourceAtomic commit
+
+theorem projectedPersonAnswer {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n ask person : Nat) :
+    (project r input).personAnswer n ask person ↔
+      ∃ owed intent, r.event n = .duties (.answer ask owed) ∧
+        (world (r.state n)).dispatch.personAsks ask = some intent ∧ intent.recipient = person ∧
+        Move (world (r.state n)) .dispatch (.answerAsk ask) (world (r.state (n + 1))) := by
+  constructor
+  · rintro ⟨owed, intent, label, found, recipient, _⟩
+    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+    obtain ⟨_, _, _, _, _, answer⟩ := step.answerExactly
+    exact ⟨owed, intent, label, found, recipient, answer⟩
+  · rintro ⟨owed, intent, label, found, recipient, _⟩
+    have step := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+    exact ⟨owed, intent, label, found, recipient, step.answerExactly.2.2.1⟩
+
+theorem projectedQueueFailureSequence {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n id seq : Nat) (label : r.event n = .queueExpired id) :
+    (project r input).failureSequence n id = some seq ↔
+      ∃ key, NativeDuties.failedWorker (timed (r.state n)) (timed (r.state (n + 1))) .queueExpiry id =
+        some key ∧ (r.state n).native.duties.failures id = none ∧ seq = (r.state n).native.duties.nextSequence := by
+  have move := r.nativeStepAt n _ label (by intro a bad; cases bad)
+  change NativeDuties.failureSequenceAt (r.state n).native.duties (r.state (n + 1)).native.duties id =
+    some seq ↔ _
+  rw [move.expiryFailureRecord]
+  exact NativeDuties.captureFailedWorkerExactly _ _ _ _ _ _
+
+theorem projectedSentFailureSequence {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n id seq : Nat) (e : TimedFleet.Event) (edge : NativeDuties.FailureEdge)
+    (configured : (r.state n).native.limits.isSome = true) (label : (r.event n).capturedFleet = some e)
+    (kind : (e = .timeout id ∧ edge = .timeout) ∨ (e = .runtimeRefused id ∧ edge = .runtimeRefusal)) :
+    (project r input).failureSequence n id = some seq ↔
+      ∃ key, NativeDuties.failedWorker (timed (r.state n)) (timed (r.state (n + 1))) edge id =
+        some key ∧ (r.state n).native.duties.failures id = none ∧ seq = (r.state n).native.duties.nextSequence := by
+  have move := r.nativeStepAt n _ rfl (by
+    intro action bad
+    rw [bad] at label
+    cases label)
+  obtain ⟨_, _, snapshot⟩ := move.captureEdge configured label
+  change NativeDuties.failureSequenceAt (r.state n).native.duties (r.state (n + 1)).native.duties id =
+    some seq ↔ _
+  rw [snapshot]
+  rcases kind with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+    exact NativeDuties.captureFailedWorkerExactly _ _ _ _ _ _
+
+theorem projectedFinalizationRecord {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (key : NativeFinalization.DeliveryKey) (result : TrainResult) :
+    (project r input).finalizedRecorded n key.issue key.pr key.revision result ↔
+      ∃ owed, r.event n = .duties (.finalized key result.native owed) ∧
+        ∃ committed, NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet
+          .dispatch (.record key result.native) (r.state (n + 1)).native.finalization committed := by
+  cases key
+  change (∃ owed, r.event n = .duties (.finalized _ result.native owed) ∧ _) ↔ _
+  constructor
+  · rintro ⟨owed, label, _⟩
+    have move := (r.nativeStepAt n _ label (by intro a bad; cases bad)).dutyEffect
+    obtain ⟨_, _, t, _, finalized, _⟩ := move.finalizationExactly
+    exact ⟨owed, label, t, finalized⟩
+  · rintro ⟨owed, label, _, recorded⟩
+    exact ⟨owed, label, (recorded.recordedAt_iff _ _).mpr rfl⟩
+
+theorem projectedFinalizationPublication {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (key : NativeFinalization.DeliveryKey) (result : TrainResult) :
+    (project r input).finalizedPublished n key.issue key.pr key.revision result ↔
+      r.event n = .finalization (.publish key result.native) ∧
+      NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet
+        (r.owner n) (.publish key result.native) (r.state (n + 1)).native.finalization (r.state (n + 1)).fleet := by
+  cases key
+  change (r.event n = .finalization (.publish _ result.native) ∧ _) ↔ _
+  constructor
+  · rintro ⟨label, _⟩
+    exact ⟨label, (r.nativeStepAt n _ label (by intro a bad; cases bad)).finalizationEffect⟩
+  · rintro ⟨label, move⟩
+    exact ⟨label, (move.publishedAt_iff _ _).mpr rfl⟩
+
+theorem projectedActionEffects {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (issue : IssueId) (action : ActionId) :
+    ((project r input).actionIntent n issue action ↔
+       NativeDuties.IntentAt (timed (r.state n)) (timed (r.state (n + 1))) issue action.native) ∧
+    ((project r input).actionReceipt n issue action ↔
+       NativeDuties.CommitAt (timed (r.state n)) (timed (r.state (n + 1))) (timedEvent (r.event n))
+         issue action.native) := by
+  cases action <;> exact ⟨Iff.rfl, Iff.rfl⟩
+
+theorem projectedTrainApproval {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (key : NativeFinalization.DeliveryKey) :
+    (project r input).trainApproved n key.issue key.pr key.revision ↔
+      ∃ check, r.event n = .finalization (.approve key check) ∧
+        NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet
+          (r.owner n) (.approve key check) (r.state (n + 1)).native.finalization (r.state (n + 1)).fleet := by
+  cases key
+  constructor
+  · rintro ⟨check, label, _⟩
+    exact ⟨check, label, (r.nativeStepAt n _ label (by intro a bad; cases bad)).finalizationEffect⟩
+  · rintro ⟨check, label, move⟩
+    exact ⟨check, label, (move.approvalAt_iff _ _).mpr rfl⟩
+
+theorem projectedTrainOutcome {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result)
+    (label : r.event n = .trainInput (.outcome key result)) :
+    (project r input).trainOutcome n key.issue key.pr key.revision = some (TrainResult.ofNative result) ↔
+      NativeFinalization.OutcomeAt (r.state n).native.finalization (r.state (n + 1)).native.finalization
+        key result := by
+  have roundtrip : (⟨key.issue, key.pr, key.revision⟩ : NativeFinalization.DeliveryKey) = key := by
+    cases key
+    rfl
+  have intake := (r.nativeStepAt n _ label (by intro a bad; cases bad)).trainIntakeEffect
+  rcases intake.effectOrUnchanged with recorded | ⟨unchanged, _⟩
+  · have wrote := (recorded.outcomeAt_iff _ _).mpr rfl
+    exact ⟨fun _ => wrote, by
+      rintro ⟨fresh, found⟩
+      simp [project, label, roundtrip, fresh, found]⟩
+  · have absent : (project r input).trainOutcome n key.issue key.pr key.revision = none := by
+      by_cases fresh : (r.state n).native.finalization.outcomes key = none <;>
+        simp [project, label, roundtrip, unchanged, fresh]
+    rw [absent]
+    constructor
+    · intro impossible
+      cases impossible
+    · rintro ⟨fresh, wrote⟩
+      rw [unchanged, fresh] at wrote
+      cases wrote
 
 def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario Original) : Prop :=
   ∀ (r : Runner Original) input, Boots r → CausalInputs r input → premise r → property r (project r input)

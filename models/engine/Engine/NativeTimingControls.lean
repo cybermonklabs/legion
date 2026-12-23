@@ -32,12 +32,13 @@ private theorem permitOnBlank {rules : Rules} {s : State} {e : TimedFleet.Event}
     exact NativeDrain.permitsBlank quiet modes
 
 private theorem captureOnBlank {s : State} {e : TimedFleet.Event} {t : TimedFleet.State}
-    (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e) :
+    (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties) :
     s.native.captureFleet s.fleet e t = s.native.afterFleet s.fleet t := by
   unfold NativeState.captureFleet
   rw [blank]
   cases limits : s.native.limits <;>
-    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet]
+    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable]
 
 private theorem daemonKeepsModes {s t : TimedFleet.State} {e : TimedFleet.Event}
     (move : TimedFleet.Step s .daemon e t) (i : IssueId) (row : Issue)
@@ -67,11 +68,12 @@ private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : Timed
     (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
     (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
       ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
-        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless)
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties := by rfl) :
     Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
   have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
     .fleet _ move (by simp [State.keepsMode, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
-  simpa only [captureOnBlank blank quiet] using actual
+  simpa only [captureOnBlank blank quiet dutiesStable] using actual
 
 private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
     (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) (blank : s.native.drain = {}) :
@@ -106,7 +108,7 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
       Step { fleet := .ignoresReadyPriority } ready .daemon (.fleet .tick) bumped ∧
       Step { fleet := .ignoresReadyPriority } bumped .daemon (.fleet (.timeout 8)) timedOut ∧
       timedOut.fleet.results 8 = some (.timedOut ticket.dueAt) := by
-  obtain ⟨before, after, ticket, next, reached, send, pending, sent, current, due, receive⟩ :=
+  obtain ⟨before, after, ticket, next, _, send, pending, sent, current, due, role, receive⟩ :=
     TimedFleet.Audit.sentReceiptFixture
   let begin := wrap merge before
   let live := { begin with fleet := after, native := begin.native.afterFleet before after }
@@ -141,7 +143,10 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
   exact ⟨begin, live, ready, _, bumped, _, ticket, sendEdge, .ingress _ _, .ingress _ _, due,
     fun _ => noTickWhileReady rfl rfl, connect, received, later,
     quietFleetStep (.native timeout) rfl rfl trivial (Or.inl rfl) ⟨rfl, sent⟩ rfl
-      (.timeout _) (daemonKeepsModes timeout), failed⟩
+      (.timeout _) (daemonKeepsModes timeout) (by
+        have clock : bumped.fleet.starts 8 = some ticket := pending.1
+        simp [NativeDuties.State.captureFleet, NativeDuties.State.captureFailedWorker,
+          NativeDuties.failedWorker, clock, role]), failed⟩
 
 /-- An expired ready frame still reaches intake. Discard does not manufacture
 an architect's running receipt. The clock then takes another normal tick. -/
@@ -153,7 +158,7 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
       Step {} buffered .daemon (.discardReady 8) discarded ∧
       discarded.fleet.results 8 = none ∧
       Step {} discarded .daemon (.fleet .tick) advanced := by
-  obtain ⟨before, after, ticket, _, _, send, pending, _, _, due, _⟩ := TimedFleet.Audit.sentReceiptFixture
+  obtain ⟨before, after, ticket, _, _, send, pending, _, _, due, _, _⟩ := TimedFleet.Audit.sentReceiptFixture
   let begin := wrap merge before
   let sent := { begin with fleet := after, native := begin.native.afterFleet before after }
   let late := ticked sent
