@@ -29,11 +29,6 @@ func asksMove() manifest.Manifest {
 	}
 }
 
-// A merged-range run (a merge group, a manual main run) checks each registry entry against its
-// parent, not the whole group's tip against its base. A head run (a pull request, any other run CI
-// names) and a local run still check the whole branch: committing the map before the mechanical
-// move is valid, but adding an unrelated edit after the move is not. Explicit fixture ranges
-// do not read origin/main. A native run with no range uses origin/main and the checkout's head.
 func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -204,8 +199,6 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	}
 }
 
-// A run that names a mode names its whole range and a mode the check has, and in head mode the
-// head it names is the one the checkout stands on: anything else fails, and checks no map.
 func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
@@ -334,10 +327,6 @@ func childTest(t *testing.T, run string, env ...string) (string, error) {
 	return string(out), err
 }
 
-// With the no-base fact, CI_COMPARISON_KIND=none, TestRegistryMoves skips and reads no history,
-// whatever range the environment names: stand-ins for git and jj, first on PATH, log every run
-// and fail, and the fact leaves their log empty, where the same test without it runs them. The
-// fact of another value fails the test.
 func TestRegistryMovesWithNoBase(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "runs.log")
 	for _, tool := range []string{"git", "jj"} {

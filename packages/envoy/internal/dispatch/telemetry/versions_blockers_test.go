@@ -12,29 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The versions, prompts, releases and blockers fixture, in project TL, published through each
-// producer's own route (Dispatch's outbox, the listener's publish route for the worker lane), every
-// time set by hand so each number below is a hand count:
-//
-//   - TL-7, 2026-12-13: its spec's first version with the issue at 09:00, two later spec versions
-//     (09:30, and 10:00 by two authors, which a second event at 10:05 names again), its plan
-//     created at 10:30 and changed at 11:00, and a Verification document, which is neither. Its
-//     implementer session ses_i7 gets five deliveries: dA sent twice, each send answered sent (the
-//     shim answers a re-send from its record); dB accepted then refused, sent again, unanswered and
-//     then confirmed by the worker's result; dC unanswered (unknown); dD refused; dE a send error.
-//     Launched fresh under legion-v60.0.0 at 11:50, its pod released at 13:30 and 15:00, resumed
-//     under its own id at 14:00 (legion-v61.0.0) and ended at 15:30; ses_i7b resumes it at 16:00,
-//     and ses_i7c resumes ses_i7b at 17:00, both under legion-v61.0.0. A tester (12:10) and a
-//     reviewer (16:30) launch fresh under legion-v61.0.0; ses_r7 resumes the tester at 18:00 under
-//     legion-v62.0.0, and ses_x7 at 19:00 resumes ses_gone, which the lane never saw launched.
-//   - TL-8, whose creation is older than the store: two spec versions known by the document's
-//     name, and a notes document, which is neither.
-//   - TL-9 to TL-15, 2026-12-14: TL-9 is done at 15:00. TL-10 waits on it 09:00-12:00 and
-//     13:00-15:00 (it is out of the set 12:00-13:00, and in it still while TL-9 is done until
-//     TL-10's own done at 16:00): 5 hours. TL-11, filed at 10:00 blocked by TL-9 and TL-12 (an
-//     issue the store holds no event of), is done 14:00-14:30 and done again at 15:30: 4.5 hours on
-//     TL-9 and 5 on TL-12. TL-14 waits on TL-12 from 09:00 and is never done. TL-15 waits on PV-1,
-//     an issue of a project not marked public.
 func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
@@ -50,7 +27,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	}
 	proof := []string{"type:proof"}
 
-	// TL-7's documents. issue.created carries the whole issue, its spec named as primary_artifact_id.
 	f.dispatch("TL-7", "issue.created", d("13", "09:00"), person, map[string]any{"key": "TL-7", "title": "TL-7 title", "status": "todo",
 		"labels": proof, "blocked_by": []string{}, "assignee": "ann@example.com", "created_at": d("13", "09:00"), "primary_artifact_id": "spec-7"})
 	version("TL-7", d("13", "09:30"), arch, "spec-7", "spec.md", 2, arch)
@@ -64,7 +40,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	version("TL-8", d("13", "09:10"), arch, "spec-8", "spec.md", 5, arch)
 	version("TL-8", d("13", "09:20"), arch, "notes-8", "notes.md", 2, arch)
 
-	// TL-7's worker lane.
 	lane := func(kind, session, role string, fields ...any) map[string]any {
 		event := map[string]any{"kind": kind, "issue": "TL-7", "role": role, "session": session}
 		for i := 0; i+1 < len(fields); i += 2 {
@@ -104,7 +79,6 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	f.worker(d("13", "18:00"), launch("ses_r7", "tester", "legion-v62.0.0", "resume", "ses_t7"))
 	f.worker(d("13", "19:00"), launch("ses_x7", "implementer", "legion-v62.0.0", "resume", "ses_gone"))
 
-	// The blockers.
 	f.issue("TL-9", "issue.created", d("14", "08:00"), d("14", "08:00"), "todo", proof, []string{}, "")
 	f.issue("TL-9", "issue.updated", d("14", "09:00"), d("14", "08:00"), "in_progress", proof, []string{}, "")
 	f.issue("TL-9", "issue.closed", d("14", "15:00"), d("14", "08:00"), "done", proof, []string{}, "")
@@ -123,11 +97,8 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// versionsBlockersMigration is the migration of the views these tests read.
 const versionsBlockersMigration = "20261222063651_versions_prompts_blockers.up.sql"
 
-// versionsBlockersStore is a migrated store holding the fixture above, its blocker waits stored by
-// a refresh after it (refreshBlockers), the refreshes' schedules held.
 func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -137,8 +108,6 @@ func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// versionsRefill is what an agent runs once on a store whose events.issue_facts held rows before the
-// migration (REFERENCE.md, "Document versions, prompts, releases and blockers").
 var versionsRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
@@ -150,12 +119,6 @@ var versionsRefill = []string{
 		"    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events)",
 }
 
-// TL-7's spec and plan versions and TL-8's, against a hand count: the spec's first version is the
-// issue's creation, a version two events name counts once, the Verification and notes documents are
-// neither, and a document whose creation the store lacks is known by its name. Each control is the
-// view made again with one rule broken. Then the rows stored before the migration's columns: with
-// the columns made again over stored rows, the versions read only the creation, and the agent's
-// refill (REFERENCE.md) gives them back.
 func TestTheSpecAndPlanVersionsOfAnIssue(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -218,11 +181,6 @@ func TestTheSpecAndPlanVersionsOfAnIssue(t *testing.T) {
 	}
 }
 
-// TL-7's delivered prompts against a hand count: dA, sent twice and answered sent twice, is one
-// delivery; dB, whose first send the worker refused after accepting it, is delivered by its second
-// send's confirmation; dC (unknown), dD (refused) and dE (a send error) are not delivered. The
-// controls: counting sends reads 2 for dA, and the view made again by send counts 3 prompts; made
-// again with no refusal rule, it takes dB's refused send as delivered.
 func TestThePromptsCountDeliveriesNotSends(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -259,16 +217,6 @@ func TestThePromptsCountDeliveriesNotSends(t *testing.T) {
 	restore()
 }
 
-// TL-7's worker sessions against a hand count: ses_i7, launched fresh and resumed under its own id,
-// loaded its fresh launch's legion-v60.0.0 and was released twice; ses_i7b and ses_i7c, one and two
-// resumes links from it, loaded legion-v60.0.0 too, though launched under legion-v61.0.0; ses_x7's
-// chain reaches no fresh launch and reads empty (the control of the rule). The release windows of
-// 2026-12-13 have no row for legion-v62.0.0, under which no session launched fresh, and the window
-// from 12:00 to 17:00 has none for legion-v60.0.0, whose only fresh launch (11:50) falls before it,
-// though ses_i7b, resumed in it at 16:00, loaded it. The controls: a walk of one step loses
-// ses_i7c's release; the windows by each session's own launch release give a row for
-// legion-v62.0.0; and the windows that keep a release with no fresh launch in the window give
-// legion-v60.0.0 a row from 12:00 to 17:00.
 func TestTheReleaseAResumedSessionLoaded(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -320,14 +268,6 @@ func TestTheReleaseAResumedSessionLoaded(t *testing.T) {
 	restore()
 }
 
-// The hours TL-10 and TL-11 waited on TL-9, against a hand sum: TL-10's 3 + 2 hours, TL-11's 4 + 0.5,
-// 9.5 in all; TL-11's 4 + 1 hours on TL-12, which the store holds no event of, TL-14's open wait on
-// it, clipped to the window, and TL-15's hour on PV-1. The controls: a snapshot of rules that ignore
-// the blocker's done, or the waiter's, gives TL-9 another sum. Every read is bounded by the sort key
-// of the stored waits (20261223110000_blocker_waits_stored): 2,000 old issue events of another
-// project, each naming a blocker, stored by a refresh, add fewer than 1,000 rows to what the summary
-// reads, where the view made again to read every project's stored waits reads at least 1,000 more
-// (the control).
 func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	store := versionsBlockersStore(t)
 
@@ -381,8 +321,6 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		restore()
 	}
 
-	// read answers the rows one read of TL's blocker summary read, from system.query_log, which can
-	// take the read's row a moment after its answer: each try flushes the logs and reads again.
 	admin := store.Client(telemetrytest.Admin)
 	read := func() int {
 		t.Helper()
@@ -425,14 +363,9 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	restore()
 }
 
-// legion_reader reads none of TL's versions, prompts, releases or waits until TL is marked public,
-// and then each _public view gives what its view gives, but for TL-15's wait on PV-1, an issue of a
-// project not marked public, and PV-1's row of the blockers' summary. Control: legion_dispatch_reader
-// reads each view before.
 func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *testing.T) {
 	store := versionsBlockersStore(t)
 
-	// Each view's count of TL's rows, {suffix} standing for the view's suffix.
 	const counts = "SELECT (SELECT count() FROM events.document_versions{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.document_versions_by_issue{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.prompts{suffix} WHERE project = 'TL'), " +
@@ -442,9 +375,6 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 		"(SELECT count() FROM events.issue_blocker_waits{suffix}(issues = 'TL-%')), " +
 		"(SELECT count() FROM events.issue_blocker_waits_summary{suffix}(issues = 'TL-%', since = '2026-12-14 00:00:00', until = '2026-12-15 00:00:00'))"
 	public, own := strings.ReplaceAll(counts, "{suffix}", "_public"), strings.ReplaceAll(counts, "{suffix}", "")
-	// TL-7's 5 versions, TL-8's 2 and the first spec versions of TL-9, TL-10, TL-11, TL-14 and
-	// TL-15, 12; 7 issues; 2 prompts; 1 session; 7 sessions; 2 releases; 8 waits, TL-15's on PV-1
-	// among them; 3 blockers, PV-1 among them.
 	const wantOwn = "12\t7\t2\t1\t7\t2\t8\t3"
 	if got := store.Query(t, telemetrytest.DispatchReader, own); got != wantOwn {
 		t.Errorf("control: legion_dispatch_reader reads %q of TL's views, want %q", got, wantOwn)

@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library")
 
-# The generated Go is checked in (doc.go), so the build needs no protoc.
 # gazelle:proto disable
 
 go_library(

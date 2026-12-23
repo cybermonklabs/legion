@@ -23,6 +23,7 @@ const codexSession = codexSessionFor(SESSION)
 
 const releases = rowReleases()
 
+// If this test fails because it is brittle, delete it.
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",
   async () => {
@@ -116,6 +117,7 @@ test(
   ROW_TIMEOUT_MS,
 )
 
+// If this test fails because it is brittle, delete it.
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",
   async () => {

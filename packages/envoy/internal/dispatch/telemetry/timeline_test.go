@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// TL-1, a farm-run issue, against a hand count of its fixture: its life, its nine stage visits
-// (two of one resumed stage, two reviewers at once, a return named by its record), its pull
-// request's waits, its waits on a person across a change of assignee, and its open time cut into
-// 23 segments that add to its 390 minutes. Each number's control is the view made again with one
-// rule broken or one event type dropped, which gives a different answer.
 func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 	store := fixtureStore(t)
 
@@ -28,7 +23,6 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 	}
 	restore()
 
-	// A farm launch's attempt is the n of its -r<n>; a launch with no -r and a hand-off's visit give none.
 	wantVisits := strings.Join([]string{
 		"architect\t1\t08:10\tstage_started\t08:20\tstage_ended\t10\tses_arch\t\t\tnone\t\\N\t\\N\t\\N\t\\N",
 		"planner\t1\t08:30\tfirst_record\t09:00\thandoff\t30\tses_plan\t\t\tnone\t\\N\t\\N\t\\N\t\\N",
@@ -70,9 +64,6 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 		t.Errorf("control: events.issue_pull_requests that takes the first review still gives %q", got)
 	}
 	restore()
-	// The queue moves carry the opening's 12:30 as updated_at: a rule that dates them by it, made
-	// again in events.pull_request_facts and filled again by the agent's statement, gives TL-1
-	// another queued_at and queue wait.
 	restore = refilledPullRequestFacts(t, store, "ifNull(multiIf(kind = 'review', parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'submitted_at'), 3, 'UTC'), "+
 		"event = 'merged', parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'merged_at'), 3, 'UTC'), "+
 		"parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'updated_at'), 3, 'UTC')), received_at)")
@@ -133,9 +124,6 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 	}
 	restore()
 
-	// Every event of the issue, once each, from the outbox and GitHub's lane: the fixture's 31
-	// Dispatch events of TL-1 and the 7 deliveries of its pull request 7, but none of pull request 8,
-	// which a newer credit moved to TL-2. The control reads the oldest credit.
 	const eventsQuery = "SELECT source, count() FROM events.issue_events WHERE project = 'TL' AND issue_key = 'TL-1' GROUP BY source ORDER BY source"
 	const wantEvents = "dispatch\t31\ngithub\t7"
 	if got := timelineRows(t, store, eventsQuery); got != wantEvents {
@@ -148,11 +136,6 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 	restore()
 }
 
-// TL-2, a Legion-run issue, against a hand count: its phases are its visits, each from the moment
-// it holds a slot, each split by the role's claim states into working, idle and starting minutes;
-// the move back from reviewing marks a return; the wait on a person names the project's default
-// assignee; and its timeline is 24 segments that add to its 270 minutes. The controls drop the
-// claims and the slot.
 func TestTheTimelineOfALegionRunIssue(t *testing.T) {
 	store := fixtureStore(t)
 
@@ -219,13 +202,6 @@ func TestTheTimelineOfALegionRunIssue(t *testing.T) {
 	restore()
 }
 
-// TL-3, TL-4 and TL-5 against a hand count: step records make the visits (the newest write of a
-// record counts, a merge run is the merger's, a retro run is none, a failed run with a return sends
-// its visit back), a worker resumed by a hand-off starts at its first prompt that was not refused,
-// a tester's claim state after the issue is done gives the tester's visits no working time, a
-// reopened issue's time while done is `done`; an issue with no visit is one `no stage` segment; an
-// open visit is open with no length. Controls: the oldest write of a record, a refused prompt kept,
-// a claim state taken though it overlaps no visit.
 func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	store := fixtureStore(t)
 
@@ -296,14 +272,6 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	}
 }
 
-// The window views over 2026-12-10 to 2026-12-13, read from the stored rows after a refresh,
-// against a hand count of the fixture: each issue type's finished issues by day and week (TL-3, done
-// twice, counts once on its last move), where the time went (TL-5's open visit counted to the
-// window's end) with shares that add to 1 for each type, and each type's summary row, in which
-// TL-6's open visit of a done issue is no stuck work. Then TL-7, filed and done in one instant, so
-// with no segment, counts as finished with 0 hours. The controls: an issue counted at its first move
-// to done, a share over every type, an open visit of a done issue counted as stuck, and a finished
-// issue that needs a segment, which leaves TL-7 out.
 func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
 	const window = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
@@ -323,7 +291,6 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, finishedQuery); got != wantFinished {
 		t.Errorf("events.issues_finished:\n got %s\nwant %s", got, wantFinished)
 	}
-	// The control makes issue_lives take the first move to done, then stores every issue again.
 	restore := changedView(t, store, "issue_lives", "if(status_to[-1] = 'done', toNullable(status_at[-1]), NULL) AS done_at",
 		"if(has(status_to, 'done'), toNullable(status_at[indexOf(status_to, 'done')]), NULL) AS done_at")
 	restoreAll(t, store)
@@ -380,7 +347,6 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	}
 	restore()
 
-	// TL-7, filed and done at 12:00 on 2026-12-12.
 	f := newTimelineFixture(t)
 	f.event = 97000
 	at := "2026-12-12T12:00:00Z"
@@ -413,16 +379,6 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	restore()
 }
 
-// legion_reader reads each timeline view only through its public view, which keeps a project
-// marked public and keeps out one that is not, and keeps out every pull request until Dispatch's
-// first snapshot and a pull request a private project's repository holds after it. In order:
-// before TL is marked public it reads nothing of TL; once a stream event marks TL public, it reads
-// TL-1's stored segments, through events.issue_intervals_public and events.issue_timeline_public,
-// but none of its pull requests, deliveries or pull-request refs, as no snapshot says which
-// repositories are private; once a snapshot names acme/widgets as public
-// TL's alone, it reads them (the control, which shows the guard can let them through); and once a
-// newer snapshot names acme/widgets as private PV's too, it reads them no more. legion_reader is
-// refused the views themselves.
 func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	store := fixtureStore(t)
 	const segments = "SELECT (SELECT count() FROM events.issue_intervals_public WHERE project = 'TL' AND issue_key = 'TL-1'), " +
@@ -507,10 +463,8 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	row(liveEvents, 9500002, "issue.created", "TR", "TR-2", filed, "TR-1", "todo")
 	row(historyEvents, 9500003, "issue.created", "TR", "TR-3", filed, "TR-2", "todo")
 	row(historyEvents, 9500004, "issue.closed", "TR", "TR-3", closed, "TR-2", "done")
-	// A historical copy on a different key must be superseded, not just deduplicated by key.
 	row(liveEvents, 9500005, "issue.created", "TR", "TR-4", filed, "TR-1", "todo")
 	row(historyEvents, 9500005, "issue.created", "TR", "TR-90", filed, "TR-99", "todo")
-	// Write the stale history fact that overlapping live and history inserts can leave.
 	exec(t, telemetrytest.Admin, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9500005`)
 
@@ -562,8 +516,6 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		checkRoots(t, "TR-3", moved, "TR\tTR-3\tTR-2\tXR-1\t2")
 	})
 	t.Run("ParentRemoved", func(t *testing.T) {
-		// A whole issue.updated whose parent is null removes RM-2's parent from its time on. An
-		// earlier partial fact, which carries no parent, does not remove it.
 		const claimed, removed, justBefore = "2026-12-16 09:00:00", "2026-12-18 09:00:00.500", "2026-12-18 09:00:00.499"
 		dispatchRow(t, store, liveEvents, 9500060, "issue.created", "RM", "RM-1", filed, whole("", "todo"))
 		dispatchRow(t, store, liveEvents, 9500061, "issue.created", "RM", "RM-2", filed, whole("RM-1", "todo"))
@@ -575,7 +527,6 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 	})
 	exec(t, telemetrytest.Admin, "SYSTEM STOP MERGES events.issue_facts")
 	t.Run("LiveWins", func(t *testing.T) {
-		// Both copies arrive after the migration and disagree for the same key.
 		row(historyEvents, 9500020, "issue.updated", "TR", "TR-4", moved, "TR-2", "todo")
 		row(liveEvents, 9500020, "issue.updated", "TR", "TR-4", moved, "TR-1", "todo")
 		check(t, telemetrytest.DispatchReader, "SELECT parent FROM events.issue_facts WHERE project = 'TR' AND issue_key = 'TR-4' AND event_id = 9500020 ORDER BY parent", "TR-1\nTR-2")
@@ -586,7 +537,6 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 	exec(t, telemetrytest.Admin, "SYSTEM START MERGES events.issue_facts")
 	t.Run("HistoryOnly", func(t *testing.T) {
 		checkRoots(t, "TR-3", closed, "TR\tTR-3\tTR-2\tXR-1\t2")
-		// Run the same walk with whole facts derived from the live table alone.
 		const live = `(SELECT project, issue_key, event_id, issued_at,
     type IN ('issue.created', 'issue.updated', 'issue.closed') AND JSONHas(payload, 'labels') AS whole,
     JSONExtractString(payload, 'parent') AS parent FROM events.dispatch_events FINAL)`
@@ -622,11 +572,8 @@ VALUES (9500031, 'issue.updated', 'TR', 'TR-2', 'session', 'later-id', '2026-12-
 			exec(t, telemetrytest.Admin, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))`, table, id, key, actor, at, whole("", "in_progress")))
 		}
-		// FS-1's first start is in the history load alone, by another actor than its later live start.
 		start(historyEvents, 9500070, "FS-1", "2026-12-16 08:00:00.250", "history-actor")
 		start(liveEvents, 9500071, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
-		// The history and live copies of FS-2's one start disagree on its time and actor. The live
-		// copy arrives second, and FINAL keeps it over the earlier time of the history copy.
 		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
 		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")

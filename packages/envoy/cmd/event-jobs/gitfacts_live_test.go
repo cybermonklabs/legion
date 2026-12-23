@@ -16,8 +16,6 @@ import (
 
 var testLoginSecret = regexp.MustCompile(`CREATE USER IF NOT EXISTS (\w+) IDENTIFIED WITH sha256_password BY '([^']+)'`)
 
-// TestGitFactsLive runs the job on a store with Legion's migrations and the test copy of the
-// deployment's git facts objects, as its login, over the scripted repository of the unit tests.
 func TestGitFactsLive(t *testing.T) {
 	ctx := t.Context()
 	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
