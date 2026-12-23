@@ -90,6 +90,8 @@ theorem tailEpochs (merge : OpaqueMerge.State) (i epoch : Nat) :
   by_cases root : i = 0
   · subst i
     have exactEpoch := congrArg NativeDrain.Control.epoch ctl
+    change (((tail merge).state n).native.drain.ledger ((tail merge).state n).fleet 0).toControl.epoch =
+      2 * (n / 6) + (if n % 6 < 5 then 1 else 2) at exactEpoch
     have same := drained.1
     change (((tail merge).state n).native.drain.ledger ((tail merge).state n).fleet 0).toControl.epoch = epoch at same
     rw [same] at exactEpoch
