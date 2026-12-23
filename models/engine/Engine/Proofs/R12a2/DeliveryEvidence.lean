@@ -771,6 +771,7 @@ private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bo
     finalizationPublished := fun id => (deliveredTrainSettled merge outside wrong id).2
     noSavedReady := (by intro; cases outside <;> cases wrong <;> rfl)
     drainControlEmpty := (by intro; cases outside <;> cases wrong <;> rfl)
+    noWorkerCancellation := (by intro; cases outside <;> cases wrong <;> rfl)
     grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := deliveredMailSettled merge outside wrong
     mailNotOffered := CloseReceiptTail.doneClearsOffers _

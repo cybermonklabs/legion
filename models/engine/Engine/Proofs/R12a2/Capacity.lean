@@ -53,7 +53,10 @@ private theorem originalCapacityStep {s t : RuleRunner.State} {p e}
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
     exact before
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact before | exact timedBounded (by assumption) before
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact before | exact timedBounded (by assumption) before | skip
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact before
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact before
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -950,6 +953,7 @@ private theorem contentionSettled (merge : OpaqueMerge.State) (bad : Bool) :
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
     noSavedReady := (by intro; cases bad <;> rfl)
     drainControlEmpty := (by intro; cases bad <;> rfl)
+    noWorkerCancellation := (by intro; cases bad <;> rfl)
     grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := ?_, mailNotOffered := ?_, mailNotExpired := ?_ }
   all_goals try (cases bad <;> rfl)

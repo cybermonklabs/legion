@@ -752,6 +752,7 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
     noSavedReady := (by intro; cases wrong <;> rfl)
     drainControlEmpty := (by intro; cases wrong <;> rfl)
+    noWorkerCancellation := (by intro; cases wrong <;> rfl)
     grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := closeMailIsSettled merge wrong, mailNotOffered := ?_, mailNotExpired := ?_ }
   · cases wrong <;> rfl

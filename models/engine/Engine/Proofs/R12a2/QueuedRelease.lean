@@ -1849,6 +1849,7 @@ private theorem secondSettled (merge : OpaqueMerge.State) (bad : Bool) :
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
     noSavedReady := (by intro; cases bad <;> rfl)
     drainControlEmpty := (by intro; cases bad <;> rfl)
+    noWorkerCancellation := (by intro; cases bad <;> rfl)
     grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := secondMailSettled merge bad, mailNotOffered := ?_, mailNotExpired := ?_ }
   all_goals try (cases bad <;> rfl)

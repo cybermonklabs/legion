@@ -695,6 +695,7 @@ private theorem turnSettled (merge : OpaqueMerge.State) (bad : Bool) :
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
     noSavedReady := (by intro; cases bad <;> rfl)
     drainControlEmpty := (by intro; cases bad <;> rfl)
+    noWorkerCancellation := (by intro; cases bad <;> rfl)
     grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := turnMailSettled merge bad, mailNotOffered := ?_, mailNotExpired := ?_ }
   all_goals try (cases bad <;> rfl)
