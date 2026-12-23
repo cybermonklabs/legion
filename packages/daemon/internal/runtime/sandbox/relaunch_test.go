@@ -221,7 +221,8 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		now := metav1.NewTime(rigNow)
 		deleting.SetDeletionTimestamp(&now)
 		deleting.SetFinalizers([]string{"foregroundDeletion"})
-		g := newRig(t, []k8sruntime.Object{deleting})
+		logs := &logBuffer{}
+		g := newRig(t, []k8sruntime.Object{deleting}, withLog(logs))
 		var answered atomic.Int32
 		read := make(chan struct{})
 		g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -236,33 +237,34 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		})
 		spec := workerSpec(t)
 		g.launcher(spec.Claim)
-		type spawnResult struct {
-			loc runtime.Locator
-			err error
-		}
-		spawned := make(chan spawnResult, 1)
-		go func() { loc, err := g.r.Spawn(g.ctx, spec); spawned <- spawnResult{loc, err} }()
+		result := spawnAsync(g, spec)
+		testwait.Eventually(t, "the spawn to wait out the Sandbox being deleted", func() bool {
+			return len(result) > 0 || strings.Contains(logs.String(), "sandbox runtime: waiting out a sandbox being deleted")
+		})
 		select {
 		case <-read:
-		case result := <-spawned:
-			t.Fatalf("Spawn = %+v, %v before it read the Sandbox being deleted a second time, want it waiting for that Sandbox to go", result.loc, result.err)
+		case done := <-result:
+			t.Fatalf("Spawn = %+v, %v before it read the Sandbox being deleted a second time, want it waiting for that Sandbox to go", done.loc, done.err)
 		case <-testwait.Context(t).Done():
 			t.Fatal("the launch never read the Sandbox being deleted a second time")
 		}
 		if writes := steps(t, g.writes(), name); len(writes) != 0 {
 			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
 		}
-		if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
-			t.Fatal(err)
+		deleted := len(result) == 0
+		if deleted {
+			if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
+				t.Fatal(err)
+			}
 		}
-		result := testwait.Receive(t, "the launch", spawned)
-		if result.err != nil {
-			t.Fatalf("spawn %s: %v", spec.Claim, result.err)
+		done := testwait.Receive(t, "the spawn", result)
+		if done.err != nil {
+			t.Fatalf("spawn %s: %v", spec.Claim, done.err)
 		}
-		loc := result.loc
+		loc := done.loc
 		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
-		if s := g.sandbox(name); s.UID == "uid-sandbox-going" {
-			t.Fatalf("spawned into sandbox %s, the one being deleted", s.UID)
+		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || !deleted {
+			t.Fatalf("spawned into sandbox %s, before the old one was deleted", s.UID)
 		}
 		if loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("locator %+v", loc)
@@ -1290,62 +1292,66 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
 			t.Parallel()
-			release := make(chan struct{})
-			defer close(release)
-			var afterGeneration atomic.Int64
-			var holdNext atomic.Bool
+			hold, release := make(chan struct{}), make(chan struct{})
+			var from int64
 			g := newRig(t, nil, withHeldSandboxEvents(release, func(event watch.Event) bool {
-				if !runningSandboxEvent(event, SandboxName(workerToken)) {
+				select {
+				case <-hold:
+				default:
 					return false
 				}
-				return event.Object.(*unstructured.Unstructured).GetGeneration() > afterGeneration.Load() && holdNext.Swap(false)
+				u, ok := event.Object.(*unstructured.Unstructured)
+				if !ok {
+					return false
+				}
+				mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
+				return mode == modeRunning && u.GetGeneration() > from
 			}))
 			name := SandboxName(workerToken)
 			var loc runtime.Locator
 			for launch := range launches {
 				spec := workerSpec(t)
-				var previous types.UID
 				if launch > 0 {
-					previous = g.pod(name).UID
-					afterGeneration.Store(g.sandbox(name).Generation)
 					g.update(g.pod(name), func(p *corev1.Pod) {
 						p.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{terminated(workerContainer, 137, "Error")}}
 					})
 					g.eventually("the store to see the pod fail", func() bool { return terminal(g.r.storedPod(name)) })
 					spec.Generation = uint64(launch + 1)
 				}
-				holdNext.Store(true)
+				if launch < launches-1 {
+					loc = g.spawn(spec)
+					continue
+				}
+				fc := clocktest.New(rigNow)
+				g.r.clock = fc
+				if s := g.sandbox(name); s != nil {
+					from = s.Generation
+				}
+				close(hold)
+				old := g.pod(name) // the pod that died, nil for a first launch
 				g.launcher(spec.Claim)
-				type answer struct {
-					loc runtime.Locator
-					err error
-				}
-				result := make(chan answer, 1)
-				go func() {
-					loc, err := g.r.Spawn(g.ctx, spec)
-					result <- answer{loc, err}
-				}()
-				g.eventually("the store to see the new pod while the Running patch is held", func() bool {
-					select {
-					case got := <-result:
-						t.Fatalf("Spawn returned %+v before the Running patch reached the store", got)
-					default:
-					}
+				result := spawnAsync(g, spec)
+				ended := func() bool { return len(result) > 0 }
+				fresh := testwait.Until(t, "the launch's new pod in the pod store", func() (*corev1.Pod, bool) {
 					pod := g.r.storedPod(name)
-					return pod != nil && pod.UID != previous && !holdNext.Load()
+					if pod == nil || pod.DeletionTimestamp != nil || (old != nil && pod.UID == old.UID) {
+						return nil, ended()
+					}
+					return pod, true
 				})
-				select {
-				case got := <-result:
-					t.Fatalf("Spawn returned %+v while the Running patch was held", got)
-				case release <- struct{}{}:
-				case <-g.ctx.Done():
-					t.Fatalf("release the Running patch: %v", g.ctx.Err())
+				g.step(fc, ended)
+				if fresh != nil && !ended() && g.secret(roleSecretName(name, claim.RoleTester)).Annotations[launcherPodUIDAnnotation] != string(fresh.UID) {
+					close(release)
 				}
-				got := testwait.Receive(t, "Spawn after the Running patch reached the store", result)
-				if got.err != nil {
-					t.Fatal(got.err)
+				g.stepTo(fc, fc.Now().Add(time.Minute), ended)
+				if !ended() {
+					t.Fatalf("the launch still waits %s of the rig's fake clock after its new pod reached the pod store", fc.Now().Sub(rigNow))
 				}
-				loc = got.loc
+				done := testwait.Receive(t, "the launch", result)
+				if done.err != nil {
+					t.Fatalf("spawn %s: %v", spec.Claim, done.err)
+				}
+				loc = done.loc
 			}
 			stored, err := g.r.storedSandbox(name)
 			if err != nil || stored == nil {
@@ -2208,6 +2214,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2216,6 +2223,11 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *supervisedSandboxStore) NextRetirementMark(context.Context) (int64, error) {
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
@@ -2233,6 +2245,11 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 		c.PodReplacement = supervise.PodReplacementHold{}
 	}
 	return nil
+}
+
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
 }
 
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {

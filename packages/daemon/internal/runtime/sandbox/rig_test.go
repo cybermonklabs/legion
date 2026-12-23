@@ -1970,13 +1970,15 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-func runningSandboxEvent(event watch.Event, name string) bool {
-	u, ok := event.Object.(*unstructured.Unstructured)
-	if !ok || u.GetName() != name {
-		return false
-	}
-	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
-	return mode == modeRunning
+func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
+	return withHeldSandboxEvents(release, func(watch.Event) bool {
+		select {
+		case <-hold:
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 type breakableFeeds struct {

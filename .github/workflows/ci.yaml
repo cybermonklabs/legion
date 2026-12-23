@@ -257,8 +257,6 @@ jobs:
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
-      # This job's one fetch of history: on a merge group a failed fetch fails the text check's
-      # range read; on a pull request it loses the report alone.
       # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - name: Fetch HEAD's and main's history, without their files
         if: github.event_name != 'schedule'
@@ -324,7 +322,12 @@ jobs:
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-        run: .github/scripts/check-biome-tree.sh
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/base.txt" ]] || ! base=$(cat "$RUNNER_TEMP/base.txt") || [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Biome design lint requires the full comparison commit from the quality-base step in $RUNNER_TEMP/base.txt"
+            exit 2
+          fi
+          LEGION_BASE_SHA="$base" .github/scripts/check-biome-tree.sh --design
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.
@@ -465,9 +468,10 @@ jobs:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
         env:
           POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
@@ -949,7 +953,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
       options: &browser-options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:

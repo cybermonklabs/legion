@@ -323,6 +323,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "project-access",
+    path: (seed) => `/projects/${seed.project}/access`,
+    pattern: "/projects/:key/access",
+    ready: (page) => [page.getByRole("heading", { name: "People on the access list" })],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "project-document",
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,

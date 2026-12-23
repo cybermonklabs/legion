@@ -389,6 +389,41 @@ func TestAReadAgainThatFailsLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	}
 }
 
+func TestOriginRechecksAPublishedWorkingCopyMissingFromTheCommitList(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	published := f.commit("published working copy")
+	f.run.Run(f.ws, "jj", "edit", "-R", f.ws, published)
+	f.git(f.clone, "push", "--quiet", f.remote, published+":refs/heads/legion/"+testTree)
+	g := newRig(t, nil, withOriginTips(f))
+	loc := g.spawn(workerSpec(t))
+	first := runtime.WorkspaceWork{Head: published, Changed: true, PodUID: loc.Sandbox.PodUID}
+	reads := 0
+	read := func(heads []string) (runtime.WorkspaceWork, error) {
+		reads++
+		if !slices.Equal(heads, []string{published}) {
+			t.Fatalf("read again with %v, want the verified head %s", heads, published)
+		}
+		again := f.read(heads)
+		again.PodUID = first.PodUID
+		return again, nil
+	}
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	if reads != 1 || work.Changed || work.Count != 0 || !slices.Equal(work.OriginHeld, []string{published}) {
+		t.Errorf("the published working copy read = %+v, after %d new reads; want no work", work, reads)
+	}
+	f.write(f.ws, "a-new-edit.txt")
+	work = g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	if reads != 2 || !work.Changed || work.Count == 0 || work.Head == published {
+		t.Errorf("the working copy edited between reads = %+v, after %d new reads; want the new unpublished work", work, reads)
+	}
+}
+
+// A read again that reads another pod than the first read is no answer for the first pod: a pod
+// that took its place holds another disk, so the first read stands, every commit it listed stays
+// work, and none is named as held by origin. Neither reader answers so today, since each read again
+// goes to the first read's pod, so the weighing is driven directly with a read again that names
+// another pod.
 func TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	t.Parallel()
 	f := newOriginFixture(t)

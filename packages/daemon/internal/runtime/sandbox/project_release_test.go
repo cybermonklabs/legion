@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -333,11 +332,9 @@ func TestAProjectReleaseDeleteRefusesASandboxWrittenSinceItWasRead(t *testing.T)
 
 func TestProjectSandboxesFromAPIListsASandboxTheStoreHasNotHeardOf(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	defer close(release)
-	g := newRig(t, nil, withoutController(), withHeldSandboxEvents(release, func(event watch.Event) bool {
-		return event.Type == watch.Added
-	}))
+	held := make(chan struct{})
+	close(held)
+	g := newRig(t, nil, withoutController(), withHeldSandboxInformer(held, make(chan struct{})))
 	late := sandboxObject(t, "legion-legion-legion-300", "uid-late", modeSuspended,
 		map[string]string{labelProject: testProject, labelTree: "LEGION-300", labelIssue: "LEGION-300"})
 	cache := sandboxObject(t, "legion-legion-cache-late", "uid-cache", modeSuspended,
