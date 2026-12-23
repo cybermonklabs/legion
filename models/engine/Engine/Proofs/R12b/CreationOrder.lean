@@ -62,7 +62,7 @@ private theorem worldBirthFrame {s t : World} {p e} (edge : Move s p e t) :
     by_cases target : j = i
     · subst j
       refine ⟨(fun _ => ⟨new, ?_, ?_⟩), fun impossible => (impossible rfl).elim⟩
-      · exact ⟨_, by simp [Dispatch.createIssue, put]⟩
+      · exact ⟨{ row := row }, by simp [Dispatch.createIssue, put]⟩
       · simp [Dispatch.createIssue, put]
     · refine ⟨fun impossible => (target (Option.some.inj impossible).symm).elim, fun _ => ⟨?_, ?_⟩⟩
       · simp [Dispatch.createIssue, put, target]
@@ -117,7 +117,11 @@ private theorem fleetBirthFrame {s t : Fleet.State} {p e} (edge : Fleet.Step s p
     case accept =>
       cases ‹TerminalCommit _ _ _›
       case close => expose_names; exact existingRow found rfl rfl
-      case stop => expose_names; subst key; exact stopBirth found
+      case stop =>
+        expose_names
+        change BirthFrame s.engine.world.dispatch (s.engine.world.stopFamily key x actor).dispatch none
+        rw [epoch]
+        exact stopBirth found
 
 private theorem timedBirthFrame {s t : TimedFleet.State} {p e} (edge : TimedFleet.Step s p e t) :
     BirthFrame s.fleet.engine.world.dispatch t.fleet.engine.world.dispatch (timedBirth e) := by
@@ -227,16 +231,19 @@ private theorem birthAt (r : Runner Original) (n : Nat) :
 
 private theorem tagIsBirth (e : Option TimedFleet.Event) (i : IssueId) :
     e.bind timedBirth = some i ↔ e = some (.base (.engine (.engine (.create i)))) := by
-  rcases e with _ | timed
-  · simp
-  cases timed <;> try decide
-  case base action =>
-    cases action <;> try decide
-    case engine act =>
-      cases act <;> try decide
-      case engine event =>
-        cases event <;> simp only [Option.bind_some, timedBirth, fleetBirth, coreBirth, worldBirth,
-          Option.some.injEq, reduceCtorEq]
+  cases e with
+  | none => constructor <;> intro h <;> cases h
+  | some timed =>
+    cases timed
+    case base action =>
+      cases action
+      case engine act =>
+        cases act
+        case engine event =>
+          cases event <;> constructor <;> intro h <;> cases h <;> rfl
+        all_goals constructor <;> intro h <;> cases h
+      all_goals constructor <;> intro h <;> cases h
+    all_goals constructor <;> intro h <;> cases h
 
 private theorem ordinalPersists (r : Runner Original) {n m i ord x} (later : n ≤ m)
     (known : (world (r.state n)).dispatch.issues i = some x)

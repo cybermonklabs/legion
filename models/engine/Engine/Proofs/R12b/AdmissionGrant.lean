@@ -5,6 +5,7 @@ import Engine.Proofs.R9.OutboxFrames
 namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts TimedFleet
+open Engine.V7.Contracts.Proofs
 
 private theorem disappearance (present : Nat → Prop) {first last : Nat}
     (ordered : first ≤ last) (before : present first) (absent : ¬ present last) :
@@ -69,7 +70,7 @@ theorem originalGrantSafe (r : Runner Original) (boot : Boots r) (input : InputT
   have blockers := originalBlockerCacheBefore r boot input fits n res.key.issue notPublication
   change (fleet (r.state n)).eligibility res.key.issue = some ⟨row.row.basis, true⟩ at cached
   rw [cached] at blockers
-  exact ⟨res, row, sent, held, sameId, route, todo, basis, key, ⟨current, managed, blockers⟩, cached⟩
+  exact ⟨res, row, sent, held, sameId, route, todo, basis, key.symm, ⟨current, managed, blockers⟩, cached⟩
 
 /-- A ticket created under a valid slot cannot lose that slot while its
 exact run remains current. An already-working allocation cannot be refused,

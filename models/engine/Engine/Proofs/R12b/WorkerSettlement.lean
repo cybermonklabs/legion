@@ -195,8 +195,11 @@ private def arrive (s : SenderState) (req : RequestRef) : SenderState :=
   { s with arrived := put s.arrived req (some ()) }
 
 private def receive (s : SenderState) (req : RequestRef) (reply : ReplyPayload) : SenderState :=
-  { s with reply := put s.reply req (some reply), offered := put s.offered req none,
-    arrived := put s.arrived req none, expired := put s.expired req none }
+  { s with
+    reply := put s.reply req (some reply)
+    offered := put s.offered req none
+    arrived := put s.arrived req none
+    expired := put s.expired req none }
 
 private def grantOffered := offer {} grantRef
 private def grantArrived := arrive grantOffered grantRef
@@ -326,12 +329,8 @@ private theorem settledAttempts (faulty : Bool) (id : SessionId) (a : Attempt)
   · by_cases worker : id = workerId
     · subst id
       cases faulty <;> cases atStop <;> rfl
-    · have absent : (world (buffered faulty)).daemon.attempts id = none := by
-        cases faulty
-        · change put (fun _ : SessionId => (none : Option Attempt)) 3 (some _) id = none
-          simp [put, architect]
-        · change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some _)) workerId (some _) id = none
-          simp [put, architect, worker]
+    · have absent : (world (buffered faulty)).daemon.attempts id = none :=
+        absentOtherAttempt faulty id architect worker
       change ((world (buffered faulty)).daemon.attempts id).map _ = some a at atStop
       rw [absent] at atStop
       cases atStop
@@ -466,6 +465,21 @@ private theorem runLabels {faulty : Bool} (tail : Runner (workerRules faulty)) (
 attribute [local simp] workerEntries workerTakes finalOwner finalEvent finalSignal settledPrefix
 attribute [local simp] nativeInputAt Input.isNativeIntake timedEvent RuleRunner.Event.capturedFleet DispatchCommand
 attribute [local simp] RuleRunner.EligibilityVerdict.event grantRef terminalRef
+
+@[simp] private theorem launchCreateLabel :
+    RuleRunner.grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[simp] private theorem launchVerdictLabel :
+    RuleRunner.grantLaunchEvent 1 = .eligibility RuleRunner.grantLaunchVerdict := rfl
+@[simp] private theorem launchReserveLabel :
+    RuleRunner.grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[simp] private theorem launchGrantLabel :
+    RuleRunner.grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[simp] private theorem launchStartLabel :
+    RuleRunner.grantLaunchEvent 4 = .fleet (.start key 3) := rfl
+@[simp] private theorem launchSendLabel :
+    RuleRunner.grantLaunchEvent 5 = .fleet (.send 3) := rfl
+
+attribute [local simp] rebootLabel
 
 set_option maxHeartbeats 1000000 in
 theorem workerInputsFit {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail)

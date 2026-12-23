@@ -50,8 +50,8 @@ slot. The two authoritatively supplied blocker verdicts are not optional. -/
 private theorem onlyResponse (faulty : Bool) (n : Nat) (entry : Input)
     (response : ResponseInput entry) (received : (input faulty).at n = some entry) :
     faulty = true ∧ n = 9 ∧ entry = .senderAccepted (.grant 3) := by
-  cases faulty <;> sample_cases n <;> simp at received <;>
-    first | (subst entry; cases response) | (subst entry; exact ⟨rfl, rfl, rfl⟩)
+  cases faulty <;> sample_cases n <;> simp at received <;> subst entry
+  all_goals first | exact ⟨rfl, rfl, rfl⟩ | exact (show False from response).elim
 
 private theorem exactLabels {faulty : Bool} (tail : Runner (rules faulty)) (uniform initial mail)
     (labels : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :

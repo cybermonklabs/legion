@@ -264,7 +264,7 @@ private theorem mutantBoot (n : Nat) (bound : n < 6) :
     exact ⟨Or.inl ⟨activeIssue, rfl, rfl, Or.inl rfl⟩, unsolicitedRules.permitsEpochZero _ _ rfl⟩
   · omega
 
-private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 private def reboot (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := s.native.captureFleet s.fleet rebootLabel s.fleet }
 
@@ -367,5 +367,18 @@ theorem sharedWorkerHistory (n : Nat) (before : n ≤ 6) :
 
 #print axioms workerPrefix
 #print axioms sharedWorkerHistory
+
+theorem absentOtherAttempt (faulty : Bool) (id : SessionId) (architect : id ≠ 3) (worker : id ≠ workerId) :
+    (world ((workerPrefix faulty).state 10)).daemon.attempts id = none := by
+  cases faulty
+  · change put (fun _ : SessionId => (none : Option Attempt)) 3
+      (some ⟨startKey, .architect, .pending⟩) id = none
+    simp [put, architect]
+  · change put (put (put (fun _ : SessionId => (none : Option Attempt)) 3
+      (some ⟨startKey, .architect, .pending⟩)) workerId (some ⟨startKey, .worker, .pending⟩))
+        workerId (some ⟨startKey, .worker, .running⟩) id = none
+    simp [put, architect, worker]
+
+#print axioms absentOtherAttempt
 
 end Engine.V7.Proofs.R12b.WorkerTrace

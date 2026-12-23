@@ -1,10 +1,12 @@
 import Engine.Proofs.R12b.AdmissionRetention
 import Engine.Proofs.R9A.ReleaseService
 import Engine.Proofs.R9.OutboxFrames
+import Engine.Proofs.R9.OutboxMode
 
 namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts TimedFleet
+open Engine.V7.Contracts.Proofs
 
 private def releaseEvent (id : Nat) : TimedFleet.Event := .base (.admission (.release id))
 
@@ -49,9 +51,9 @@ private theorem releaseEnabled (s : RuleRunner.State) (res : Admission.Reservati
     have move : GapControls.Step .original g .daemon (.fleet e) (g.afterFleet .daemon f) :=
       .native _ actual (Or.inr (online cursor gap)) (Or.inl trivial)
     have nativeGap : Original.permitsNativeGap s (.fleet e) (g.afterFleet .daemon f).fleet := by
-      simpa only [RuleRunner.Rules.permitsNativeGap, configured] using native
+      simpa only [RuleRunner.Rules.permitsNativeGap, configured, GapControls.State.afterFleet] using native
     have drainGap : Original.permitsDrainGap s (.fleet e) (g.afterFleet .daemon f).fleet := by
-      simpa only [RuleRunner.Rules.permitsDrainGap, configured] using drain
+      simpa only [RuleRunner.Rules.permitsDrainGap, configured, GapControls.State.afterFleet] using drain
     exact ⟨.gap (.fleet e), _, rfl, .gap _ gap move preserved (Or.inl rfl) nativeGap drainGap, ordinary _⟩
 
 private theorem actualRelease {s t : RuleRunner.State} {p e id}
@@ -61,22 +63,22 @@ private theorem actualRelease {s t : RuleRunner.State} {p e id}
       Admission.Step s.fleet.admission p (.release id) t.fleet.admission :=
     Fleet.stepProjectsAdmission (TimedFleet.projectsFleet actual)
   cases step <;> simp [timedEvent, RuleRunner.Event.capturedFleet, releaseEvent] at label
-  case fleet => subst e; exact project (Audit.originalStep (by assumption))
+  case fleet => rcases label with rfl; exact project (Audit.originalStep (by assumption))
   case admission =>
-    subst e
+    rcases label with rfl
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact project (by assumption)
       | (cases ‹AdmissionControls.DispatchObservation _ _ _›)
       | contradiction
   case parent =>
-    subst e
+    rcases label with rfl
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact project (by assumption)
       | (cases ‹AdmissionControls.DispatchObservation _ _ _›)
       | contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try simp at label
-    subst e
+    rcases label with rfl
     exact project (by assumption)
   case eligibility => simp [RuleRunner.EligibilityVerdict.event] at label
   case dutyInput => cases ‹NativeDuties.Duty› <;> simp at label
@@ -175,9 +177,9 @@ private theorem obsoleteStays (r : Runner Original) {n : Nat} {res : Admission.R
 occupied forever. Fairness offers release at a real connected quiet cut,
 and the durable reservation ID prevents resurrection after removal. -/
 theorem originalSlotDischarge (r : Runner Original) (boot : Boots r) (input : InputTrace)
-    (fits : FitsInputs r input) (fair : Temporal r) : SlotDischarge r (project r input) := by
+    (fits : FitsInputs r input) (fair : Temporal r) : SlotDischarge r := by
   constructor
-  · intro n res held before after stop foundBefore foundAfter exactKey old marker _ _
+  · intro n res before after stop held foundBefore foundAfter exactKey old marker _ _
     have written := (originalAdmissionLedger r boot n).2.1 res held
     by_cases stays : res ∈ (fleet (r.state (n + 1))).occupied
     · have changed : before.stopped ≠ after.stopped := fun same => old (same.trans marker)
@@ -202,6 +204,21 @@ theorem originalSlotDischarge (r : Runner Original) (boot : Boots r) (input : In
         have bad := live equal
         simp [IssueRows.AdmissibleStatus, done] at bad
       exact obsoleteStays r found past
+
+/-- A held reservation that survives its exact new stop forever falsifies
+the stop arm of admission discharge, even if Dispatch later refuses it. -/
+theorem stoppedSlotRetentionRefutesDischarge {rules : Rules} (r : Runner rules) (n : Nat)
+    (res : Admission.Reservation) (stop : StopReceipt) (same : stop.stopped = res.key)
+    (stopped : NewStop r n stop) (stillHeld : ∀ m ≥ n, res ∈ (fleet (r.state m)).occupied) :
+    ¬ SlotDischarge r := by
+  intro discharged
+  rcases stopped with ⟨owner, before, after, atBefore, atAfter, key, wasOpen, receives, _⟩
+  rw [same] at atBefore atAfter key
+  obtain ⟨m, later, absent⟩ := discharged.1 n res before after stop (stillHeld n (Nat.le_refl n))
+    atBefore atAfter key.symm wasOpen receives same owner
+  exact (absent m (Nat.le_refl m)) (stillHeld m (Nat.le_of_lt later))
+
+#print axioms stoppedSlotRetentionRefutesDischarge
 
 #print axioms originalSlotDischarge
 
