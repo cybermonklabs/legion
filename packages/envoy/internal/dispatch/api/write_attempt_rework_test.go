@@ -82,6 +82,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.CheckRun"}:                 "Reads the check run's immutable identity and latest state before recording its result.",
 	{"specresults", "Reads.FilesAt"}:                  "Reads the tree and files of the same commit to verify the result's evidence.",
 	{"specresults", "Reads.workflowAt"}:               "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
+	{"store", "AnnounceAccessChange"}:                 "The notification is part of the transaction that changes what someone sees. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"store", "Store.InsertWritingCheckEvent"}:        "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
 	{guardModule + "agentloop", "run.ask"}:            "Define records the attempt durable through keepKeyedFailure before calling the model, so no new attempt repeats the call. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",

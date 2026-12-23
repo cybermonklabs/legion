@@ -8,8 +8,7 @@ import (
 // While m, the merge task, verifies, nothing re-attests: t, a reviewer of x that passed, is held
 // where the settle would rejoin it. It records why it waits (its wait is the verifying), so its next
 // move, the end of that verifying, is read from the task; once m's verifying ends, the next settle
-// rejoins t, which ends that wait. The copy states the hold in LackingRules.lean (RejoinRecordsHold,
-// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
+// rejoins t, which ends that wait. A hold that records no wait fails the check.
 //
 //   - unread: t passed with no run in the generation, so no read of its head can be asked; the
 //     settle finishes x, and its last pass would rejoin t (rejoinsUnread).
@@ -44,21 +43,21 @@ func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	}
 }
 
-// verifyingWaitX is the copy's wX: x implements and passed at head; its own read of x1 stands.
+// verifyingWaitX sets up x implementing and passed at head; its own read of x1 stands.
 func verifyingWaitX(head string) Task {
 	return Task{ID: "x", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "LEG-7/impl-x", Implements: true,
 		Type: TypeImplementation}}, At: 1, State: TaskPassed, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true, ReadCompared: []Input{}}
 }
 
-// verifyingWaitXMerged is the copy's wXMerged: x passed at x9, its own pull request merged to main there.
+// verifyingWaitXMerged sets up x passed at x9, its own pull request merged to main there.
 func verifyingWaitXMerged() Task {
 	x := verifyingWaitX("x9")
 	x.PullState, x.PullHead, x.PullRepo, x.PullNumber = PullRequestMerged, "x9", "o/r", 33
 	return x
 }
 
-// verifyingWaitState is the copy's state: x as given; t reviews x, joined at x1 and passed at t1,
+// verifyingWaitState uses x as given; t reviews x, joined at x1 and passed at t1,
 // with no run of it in the generation; m, which needs t, verifies at its merge, its own pull request
 // merged to main at m1.
 func verifyingWaitState(x Task) State {

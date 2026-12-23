@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Recovery: bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createIssueMessageV2, s.replayIssueMessage, nil),
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}, Advice: writeAdvice{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: messageWriteRefusals(issueMissingRefusal),
 	}
