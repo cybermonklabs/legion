@@ -21,7 +21,6 @@ packages/daemon/internal/answer/peer_test.go 3 pending
 packages/daemon/internal/answer/restart_test.go 1 pending
 packages/daemon/internal/appauth/tokencommand_test.go 1 pending
 packages/daemon/internal/capabilities/image_test.go 3 pending
-packages/daemon/internal/cipher/client_test.go 1 pending
 packages/daemon/internal/cipher/contract_test.go 1 pending
 packages/daemon/internal/claudebridge/background_result_test.go 1 pending
 packages/daemon/internal/claudebridge/bridge_test.go 2 pending
@@ -143,15 +142,12 @@ packages/daemon/internal/daemon/wake_test.go 1 convertible INFRA-7828: TestTheDa
 packages/daemon/internal/ghtool/standin_test.go 1 pending
 packages/daemon/internal/intake/ackprogress_test.go 1 pending
 packages/daemon/internal/intake/cutcontext_test.go 1 pending
-packages/daemon/internal/intake/durable_names_reader_close_test.go 1 convertible INFRA-7828: the held create passing SettleAge: The names' clock is the Spec's Now (consumernames.Config.Now), so give the rig a clock the test moves past the 2 s SettleAge while the create is held, instead of sleeping 2.5 s of wall clock before the first reader's info.
 packages/daemon/internal/intake/kept_hold_delivery_test.go 1 pending
-packages/daemon/internal/launcher/claude_test.go 2 convertible INFRA-7828: 2 waits: TestAClaudeSaveEndsAtANewline (receive): This sleep waits for a later save, after which the half line must still be missing from the table; the keeper uses time.NewTicker(saveInterval) (claude.go:350) and takes no clock.Clock, and the rig uses Postgres (testdb.DSNFile) and a child process, so synctest cannot run it.; TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit (until): This sleep waits for the first ticker save to be blocked on the test's ACCESS EXCLUSIVE lock (saveTimeout is 10 s); Postgres shows that block directly, and the keeper takes no clock.Clock.
 packages/daemon/internal/launcher/memoryguard_linux_test.go 1 pending
 packages/daemon/internal/launcher/memoryguard_live_test.go 3 pending
 packages/daemon/internal/launcher/roleinit_group_test.go 2 timing-as-subject groupShimHup: This is a 500 ms negative window inside the stand-in shim (a child process in role-init's PID namespace) for a SIGHUP/SIGCONT that role-init or the kernel might send after the orphan's reap (the test asserts member=stopped and shim-hup=no), and no fake clock or acknowledged event can mark that nothing more will arrive.; groupShimStop: groupShimStop's 300 ms save after the first SIGTERM is, in its doc's words, one of the ""spans of the stop row's claim"": the save must land inside role-init's real stop grace with only one SIGTERM across it (sigterms=1, saved=present).
 packages/daemon/internal/launcher/roleinit_microvm_stop_test.go 1 timing-as-subject leaveRoleState: The ""stop"" shim of leaveRoleState runs the same 300 ms save and 200 ms SIGTERM count, and the row holds them to role-init's real stop grace (roleinit_microvm_stop_test.go:82-84: sigterms 1, saved present).
 packages/daemon/internal/launcher/roleinit_review_test.go 1 pending
-packages/daemon/internal/launcher/session_store_test.go 1 convertible INFRA-7828: TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase (receive): The 300 ms stands for ""the first attempt at the unreachable URL has failed"", so the retry is real; sessionDial.dial (claude.go:102-122) uses time.After and context.WithTimeout with no clock.Clock, and the test uses Postgres, so neither a fake clock nor synctest fits.
 packages/daemon/internal/launcher/sessionpeer_test.go 1 pending
 packages/daemon/internal/launcher/volumeguard_test.go 1 convertible INFRA-7828: TestThePodsProcessesAreVisibleThroughEveryProcEntry (until): This hand-rolled loop runs at testwait.Poll up to beforeDeadline and reads marker files the namespace children write, a fact the test reads.
 packages/daemon/internal/launcher/volumeguard_test.go 2 pending
@@ -169,36 +165,27 @@ packages/daemon/internal/leakguard/progress_watch_test.go 1 convertible INFRA-78
 packages/daemon/internal/memoryguard/live_test.go 2 pending
 packages/daemon/internal/natsauth/reconnectbuffer_test.go 1 convertible INFRA-7828: waitFor's polled connection and consumer state: waitFor sleeps 10 ms between reads for up to ten seconds, so use testwait.Eventually on the same conditions (the cut, the reconnect, the buffered create landing) instead of the hand loop.
 packages/daemon/internal/natsauth/silentcut_test.go 1 pending
-packages/daemon/internal/omprpc/omprpc_test.go 5 pending
+packages/daemon/internal/omprpc/omprpc_test.go 3 pending
 packages/daemon/internal/ompsessions/left_test.go 1 convertible INFRA-7828: heldAppend (until): The loop polls pg_stat_activity, a readable fact, within the row hold; Holds keeps that bound and answers rather than fails, since the caller reports its own failure through o.fail.
 packages/daemon/internal/ompsessions/left_test.go 2 pending
 packages/daemon/internal/ompsessions/opening_owned_test.go 1 pending
 packages/daemon/internal/ompsessions/repair_test.go 3 pending
 packages/daemon/internal/ompsessions/searchpath_test.go 1 convertible INFRA-7828: awaitConnection (until): awaitConnection is a hand-rolled bounded poll for a fact the test reads (a pgx.Connect that succeeds), and testwait.Holds is the helper for a caller whose failure text is its own diagnostic dump (the container log).
 packages/daemon/internal/paneuser/switch_test.go 3 pending
-packages/daemon/internal/platform/pg/commit_test.go 1 pending
 packages/daemon/internal/procgroup/procgroup_test.go 1 pending
 packages/daemon/internal/record/intake_held_review_test.go 1 pending
 packages/daemon/internal/record/owed_lease_test.go 1 pending
 packages/daemon/internal/repocache/server_test.go 2 pending
-packages/daemon/internal/runtime/sandbox/launch_failing_cache_test.go 1 convertible INFRA-7828: launch observes failing cache: Wait for awaitRoleLauncher to read cacheFailing instead of sleeping two recheckInterval periods after failCache observes the store's cache state.
-packages/daemon/internal/runtime/sandbox/launcher_wait_test.go 1 convertible INFRA-7828: TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning (fakeclock): awaitRoleLauncher takes its deadline from r.clock (relaunch.go:1190-1221) and r.await rechecks on it (sandbox.go:849-862); Runtime.clock is a clock.Clock, and the rig already has the fake and g.step/awaitArmedAt.
 packages/daemon/internal/runtime/sandbox/live_lifecycle_test.go 2 pending
 packages/daemon/internal/runtime/sandbox/live_pod_update_test.go 1 pending
 packages/daemon/internal/runtime/sandbox/live_test.go 1 pending
 packages/daemon/internal/runtime/sandbox/observe_test.go 1 convertible INFRA-7828: TestAFailingWatchMakesTheStoreUncertainUntilItRecovers (until): waitFor is a hand-rolled 10 s poll of g.r.Probe at 20 ms over in-process fake clientsets, a fact the test reads.
-packages/daemon/internal/runtime/sandbox/probe_test.go 1 convertible INFRA-7828: TestProbeImageFindsAFailedMountOnTheRecheck (fakeclock): This negative window (""no read follows while the clock stands"") turns on mountRecheck against r.now(), the rig's fake present g.now (probe.go:680), and the wait loop's passes run on Runtime.clock (r.await, probe.go:400), so g.step acknowledges each pass.
-packages/daemon/internal/runtime/sandbox/prober_test.go 1 convertible INFRA-7828: TestAProberRunsNoRefresherPastARefreshTick (synctest): This negative window turns on refreshGitHubCredentialsEvery's time.NewTicker (ghcredential.go:38-40), which does not use Runtime.clock; the probe rig is fake clientsets and net.Pipe with no outside I/O, so in a bubble any refresher would have ticked 40 times and finished its reads.
-packages/daemon/internal/runtime/sandbox/relaunch_test.go 1 convertible INFRA-7828: TestSpawnOverAnExistingSandbox (until): The 150 ms stands for ""the spawn has seen the Sandbox deleting and is waiting"", which ensureSandbox logs before its r.await (relaunch.go:1401), a fact the test can read.
 packages/daemon/internal/runtime/sandbox/rig_test.go 1 convertible INFRA-7828: withLaggingSandboxInformer (receive): In-process fake informer watch proxy; an explicit release channel makes sandbox-behind-pod lag deterministic and removes up to 2 s per watch event.
 packages/daemon/internal/runtime/tmux/tmux_real_test.go 1 pending
 packages/daemon/internal/sessionproxy/close_race_test.go 1 pending
-packages/daemon/internal/sessionproxy/connector_test.go 2 pending
-packages/daemon/internal/sessionproxy/sessionproxy_test.go 2 pending
+packages/daemon/internal/sessionproxy/sessionproxy_test.go 1 pending
 packages/daemon/internal/shim/shim_test.go 1 pending
 packages/daemon/internal/shim/stop_test.go 1 pending
-packages/daemon/internal/shimwire/writer_test.go 1 pending
-packages/daemon/internal/store/bound_outage_test.go 2 pending
 packages/daemon/internal/store/claim_sessions_test.go 2 pending
 packages/daemon/internal/store/commit_join_test.go 1 pending
 packages/daemon/internal/store/design_news_told_test.go 1 pending
