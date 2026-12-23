@@ -1,6 +1,7 @@
 // Daemon-pane is the skill-scenario rig's one reading of the Legion daemon: what the daemon gives a
 // phase worker's or a tree's root architect's pane, computed by the daemon's own functions, for
-// worker-pane.ts and daemon-standin.ts to run Oh My Pi and the stand-in daemon under, and the
+// worker-pane.ts and daemon-standin.ts to run Oh My Pi and the stand-in daemon under, the message
+// the daemon starts its own controller with, for the stand-in to send, and the
 // prompt a launch of any role starts with, for a reader of that prompt. It belongs to no module:
 // daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
 // one place the daemon's internal packages can be imported from.
@@ -11,6 +12,8 @@
 //	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
 //	                         a tree's root architect is told the design gate steps of a deployment
 //	                         that gates no step (systemPromptArgument)
+//	controller-start         prints the message the daemon sends its own controller as an RPC
+//	                         prompt at each ready (daemon.ControllerStartMessage)
 //	prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]
 //	                         prints the system prompt a launch of the role starts with
 //	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
@@ -55,7 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
+const usage = "usage: daemon-pane phase <role> | pane < request.json | controller-start | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]"
 
 func main() {
 	args := os.Args[1:]
@@ -65,6 +68,8 @@ func main() {
 		err = printPhase(claim.Role(args[1]))
 	case len(args) == 1 && args[0] == "pane":
 		err = pane()
+	case len(args) == 1 && args[0] == "controller-start":
+		_, err = fmt.Print(daemon.ControllerStartMessage)
 	case len(args) == 5 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child"):
 		err = printPrompt(claim.Role(args[1]), args[2] == "root", args[3], args[4], "")
 	case len(args) == 7 && args[0] == "prompt" && (args[2] == "root" || args[2] == "child") && args[5] == "--plan-guidance" && args[6] != "":

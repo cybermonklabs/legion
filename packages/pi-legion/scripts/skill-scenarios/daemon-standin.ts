@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { controllerToken, isLegionRole, legionProjectToken, roleToken } from "@legion/contracts";
@@ -46,7 +46,7 @@ import {
 const GRANT_TTL_MS = 60_000;
 const USAGE =
   "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
-  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
+  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>] [--start <RPC input>]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -74,6 +74,7 @@ const options: {
   dispatchUrl?: string;
   dispatchTokenFile?: string;
   dispatchWrites?: string;
+  start?: string;
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -83,10 +84,10 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (controller && option !== "--label" && option !== "--notices")
+  if (controller && option !== "--label" && option !== "--notices" && option !== "--start")
     refuse(`${option} is no controller option; ${USAGE}`);
-  if (!controller && option === "--notices")
-    refuse(`--notices is a controller's option alone; ${USAGE}`);
+  if (!controller && (option === "--notices" || option === "--start"))
+    refuse(`${option} is a controller's option alone; ${USAGE}`);
   switch (option) {
     case "--tree":
       options.tree = take(option);
@@ -115,6 +116,9 @@ while (optionWords.length > 0) {
       break;
     case "--notices":
       options.notices = take(option);
+      break;
+    case "--start":
+      options.start = take(option);
       break;
     case "--dispatch-writes":
       options.dispatchWrites = take(option);
@@ -186,6 +190,28 @@ function labelContract(checkout: string): number {
     return daemonContract(LabelPlugin.parse(JSON.parse(readFileSync(file, "utf8"))), plugin);
   } catch (error) {
     refuse(`--label ${checkout}: its plugin states no contract (${file}): ${error}`);
+  }
+}
+
+const START =
+  options.start === undefined
+    ? undefined
+    : { input: options.start, message: runDaemonPane(DAEMON_MODULE, ["controller-start"]) };
+
+async function sendStart({
+  input,
+  message,
+}: NonNullable<typeof START>): Promise<Response | undefined> {
+  const prompt = { type: "prompt", id: `daemon-start-${Date.now()}`, message };
+  try {
+    // r+ opens the session's RPC input for writing without creating it: a missing input is an
+    // error here, not a file nobody reads.
+    await writeFile(input, `${JSON.stringify(prompt)}\n`, { flag: "r+" });
+    return undefined;
+  } catch (error) {
+    return json(500, {
+      error: `the stand-in could not send the start message to the session's RPC input ${input}: ${error instanceof Error ? error.message : String(error)}`,
+    });
   }
 }
 
@@ -672,6 +698,10 @@ async function handle(route: string, body: unknown): Promise<Answer> {
     case "/legion/v1/claims/ready": {
       if (stringField(body, "secret") !== SESSION_SECRET) {
         return { response: forbidden("Invalid session secret") };
+      }
+      if (START !== undefined) {
+        const failed = await sendStart(START);
+        if (failed !== undefined) return { response: failed };
       }
       return { response: new Response(null, { status: 204 }) };
     }
