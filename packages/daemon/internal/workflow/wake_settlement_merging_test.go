@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The window's new check run settles the same head again. Its success wakes the
@@ -113,5 +116,74 @@ func TestAMarkedRunsConclusionChangeWakesTheMerger(t *testing.T) {
 	marked := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == name })
 	if pr.Number != 70 || marked < 0 || pr.CheckRuns[marked].ID != 10 || pr.CheckRuns[marked].Conclusion != record.RunFailed || len(pr.Failing)+len(pr.Cancelled) != 0 {
 		t.Fatalf("the merger was woken without the newer conclusion on the same verification run: %+v", pr)
+	}
+}
+
+func TestASecondaryVerificationAppChangeWakesTheMergerBesideASkip(t *testing.T) {
+	t.Parallel()
+	for _, changes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("secondary_changes=%t", changes), func(t *testing.T) {
+			rig := newWakeRigForPR(t, nil, 70)
+			setWakeIssuePhase(t, rig.pool, phase.Merging)
+			js := testJetStream(t)
+			defer startConsume(t, js, rig.pool, rig.engine, nil)()
+			const name = "Dispatch verification"
+			const subject = "notifications.github.sjawhar.legion.pr.70.checks"
+			publish := func(generation int, secondary string, skipped bool) {
+				t.Helper()
+				type run = map[string]any
+				primary := run{"name": name, "id": 300, "app_id": 5341240, "conclusion": "success"}
+				other := run{"name": name, "id": 200, "app_id": 5341305, "conclusion": secondary}
+				named := []run{primary}
+				skips := []string{}
+				if skipped {
+					named = append(named, run{"name": "skipped-job", "id": 301, "conclusion": "skipped"})
+					skips = append(skips, "skipped-job")
+				}
+				group := func(names []string) map[string]any {
+					return map[string]any{"count": len(names), "checks": names}
+				}
+				payload, err := json.Marshal(map[string]any{
+					"kind": "checks", "repo": "sjawhar/legion", "number": "70", "sha": "head1",
+					"generation": generation, "snapshot": fmt.Sprintf("snapshot-%d", generation),
+					"check_runs": named, "check_runs_by_app": []run{other, primary},
+					"failed": group([]string{}), "cancelled": group([]string{}), "passed": group([]string{}),
+					"queued": group([]string{}), "running": group([]string{}), "skipped": group(skips),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := fmt.Sprintf("secondary-app-settlement-%d", generation)
+				wire, err := json.Marshal(map[string]any{"event_id": id, "source": "github",
+					"topic": subject, "dedupe_key": id, "payload": string(payload)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := js.Publish(t.Context(), subject, wire); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish(1, "failure", false)
+			testwait.Eventually(t, "initial settlement recorded", func() bool {
+				return recordedPR(t, rig.pool, "LEGION-208").CheckedHead == "head1"
+			})
+			seedReleasedClaim(t, rig.pool, claim.RoleMerger, "session-merger")
+			word := "failure"
+			if changes {
+				word = "success"
+			}
+			publish(2, word, true)
+			testwait.Eventually(t, "skipped job recorded", func() bool {
+				pr := recordedPR(t, rig.pool, "LEGION-208")
+				return slices.ContainsFunc(pr.CheckRuns, func(run record.AttemptRun) bool {
+					return run.ID == 301 && run.Conclusion == record.RunSkipped
+				})
+			})
+			if changes {
+				oneWake(t, rig.pool, claim.RoleMerger, pods.WakeChecks, "head1")
+			} else if got := wakeStarts(t, rig.pool); len(got) != 0 {
+				t.Fatalf("skip alone woke a worker: %+v", got)
+			}
+		})
 	}
 }
