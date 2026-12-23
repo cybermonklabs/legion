@@ -1,6 +1,7 @@
 import Engine.Proofs.R9.SilentReceipt
 import Engine.Proofs.R9.SilentService
 import Engine.Proofs.R9BSilent.WorkDrainResolution
+import Engine.Proofs.FairContinuation.ClockFrame
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -34,6 +35,66 @@ theorem persistentUnreadWorkGetsReceipt (r : Runner Original) (n id : Nat) (key 
   exact missing ⟨k + 1, Nat.le_trans later (Nat.le_succ _),
     R9.selectedWorkDeliveryRecordsClock r k id key attempt owner selected enabled (persists k later).1⟩
 
+private theorem clockMonotone (r : Runner Original) (n : Nat) :
+    ∀ m ≥ n, (timed (r.state n)).now ≤ (timed (r.state m)).now := by
+  intro m
+  induction m with
+  | zero =>
+    intro h
+    have eq : n = 0 := by omega
+    subst n
+    exact Nat.le_refl _
+  | succ m ih =>
+    intro later
+    by_cases before : n ≤ m
+    · exact Nat.le_trans (ih before) (FairContinuation.composedClockMonotone (r.valid m))
+    · have eq : n = m + 1 := by omega
+      rw [eq]
+
+/-- Once both clocks exist, replacement service waits for the later clock
+and selects the exact old attempt, not some other architect's handler. -/
+theorem persistentDeliveredDutySelectsReplacement (r : Runner Original) (n id : Nat)
+    (d : OwedRecord) (attempt : SessionId) (nudge delivery : Nat) (limits : Limits)
+    (daemon : DaemonService r) (clock : ClockRuns r)
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (persists : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
+      (world (r.state k)).dispatch.obligations id = some d ∧
+      (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current d.key ∧
+      NativeSilentArchitect (r.state k) d.key attempt ∧
+      (world (r.state k)).daemon.nudged id = some nudge ∧
+      ¬ (world (r.state k)).openPersonWait d.key ∧
+      (r.state k).native.duties.reads (.work id, attempt) = some d.key ∧
+      (r.state k).native.firstDeliveryAt (.work id, attempt) = some delivery ∧
+      (r.state k).native.workers.retained (id, d.deadline) = none) :
+    ∃ k ≥ n, r.owner k = .daemon ∧ r.event k = .replaceSilent id attempt := by
+  classical
+  by_contra missing
+  have notTaken : ∀ j ≥ n, r.event j ≠ .replaceSilent id attempt := by
+    intro j later selected
+    have edge := r.nativeStepAt j _ selected (by intro _ impossible; cases impossible)
+    have owner : r.owner j = .daemon := by cases edge; rfl
+    exact missing ⟨j, later, owner, selected⟩
+  obtain ⟨atDue, lower, elapsed⟩ := clock n (max nudge delivery + limits.replace d.key.issue)
+  obtain ⟨_, _, _, _, _, _, _, _, service, _⟩ := daemon
+  have recur : ∀ j ≥ atDue,
+      ∃ k ≥ j, ∃ e t, e = .replaceSilent id attempt ∧
+        RuleRunner.Step (r.policy k) (r.state k) .daemon e t ∧
+        RuleRunner.NativeUrgency.permits (r.policy k) (r.state k) e := by
+    intro j afterDue
+    obtain ⟨k, later, quiet⟩ := R9.nextQuietSample r limits j configured
+    have enough := Nat.le_trans afterDue later
+    obtain ⟨stored, openDuty, current, reader, nudged, wait, received, sampled, retained⟩ :=
+      persists k (Nat.le_trans lower enough) fun j after _ => notTaken j after
+    obtain ⟨t, edge, priority, _⟩ :=
+      R9.deliveredSilentReplacementOffered (r.state k) limits id d attempt nudge delivery
+        (configured k) quiet stored openDuty current reader nudged wait received sampled
+        (Nat.le_trans elapsed (clockMonotone r atDue k enough)) retained
+    have pinned : r.policy k = Original := by simp [Runner.policy]
+    exact ⟨k, later, _, t, rfl, pinned.symm ▸ edge, pinned.symm ▸ priority⟩
+  obtain ⟨k, later, owner, selected⟩ := service id attempt atDue recur
+  exact missing ⟨k, Nat.le_trans lower later, owner, selected⟩
+
+#print axioms persistentDeliveredDutySelectsReplacement
 #print axioms persistentUnreadWorkGetsReceipt
 
 end Engine.V7.Contracts.Proofs.R9BSilent
