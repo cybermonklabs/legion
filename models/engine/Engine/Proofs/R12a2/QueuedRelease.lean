@@ -2019,6 +2019,380 @@ theorem undrainedPauseOfReleaseProgress (original : CertifiedOriginal Temporal R
 
 #print axioms undrainedPauseOfReleaseProgress
 
+private structure LivePause (s : RuleRunner.State) (episode : Nat) : Prop where
+  active : (fleet s).release = .active episode
+  owner : (timed s).releaseActor = some actor
+  noQueue : s.native.pendingRelease = none
+  limits : s.native.limits = some {}
+  unattached : s.modeIssue = none
+  ungapped : s.gap = none
+  quiet : s.native.pendingInput = none
+  sentAlready : ∀ id clock, (timed s).pending id clock → (timed s).sent id ≠ none
+  heldLive : ∀ k, (fleet s).admission.wanted k → LiveOrReplacing (world s) k
+  noWork : ∀ i req, (world s).dispatch.work i req = none
+
+private theorem livePauseCanStart {s : RuleRunner.State} {ep : Nat} (h : LivePause s ep) :
+    (gapAfter (elapsed s) ep).fleet.canPauseForRelease := by
+  right; right
+  rintro (⟨id, clock, pending, unsent, _⟩ | ⟨k, wanted, blocked, _⟩ |
+    ⟨k, req, work, _, _, found, _, _⟩)
+  · exact h.sentAlready id clock pending unsent
+  · exact blocked (h.heldLive k wanted)
+  · change (world s).dispatch.work k.issue req = some work at found
+    rw [h.noWork _ _] at found
+    cases found
+
+private theorem livePauseTick (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) := by
+  refine .fleet _ (.native (.tick _)) (by intro i missing; rw [h.unattached] at missing; cases missing)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, h.limits]
+    exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
+  · rw [Rules.permitsDrainFleet, h.limits]
+    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+private theorem liveTicked (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) : LivePause (elapsed s) ep := by
+  refine ⟨h.active, h.owner, ?_, h.limits, h.unattached, h.ungapped, h.quiet, h.sentAlready, h.heldLive, h.noWork⟩
+  simp [elapsed, capture, NativeState.captureFleet, NativeState.afterFleet, h.noQueue]
+
+private theorem livePauseConcludes (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    RuleRunner.Step Original (ended (elapsed s) ep) .daemon (.fleet (.finishRelease ep)) (gapAfter (elapsed s) ep) := by
+  have before := liveTicked s ep h
+  have cfg : (ended (elapsed s) ep).native.limits = some {} := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, before.active, before.limits]
+  have done : (ended (elapsed s) ep).native.releaseEnds ep = some () := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, before.active, put]
+  refine .fleet _ (.native (.finishRelease _ _ _ _ before.owner (.releaseFinished _ _ before.active)))
+    (by intro i missing; change s.modeIssue = some i at missing; rw [h.unattached] at missing; cases missing)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, ended, queueNext, NativeState.recordReleaseEnd, before.active, before.quiet], done⟩
+  · rw [Rules.permitsDrainFleet, cfg]
+    exact releaseFrame (.inr ⟨ep, rfl⟩) rfl
+
+private theorem livePauseRestarts (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    RuleRunner.Step Original (gapAfter (elapsed s) ep) .daemon (.fleet (.beginRelease (ep + 1)))
+      (nextPause (elapsed s) ep) := by
+  have before := liveTicked s ep h
+  have queued : (gapAfter (elapsed s) ep).native.pendingRelease = some (ep + 1, actor) := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active]
+  have cfg : (gapAfter (elapsed s) ep).native.limits = some {} := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active, before.limits]
+  have quiet : (gapAfter (elapsed s) ep).native.pendingInput = none := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active, before.quiet]
+  refine .fleet _ (.native (.beginRelease _ _ actor _ (livePauseCanStart h)
+    (.releaseBegan _ _ _ rfl (Nat.lt_succ_self _))))
+    (by intro i missing; change s.modeIssue = some i at missing; rw [h.unattached] at missing; cases missing)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, quiet], .inr ⟨actor, queued, rfl⟩⟩
+  · rw [Rules.permitsDrainFleet, cfg]
+    exact releaseFrame (.inl ⟨ep + 1, rfl⟩) rfl
+
+private theorem livePausePreserves (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    LivePause (nextPause (elapsed s) ep) (ep + 1) := by
+  have before := liveTicked s ep h
+  refine ⟨rfl, rfl, ?_, ?_, h.unattached, h.ungapped, ?_, h.sentAlready, h.heldLive, h.noWork⟩
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active]
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active, before.limits]
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, before.active, before.quiet]
+
+private theorem connectedLivePause (merge : OpaqueMerge.State) : LivePause (connectedAtPause merge) 2 := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_, fun _ _ => rfl⟩
+  · intro id clock live
+    by_cases same : id = 3
+    · subst id; intro unsent; cases unsent
+    · have written := live.1
+      change put (fun _ : SessionId => none) 3 (some ticket) id = some clock at written
+      simp [put, same] at written
+  · intro k wanted
+    obtain ⟨_, r, member, rKey, _, _⟩ := wanted
+    change r ∈ [CloseCleanup.reservation] at member
+    rw [List.mem_singleton] at member
+    subst r
+    change key = k at rKey
+    subst k
+    exact ⟨3, { pending with phase := .running }, rfl, rfl, rfl, .inl rfl⟩
+
+private def liveRepeats (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => connectedAtPause merge
+  | n + 1 => nextPause (elapsed (liveRepeats merge n)) (2 + n)
+
+private theorem liveRepeatsFrame (merge : OpaqueMerge.State) (n : Nat) : LivePause (liveRepeats merge n) (2 + n) := by
+  induction n with
+  | zero => exact connectedLivePause merge
+  | succ n ih => exact livePausePreserves _ _ ih
+
+/-- After serving the first real send, the original can consume the same
+queued pause and matching end pattern forever. No later round reopens
+the already settled first-turn ticket. -/
+theorem configuredOriginalRepeatsRelease (merge : OpaqueMerge.State) :
+    ∃ active ticked queued marked gap : Nat → RuleRunner.State,
+      active 0 = connectedAtPause merge ∧ ∀ n,
+      RuleRunner.Step Original (active n) .daemon (.fleet .tick) (ticked n) ∧
+      RuleRunner.Step Original (ticked n) .daemon (.queueRelease (2 + n + 1) actor) (queued n) ∧
+      RuleRunner.Step Original (queued n) .daemon (.releaseEndInput (2 + n)) (marked n) ∧
+      RuleRunner.Step Original (marked n) .daemon (.fleet (.finishRelease (2 + n))) (gap n) ∧
+      RuleRunner.Step Original (gap n) .daemon (.fleet (.beginRelease (2 + n + 1))) (active (n + 1)) := by
+  refine ⟨liveRepeats merge, fun n => elapsed (liveRepeats merge n),
+    fun n => queueNext (elapsed (liveRepeats merge n)) (2 + n),
+    fun n => ended (elapsed (liveRepeats merge n)) (2 + n),
+    fun n => gapAfter (elapsed (liveRepeats merge n)) (2 + n), rfl, ?_⟩
+  intro n
+  have live := liveRepeatsFrame merge n
+  have ticked := liveTicked _ _ live
+  exact ⟨livePauseTick _ _ live, .queueRelease _ _ _ _ ticked.active (Nat.lt_succ_self _) ticked.noQueue,
+    .releaseEndInput _ _, livePauseConcludes _ _ live, livePauseRestarts _ _ live⟩
+
+#print axioms configuredOriginalRepeatsRelease
+
+private theorem liveIdleScope (merge : OpaqueMerge.State) : NativeChoice.idleScope (connectedAtPause merge).fleet key := by
+  refine ⟨⟨issue, rfl, rfl, .inl rfl⟩,
+    ⟨CloseCleanup.reservation, List.mem_cons_self .., rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩, ?_, ?_, ?_⟩
+  · intro i ask none
+    cases none
+  · intro i req none
+    cases none
+  · intro duty openDuty
+    cases duty <;> obtain ⟨record, nothing, _⟩ := openDuty <;> cases nothing
+
+private theorem notReadyAtPause (merge : OpaqueMerge.State) :
+    ¬ NativeChoice.ready (readyAtPause merge).fleet key := by
+  rintro ⟨_, id, authority, _⟩
+  cases authority
+
+private theorem actualLiveChoice (merge : OpaqueMerge.State) :
+    ∃ since, (connectedAtPause merge).native.choice.candidate key since := by
+  have ready : NativeChoice.ready (connectedAtPause merge).fleet key :=
+    ⟨liveIdleScope merge, 3, rfl, rfl⟩
+  change ∃ since, (NativeChoice.State.capture (readyAtPause merge).native.choice
+    (readyAtPause merge).fleet (readyFleet (readyAtPause merge))).candidate key since
+  by_cases old : ∃ since, (readyAtPause merge).native.choice.candidate key since
+  · obtain ⟨since, known⟩ := old
+    exact ⟨since, .inl ⟨known, ready.1⟩⟩
+  · exact ⟨0, .inr ⟨ready, notReadyAtPause merge, fun since seen => old ⟨since, seen⟩, rfl⟩⟩
+
+private def openReleaseChoice (merge : OpaqueMerge.State) (since : Nat) : RuleRunner.State :=
+  let s := connectedAtPause merge
+  { s with fleet := NativeChoice.openOwed s.fleet key 30 since 1,
+    native := { s.native with choice := s.native.choice.openChoice key 30 } }
+
+private theorem opensReleaseChoice (merge : OpaqueMerge.State) :
+    ∃ since, RuleRunner.Step Original (connectedAtPause merge) .dispatch (.openChoice key 30)
+      (openReleaseChoice merge since) := by
+  obtain ⟨since, seen⟩ := actualLiveChoice merge
+  exact ⟨since, .openChoice _ _ _ _ {} rfl seen ⟨liveIdleScope merge, 3, rfl, rfl⟩ ⟨rfl, rfl⟩ rfl⟩
+
+private def readReleaseChoice (merge : OpaqueMerge.State) (since : Nat) : RuleRunner.State :=
+  let s := openReleaseChoice merge since
+  { s with native := { s.native with
+    duties := { s.native.duties with reads := put s.native.duties.reads (.work 30, 3) (some key) } } }
+
+private theorem readsReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
+    RuleRunner.Step Original (openReleaseChoice merge since) .daemon (.dutyInput (.work 30) 3)
+      (readReleaseChoice merge since) := by
+  let s := openReleaseChoice merge since
+  have owed : NativeDuties.Open s.fleet key (.work 30) := ⟨⟨key, since, since + 1⟩, rfl, rfl, rfl⟩
+  have read : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery (.work 30) 3)
+      (readReleaseChoice merge since).native.duties s.fleet s.native.finalization :=
+    .delivery _ _ _ _ _ key owed ⟨issue, rfl, rfl, .inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
+  exact .dutyInput _ (.deliver read) (by intro _ impossible; cases impossible)
+
+/-- The running architect in the original arm opens and reads its real
+idle-choice duty; the pending architect in the mutant cannot read it. -/
+theorem configuredOriginalChoiceRead (merge : OpaqueMerge.State) :
+    ∃ s t : RuleRunner.State,
+      RuleRunner.Step Original (connectedAtPause merge) .dispatch (.openChoice key 30) s ∧
+      RuleRunner.Step Original s .daemon (.dutyInput (.work 30) 3) t ∧
+      t.native.duties.reads (.work 30, 3) = some key := by
+  obtain ⟨since, opens⟩ := opensReleaseChoice merge
+  exact ⟨_, _, opens, readsReleaseChoice merge since, rfl⟩
+
+#print axioms configuredOriginalChoiceRead
+
+private def nudgedReleaseState (s : RuleRunner.State) (time : Nat) : RuleRunner.State :=
+  let f := s.fleet.fleet
+  let w := world s
+  let w := { w with daemon := { w.daemon with nudged := put w.daemon.nudged 30 (some time) } }
+  let t := { s.fleet with fleet := { f with engine := { f.engine with world := w } } }
+  capture s (.base (.engine (.engine (.nudgeArchitect 30)))) t
+
+private theorem nudgeRelease {s : RuleRunner.State} {ep since : Nat} (h : LivePause s ep)
+    (debt : (world s).dispatch.obligations 30 = some ⟨key, since, since + 1⟩)
+    (due : since + 1 ≤ s.fleet.now) (openDuty : (world s).dispatch.decided 30 = none)
+    (fresh : (world s).daemon.nudged 30 = none)
+    (live : (world s).daemon.attempts 3 = some ⟨key, .architect, .running⟩) :
+    RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine (.nudgeArchitect 30)))))
+      (nudgedReleaseState s s.fleet.now) := by
+  let t := (nudgedReleaseState s s.fleet.now).fleet
+  have move : TimedFleet.Step s.fleet .daemon (.base (.engine (.engine (.nudgeArchitect 30)))) t :=
+    .base s.fleet .daemon _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 30 s.fleet.now ⟨key, since, since + 1⟩ 3 debt openDuty due fresh live) rfl) trivial trivial)
+      trivial trivial
+  refine .fleet s (.native move) (by intro i bad; rw [h.unattached] at bad; cases bad)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, h.limits]
+    exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
+  · rw [Rules.permitsDrainFleet, h.limits]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+private def steppedClock (s : RuleRunner.State) : Nat → RuleRunner.State
+  | 0 => s
+  | n + 1 => elapsed (steppedClock s n)
+
+private theorem choiceReadIsLive (merge : OpaqueMerge.State) (since : Nat) :
+    LivePause (readReleaseChoice merge since) 2 := by
+  have earlier := connectedLivePause merge
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, earlier.sentAlready, earlier.heldLive, earlier.noWork⟩
+
+private theorem choiceClockFrame (merge : OpaqueMerge.State) (since n : Nat) :
+    LivePause (steppedClock (readReleaseChoice merge since) n) 2 := by
+  induction n with
+  | zero => exact choiceReadIsLive merge since
+  | succ n ih => exact liveTicked _ _ ih
+
+private theorem choiceClockValues (merge : OpaqueMerge.State) (since n : Nat) :
+    let s := steppedClock (readReleaseChoice merge since) n
+    s.fleet.now = n ∧ (world s).dispatch.obligations 30 = some ⟨key, since, since + 1⟩ ∧
+      (world s).dispatch.decided 30 = none ∧ (world s).daemon.nudged 30 = none ∧
+      (world s).daemon.attempts 3 = some ⟨key, .architect, .running⟩ := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  | succ n ih =>
+    obtain ⟨clock, other⟩ := ih
+    refine ⟨?_, other⟩
+    exact congrArg (fun t => t + 1) clock
+
+/-- Read the actual choice duty, advance to its due time, and nudge once.
+The later replacement must preserve this observed debt, not replace it by
+a fresh decision or by an outside command that the mutant cannot handle. -/
+theorem configuredOriginalChoiceNudge (merge : OpaqueMerge.State) :
+    ∃ (since : Nat) (s t : RuleRunner.State), RuleRunner.Step Original (connectedAtPause merge) .dispatch (.openChoice key 30)
+      (openReleaseChoice merge since) ∧
+      RuleRunner.Step Original (openReleaseChoice merge since) .daemon (.dutyInput (.work 30) 3)
+        (readReleaseChoice merge since) ∧
+      RuleRunner.Path Original (readReleaseChoice merge since) s ∧
+      RuleRunner.Step Original s .daemon (.fleet (.base (.engine (.engine (.nudgeArchitect 30))))) t ∧
+      (world t).daemon.nudged 30 = some (since + 1) := by
+  obtain ⟨since, opens⟩ := opensReleaseChoice merge
+  let source := readReleaseChoice merge since
+  let due := steppedClock source (since + 1)
+  have ticks (n : Nat) : RuleRunner.Path Original source (steppedClock source n) := by
+    induction n with
+    | zero => exact .initial
+    | succ n ih => exact .next ih (livePauseTick _ _ (choiceClockFrame merge since n))
+  obtain ⟨time, debt, unacted, fresh, live⟩ := choiceClockValues merge since (since + 1)
+  have dueNow : since + 1 ≤ due.fleet.now := time.ge
+  exact ⟨since, due, nudgedReleaseState due due.fleet.now, opens, readsReleaseChoice merge since,
+    ticks _, nudgeRelease (choiceClockFrame merge since _) debt dueNow unacted fresh live, by
+      change put (world due).daemon.nudged 30 (some due.fleet.now) 30 = some (since + 1)
+      simp [put, show due.fleet.now = since + 1 from time]⟩
+
+#print axioms configuredOriginalChoiceNudge
+
+private def replacedReleaseChoice (s : RuleRunner.State) : RuleRunner.State :=
+  { s with fleet := { s.fleet with
+    fleet := s.fleet.afterFailure 3 ⟨key, .architect, s.fleet.now⟩ .endedWithoutAct } }
+
+private theorem replaceReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
+    let prior := steppedClock (readReleaseChoice merge since) (since + 1)
+    let nudged := nudgedReleaseState prior prior.fleet.now
+    RuleRunner.Step Original nudged .daemon (.fleet .tick) (elapsed nudged) ∧
+      RuleRunner.Step Original (elapsed nudged) .daemon (.replaceSilent 30 3)
+        (replacedReleaseChoice (elapsed nudged)) := by
+  dsimp only
+  let prior := steppedClock (readReleaseChoice merge since) (since + 1)
+  let nudged := nudgedReleaseState prior prior.fleet.now
+  let due := elapsed nudged
+  obtain ⟨time, debt, unacted, _, live⟩ := choiceClockValues merge since (since + 1)
+  have frame := choiceClockFrame merge since (since + 1)
+  have nudgedFrame : LivePause nudged 2 := by
+    refine ⟨frame.active, frame.owner, ?_, frame.limits, frame.unattached, frame.ungapped, frame.quiet,
+      frame.sentAlready, frame.heldLive, frame.noWork⟩
+    change (prior.native.pendingRelease.bind fun queued =>
+      match (fleet prior).release, (fleet prior).release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = none
+    rw [frame.noQueue]
+    rfl
+  have ready : due.native.limits = some {} := (liveTicked _ _ nudgedFrame).limits
+  have hasNudge : (world due).daemon.nudged 30 = some prior.fleet.now := by
+    change put (world prior).daemon.nudged 30 (some prior.fleet.now) 30 = some prior.fleet.now
+    simp [put]
+  have current : due.fleet.current key := by
+    have found (n : Nat) : (world (steppedClock (readReleaseChoice merge since) n)).dispatch.issues 0 = some issue := by
+      induction n with
+      | zero => rfl
+      | succ _ ih => exact ih
+    exact ⟨issue, found _, rfl, .inl rfl⟩
+  have authority : (world due).daemon.architectAuthority key = some 3 := by
+    have preserved (n : Nat) : (world (steppedClock (readReleaseChoice merge since) n)).daemon.architectAuthority key =
+      some 3 := by
+      induction n with
+      | zero => rfl
+      | succ _ ih => exact ih
+    exact preserved _
+  have noWait : ¬ (world due).openPersonWait key := by
+    have waits (n : Nat) :
+        (world (steppedClock (readReleaseChoice merge since) n)).daemon.personWaits 0 = none := by
+      induction n with
+      | zero => rfl
+      | succ _ ih => exact ih
+    rintro ⟨id, ask, found, _⟩
+    have known : (world due).daemon.personWaits key.issue = none := waits _
+    rw [known] at found
+    cases found
+  have noRetained : due.native.workers.retained (30, since + 1) = none := by
+    have retained (n : Nat) :
+        (steppedClock (readReleaseChoice merge since) n).native.workers.retained (30, since + 1) = none := by
+      induction n with
+      | zero => rfl
+      | succ _ ih => exact ih
+    exact retained _
+  exact ⟨livePauseTick _ _ nudgedFrame, .replaceSilent _ 30 3 ⟨key, since, since + 1⟩ {} prior.fleet.now
+    ready debt unacted current ⟨authority, live⟩ hasNudge noWait (Nat.le_refl _) noRetained⟩
+
+/-- After the real delivery and nudge, the obliged architect can be
+replaced by the native due handler, with a real final tick. -/
+theorem configuredOriginalChoiceReplacement (merge : OpaqueMerge.State) :
+    ∃ before due after : RuleRunner.State,
+      RuleRunner.Path Original (connectedAtPause merge) before ∧
+      RuleRunner.Step Original before .daemon (.fleet .tick) due ∧
+      RuleRunner.Step Original due .daemon (.replaceSilent 30 3) after ∧
+      (world after).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ := by
+  obtain ⟨since, opened⟩ := opensReleaseChoice merge
+  let s := readReleaseChoice merge since
+  let t := steppedClock s (since + 1)
+  let u := nudgedReleaseState t t.fleet.now
+  obtain ⟨time, debt, unacted, fresh, live⟩ := choiceClockValues merge since (since + 1)
+  have nudge := nudgeRelease (choiceClockFrame merge since (since + 1)) debt (Nat.le_of_eq time.symm) unacted fresh live
+  have steps := replaceReleaseChoice merge since
+  refine ⟨u, elapsed u, _, ?_, steps.1, steps.2, rfl⟩
+  have initial := RuleRunner.Path.next (RuleRunner.Path.next .initial opened) (readsReleaseChoice merge since)
+  -- Concatenate just the realized clock edges, retaining the canonical
+  -- initial source sample of the obligation.
+  have joined (n : Nat) : RuleRunner.Path Original (connectedAtPause merge) (steppedClock s n) := by
+    induction n with
+    | zero => exact initial
+    | succ n ih => exact .next ih (livePauseTick _ _ (choiceClockFrame merge since n))
+  exact .next (joined _) nudge
+
+#print axioms configuredOriginalChoiceReplacement
+
 #print axioms undrainedInputs
 #print axioms undrainedRunCausal
 
