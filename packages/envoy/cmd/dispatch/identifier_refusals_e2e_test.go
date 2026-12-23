@@ -1927,6 +1927,26 @@ func identifierPresentsBrokerToken(req identifierBuiltRequest) bool {
 	return req.Credential == credBrokerPerson || req.Headers.Get("DPoP") != ""
 }
 
+// identifierPresentedBrokerToken is the broker token req goes with, as sendBuiltWitnessed sets its
+// Authorization: the one a DPoP Authorization of its own headers names (an approval form's), else
+// its fresh token, else rigToken, the rig's, for a broker credential; "" where req presents none,
+// as with an Authorization of another scheme.
+func identifierPresentedBrokerToken(req identifierBuiltRequest, rigToken string) string {
+	if auth := req.Headers.Get("Authorization"); auth != "" {
+		if token, ok := strings.CutPrefix(auth, "DPoP "); ok {
+			return token
+		}
+		return ""
+	}
+	if req.FreshBrokerToken != "" {
+		return req.FreshBrokerToken
+	}
+	if req.Credential == credBrokerPerson {
+		return rigToken
+	}
+	return ""
+}
+
 // identifierFreshBrokerAnswer is nil where the window of delta, a request's capture, holds the
 // broker's introspection of token, the fresh broker token the request presented: Dispatch, the
 // front's one caller, then asked the broker itself (ciphertoken/introspect.go sends the token as
@@ -10240,8 +10260,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 // is pattern: the target's path and query as they went on the wire, the Content-Type the request
 // went with (doHTTPRequestWithTE sends a body that names none as application/json), the body, the
 // Idempotency-Key it went with (req.IdempotencyKey over a key its headers carry), whether its one
-// Prefer line is exactly the recipients preference, and the credential it was sent with.
-// A request_keys row's request_digest is taken over all but the last three on the side that stored
+// Prefer line is exactly the recipients preference, the credential it was sent with, and the tie of
+// the broker token it presented (identifierPresentedBrokerToken).
+// A request_keys row's request_digest is taken over all but the last four on the side that stored
 // the row.
 func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
 	target, err := url.Parse(s.Process.url(req.Path))
@@ -10252,12 +10273,17 @@ func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern st
 	if contentType == "" && req.Body != "" {
 		contentType = "application/json"
 	}
+	var rigToken string
+	if s.Rig != nil {
+		rigToken = s.Rig.brokerPersonToken
+	}
 	return &identifierSentRequest{
 		Method: req.Method, Pattern: pattern, Path: target.EscapedPath(), RawQuery: target.RawQuery,
 		ContentType: contentType, Body: []byte(req.Body),
 		IdempotencyKey: cmp.Or(req.IdempotencyKey, req.Headers.Get("Idempotency-Key")),
 		Prefer:         slices.Equal(req.Headers.Values("Prefer"), []string{wbRecipientPreference}),
 		Credential:     req.Credential,
+		BrokerTie:      identifierBrokerTieOf(identifierPresentedBrokerToken(req, rigToken)),
 	}
 }
 
@@ -11315,6 +11341,45 @@ func TestIdentifierRefusalBuildListRequest(t *testing.T) {
 	clean := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/agents/s/things?session=a%0D%0Ab", Body: `{"title":"free\rtext"}`}
 	if got := identifierRequestLoneCRValues(clean, entries); len(got) != 0 {
 		t.Errorf("a request whose only lone CR is free text and whose identifiers hold a CRLF holds no lone-CR identifier, got %q", got)
+	}
+}
+
+// TestIdentifierSentRequestNamesItsBrokerTokensTie holds a sent request's BrokerTie, which WB-57
+// reads, to the broker token the request went with: an approval form's DPoP token in its own
+// headers over its fresh token over the rig's token of a broker credential, each the tie the stub
+// broker's answer for that token writes. An Authorization of another scheme, a credential that is
+// no broker token, a stack with no rig and a token the broker does not answer present none.
+func TestIdentifierSentRequestNamesItsBrokerTokensTie(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	const rigToken, freshToken, approveToken = "tie-sent-rig-token", "tie-sent-fresh-token", "tie-sent-approve-token"
+	for token, session := range map[string]string{rigToken: "tie-sent-rig", freshToken: "tie-sent-fresh", approveToken: "tie-sent-approve"} {
+		identifierBrokerSays(broker, token, ciphertoken.Introspection{Active: true, Session: session, Person: "Tie.Person@Example.com"})
+	}
+	stack := &identifierRoleStack{Process: &dispatchProcess{port: 1}, Rig: &identifierSharedRig{brokerPersonToken: rigToken}}
+	approval := http.Header{"Authorization": {"DPoP " + approveToken}, "Dpop": {"proof"}}
+	for _, c := range []struct {
+		name    string
+		stack   *identifierRoleStack
+		req     identifierBuiltRequest
+		session string
+	}{
+		{"the rig's token", stack, identifierBuiltRequest{Credential: credBrokerPerson}, "tie-sent-rig"},
+		{"a fresh token", stack, identifierBuiltRequest{Credential: credBrokerPerson, FreshBrokerToken: freshToken}, "tie-sent-fresh"},
+		{"an approval form's own token", stack, identifierBuiltRequest{Credential: credUnauthenticated, Headers: approval}, "tie-sent-approve"},
+		{"a bearer token over a broker credential", stack, identifierBuiltRequest{Credential: credBrokerPerson, Headers: http.Header{"Authorization": {"Bearer " + rigToken}}}, ""},
+		{"a personal token", stack, identifierBuiltRequest{Credential: credPersonalPerson}, ""},
+		{"no rig", &identifierRoleStack{Process: &dispatchProcess{port: 1}}, identifierBuiltRequest{Credential: credBrokerPerson}, ""},
+		{"a token the broker does not answer", stack, identifierBuiltRequest{Headers: http.Header{"Authorization": {"DPoP tie-sent-unknown"}, "Dpop": {"proof"}}}, ""},
+	} {
+		c.req.Method, c.req.Path = http.MethodPost, "/api/v1/issues"
+		sent := c.stack.sentRequest(c.req, "/api/v1/issues")
+		if sent.BrokerTie.Session != c.session || (c.session != "") != (sent.BrokerTie.Login != "") {
+			t.Errorf("%s: the sent request's tie is %+v, want session %q with the token's person", c.name, sent.BrokerTie, c.session)
+		}
+		if got := identifierRefusalBuildWToBRequest(c.req, sent, nil); got.BrokerTie != sent.BrokerTie {
+			t.Errorf("%s: the list's request names the tie %+v, want the sent request's %+v", c.name, got.BrokerTie, sent.BrokerTie)
+		}
 	}
 }
 

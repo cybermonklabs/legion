@@ -187,44 +187,56 @@ func wtobV3TestWB56(t *testing.T) {
 }
 
 // wtobV3TestWB57 holds B's tie of a broker token's session to its person to the one session_owners
-// row of the session the token proved and the token's person.
+// row of the session the token the request presented proved and the token's person, whether the
+// stack presents the token or the case's builder signs it (an approval form's).
 func wtobV3TestWB57(t *testing.T) {
 	person := model.CanonicalLogin(wtobFxPersonLogin)
 	inWindow := wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
 	tie := func(key, session, login, at string) r4TableRow {
 		return wtobFxRow(key, "added", nil, map[string]any{"session_id": session, "login": login, "first_at": at})
 	}
-	build := func(cred identifierCredentialKind, w []r4TableRow, b ...r4TableRow) identifierWToBCase {
+	build := func(cred identifierCredentialKind, token identifierBrokerTie, w []r4TableRow, b ...r4TableRow) identifierWToBCase {
 		return identifierWToBCase{Mode: compareWToB,
-			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, ProvedSession: wtobFxBrokerSession},
+			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, BrokerTie: token},
 			W:       wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"session_owners": w}, nil, nil), nil),
 			B:       wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"session_owners": b}, nil, nil), nil)}
 	}
+	broker := identifierBrokerTie{Session: wtobFxBrokerSession, Login: person}
 	own := tie("ctid=(0,1)", wtobFxBrokerSession, person, inWindow)
-	recorded := build(credBrokerPerson, nil, own)
+	recorded := build(credBrokerPerson, broker, nil, own)
 	wtobFxExpect(t, "the tie of the token's session", true, wtobFxEffects(compareWToB, recorded, wtobWB57Answer))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB57Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	// An approval form signs a broker token of its own, which proves another session, into the
+	// headers of a request the stack sends with no credential of its own.
+	const approveSession = "0195d1a0-3242-7000-8000-00000000a2b1"
+	approval := build(credUnauthenticated, identifierBrokerTie{Session: approveSession, Login: person}, nil, tie("ctid=(0,1)", approveSession, person, inWindow))
+	wtobFxExpect(t, "the tie of an approval form's token's session", true, wtobFxEffects(compareWToB, approval, wtobWB57Answer))
+	wtobFxExpect(t, "the tie of an approval form's token's session, no rule", false, wtobFxEffects(compareWToB, approval))
 	for name, tc := range map[string]struct {
 		c    identifierWToBCase
 		want string
 	}{
-		"a second row of the pair": {build(credBrokerPerson, nil, own, tie("ctid=(0,2)", wtobFxBrokerSession, person, inWindow)), "a second session_owners row"},
-		"another session":          {build(credBrokerPerson, nil, tie("ctid=(0,1)", "ses-other", person, inWindow)), "which no broker token"},
-		"another person":           {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, "bob@example.test", inWindow)), "not the broker token's person"},
-		"no broker token":          {build(credPersonalPerson, nil, own), "which no broker token"},
-		"a personless token":       {build(credSharedAgent, nil, own), "which no broker token"},
-		"another pair beside it":   {build(credBrokerPerson, nil, own, tie("ctid=(0,2)", "ses-other", person, inWindow)), "which no broker token"},
-		"a row on W":               {build(credBrokerPerson, []r4TableRow{own}, own), "W's window changed session_owners row"},
-		"a tie outside the window": {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, person, wtobFxStart.Format(time.RFC3339Nano))), "outside B's window"},
+		"a second row of the pair": {build(credBrokerPerson, broker, nil, own, tie("ctid=(0,2)", wtobFxBrokerSession, person, inWindow)), "a second session_owners row"},
+		"another session":          {build(credBrokerPerson, broker, nil, tie("ctid=(0,1)", "ses-other", person, inWindow)), "which no broker token"},
+		"another person":           {build(credBrokerPerson, broker, nil, tie("ctid=(0,1)", wtobFxBrokerSession, "bob@example.test", inWindow)), "not the broker token's person"},
+		"no broker token":          {build(credPersonalPerson, identifierBrokerTie{}, nil, own), "which no broker token"},
+		"a personless token":       {build(credBrokerPerson, identifierBrokerTie{Session: wtobFxBrokerSession}, nil, own), "which no broker token"},
+		"another pair beside it":   {build(credBrokerPerson, broker, nil, own, tie("ctid=(0,2)", "ses-other", person, inWindow)), "which no broker token"},
+		"a row on W":               {build(credBrokerPerson, broker, []r4TableRow{own}, own), "W's window changed session_owners row"},
+		"a tie outside the window": {build(credBrokerPerson, broker, nil, tie("ctid=(0,1)", wtobFxBrokerSession, person, wtobFxStart.Format(time.RFC3339Nano))), "outside B's window"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB57Answer))
 	}
 	observation := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/refusal/broker-session",
 		W:        r4Observation{Tables: map[string][]r4TableRow{"session_owners": nil}, Window: wtobFxLWin},
 		B:        r4Observation{Tables: map[string][]r4TableRow{"session_owners": {own}}, Window: wtobFxRWin},
-		Requests: map[string]identifierWToBRequest{"read": {Credential: credBrokerPerson, ProvedSession: wtobFxBrokerSession}}}
+		Requests: map[string]identifierWToBRequest{"read": {Credential: credBrokerPerson, BrokerTie: broker}}}
 	wtobFxExpect(t, "an R4 window's tie", true, wtobFxR4(compareWToB, observation, wtobWB57Observation))
+	sent := observation
+	sent.Requests = nil
+	sent.B.Answers = map[string]identifierObservedAnswer{"read": {Sent: &identifierSentRequest{Credential: credBrokerPerson, BrokerTie: broker}}}
+	wtobFxExpect(t, "an R4 window's tie of the token an answer's request presented", true, wtobFxR4(compareWToB, sent, wtobWB57Observation))
 	unproved := observation
 	unproved.Requests = map[string]identifierWToBRequest{"read": {Credential: credSharedAgent}}
 	wtobV3ExpectNamed(t, "an R4 window's tie of no broker token's session", "which no broker token", wtobFxR4(compareWToB, unproved, wtobWB57Observation))

@@ -1103,6 +1103,17 @@ func identifierBrokerSays(broker *ciphertokentest.StubBroker, token string, answ
 	identifierBrokerTies[sha256HexString(token)] = tie
 }
 
+// identifierBrokerTieOf is the tie the verification of token writes (identifierBrokerSays), zero
+// for no token and for one the stub broker was never told to answer.
+func identifierBrokerTieOf(token string) identifierBrokerTie {
+	if token == "" {
+		return identifierBrokerTie{}
+	}
+	identifierBrokerTiesMu.Lock()
+	defer identifierBrokerTiesMu.Unlock()
+	return identifierBrokerTies[sha256HexString(token)]
+}
+
 // identifierSignInRefreshColumns are the columns of people a session cookie's request writes, in
 // order. Its sign-in (identity.CookieIdentity.Login) confirms the person's membership
 // (identity/identity.go:72 at W 6cece6d2, :125 at B ccd91893 and H, Membership.Confirm at

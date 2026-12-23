@@ -356,29 +356,29 @@ func wtobWB56Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 // (store/migrations/20261121130000_session_owners.up.sql at B ccd91893).
 var wtobWB57Columns = []string{"first_at", "login", "session_id"}
 
-// wtobWB57Rows judges B's session_owners rows of a window against proved, the sessions the broker
-// tokens of the window's requests proved: each row is one TieSession inserted for such a session
-// and the token's person, at most one for a pair, first_at inside B's window
+// wtobWB57Rows judges B's session_owners rows of a window against proved, by session the person of
+// each broker token of the window's requests that names one: each row is one TieSession inserted
+// for such a session and its token's person, at most one for a pair, first_at inside B's window
 // (recordSessionToken, api/broker_token.go:404,624-649; access.TieSession, access/store.go:706-723
 // at B ccd91893), and W's window holds none, since nothing outside W's tests calls
 // TieSession. It answers the keys of the rows to take out.
-func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTimeWindow, proved map[string]bool) ([]string, error) {
+func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTimeWindow, proved map[string]string) ([]string, error) {
 	if rows := wTables["session_owners"]; len(rows) > 0 {
 		return nil, fmt.Errorf("W's window changed session_owners row %s, which nothing at W writes", rows[0].Key)
 	}
-	login := model.CanonicalLogin(wtobFxPersonLogin)
 	pairs := map[string]bool{}
 	var keys []string
 	for _, row := range bTables["session_owners"] {
 		image := wtobFxImage(row, "after")
 		session := wtobFxText(image["session_id"])
+		login, tied := proved[session]
 		first, err := time.Parse(time.RFC3339Nano, wtobFxText(image["first_at"]))
 		switch {
 		case wtobFxOperation(row) != "added" || image == nil:
 			return nil, fmt.Errorf("a session_owners row was %s, where B' only inserts a tie", wtobFxOperation(row))
 		case !slices.Equal(slices.Sorted(maps.Keys(image)), wtobWB57Columns):
 			return nil, fmt.Errorf("a session_owners row holds the columns %v, not the table's %v", slices.Sorted(maps.Keys(image)), wtobWB57Columns)
-		case !proved[session]:
+		case !tied:
 			return nil, fmt.Errorf("a session_owners row names session %q, which no broker token of the window's requests proved", session)
 		case wtobFxText(image["login"]) != login:
 			return nil, fmt.Errorf("a session_owners row names %q, not the broker token's person %s", wtobFxText(image["login"]), login)
@@ -393,6 +393,15 @@ func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTim
 	return keys, nil
 }
 
+// wtobWB57Prove adds to proved the session of the broker token request presented, with the
+// canonical login of the person it names; a token that names no person, or a results token, ties
+// nothing (identifierBrokerTie).
+func wtobWB57Prove(proved map[string]string, request identifierWToBRequest) {
+	if tie := request.BrokerTie; tie.Session != "" && tie.Login != "" {
+		proved[tie.Session] = tie.Login
+	}
+}
+
 // wtobWB57Answer takes out of B's window the tie of the session the request's broker token proved
 // to the token's person (wtobWB57Rows).
 func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -400,10 +409,8 @@ func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !ok || len(b.Tables["session_owners"]) == 0 {
 		return nil
 	}
-	proved := map[string]bool{}
-	if c.Request.Credential == credBrokerPerson && c.Request.ProvedSession != "" {
-		proved[c.Request.ProvedSession] = true
-	}
+	proved := map[string]string{}
+	wtobWB57Prove(proved, c.Request)
 	keys, err := wtobWB57Rows(w.Tables, b.Tables, b.Window, proved)
 	if err != nil {
 		return fmt.Errorf("WB-57: %w", err)
@@ -413,16 +420,18 @@ func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 // wtobWB57Observation takes out of an R4 observation's own tables the ties of the sessions the
-// broker tokens of its requests proved (wtobWB57Rows).
+// broker tokens of its requests proved (wtobWB57Rows): each answer's request, as the case gives it
+// and B's answer sent it.
 func wtobWB57Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	if len(c.B.Tables["session_owners"]) == 0 {
 		return nil
 	}
-	proved := map[string]bool{}
-	for _, request := range c.Requests {
-		if request.Credential == credBrokerPerson && request.ProvedSession != "" {
-			proved[request.ProvedSession] = true
-		}
+	proved := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(c.Requests)) {
+		wtobWB57Prove(proved, identifierWToBFillRequest(c.Requests[name], c.B.Answers[name].Sent))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+		wtobWB57Prove(proved, identifierWToBFillRequest(c.Requests[name], c.B.Answers[name].Sent))
 	}
 	keys, err := wtobWB57Rows(c.W.Tables, c.B.Tables, c.B.Window, proved)
 	if err != nil {

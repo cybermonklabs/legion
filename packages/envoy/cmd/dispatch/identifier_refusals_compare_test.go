@@ -336,13 +336,16 @@ func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (in
 // identifierSentRequest is a request as its side sent it: the method, the route pattern the server
 // mounts it on (an api route's Pattern, with no method), the escaped path without its query, the
 // raw query, the Content-Type header, the body bytes, the Idempotency-Key, whether it carries
-// exactly the recipients preference (wbRecipientPreference), and the credential it presented.
+// exactly the recipients preference (wbRecipientPreference), the credential it presented, and the
+// tie the verification of the broker token it presented writes (identifierBrokerTies), zero where
+// it presented none.
 type identifierSentRequest struct {
 	Method, Pattern, Path, RawQuery, ContentType string
 	Body                                         []byte
 	IdempotencyKey                               string
 	Prefer                                       bool
 	Credential                                   identifierCredentialKind
+	BrokerTie                                    identifierBrokerTie
 }
 
 type identifierEffectSnapshot struct {
