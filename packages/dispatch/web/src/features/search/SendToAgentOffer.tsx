@@ -39,12 +39,12 @@ type OfferState =
  * The session a live agent holds this issue's claim with, or undefined where no such agent does:
  * no claim, a person's claim, a holder that has stopped or missed its heartbeats, or a registry
  * this browser could not read. It is the judgement the chip on the issue itself makes
- * (`claimHoldingFromRead`), from the issue read's own verdict where it gave one and from
- * positive roster evidence otherwise.
+ * (`claimHoldingFromRead`), where a positive registry update can supersede an earlier live
+ * or unresponsive verdict, but registry omission cannot establish a session's end.
  */
 function liveHolderOf(
   issue: IssueDetails | undefined,
-  registry: Pick<AgentRegistry, "state" | "titles">
+  registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
 ): string | undefined {
   if (issue === undefined) {
     return undefined;

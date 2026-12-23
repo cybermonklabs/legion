@@ -12,19 +12,40 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
 
-// An issue read may confirm the holder is gone. A filtered roster supplies evidence only
-// about the sessions it actually lists, so omission cannot make a claim takeable.
+type ClaimRegistry = Pick<AgentRegistry, "lastSeen" | "state" | "titles">;
+
+function currentClaimEvidence(
+  session: string,
+  registry: ClaimRegistry,
+  read?: ClaimHolderLiveness | null
+): ClaimHolderLiveness {
+  // A filtered poll cannot confirm that a missing holder has ended.
+  if (read?.holder_state === "gone") return read;
+  const state = registry.state(session);
+  if (state === "running") return { holder_state: "live" };
+  if (state === "unresponsive") {
+    const polledAt = registry.lastSeen(session);
+    if (
+      read?.holder_state === "unresponsive" &&
+      (polledAt === undefined || (read.last_seen != null && Date.parse(read.last_seen) >= polledAt))
+    ) {
+      return read;
+    }
+    return { holder_state: "unresponsive" };
+  }
+  return read?.holder_state == null ? { holder_state: "unknown" } : read;
+}
+
 export function claimHoldingFromRead(
   claim: IssueClaim,
-  registry: Pick<AgentRegistry, "state" | "titles">,
+  registry: ClaimRegistry,
   liveness: ClaimHolderLiveness | undefined
 ): ClaimHolding {
-  const state = registry.state(claim.actor.id);
-  return claimHolds(claim, registry.titles, {
-    holder_state:
-      liveness?.holder_state ??
-      (state === "running" ? "live" : state === "unresponsive" ? "unresponsive" : "unknown"),
-  });
+  return claimHolds(
+    claim,
+    registry.titles,
+    currentClaimEvidence(claim.actor.id, registry, liveness)
+  );
 }
 
 /**
@@ -46,19 +67,15 @@ function holderLastSeen(
 // visible unresponsive holder whose grace period has passed is takeable.
 export function claimIsTakeable(
   claim: IssueClaim,
-  registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">,
+  registry: ClaimRegistry,
   now: number = Date.now(),
   liveness?: ClaimHolderLiveness | null
 ): boolean {
-  const holding = claimHoldingFromRead(claim, registry, liveness ?? undefined);
+  const heard = currentClaimEvidence(claim.actor.id, registry, liveness);
+  const holding = claimHolds(claim, registry.titles, heard);
   return (
     holding === "lapsed" ||
-    (holding === "unresponsive" &&
-      claimTakeableNow(
-        liveness ?? { holder_state: "unresponsive" },
-        registry.lastSeen(claim.actor.id),
-        now
-      ))
+    (holding === "unresponsive" && claimTakeableNow(heard, registry.lastSeen(claim.actor.id), now))
   );
 }
 
@@ -146,9 +163,8 @@ export function ClaimChip({
   if (claim === null) {
     return null;
   }
-  const heard: ClaimHolderLiveness =
-    liveness?.holder_state == null ? { holder_state: "unresponsive" } : liveness;
-  const holding = claimHoldingFromRead(claim, registry, liveness);
+  const heard = currentClaimEvidence(claim.actor.id, registry, liveness);
+  const holding = claimHolds(claim, registry.titles, heard);
   const holderState =
     holding === "holds" ? "running" : holding === "lapsed" ? "not-running" : holding;
   const lapsed = holding === "lapsed";

@@ -70,8 +70,11 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
 
 /** The filters over `listed`, the issues they judge, whose claim holders the registry read
  *  names while the Unclaimed filter is on. */
-function renderFilters(initialEntry = "/projects/CORE", listed: readonly IssueSummary[] = []) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderFilters(
+  initialEntry = "/projects/CORE",
+  listed: readonly IssueSummary[] = [],
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   return renderHook(() => useIssueFilters(listed), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(
@@ -196,6 +199,28 @@ test("Roots only keeps the issues with no parent and lives in the address as roo
     expect(hook.result.current.filters.matches(child, 0)).toBe(false);
   } finally {
     hook.unmount();
+  }
+});
+
+test("an open Unclaimed filter uses a new heartbeat state over a cached live claim", async () => {
+  const live = agent("session-one");
+  const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
+  const claimed = issue({
+    claim: heldBy({ kind: "session", id: live.session_id }).claim,
+    claim_liveness: { holder_state: "live", last_seen: null, takeable_at: null },
+  });
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([live]));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderFilters("/projects/CORE?unclaimed=1", [claimed], client);
+  try {
+    await waitFor(() => expect(agents).toHaveBeenCalled());
+    expect(hook.result.current.matches(claimed, 0)).toBe(false);
+    agents.mockImplementation(statesOf([{ ...live, state: "unresponsive", last_seen: lastSeen }]));
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(hook.result.current.matches(claimed, 0)).toBe(true));
+  } finally {
+    hook.unmount();
+    agents.mockRestore();
   }
 });
 
