@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "agent",
+    srcs = [
+        "agent.go",
+        "hooks.go",
+        "levels.go",
+        "noplan.go",
+        "reads.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/agent",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

@@ -298,6 +298,15 @@ var configCheckCases = map[string]configCheckCase{
 		"DISPATCH_GITHUB_READ_BROKER_PROFILE": comparisonTestProfile, "DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo,
 		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
 	}},
+
+	workerListenAddr:   {"invalid-worker-address", groupWithout(workerListenerEnv(), workerListenAddr)},
+	workerTLSCertFile:  {"", groupWithout(workerListenerEnv(), workerTLSCertFile)},
+	workerTLSKeyFile:   {"", groupWithout(workerListenerEnv(), workerTLSKeyFile)},
+	workerOIDCIssuer:   {"http://invalid-worker-issuer.example", groupWithout(workerListenerEnv(), workerOIDCIssuer)},
+	workerOIDCAudience: {"", groupWithout(workerListenerEnv(), workerOIDCAudience)},
+	workerNamespace:    {"", groupWithout(workerListenerEnv(), workerNamespace)},
+	workerAccount:      {"", groupWithout(workerListenerEnv(), workerAccount)},
+	workerChatToken:    {"", groupWithout(workerListenerEnv(), workerChatToken)},
 }
 
 // groupWithout is group with the setting name left out, for a case that sets that setting itself.
@@ -307,11 +316,12 @@ func groupWithout(group map[string]string, name string) map[string]string {
 	return rest
 }
 
-// These rows do not refuse a value in their boot reader. Some are flags whose
+// These rows do not refuse a value in server config check. Some are flags whose
 // reader only tests equality; others are paths the caller reads at use time, or
 // a secret taken as written. The browser RUM rows turn RUM
 // off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
 // DISPATCH_NATIVE_REMOVAL_STEP and DISPATCH_PUSH_VAPID_KEY have no reader.
+// The worker command and its local fixture read their own settings.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
@@ -322,6 +332,9 @@ DISPATCH_DECISION_MODEL
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
 DISPATCH_CLICKHOUSE_READ_PASSWORD
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
+DISPATCH_AGENT_ENDPOINT DISPATCH_AGENT_TLS_SERVER_NAME DISPATCH_AGENT_TLS_CA_FILE DISPATCH_AGENT_PROJECTED_TOKEN_FILE
+DISPATCH_AGENT_CHAT_ENDPOINT DISPATCH_AGENT_CHAT_ADDRESS DISPATCH_AGENT_CHAT_MODEL DISPATCH_AGENT_CHAT_TOKENS_PER_MINUTE
+DISPATCH_AGENT_SLOTS DISPATCH_AGENT_SOCKET XDG_RUNTIME_DIR DISPATCH_TEST_AGENT_HOOKS DISPATCH_TEST_AGENT_WATCHDOG
 `)
 
 func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
@@ -1397,6 +1410,23 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
 	}
+}
+
+func TestConfigCheckWorkerListener(t *testing.T) {
+	t.Parallel()
+	env := workerListenerEnv()
+	requireConfigCheck(t, env, 0, "OK") // The credential paths need not exist.
+
+	env["DISPATCH_OIDC_ISSUER"] = "https://public-issuer.example"
+	env["DISPATCH_OIDC_AUDIENCE"] = env[workerOIDCAudience]
+	env[workerTLSCertFile] = ""
+	env[workerOIDCIssuer] = "http://invalid-worker-issuer.example"
+	env["DISPATCH_EXCLUSION_ROSTER_READERS"] = "invalid-reader"
+	requireConfigCheck(t, env, 1, workerTLSCertFile+": required", workerOIDCIssuer+": invalid",
+		workerOIDCAudience+": conflict", "DISPATCH_EXCLUSION_ROSTER_READERS: invalid")
+	refusedWith(t, env, workerListenAddr+" requires "+workerTLSCertFile)
+	env["DISPATCH_OIDC_ISSUER"] = ""
+	refusedWith(t, env, "DISPATCH_OIDC_ISSUER is required")
 }
 
 func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {

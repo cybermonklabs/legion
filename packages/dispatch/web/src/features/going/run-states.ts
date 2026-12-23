@@ -83,6 +83,7 @@ const GRANT_WORDS: Readonly<Record<string, string>> = {
   MEMBERSHIP_ENDED: "you may no longer use Dispatch",
   SESSION_ENDED: "you signed out",
   SIGN_IN_EXPIRED: "your sign-in expired",
+  TOKEN_EXPIRED: "the agent token it acted with expired",
   TOKEN_REVOKED: "the agent token it acted with was revoked",
 };
 

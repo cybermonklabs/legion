@@ -70,6 +70,8 @@ type Endpoint struct {
 	Kind Kind
 	// BaseURL is the root the provider's own paths hang off.
 	BaseURL string
+	// Transport, when set, carries requests to BaseURL instead of using http.DefaultTransport.
+	Transport http.RoundTripper
 	// Query holds the query parameters added to every request to the endpoint, such as
 	// Azure's api-version. An empty Query adds none, never an empty one.
 	Query url.Values

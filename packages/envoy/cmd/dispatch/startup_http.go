@@ -341,6 +341,15 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	// Each CI reconcile pass from here records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	var agent agentShutdown
+	if cfg := boot.WorkerListener; cfg.address != "" {
+		privateListener, err := cfg.listen(background)
+		if err != nil {
+			slog.Error("dispatch: start the private worker endpoint", "error", err)
+			exitAfterIntakes()
+		}
+		agent = privateListener
+	}
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows and, when no live row carries an identity, takes as its
@@ -362,6 +371,10 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
+			if agent != nil {
+				c := clock.Real()
+				agent.Close(c, c.Now().Add(stopGrace-shutdownExitReserve))
+			}
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -393,8 +406,10 @@ func (state *startupState) serve() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
-	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
-	// optional indexes with every other migration before readiness let this process in.
+	if agent == nil && boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
+		agent = state.startPanelAgentFixture(background)
+	}
+	// In step-on mode, `envoy-dispatch migrate` already applied the optional index migrations.
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
@@ -427,7 +442,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), agent)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

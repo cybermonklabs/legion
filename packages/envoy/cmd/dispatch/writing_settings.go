@@ -327,33 +327,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 	if problems.stop() {
 		return cfg
 	}
-	// The card's calls carry cache marks only on the Anthropic protocol (agentloop/doc.go), so the
-	// command bar's group is anthropic alone, and it has no row for the fields only an azure group
-	// reads (its api-version and scope), so each reads as unset, as a test model kind's does
-	// (resolveTestModelKind).
-	spec = commandBarModelSpec
-	asGroup := maps.Clone(env)
-	for _, field := range []string{"API_VERSION", "SCOPE"} {
-		asGroup[spec.prefix+field] = settingValue{}
-	}
-	kindRefused := false
-	if kind := strings.TrimSpace(env.get(spec.prefix + "KIND")); kind != "" && kind != modelKindAnthropic {
-		problems.invalid(spec.prefix+"KIND", fmt.Errorf("%sKIND=%q (expected anthropic)", spec.prefix, kind))
-		if problems.stop() {
-			return cfg
-		}
-		// Every fix of the kind is anthropic, so config check and migrate read the group as
-		// anthropic, to name what that fix refuses.
-		kindRefused = true
-		asGroup[spec.prefix+"KIND"] = settingValue{value: modelKindAnthropic, set: true}
-	}
-	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
-	if kindRefused {
-		// A group whose kind is refused keeps what resolveModelGroup's refusedGroup keeps: its
-		// ceiling, its endpoint and its deployment, and no kind and no credential.
-		read := cfg.CommandBarModel
-		cfg.CommandBarModel = modelGroup{Endpoint: read.Endpoint, StandIn: read.StandIn, Deployment: read.Deployment, TokensPerMinute: read.TokensPerMinute}
-	}
+	cfg.CommandBarModel = resolveCommandBarModel(env, standIn, problems)
 	if problems.stop() {
 		return cfg
 	}
@@ -369,6 +343,11 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		refuseQuotaNoCallFits(cfg, problems)
 	}
 	return cfg
+}
+
+func resolveCommandBarModel(env settingValues, standIn standInModel, problems *settingProblems) modelGroup {
+	spec := commandBarModelSpec
+	return resolveModelGroup(env, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
 }
 
 // refuseQuotaNoCallFits refuses a minute's quota that could serve no call of a model group or of a
@@ -584,7 +563,14 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		return modelGroup{}
 	}
 	before := len(problems.found)
-	value := func(field string) string { return strings.TrimSpace(env.get(prefix + field)) }
+	commandBar := prefix == commandBarModelSpec.prefix
+	value := func(field string) string {
+		// The command bar uses Anthropic cache marks and has no Azure-only settings.
+		if commandBar && (field == "API_VERSION" || field == "SCOPE") {
+			return ""
+		}
+		return strings.TrimSpace(env.get(prefix + field))
+	}
 	group := modelGroup{Kind: value("KIND"), Deployment: value("DEPLOYMENT"), APIVersion: value("API_VERSION")}
 	// refusedGroup is what a refused group keeps, for refuseQuotaNoCallFits to weigh beside the
 	// refusal, and so is a group read beside a stand-in that is unknown, whose endpoint is unread.
@@ -607,6 +593,14 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			read.Deployment = group.Deployment
 		}
 		return read
+	}
+	if soleKind != "" && group.Kind != "" && group.Kind != soleKind {
+		problems.invalid(prefix+"KIND", fmt.Errorf("%sKIND=%q (expected %s)", prefix, group.Kind, soleKind))
+		if problems.stop() {
+			return refusedGroup()
+		}
+		// The only fix is the supported kind, so name the problems that it would refuse.
+		group.Kind = soleKind
 	}
 	kind, known := modelKinds[group.Kind]
 	if group.Kind != "" && !known {

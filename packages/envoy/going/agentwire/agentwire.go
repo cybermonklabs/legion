@@ -1,4 +1,4 @@
-// Package agentwire defines agent/v1, the Unix socket protocol shared by the Dispatch server
+// Package agentwire defines agent/v1, the private protocol shared by the Dispatch server
 // and envoy-dispatch agent. The server executes Dispatch reads and writes as the run's person.
 // Each call uses a separate connection, so a claim or renew can wait without blocking other
 // calls. Closing a connection cancels the wait.
@@ -14,13 +14,13 @@ import (
 // Version names this contract in every request; the server refuses a request of any other.
 const Version = "agent/v1"
 
-// SecretSize is the size of the secret the server writes to the agent's standard input when it
-// starts it, which the agent sends with every call.
+// SecretSize is the size of the shared secret used by local Unix protocol fixtures.
 const SecretSize = 32
 
 const (
 	CallHello  = "hello"
 	CallClaim  = "claim"
+	CallChat   = "chat"
 	CallRenew  = "renew"
 	CallStep   = "step"
 	CallFrames = "frames"
@@ -40,6 +40,9 @@ const (
 	// through the server's route table as the run's person. A write runs only as a row of the
 	// run's plan that the person approved, or that Auto-review let through (CallRequest.Row).
 	KindRoute = "route"
+	// KindReadType describes an installed type, not its records. CallRequest.Arguments
+	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
+	KindReadType = "read_type"
 	// KindGitHub is a read of a repository through the server's GitHub App.
 	KindGitHub = "github"
 	// KindWeb is a read of a public web address.
@@ -215,7 +218,7 @@ const MaxRequestLimit = stepRequestLimit
 // RequestLimit is the size limit of call's request frame, 0 for no call of this contract.
 func RequestLimit(call string) int {
 	switch call {
-	case CallHello:
+	case CallHello, CallChat:
 		return helloRequestLimit
 	case CallClaim:
 		return claimRequestLimit
@@ -255,7 +258,7 @@ func AnswerLimit(call string) int {
 
 type Request struct {
 	Version string          `json:"version"`
-	Secret  []byte          `json:"secret"`
+	Secret  []byte          `json:"secret"` // Projected identity token over TLS; shared secret in Unix fixtures.
 	Call    string          `json:"call"`
 	Body    json.RawMessage `json:"body"`
 }
@@ -267,7 +270,7 @@ type Answer struct {
 }
 
 const (
-	// CodeUnauthorized is a request without the secret or with another one.
+	// CodeUnauthorized is a request without a valid worker credential.
 	CodeUnauthorized = "UNAUTHORIZED"
 	// CodeVersion is a request of another contract than Version.
 	CodeVersion = "VERSION_UNSUPPORTED"
@@ -351,6 +354,11 @@ type HelloRequest struct {
 // HelloAnswer is how many leases of the server's earlier agent instances the hello freed.
 type HelloAnswer struct {
 	Freed int `json:"freed"`
+}
+
+// ChatAnswer contains only the worker's scoped gateway credential.
+type ChatAnswer struct {
+	Token string `json:"token"`
 }
 
 type ClaimRequest struct {
@@ -440,6 +448,8 @@ type Turn struct {
 	Run   string   `json:"run"`
 	Words string   `json:"words"`
 	Notes []string `json:"notes"`
+	// Issue is the source whose current visibility permits these notes.
+	Issue string `json:"issue,omitempty"`
 }
 
 type SavedStep struct {
@@ -558,8 +568,8 @@ type CallRequest struct {
 	Step       int    `json:"step"`
 	Call       int    `json:"call"`
 	Kind       string `json:"kind"`
-	// Tool and Arguments are a route call's: the tool's name and the arguments its schema takes.
-	// Row names the plan row a write runs, nil for a read and for the model's own call.
+	// Tool names a route call's tool. Arguments holds the arguments for KindRoute or KindReadType.
+	// Row names the plan row a write runs; it is nil for other calls.
 	Tool      string          `json:"tool,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Row       *PlanRow        `json:"row,omitempty"`
