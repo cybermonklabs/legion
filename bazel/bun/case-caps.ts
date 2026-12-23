@@ -6,6 +6,7 @@ type Registration = (...args: unknown[]) => unknown;
 const MODES = ["skip", "todo", "failing", "only", "concurrent", "serial"];
 const CONDITIONS = ["if", "skipIf", "todoIf", "failingIf", "concurrentIf", "serialIf"];
 const caps = new Map<string, number>();
+const filesWithCaps = new Set<string>();
 const scopes: string[] = [];
 const path = process.env.LEGION_BUN_CAP_FILE;
 const root = process.env.LEGION_BUN_CAP_ROOT;
@@ -22,6 +23,7 @@ if (path !== "default") {
     if (id.length === 1) continue; // A mixed public action can also list Go cases.
     if (caps.has(canonical)) throw new Error(`Bun case caps: repeated case ${canonical}`);
     caps.set(canonical, Number(seconds) * 1000);
+    filesWithCaps.add(id[0]);
   }
 }
 
@@ -41,7 +43,7 @@ function timeoutFor(title: unknown, options: unknown, file: string) {
   if (object && ("retry" in object || "repeats" in object || "repeat" in object)) {
     throw new Error(`Bun case caps: retry and repeat are not allowed (${file}: ${title})`);
   }
-  if (!caps.size || typeof title !== "string") return options;
+  if (!filesWithCaps.has(file) || typeof title !== "string") return options;
   const cap = caps.get(JSON.stringify([file, ...scopes, title]));
   if (cap === undefined) return options;
   const given = typeof options === "number" ? options : (object as {timeout?: number} | undefined)?.timeout;
@@ -54,7 +56,7 @@ function timeoutFor(title: unknown, options: unknown, file: string) {
 function tableTitle(template: string, row: unknown, index: number) {
   const args = Array.isArray(row) ? row : [row];
   let at = 0;
-  return template.replace(/\$[\w$.]+|%[sidfjop#%]/g, (part) => {
+  return template.replace(/\$[$A-Z_a-z][$\w]*(?:\.[$\w]+)*|%[sidfjop#%]/g, (part) => {
     const value = args[at];
     if (part.startsWith("$")) {
       let property: unknown = args[0];
@@ -66,10 +68,10 @@ function tableTitle(template: string, row: unknown, index: number) {
     if (at >= args.length) return part;
     if (part === "%#") return String(index);
     if (part === "%%") return "%";
-    if (part === "%s" && typeof value !== "string") return "";
-    if (part === "%i" && !Number.isInteger(value)) return "";
-    if ((part === "%d" || part === "%f") && typeof value !== "number") return "";
     at++;
+    if (part === "%s" && typeof value !== "string") return part;
+    if (part === "%i" && !Number.isInteger(value)) return part;
+    if ((part === "%d" || part === "%f") && typeof value !== "number") return part;
     if (part === "%j" || part === "%o") return JSON.stringify(value) ?? "undefined";
     if (part === "%p") return Bun.inspect(value);
     return String(value);
@@ -103,7 +105,7 @@ function wrap(fn: Registration, describe: boolean): Registration {
     value: (rows: unknown[]) => (title: string, body: Registration, options?: unknown) => {
       const each = Reflect.get(fn, "each");
       const file = relative(root!, Bun.main);
-      if (!caps.size || typeof title !== "string" || !Array.isArray(rows)) {
+      if (!filesWithCaps.has(file) || typeof title !== "string" || !Array.isArray(rows)) {
         return each.call(fn, rows)(title, body, describe ? options : timeoutFor(title, options, file));
       }
       for (const [index, row] of rows.entries()) {

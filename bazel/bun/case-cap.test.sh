@@ -23,6 +23,7 @@ describe('nested', () => {
   });
   test('new native timeout', () => Bun.sleep(180));
   test('new reported timeout', () => Bun.sleep(180), 2000);
+  test('premature exit', () => process.exit(0));
 });
 EOF
 
@@ -45,3 +46,8 @@ fi
 grep -F 'timed out after 100ms' "$scratch/native.log"
 grep -F 'Bun command default' "$scratch/reported.log"
 grep -F 'new reported timeout' "$scratch/reported.xml"
+if run missing --test-name-pattern 'premature exit' > "$scratch/missing.log" 2>&1; then
+  echo 'the Bazel runner accepted a successful command with no producer report' >&2
+  exit 1
+fi
+grep -F 'instrumentation' "$scratch/missing.log"
