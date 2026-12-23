@@ -111,10 +111,13 @@ export function matchInjectedUserTurn(sessionID: string, message: unknown): stri
   return sent.messageId;
 }
 
-/** The tag the host kept on `message`, the Dispatch message id of the typed input it submitted. */
+/** The tag the host kept on `message`, the Dispatch message id of the typed input it submitted.
+ *  The tag is read one time: Oh My Pi reads an older message's tag back from its session store on
+ *  each access. */
 export function messageTag(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null || !("tag" in message)) return undefined;
-  return typeof message.tag === "string" ? message.tag : undefined;
+  const { tag } = message;
+  return typeof tag === "string" ? tag : undefined;
 }
 
 /** `sessionID`'s run ended: a `sendUserMessage` turn not yet found is not looked for again, and

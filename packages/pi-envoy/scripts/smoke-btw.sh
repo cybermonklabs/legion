@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# smoke-btw.sh — real end-to-end targeted Dispatch delivery smoke.
-# See packages/pi-envoy/scripts/README.md for prerequisites and usage.
 set -euo pipefail
 
 readonly envoy_url="${ENVOY_URL:-http://127.0.0.1:9020}"
@@ -17,7 +15,6 @@ fail() {
   exit 1
 }
 
-# operator_dispatch: the Dispatch and bearer a command run from this shell resolves.
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/operator-dispatch.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/e2e/lib/operator-dispatch.sh"
 
@@ -44,15 +41,9 @@ command -v jq >/dev/null 2>&1 || fail "jq is required"
 plugin_version="$(jq -er '.version' "$plugin_pkg" 2>/dev/null)" ||
   fail "could not read .version out of ${plugin_pkg}"
 readonly plugin_version
-# A steered session replies by running the `dispatch` command its reply_with names, which the
-# plugin puts first on the session's PATH from its own bin/.
 [[ -x "$(dirname "$plugin_pkg")/bin/dispatch" ]] ||
   fail "installed plugin ${plugin_version} ships no bin/dispatch; install one that ships the dispatch CLI"
 
-# Who asks. A human header (browser cookie or trusted identity header) makes the smoke card
-# human-authored, exactly as the dashboard would. Without one, the script is an agent: it
-# authenticates with the plugin's Dispatch bearer and names itself in `actor` as
-# SMOKE_ACTOR_SESSION (default smoke-btw-<hex>), so the card is visibly agent-authored.
 hex="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 readonly hex
 bearer=""
@@ -124,11 +115,6 @@ wait_for_reply() {
   return 1
 }
 
-# wait_for_session_clear returns 0 once a read of the session list leaves the session out, 1 when
-# the last list it read still held the session at the deadline, and 2 when it never read the list.
-# A read that fails (no answer, a non-200 such as the listener's refilling 503, a body that is not
-# a list) says nothing about the session, so it is retried, never taken for its absence;
-# clear_read_error keeps the last such failure for the message.
 clear_read_error=""
 wait_for_session_clear() {
   local session_id="$1" deadline=$((SECONDS + teardown_timeout)) response listed=0 rc
@@ -152,12 +138,6 @@ wait_for_session_clear() {
   return 2
 }
 
-# The primary turn must be mid-sleep when the targeted message lands: that is what
-# proves BTW does not wait for a turn boundary. The prompt asks for one bash
-# command that creates a sentinel file and then sleeps, so the file exists exactly
-# while the tool call is blocked in the sleep. Pane text would not do: the model
-# may narrate the command before running it, and omp's bash `sleep` is an
-# in-process builtin with no OS process to look for.
 wait_for_sleep_running() {
   local deadline=$((SECONDS + session_timeout))
   while (( SECONDS < deadline )); do
@@ -168,8 +148,6 @@ wait_for_sleep_running() {
 }
 
 workdir="$(mktemp -d "/tmp/${session}.XXXXXX")"
-# The smoke runs its own tmux server on a socket in its scratch directory, so its cleanup can end
-# only the session it started: `tmux kill-session` on the shared default server could end anyone's.
 readonly tmux_socket="${workdir}/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 dispatch_header_file="${workdir}/dispatch-headers"
@@ -178,23 +156,12 @@ printf 'plugin version: %s (from %s)\n' "$plugin_version" "$plugin_pkg"
 printf 'asking as %s\n' "$asker"
 printf 'starting isolated OMP session %s in %s; watch it with: tmux -S %s attach -t %s\n' \
   "$session" "$workdir" "$tmux_socket" "$session"
-# The target must answer on the same Dispatch this script asks. The new tmux server takes this
-# shell's exported environment, which does not hold these coordinates, so they go in with -e: the
-# URL as is, the bearer through a 0600 file (never as argv, which /proc exposes). Human-header
-# mode has no bearer to forward; the spawned session then uses the dispatch.token of the envoy.json
-# its plugin reads, which goes with DISPATCH_URL only when that file's dispatch.serverUrl names the
-# same server.
 launch_env=(-e "DISPATCH_URL=${dispatch_url}")
 if [[ -n "$bearer" ]]; then
   token_file="${workdir}/dispatch-token"
   (umask 077 && printf '%s' "$bearer" >"$token_file")
   launch_env+=(-e "DISPATCH_TOKEN_FILE=${token_file}")
 fi
-# The prompt is omp's initial message, not typed keystrokes: the TUI drops keys
-# sent before its editor is up, and `send-keys` into a pane whose process is
-# still initialising is not reliable. This session is the only target in the
-# POST below. Steer may be queued until the sleep reaches its next tool
-# boundary; BTW replies through its side turn.
 readonly sleep_sentinel="${workdir}/sleep-started"
 readonly prompt="Run exactly this one bash command first, before anything else: touch ${sleep_sentinel} && sleep 45. When a Dispatch message arrives, follow its reply_with instruction exactly, running its dispatch command with bash; do not message any other session."
 tmux new-session -d -s "$session" -x 220 -y 50 -c "$workdir" "${launch_env[@]}" "$omp_bin" "$prompt"

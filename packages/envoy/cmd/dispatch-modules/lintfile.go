@@ -10,29 +10,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// lintFile is the lint's configuration, under packages/envoy.
 const lintFile = ".golangci-boundaries.yml"
 
 const filledBy = "filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty."
 
-// section is one part of the lint file that lint fills in its copy: the lines between its two
-// marker comments, which lintConfigOf replaces whole, indented as the begin marker is. The
-// committed file holds nothing between them.
 type section struct {
 	name       string
 	begin, end string
 }
 
 var (
-	// rulesSection is under linters.settings.depguard.rules, after the rules written by hand.
-	rulesSection = section{name: "the rules section", begin: "# Module rules begin: " + filledBy, end: "# Module rules end: " + filledBy}
-	// exclusionsSection is under linters.exclusions.rules, after the exclusions written by hand.
+	rulesSection      = section{name: "the rules section", begin: "# Module rules begin: " + filledBy, end: "# Module rules end: " + filledBy}
 	exclusionsSection = section{name: "the exclusions section", begin: "# Baseline exclusions begin: " + filledBy, end: "# Baseline exclusions end: " + filledBy}
 )
 
-// fillSections returns the lint file named name with the rules and the exclusions printed between
-// their markers, and every other byte as it was. It fails, naming the file and the marker, where a
-// marker line is absent, repeated or out of order (sectionSpans), and where the sections overlap.
 func fillSections(name string, data []byte, rules []rule, exclusions []exclusion) ([]byte, error) {
 	lines := strings.SplitAfter(string(data), "\n")
 	spans, err := sectionSpans(name, lines)
@@ -67,14 +58,8 @@ func fillSections(name string, data []byte, rules []rule, exclusions []exclusion
 	return []byte(out.String()), nil
 }
 
-// markerSpan is where one section of the lint file lies: the indexes of its begin marker's line
-// and of its end marker's line, among the file's lines.
 type markerSpan struct{ begin, end int }
 
-// sectionSpans finds the marker lines of write's two sections among lines, the lint file named
-// name split after each newline, and gives each section's span by the section's name. It fails,
-// naming the file and the marker, where a marker line is absent or repeated, and where an end
-// marker comes before its begin marker.
 func sectionSpans(name string, lines []string) (map[string]markerSpan, error) {
 	spans := map[string]markerSpan{}
 	var problems []error
@@ -93,7 +78,6 @@ func sectionSpans(name string, lines []string) (map[string]markerSpan, error) {
 	return spans, errors.Join(problems...)
 }
 
-// markerLine finds the one line that is marker, indented.
 func markerLine(name string, lines []string, marker string) (int, error) {
 	found := -1
 	for i, line := range lines {
@@ -111,7 +95,6 @@ func markerLine(name string, lines []string, marker string) (int, error) {
 	return found, nil
 }
 
-// renderRules prints rules as entries of linters.settings.depguard.rules.
 func renderRules(rules []rule, indent string) string {
 	var b strings.Builder
 	for _, r := range rules {
@@ -137,7 +120,6 @@ func renderRules(rules []rule, indent string) string {
 	return b.String()
 }
 
-// renderExclusions prints exclusions as entries of linters.exclusions.rules.
 func renderExclusions(exclusions []exclusion, indent string) string {
 	var b strings.Builder
 	for _, e := range exclusions {
@@ -148,18 +130,8 @@ func renderExclusions(exclusions []exclusion, indent string) string {
 	return b.String()
 }
 
-// scalars holds scalar's answer for each string it has been given, by the string. The answer
-// depends on s alone, and a process asks for the same strings again and again: renderRules and
-// renderExclusions print every rule name, every files, deny and allow entry and every exclusion's
-// path and text at each fillSections, which lintConfigOf calls for each lint, each check and
-// each tree that prove plants, and each answer costs a whole yaml.Unmarshal. The map grows only
-// with the distinct rule and exclusion strings that the process renders. It is a sync.Map, whose
-// doc names this case, a key written once and read many times from many goroutines: tests render
-// in parallel.
 var scalars sync.Map
 
-// scalar writes s as a plain YAML scalar where YAML reads that back as the string s, and in single
-// quotes otherwise. It parses each distinct s once in a process, and keeps the answer in scalars.
 func scalar(s string) string {
 	if written, ok := scalars.Load(s); ok {
 		return written.(string)
@@ -178,7 +150,6 @@ func scalar(s string) string {
 	return written
 }
 
-// lintConfig is the part of the lint file that write's sections are in.
 type lintConfig struct {
 	Linters struct {
 		Settings struct {
@@ -192,7 +163,6 @@ type lintConfig struct {
 	} `yaml:"linters"`
 }
 
-// lintRule is one depguard rule as golangci-lint reads it.
 type lintRule struct {
 	ListMode string   `yaml:"list-mode"`
 	Files    []string `yaml:"files"`
@@ -211,16 +181,12 @@ func (r lintRule) rule(name string) rule {
 	return read
 }
 
-// lintExclusion is one entry of linters.exclusions.rules as golangci-lint reads it, of the keys
-// that write prints.
 type lintExclusion struct {
 	Linters []string `yaml:"linters"`
 	Path    string   `yaml:"path"`
 	Text    string   `yaml:"text"`
 }
 
-// readLintFile reads the depguard rules of a lint file, each by name, and its depguard exclusions
-// of one path and one text, in their order.
 func readLintFile(data []byte) (map[string]rule, []exclusion, error) {
 	var config lintConfig
 	if err := yaml.Unmarshal(data, &config); err != nil {
@@ -239,17 +205,11 @@ func readLintFile(data []byte) (map[string]rule, []exclusion, error) {
 	return rules, exclusions, nil
 }
 
-// committedSections is what the two sections of a filled lint file hold, read as golangci-lint
-// reads the file: the depguard rules whose names lie between the rules markers, in their order, and
-// the exclusions that lie between the exclusions markers, in theirs.
 type committedSections struct {
 	rules      []rule
 	exclusions []exclusion
 }
 
-// readSections reads the two sections of the lint file named name. It fails, naming the file,
-// where a marker line is absent, repeated or out of order (sectionSpans) and where the file does
-// not read as YAML.
 func readSections(name string, data []byte) (committedSections, error) {
 	spans, err := sectionSpans(name, strings.SplitAfter(string(data), "\n"))
 	if err != nil {
@@ -259,7 +219,7 @@ func readSections(name string, data []byte) (committedSections, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return committedSections{}, fmt.Errorf("%s does not read as YAML: %w", name, err)
 	}
-	inside := func(s section, n *yaml.Node) bool { // yaml.Node counts lines from 1.
+	inside := func(s section, n *yaml.Node) bool {
 		return n.Line > spans[s.name].begin+1 && n.Line < spans[s.name].end+1
 	}
 
@@ -286,7 +246,6 @@ func readSections(name string, data []byte) (committedSections, error) {
 			if err := item.Decode(&e); err != nil {
 				return committedSections{}, fmt.Errorf("%s: the exclusion at line %d does not read as an exclusion: %w", name, item.Line, err)
 			}
-			// golangci-lint applies an exclusion that names no linter to every linter's findings.
 			if len(e.Linters) == 0 || slices.Contains(e.Linters, "depguard") {
 				read.exclusions = append(read.exclusions, exclusion{Path: e.Path, Text: e.Text})
 			}
@@ -295,8 +254,6 @@ func readSections(name string, data []byte) (committedSections, error) {
 	return read, nil
 }
 
-// nodeAt follows keys down from node, a document or a mapping, and returns the value it reaches,
-// or nil.
 func nodeAt(node *yaml.Node, keys ...string) *yaml.Node {
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
@@ -319,8 +276,6 @@ func nodeAt(node *yaml.Node, keys ...string) *yaml.Node {
 	return node
 }
 
-// sectionTexts gives the bytes between each pair of markers of the lint file named name, by the
-// section's name, and sectionSpans' error.
 func sectionTexts(name string, data []byte) (map[string]string, error) {
 	lines := strings.SplitAfter(string(data), "\n")
 	spans, err := sectionSpans(name, lines)
@@ -331,9 +286,6 @@ func sectionTexts(name string, data []byte) (map[string]string, error) {
 	return texts, err
 }
 
-// readBack holds that the lint file named name, as lintConfigOf fills it, gives depguard each rule
-// and golangci-lint each exclusion as the model holds them: under linters.settings.depguard.rules
-// and linters.exclusions.rules, entry for entry.
 func readBack(name string, data []byte, m *model) error {
 	rules, exclusions, err := readLintFile(data)
 	if err != nil {

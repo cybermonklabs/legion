@@ -10,6 +10,7 @@ import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tool
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlagTable,
+  commandHelp,
   commandLine,
   commandName,
 } from "../../../packages/envoy-client/src/dispatch-command.ts";
@@ -23,6 +24,17 @@ function render(): string {
   ];
   for (const spec of dispatchToolSpecs) {
     lines.push(`## dispatch ${commandName(spec.name)}`, "", inline(spec.description), "");
+    if (spec.name === "dispatch_config") {
+      lines.push(
+        "CLI usage and arguments:",
+        "",
+        "```text",
+        commandHelp(spec.name).trimEnd(),
+        "```",
+        ""
+      );
+      continue;
+    }
     lines.push("| Flag | What it sends |", "| --- | --- |");
     for (const row of commandFlagTable(spec.name)) {
       const text = inline(row.text, true).replace(/\s*\n\s*/g, " ");

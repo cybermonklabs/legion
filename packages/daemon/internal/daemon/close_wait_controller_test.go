@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -358,10 +359,17 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
-		// The state topic carries record changes to Dispatch's own reader, never to a session.
-		stateTopic := notify.StateTopic(r.project)
+		// The state topic carries record changes to Dispatch's own reader, never to a session. The
+		// worker topic carries the daemon's worker events to ClickHouse's reader, never to a session
+		// either (record.LaneWorker); an end of one of M's sessions there reports a stop, the owner's
+		// exit or the operator's, and wakes nothing. Any other worker event about M, such as a launch
+		// or a prompt, is the daemon acting on the wait, and fails the test as a message would.
+		stateTopic, workerTopic := notify.StateTopic(r.project), notify.WorkerTopic(r.project)
 		for _, message := range messages {
 			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
+				continue
+			}
+			if message.Topic == workerTopic && onlyEndsOf(message.Payload, m) {
 				continue
 			}
 			var notice record.Notice
@@ -485,4 +493,25 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatalf("after day 3: %s's due outbox rows did not finish within %s", m, stepRecordsWait)
 	}
 	silent("after day 3")
+}
+
+// onlyEndsOf says whether payload, a worker event message, names issue only in ends of its
+// sessions (workerevent.End), and in at least one. A payload that does not decode, or names issue
+// in no event, is not one.
+func onlyEndsOf(payload, issue string) bool {
+	var message record.WorkerEvent
+	if json.Unmarshal([]byte(payload), &message) != nil {
+		return false
+	}
+	ends := 0
+	for _, event := range message.Events {
+		if event.Issue != issue {
+			continue
+		}
+		if event.Kind != workerevent.End {
+			return false
+		}
+		ends++
+	}
+	return ends > 0
 }

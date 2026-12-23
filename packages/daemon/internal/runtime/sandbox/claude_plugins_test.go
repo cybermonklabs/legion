@@ -135,9 +135,6 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 		{id: "D2-legacy", roles: roles, legacy: "usable", legacyLayout: true},
 		{id: "D3-both", roles: roles, current: "usable", legacy: "usable"},
 		{id: "D4-neither", failure: "neither"},
-		{id: "D5-deployment-current", current: "usable"},
-		{id: "D6-deployment-legacy", legacy: "usable", legacyLayout: true},
-		{id: "D7-deployment-both", current: "usable", legacy: "usable"},
 		{id: "D8-current-unreadable", current: "unreadable", legacy: "usable", failure: "current", fault: "unreadable", unprivileged: true},
 		{id: "D9-legacy-unreadable", legacy: "unreadable", failure: "legacy", fault: "unreadable", unprivileged: true},
 		{id: "D10-current-not-regular", variant: "directory", current: "directory", legacy: "usable", failure: "current", fault: "not-regular"},
@@ -173,7 +170,7 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 	for _, row := range rows {
 		rowRoles := row.roles
 		if rowRoles == nil {
-			rowRoles = []claim.Role{claim.RoleTester, "custom-checker"}
+			rowRoles = []claim.Role{claim.RoleTester}
 		}
 		for _, role := range rowRoles {
 			for _, resume := range []bool{false, true} {
@@ -207,11 +204,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	if err := os.Chmod(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pluginRole := role
-	if claim.IsDeploymentRole(role) {
-		pluginRole = claim.RoleImplementer
-	}
-	roleDir := filepath.Join(root, "legion", "roles", string(pluginRole))
+	roleDir := filepath.Join(root, "legion", "roles", string(role))
 	current := filepath.Join(roleDir, "legion", ".claude-plugin", "plugin.json")
 	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
 	if row.current == "" {
@@ -311,7 +304,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	}
 	if row.legacyLayout {
 		wantDirs = []string{root, filepath.Join(root, "legion")}
-	} else if !claim.IsDeploymentRole(role) {
+	} else {
 		wantDirs = append(wantDirs, filepath.Join(roleDir, "superpowers"), filepath.Join(roleDir, "compound-engineering"))
 	}
 	var gotDirs []string

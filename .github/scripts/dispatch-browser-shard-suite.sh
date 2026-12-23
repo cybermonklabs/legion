@@ -331,8 +331,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
 # The full lane's projects, named rather than left to the config. This one assignment names all
-# of them, the stub ones among them, and is the one list of them: e2e/__tests__/full-lane.test.ts
-# reads it and holds the groups to the files its projects select. A group runs the part of the
+# of them, the stub ones among them, and is the one list of them. A group runs the part of the
 # lane that is its stack's: the `stub*` projects for a stub group, the others for a real-stack
 # group (taken below). `stub-layout` holds the layout rows and caps them at one worker
 # (`workers: 1` in the config): four layout rows at once on four workers read past the time a

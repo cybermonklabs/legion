@@ -1,5 +1,5 @@
-// The sources dispatch and github on the publish and send routes: who may write each, and what a
-// refused one leaves behind (none of it reaches a session).
+// The sources dispatch, github and legion-daemon on the publish and send routes: who may write
+// each, and what a refused one leaves behind (none of it reaches a session).
 
 package main
 
@@ -27,8 +27,8 @@ import (
 )
 
 // sourceRefusalOtherSources is every source of the envelope's schema (EnvelopeSchema in
-// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch and github:
-// the sources both routes take from any caller, as before.
+// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch, github and
+// legion-daemon: the sources both routes take from any caller.
 var sourceRefusalOtherSources = []string{"agent", "human", "envoy", "slack", "whatsapp", "ghostwispr"}
 
 // requireRefusalNaming fails the test unless an answer of status code and body raw is status
@@ -321,6 +321,17 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 				"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
 				"status": float64(http.StatusBadRequest), "source": "github", "target_session": target,
 			})
+		})
+
+		t.Run("source legion-daemon from any caller is refused 400 naming source, and its request line records the 400 and source legion-daemon", func(t *testing.T) {
+			for _, caller := range []struct{ name, token string }{{"the shared token", shared}, {"Dispatch's own principal", dispatch}} {
+				refused := send(t, bearerPost("/v1/messages/send", caller.token, body(t, target, "legion-daemon", nil)))
+				requireRefusalNaming(t, "a send as source legion-daemon on "+caller.name, refused.status, refused.raw, http.StatusBadRequest, "source")
+				assertRecordFields(t, refused.line, map[string]any{
+					"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
+					"status": float64(http.StatusBadRequest), "source": "legion-daemon", "target_session": target,
+				})
+			}
 		})
 
 		t.Run("a send marked with a role from a caller that is not Dispatch is refused naming role first", func(t *testing.T) {

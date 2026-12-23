@@ -23,7 +23,7 @@ import (
 )
 
 // The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a deployment-defined role's claim (checker) and two keyed
+// only Legion's six built-in roles: a plan-defined role's claim (checker) and two keyed
 // agents of one role (implementer-1, implementer-2) each have their sessions carried in
 // UnpushedRead.Sessions, while another issue's claim is left out.
 func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {

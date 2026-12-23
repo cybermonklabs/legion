@@ -1,22 +1,5 @@
 package main
 
-// loadgen oidc-mint: the token issuer of a cluster copy (cluster/cluster.sh), made at `up`.
-//
-// The copy's listener takes a send's role mark from Dispatch's verified principal alone
-// (ENVOY_DISPATCH_PRINCIPAL), and verifies every identity token against an issuer it discovers
-// (ENVOY_OIDC_ISSUER, internal/oidc). A listener that cannot read its issuer's discovery document
-// takes no mark from Dispatch: an older one exits, and a newer one starts and answers that
-// issuer's tokens 503 until it can read it. The copy's namespace lets its pods reach each other
-// and DNS and nothing else, the cluster's own token issuer among the rest, so the copy carries an
-// issuer of its own, inside the namespace. This command makes it: it generates one P-256 key,
-// signs one token with it for each -sub (ES256, one of the two algorithms the listener's verifier
-// takes), writes each token to the file its -sub names, and prints the key's public half.
-// cluster.sh serves the public half inside the namespace (manifests/oidc-issuer.yaml) and gives
-// each pod its token as a file, so the listener's verification is production's, against keys that
-// never leave the namespace. The private key lives in this process alone: once it exits, the
-// tokens it wrote are the only tokens that key ever verifies, so every subject a run needs is
-// named in one call.
-
 import (
 	"crypto"
 	"crypto/ecdsa"
@@ -37,21 +20,16 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-// oidcMintKey is what oidc-mint prints, one JSON object: the signing key's id, its RFC 7638
-// SHA-256 thumbprint, and its public point, under the members a JSON Web Key names them by, each
-// 32 bytes in unpadded base64url. Nothing in it is a credential.
 type oidcMintKey struct {
 	KeyID string `json:"kid"`
 	X     string `json:"x"`
 	Y     string `json:"y"`
 }
 
-// oidcMintSubject is one -sub: the token's subject and the file the token is written to.
 type oidcMintSubject struct {
 	subject, file string
 }
 
-// oidcMintSubjects is the repeated -sub flag, <subject>=<file>, in the order given.
 type oidcMintSubjects []oidcMintSubject
 
 func (s *oidcMintSubjects) String() string { return "" }
@@ -82,8 +60,6 @@ func (s *oidcMintSubjects) Set(value string) error {
 	return nil
 }
 
-// oidcMintOptions are the tokens' shared claims (iss and aud), their life from now, and one sub
-// and file for each token.
 type oidcMintOptions struct {
 	issuer, audience string
 	lifetime         time.Duration
@@ -118,10 +94,6 @@ func oidcMintArgs(args []string) (oidcMintOptions, error) {
 	case len(subjects) == 0:
 		return oidcMintOptions{}, errors.New("-sub is required: <subject>=<file> for each token, at least one")
 	}
-	// The listener's verifier compares iss with ENVOY_OIDC_ISSUER byte for byte and reads the
-	// discovery document under it, so an issuer that is no absolute http(s) URL of a host, or that
-	// carries a query, a fragment or a trailing slash, is refused here rather than minted into a
-	// token nothing verifies.
 	parsed, err := url.Parse(*issuer)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil || strings.HasSuffix(parsed.Path, "/") {
@@ -134,7 +106,6 @@ func runOIDCMint(args []string) error {
 	return oidcMintTo(args, os.Stdout)
 }
 
-// oidcMintTo is oidc-mint with the key's public half printed to stdout.
 func oidcMintTo(args []string, stdout io.Writer) error {
 	opts, err := oidcMintArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -155,8 +126,6 @@ func oidcMintTo(args []string, stdout io.Writer) error {
 	return json.NewEncoder(stdout).Encode(key)
 }
 
-// writeTokenFile replaces file with token in one rename, from a file of mode 600 beside it, so a
-// reader sees no part of a token and the token is never readable by another user.
 func writeTokenFile(file, token string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
 	if err != nil {
@@ -176,7 +145,6 @@ func writeTokenFile(file, token string) error {
 	return nil
 }
 
-// mintOIDC generates the key and signs one token for each subject with it (mintOIDCWith).
 func mintOIDC(opts oidcMintOptions, now time.Time) (oidcMintKey, []string, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -185,9 +153,6 @@ func mintOIDC(opts oidcMintOptions, now time.Time) (oidcMintKey, []string, error
 	return mintOIDCWith(key, opts, now)
 }
 
-// mintOIDCWith signs one token with key for each subject, in opts.subjects' order, each issued at
-// now, and answers key's public half. The command runs it once, on a key nothing else holds; a
-// test holds the key, so it can sign one more token under the key an issuer it starts serves.
 func mintOIDCWith(key *ecdsa.PrivateKey, opts oidcMintOptions, now time.Time) (oidcMintKey, []string, error) {
 	public := jose.JSONWebKey{Key: &key.PublicKey, Algorithm: string(jose.ES256), Use: "sig"}
 	thumbprint, err := public.Thumbprint(crypto.SHA256)
@@ -195,8 +160,6 @@ func mintOIDCWith(key *ecdsa.PrivateKey, opts oidcMintOptions, now time.Time) (o
 		return oidcMintKey{}, nil, fmt.Errorf("the key's thumbprint: %w", err)
 	}
 	var minted oidcMintKey
-	// The point as go-jose writes it into a key set, which is what the listener's verifier parses
-	// it back from (internal/oidc keys.go).
 	encoded, err := json.Marshal(public)
 	if err != nil {
 		return oidcMintKey{}, nil, fmt.Errorf("encoding the public key: %w", err)

@@ -216,6 +216,7 @@ type versionBlocksResponse struct {
 // markdown and attributes, each a name and the value its opening line writes.
 type versionBlockAnswer struct {
 	ID         string `json:"id"`
+	BlockID    string `json:"block_id"`
 	Type       string `json:"type"`
 	From       int    `json:"from"`
 	To         int    `json:"to"`

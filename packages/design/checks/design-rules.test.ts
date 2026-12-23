@@ -223,6 +223,11 @@ export const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;`,
   ],
   ["textarea.tsx", '<textarea className="h-8" />;', ["nativeControl"]],
   [
+    "hand-header.tsx",
+    'import { Button } from "@legion/design/ui";\n<header><h3>Card title</h3><span><Button>Open</Button></span></header>;',
+    ["handHeader"],
+  ],
+  [
     "path-like-class.tsx",
     '<div className="m-5 h-10 z-50" />;\nconst classes = "m-5 -mt-3";',
     ["layer", "spacing", "spacing"],

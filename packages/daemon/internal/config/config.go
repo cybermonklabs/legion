@@ -12,12 +12,12 @@
 // Load resolves path keys against the file's directory and keeps them as paths:
 // `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
 // `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
-// `operator_token_file`, `hooks[].prompt_file`, `roles.<name>.prompt_file`,
-// `role_prompt_files` and `runtime.kubernetes.kubeconfig`. It checks that the prompt files in
-// `role_prompt_files` can be read and are not blank, but keeps no words. Boot and
-// `legion config check` (daemon.CheckStart) read the other files too, through ReadSecretPointer,
-// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, ReadRolePrompt, the daemon's
-// read of the private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// `operator_token_file`, `hooks[].prompt_file`, `role_prompt_files` and
+// `runtime.kubernetes.kubeconfig`. It checks that the prompt files in `role_prompt_files` can be
+// read and are not blank, but keeps no words. Boot and `legion config check` (daemon.CheckStart)
+// read the other files too, through ReadSecretPointer, Config.ReadInstructions,
+// Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the private-name rule file
+// (internal/daemon's launchSecrets), and the runtime's client.
 // The daemon reads instructions, the owners' plan guidance and role prompt files again at each
 // launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
 // `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
@@ -366,9 +366,6 @@ type Config struct {
 	ControllerSessionMaxAge time.Duration
 	// Capabilities is the `capabilities` block; the zero value with none.
 	Capabilities Capabilities
-	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
-	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
-	Roles []Role
 	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
 	// file's order; nil while the file names none.
 	RoleTypes []plan.Type
@@ -390,8 +387,7 @@ type Config struct {
 	// Paths are resolved against legion.yaml. Nil while the file names none.
 	RolePromptFiles map[claim.Role]RolePromptFile
 	// Models is `models`: the models the file lists, in the file's order; nil while the file names
-	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
-	// model of each role of `roles` that they do not name.
+	// none. They are the models a role an owner's plan defines may name (ListedModels).
 	Models []string
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
@@ -565,6 +561,7 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
+	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
 // gatesMergeMessage is readGates' refusal of `gates.merge`.
@@ -646,7 +643,6 @@ type fileConfig struct {
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
-	Roles                    []Role
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	Answers                  *answersFile
@@ -907,8 +903,8 @@ var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
 // control character goes with them, and its refusal names its key alone. A key whose own grammar
 // a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
 // grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
-// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions), a
-// hook's `prompt_file` (ReadHookPrompt) and a role's `prompt_file` (ReadRolePrompt).
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
+// hook's `prompt_file` (ReadHookPrompt).
 func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }
@@ -1684,6 +1680,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if strings.ContainsAny(absolute, "\n\r") {
 		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
 	}
+	// A workspace under workspace.VirtualRoot is read everywhere as a virtual one (its clone under
+	// /legion, the shim's --session-id), so a state directory whose workspaces would be laid out
+	// there, /vws itself or one under /vws/workspaces, would lay ordinary checkouts out as virtual
+	// ones. Any other state directory, /vws/legion among them, lays out nothing there.
+	if root := workspace.WorkspaceRoot(absolute); root == workspace.VirtualRoot || strings.HasPrefix(root, workspace.VirtualRoot+string(filepath.Separator)) {
+		return Config{}, fmt.Errorf("state_dir %s lays its workspaces out at %s, under %s, where every workspace is read as a virtual-mode pod's", absolute, root, workspace.VirtualRoot)
+	}
 	cfg.StateDir = absolute
 
 	cfg.PostgresDSN = env("LEGION_POSTGRES_DSN")
@@ -1807,9 +1810,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveRoles(file, configDir, &cfg); err != nil {
-		return Config{}, err
-	}
+	cfg.RoleTypes = file.RoleTypes
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}

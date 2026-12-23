@@ -39,14 +39,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// specformPackage is the package whose files the rule reads.
 	specformPackage = "github.com/sjawhar/envoy/internal/dispatch/specform"
-	// guard is the one function that builds the package's patterns.
-	guard = "wordRegexp"
+	guard           = "wordRegexp"
 )
 
-// patternFunctions is each function of package regexp that takes a pattern. QuoteMeta takes text
-// and makes none, so it is not one.
 var patternFunctions = []string{"Compile", "CompilePOSIX", "MustCompile", "MustCompilePOSIX", "Match", "MatchReader", "MatchString"}
 
 func run(pass *analysis.Pass) (any, error) {
@@ -101,9 +97,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// regexpName is the name file gives package regexp: regexp, or the name its import declares, or
-// "" where it does not import it. dot is the first import of regexp into the file's own names,
-// where it has one.
 func regexpName(file *ast.File) (name string, dot *ast.ImportSpec) {
 	for _, spec := range file.Imports {
 		if spec.Path.Value != `"regexp"` {

@@ -54,8 +54,6 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 		t.Fatalf("Machines = %+v, want %+v: the two pins are read into the entry and nowhere else", c.Machines, pinned)
 	}
 
-	// Two accounts for one service, entries separated by any white space, and an audience with
-	// white space around it, which is trimmed, as a token's audience never carries it.
 	const second = "second-fleet@example-project.iam.gserviceaccount.com"
 	two := validVMEnv()
 	two["BROKER_GOOGLE_OIDC_AUDIENCE"] = " \texample-broker\n"
@@ -79,8 +77,6 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 	if !slices.Equal(c.Machines, bothPinned) {
 		t.Fatalf("Machines with two accounts = %+v, want %+v", c.Machines, bothPinned)
 	}
-	// A second account pinned in one setting and not the other is half a pin, refused naming
-	// both settings and that account, not only the first's.
 	for _, missing := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
 		e := maps.Clone(two)
 		e[missing] = validVMEnv()[missing]
@@ -112,8 +108,6 @@ func TestTheGoogleIssuerDefaultsToGooglesOwn(t *testing.T) {
 	if c, err = google.LoadConfig(getenv(e)); err != nil || c.Issuer != "http://127.0.0.1:8080" {
 		t.Fatalf("Issuer with a stand-in issuer = %q, %v; want the issuer with its white space trimmed", c.Issuer, err)
 	}
-	// With no Google audience the issuer is still answered, since nothing reads it then: it is
-	// the audience that turns Google identity tokens on at all.
 	if c, err = google.LoadConfig(getenv(nil)); err != nil || c.Issuer != google.DefaultIssuer {
 		t.Fatalf("Issuer with no Google audience = %q, %v; want the default", c.Issuer, err)
 	}
@@ -150,8 +144,6 @@ func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	if !slices.Equal(c.Machines, want) {
 		t.Fatalf("Machines = %+v, want %+v", c.Machines, want)
 	}
-	// An entry that fixes no session: everything after the third = is the session, so there is
-	// none to read.
 	noSession := validVMEnv()
 	noSession["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com"
 	c, err = google.LoadConfig(getenv(noSession))
@@ -276,7 +268,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 			t.Errorf("LoadConfig with %s unset = %v, want a refusal starting %q", missing, err, want)
 		}
 	}
-	// Neither pin: the account is listed, and its entry takes a machine wherever it runs.
 	unpinned := validVMEnv()
 	delete(unpinned, "BROKER_VM_PROJECTS")
 	delete(unpinned, "BROKER_VM_INSTANCES")
@@ -284,7 +275,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig with neither pin = %v, want an unpinned account", err)
 	}
-	// Neither pin reaches the entry, which is the only place a pin is read.
 	want := []google.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service"}}
 	if !slices.Equal(c.Machines, want) {
 		t.Errorf("Machines with neither pin = %+v, want %+v", c.Machines, want)
@@ -294,7 +284,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 		"BROKER_VM_PROJECTS":  {"example-project", "example-project"},
 		"BROKER_VM_INSTANCES": {"example-vm-*", "example-vm-*"},
 	} {
-		// Twenty loads, since a refusal that ranged over a map would name either account.
 		for range 20 {
 			e := validVMEnv()
 			e[name] += " " + other + "=" + values[0] + " " + third + "=" + values[1]

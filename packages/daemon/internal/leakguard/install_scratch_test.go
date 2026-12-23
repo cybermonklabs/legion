@@ -218,25 +218,31 @@ func beforeTheFirstWrite(t *testing.T, parent, pattern string, plant func(dir st
 	syscall.ForkLock.Lock()
 	go func() {
 		defer syscall.ForkLock.Unlock()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			entries, err := os.ReadDir(parent)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				planted <- planting{err: err}
-				return
+		var made []string
+		var err error
+		if !testwait.Holds(10*time.Second, time.Millisecond, func() bool {
+			var entries []os.DirEntry
+			if entries, err = os.ReadDir(parent); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return true
 			}
-			var made []string
+			err = nil
+			made = made[:0]
 			for _, entry := range entries {
 				if matched, _ := filepath.Match(pattern, entry.Name()); matched {
 					made = append(made, filepath.Join(parent, entry.Name()))
 				}
 			}
-			if len(made) == 1 {
-				path, err := plant(made[0])
-				planted <- planting{path, err}
-				return
-			}
+			return len(made) == 1
+		}) {
+			planted <- planting{err: errors.New("nothing matched " + pattern + " under " + parent + " within 10s")}
+			return
 		}
-		planted <- planting{err: errors.New("nothing matched " + pattern + " under " + parent + " within 10s")}
+		if err != nil {
+			planted <- planting{err: err}
+			return
+		}
+		path, err := plant(made[0])
+		planted <- planting{path, err}
 	}()
 	// The planter answers within its own 10s poll whatever it finds, so the wait here ends.
 	plantingOnce := sync.OnceValue(func() planting { return <-planted })

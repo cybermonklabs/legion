@@ -121,7 +121,7 @@ func roleClaimExchanges(t *testing.T, owns bool, start time.Time) []roleExchange
 	url := testnats.URL(t)
 	clock := clocktest.New(start)
 	c := &causeCase{url: url, a: newCauseRig(t, url, owns, causeRigConfig{
-		storeOptions:   []store.OpenOption{store.WithClock(clock.Now)},
+		storeOptions:   []store.OpenOption{store.WithClock(clock.Now), store.WithEpochClock(clock.Now)},
 		sessionOptions: []session.SessionRegistryOption{session.WithSessionClock(clock.Now)},
 		knownOptions:   []session.KnownSessionsOption{session.WithKnownSessionClock(clock.Now)},
 	}), wire: watchCauseWire(t, url, "$JS.API.CONSUMER.INFO.>")}

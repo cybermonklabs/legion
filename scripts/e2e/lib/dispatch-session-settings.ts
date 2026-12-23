@@ -1,26 +1,3 @@
-// The driver of scripts/e2e/dispatch-session-settings.sh (INFRA-195): it owns every Oh My Pi
-// process of the run, each in `--mode rpc` as a Legion pane runs it, and one held-open Chromium
-// page signed in to Dispatch as alice, and runs the checks in order. Each check prints
-// `== <name>`, what it observed, and `ok <name>`, and keeps a screenshot of the page in
-// <evidence>/checks; the first failure prints `FAIL <name>: <why>` and exits 1.
-//
-//   bun scripts/e2e/lib/dispatch-session-settings.ts run <rig.json>
-//     the checks; rig.json is the setup the shell script wrote (no secret is in it: the provider
-//     keys reach each Oh My Pi from this process's environment, and nothing else)
-//
-// The script starts the listener and Dispatch itself, each on a port it holds from the kernel's
-// choice until the service serves on it (lib/rig.sh's start_held); this driver picks no port.
-//
-// What the page shows is never its own oracle. The session's model is RPC `get_state`'s; the
-// models it lists are `get_available_models`'; its thinking level and the levels it offers are the
-// `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`); turns and
-// switches are its session file's entries; and who sent a switch is Dispatch's stored message.
-//
-// This file holds the setup, the checks (one function each, run in order from `checks`) and the
-// commands. The parts they drive are its siblings: session-settings-omp.ts (Oh My Pi in
-// `--mode rpc`), session-settings-services.ts (Dispatch, the listener and the bus),
-// session-settings-browser.ts (the held-open page), session-settings-session-file.ts (the session
-// file's entries) and session-settings-common.ts (the rig, the transcript and the waits).
 import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import { Browser, type Header, headerText } from "./session-settings-browser";
@@ -67,10 +44,6 @@ import {
 
 const [command, ...args] = process.argv.slice(2);
 
-// The caller's provider keys, taken off this process's environment at once: Oh My Pi gets them
-// (`Omp.start` is handed them), and nothing else the driver starts inherits them (Chromium,
-// launched by Playwright, inherits `process.env`). The imports above load before this line runs;
-// none of them starts a process when it loads.
 const PROVIDER_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
   ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"].flatMap((key) => {
     const value = process.env[key];
@@ -88,49 +61,35 @@ const OTHER_PERSON = "bob";
 const BROKEN_MODEL = "rig-broken/broken-model";
 const NO_ANSWER =
   "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
-/** A1's bound: a change made anywhere but the header shows within this long. */
 const SHOWN_WITHIN_MS = 20_000;
 
-// ---- what the checks share ------------------------------------------------------------------------
-
-/** Starts an Oh My Pi the run stops, and keeps the evidence of, however it ends. */
 type StartOmp = (
   label: string,
   extension: string | null,
   extra?: readonly string[]
 ) => Promise<Omp>;
 
-/** The model and level a session reports through RPC alone. */
 interface Reading {
   readonly effort: Effort;
   readonly model: string | undefined;
   readonly state: SessionState;
 }
 
-/** What the setup hands every check, and what one check hands the checks after it. */
 interface Context {
   readonly rig: Rig;
   readonly services: Services;
   readonly startOmp: StartOmp;
-  /** The page held open across the checks, on the main session's live view between them. */
   readonly page: Browser;
-  /** The two models the caller's keys serve: the profile's default and fallback target first. */
   readonly A: string;
   readonly B: string;
-  /** What `/effort` offered on A and on B at the preflight. */
   readonly lists: Readonly<Record<string, Effort>>;
-  /** The main session's id. */
   readonly S: string;
-  /** The other session, started before every switch, its id, and what it reported at its start. */
   readonly other: Omp;
   readonly O: string;
   readonly otherStart: Reading;
-  /** The main session's Oh My Pi: the one the setup started, until resume-keeps-switch ends it
-   *  and relaunches the session with --resume; the last process it relaunched from then on. */
   main: Omp;
 }
 
-/** Waits until the session `omp` runs is on the listener, seen at or after `since`. */
 async function registers(services: Services, omp: Omp, since = 0): Promise<string> {
   const { sessionId } = await omp.state();
   await until(
@@ -141,14 +100,12 @@ async function registers(services: Services, omp: Omp, since = 0): Promise<strin
   return sessionId;
 }
 
-/** The model and level `omp` reports through RPC alone. */
 async function oracle(omp: Omp): Promise<Reading> {
   const state = await omp.state();
   const effort = await omp.effort();
   return { effort, model: state.model, state };
 }
 
-/** Waits until the session runs no turn and none is owed. */
 async function idle(omp: Omp, limitMs = 240_000): Promise<SessionState> {
   return until(`${omp.label} to settle`, limitMs, async () => {
     const state = await omp.state();
@@ -156,13 +113,10 @@ async function idle(omp: Omp, limitMs = 240_000): Promise<SessionState> {
   });
 }
 
-/** The user messages in the session file of the session `omp` runs. */
 async function userCount(omp: Omp): Promise<number> {
   return userMessages((await omp.state()).sessionFile).length;
 }
 
-/** A pick from the header and the session's answer to it, shown on the page's switch line: the
- *  stored message it is, and the answer quoted. */
 async function pickAndAnswer(
   { page, services }: Context,
   session: string,
@@ -174,8 +128,6 @@ async function pickAndAnswer(
   const pickedAt = Date.now();
   if (kind === "model") await page.pickModel(value);
   else await page.pickThinking(value);
-  // The switch is a stored message whose reply is the session's answer; only then is the
-  // switch line read, so a line an earlier switch left cannot stand in for this one's.
   const body = kind === "model" ? `/model ${value}` : `/effort ${value}`;
   const stored = await newMessage(services, session, body, before);
   const reply = await sessionReply(services, session, stored.message.id, 60_000);
@@ -192,9 +144,6 @@ async function pickAndAnswer(
   return { status: header.status ?? "", stored, tookMs: Date.now() - pickedAt };
 }
 
-/** The person's prompt from the composer to the open session `omp` runs, and the assistant
- *  turns the session ran for it, read from its session file once the run has settled: the
- *  turns after the user message pi-envoy tagged with the prompt's Dispatch id. */
 async function promptFromPage(
   { page, services }: Context,
   omp: Omp,
@@ -225,16 +174,11 @@ async function promptFromPage(
   return { id: sent.message.id, turns: turns() };
 }
 
-// ---- the setup ------------------------------------------------------------------------------------
-
-/** What the run launched, which it stops, and keeps the evidence of, however it ends. */
 interface Launched {
   readonly omps: Omp[];
   browser: Browser | undefined;
 }
 
-/** A bare session's check that both models answer under the caller's keys, the broken model is
- *  listed and the unkeyed one is not; answers what `/effort` offers on each model. */
 async function preflight(rig: Rig, startOmp: StartOmp): Promise<Record<string, Effort>> {
   const [A, B] = rig.models;
   stage("preflight");
@@ -274,7 +218,6 @@ async function preflight(rig: Rig, startOmp: StartOmp): Promise<Record<string, E
   return lists;
 }
 
-/** The preflight, then the main and the other session, and the page on the main one's live view. */
 async function setUp(
   rig: Rig,
   services: Services,
@@ -303,8 +246,6 @@ async function setUp(
   note(`first replay: ${firstReplay.map((frame) => frame.kind).join(", ")}`);
   return { A, B, lists, main, O, other, otherStart, page, rig, S, services, startOmp };
 }
-
-// ---- the checks -----------------------------------------------------------------------------------
 
 async function headerBeforeAnyTurn({ main, page, S }: Context): Promise<void> {
   const { effort, model } = await oracle(main);
@@ -496,8 +437,6 @@ async function pickerLevelAfterModel(context: Context): Promise<void> {
     startState.model === B && effortLevel(startState.effort) === level,
     `the main session starts at ${startState.model}, ${effortText(startState.effort)}`
   );
-  // The twin: a second session of the same profile, brought to the same model and level
-  // through RPC, then sent `/model <A>` as a person's message through Dispatch.
   const twin = await startOmp("twin", rig.plugin);
   const T = await registers(services, twin);
   const [provider, ...id] = B.split("/");
@@ -583,8 +522,6 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   );
   await main.settled(prompt, 300_000);
   await idle(main);
-  // A model picked while a prompt runs serves its next turn: Oh My Pi ends the run before that
-  // turn's request and goes on in a new run on the picked model.
   const prompted = entries(file).slice(startAt);
   const switchedAt = Date.parse(
     prompted.find((entry) => entry.type === "model_change" && entry.model === B)?.timestamp ?? ""
@@ -821,8 +758,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   const pickedAt = Date.now();
   await page.pickModel(target);
   const stored = await newMessage(services, S, `/model ${target}`, storedBefore);
-  // Dispatch commits the message before it asks the listener for the target and records the
-  // attempt, so a read can hold the message with no attempt yet: wait for the attempt.
   const attempt = await until(
     `Dispatch to record an attempt to deliver message ${stored.message.id}`,
     30_000,
@@ -860,9 +795,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
       ? true
       : undefined;
   });
-  // The session logs Dispatch's refusal of its accept by the refusal's own text, which
-  // Dispatch writes only with ACCEPT_STALE (message_delivery.go); the same accept, asked again
-  // with the session's bearer, answers the code itself.
   const logs = readdirSync(`${rig.home}/.omp/logs`).filter((name) =>
     name.endsWith(`.${main.pid}.log`)
   );
@@ -898,9 +830,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   );
 }
 
-/** Waits up to SHOWN_WITHIN_MS for the page held open across the relaunches to show `what`.
- *  On a timeout it reloads the page, to tell a page that missed the report from a session
- *  that never made it, and fails naming `step`. */
 function heldShows(
   page: Browser,
   step: string,
@@ -925,8 +854,6 @@ function heldShows(
     });
 }
 
-/** Ends the main session's Oh My Pi and relaunches the session with --resume, twice; leaves the
- *  last relaunched process in `context.main`. */
 async function resumeKeepsSwitch(context: Context): Promise<void> {
   const { A, B, main, page, rig, S, services, startOmp } = context;
   const before = await oracle(main);
@@ -934,8 +861,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
   const picked = before.model;
   if (picked === undefined) fail(`get_state of ${S} reports no model`);
 
-  // The switch stays (A2): the session relaunched with --resume is at the model and level
-  // picked last.
   note("step 1, the switch stays:");
   await main.stop();
   note(`ended Oh My Pi pid ${main.pid} at ${picked}, ${effortText(before.effort)}`);
@@ -955,10 +880,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
     `relaunched with --resume ${file} (pid ${first.pid}), registered ${registeredAt - relaunched} ms after the launch: session ${state.sessionId}; get_state ${after.model}, /effort ${effortText(after.effort)}`
   );
 
-  // Numbering: the page stays open across the relaunch, as a person's does when a session is
-  // relaunched under it. Once the relay's watch has reached the resumed process, a change it
-  // makes at its own terminal shows within 20 s with no reload (A1), as it did before the
-  // relaunch: its frames number above the earlier process's.
   note("step 2, numbering:");
   const subject = agentStreamControlSubject(S);
   const subscribedAt = Date.now();
@@ -996,9 +917,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
     `RPC set_thinking_level ${level}: the held page showed it ${backTookMs} ms after the RPC answer`
   );
 
-  // Arming: a relaunch onto the other model, with no change after it, shows on the held page
-  // within 20 s of registering: the relay's watch arms the new process, which publishes its
-  // settings as they stand.
   note("step 3, arming:");
   const other = picked === A ? B : A;
   await first.stop();
@@ -1101,9 +1019,6 @@ async function fallback(context: Context): Promise<void> {
   const before = await storedIds(services, S);
   await page.send(body);
   await newMessage(services, S, body, before);
-  // Oh My Pi chooses the route that serves a run at the run boundary, so a fallback writes a
-  // model-cooldown for the failed route and a retryRecovery naming the model that served the
-  // retry, and no model_change with role fallback.
   const { cooldown, patch, served } = await until(
     `a model-cooldown of ${BROKEN_MODEL} and a retryRecovery that names the model that served the retry`,
     240_000,
@@ -1145,8 +1060,6 @@ async function fallback(context: Context): Promise<void> {
     "a user turn ran between the fallback and the header showing it"
   );
   await idle(main);
-  // What each request of the prompt's run did, the retry on the fallback model included: the
-  // check holds on the header, and the retry's own outcome is the host's, reported as seen.
   const turns = entries(file)
     .slice(startAt)
     .filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
@@ -1197,7 +1110,6 @@ async function attribution({ A, B, main, page, S, services }: Context): Promise<
   );
 }
 
-/** The checks, in the order they run; each prints `== <name>` before it and `ok <name>` after. */
 const checks: readonly { name: string; run: (context: Context) => Promise<void> }[] = [
   { name: "header-before-any-turn", run: headerBeforeAnyTurn },
   { name: "terminal-set-model", run: terminalSetModel },
@@ -1219,8 +1131,6 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
   { name: "fallback", run: fallback },
   { name: "attribution", run: attribution },
 ];
-
-// ---- the run --------------------------------------------------------------------------------------
 
 async function run(rigFile: string): Promise<void> {
   const rig = JSON.parse(readFileSync(rigFile, "utf8")) as Rig;
@@ -1252,8 +1162,6 @@ async function run(rigFile: string): Promise<void> {
     }
     process.exitCode = 1;
   } finally {
-    // Each session's file and every Oh My Pi log go to the evidence before the work directory
-    // is removed. Two sessions can share a file (a resumed one), so each is kept under its label.
     for (const omp of launched.omps) {
       await omp.stop().catch(() => undefined);
       if (omp.sessionFile !== undefined && existsSync(omp.sessionFile)) {
@@ -1270,7 +1178,5 @@ async function run(rigFile: string): Promise<void> {
 if (command === "run") {
   if (args[0] === undefined) refuse("usage: run <rig.json>");
   await run(args[0]);
-  // A request's or a stop's deadline timer would otherwise hold the process for minutes after the
-  // last check.
   process.exit(process.exitCode ?? 0);
 } else refuse(`unknown command ${command ?? "(none)"}: run`);

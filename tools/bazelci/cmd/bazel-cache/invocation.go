@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// facts holds the executed test groups that ran judges.
 type facts struct {
 	tests []*testGroup
 }
 
-// testGroup is one executed test spawn and its tries (--flaky_test_attempts runs the same spawn,
-// with the same digest, again).
 type testGroup struct {
 	label    string
 	bazelRun int32
@@ -26,11 +23,8 @@ type testGroup struct {
 	failed   bool
 }
 
-// shardOrRun is a test directory's shard or run component.
 var shardOrRun = regexp.MustCompile(`^(shard|run)_([0-9]+)_of_[0-9]+$`)
 
-// testDir is the testlogs directory a test spawn writes into: the directory of its undeclared
-// outputs (test.outputs), which every test spawn declares, or of its test.xml.
 func testDir(s *execlog.Spawn) string {
 	for _, suffix := range []string{"/test.outputs", "/test.xml"} {
 		for _, out := range s.Outputs {
@@ -42,8 +36,6 @@ func testDir(s *execlog.Spawn) string {
 	return ""
 }
 
-// coordinates reads Bazel's run and shard numbers from a test directory; each is 1 where the
-// directory names none.
 func coordinates(dir string) (run, shard int32) {
 	run, shard = 1, 1
 	for _, part := range strings.Split(dir, "/") {
@@ -59,19 +51,11 @@ func coordinates(dir string) (run, shard int32) {
 	return run, shard
 }
 
-// resultKey is a TestResult's identity less its opaque configuration.
 type resultKey struct {
 	label               string
 	run, shard, attempt int32
 }
 
-// analyze reads the executed spawns of an invocation's compact log, and judges each executed test
-// spawn by the one failure rule: a try fails where its spawn exited with a code other than 0 or
-// with a status (a timeout included), where its TestResult has any status but PASSED, or where
-// its Playwright report names a row that failed on a try or cannot be read. A group fails where
-// any try failed, so a pass on a later try, of Bazel's or of Playwright's, is a failure of its
-// digest. A try that matches no single TestResult is judged by its spawn alone, and leaves its
-// group with no result where no try failed.
 func analyze(a *bep.Artifact) *facts {
 	f := &facts{}
 	results := map[resultKey][]*bep.TestResult{}
@@ -128,8 +112,6 @@ func analyze(a *bep.Artifact) *facts {
 	return f
 }
 
-// readPlaywright reads one Playwright report of the invocation and says why it makes its target a
-// failure: a row that failed on a try, or a report it cannot read.
 func readPlaywright(a *bep.Artifact, r bep.TestResult, output int) string {
 	data, err := a.ReadReport(r, output)
 	if err != nil {
@@ -145,9 +127,6 @@ func readPlaywright(a *bep.Artifact, r bep.TestResult, output int) string {
 	return "its Playwright report names a row that failed on a try: " + strings.Join(rows, "; ")
 }
 
-// plain is s with each control character written as its Go escape (\n, \r, \x1b, \u2028), so
-// text a run controls, a target's label, a Playwright row's title or a status, prints on one line
-// of a job's log, where a line that starts with :: is a workflow command.
 func plain(s string) string {
 	if !strings.ContainsFunc(s, control) {
 		return s

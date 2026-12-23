@@ -1,12 +1,4 @@
-// packages/envoy/internal/cipher/helper/signinkeep_test.go
 //go:build linux
-
-// A helper that proves an identity of its own, with a person signed in on the box, keeps the
-// sign-in's launcher credential live while an enrollment it made or renews may stand under it:
-// the broker renews a session enrolled under a sign-in only while that credential is live, and it
-// expires an hour after each trade. It trades nothing while nothing may stand under it, so the
-// sign-in's "last used" on Dispatch says whether the box is in use. Like enrolauthority_test.go's,
-// these drive the Broker directly: no unix socket and no pidfd.
 
 package helper
 
@@ -233,8 +225,6 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		f := newEnrolBroker(t)
 		file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
 		person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
-		// The first helper starts with nobody signed in, so it holds no sign-in for want of a
-		// record and starts one; the person signs in, and a launcher enrols a box under them.
 		firstClock := clocktest.New(time.Now())
 		first, _, _ := machineIdentityBrokerOn(t, f, firstClock)
 		first.SignInBoxesFile = file
@@ -296,8 +286,6 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 			t.Fatalf("the record after the enrolment holds boxes %q; want %s under the thumbprint of the sign-in on the box, %s", boxes, id, under)
 		}
 		asksOnTicks(t, k, 3, "three asks for the box under the sign-in")
-		// The person signs in again, which makes a key of its own: nothing here can trade the
-		// sign-in the box stands under any more, so its record goes and no ask comes for it.
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, "ada@example.com", "credential-of-adas-next-sign-in")
 		signIns.mu.Unlock()
@@ -334,7 +322,6 @@ func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 		t.Fatal("a session whose lease has run out is needed")
 	}
 
-	// A day on, no session's lease runs, so only a box or a hold can make the sign-in needed.
 	later := now.Add(24 * time.Hour)
 	if err := holds.box("signin-box", ada); err != nil {
 		t.Fatal(err)
@@ -440,8 +427,6 @@ func TestAHelperDecidesWhatAMissingRecordHoldsOnlyOnceItCanTell(t *testing.T) {
 		b.SignInBoxesFile = file
 		signIns := &stubSignIns{onBoxErr: errors.New("2 people are signed in on this machine")}
 		k := startKeeping(t, b, signIns)
-		// A box enrolled under the sign-in while the helper cannot tell it: its save must write no
-		// record, or a helper started again would read one that holds nothing.
 		signIns.mu.Lock()
 		signIns.authority = signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
 		signIns.mu.Unlock()

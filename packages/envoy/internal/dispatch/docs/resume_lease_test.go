@@ -33,8 +33,6 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	other, _ := newTestServiceInstanceTo(t, second, logger)
 	mark := logs.Len()
 
-	// Both first ticks land in one period of the database's clock, not on either side of a
-	// boundary, where each would serve a period of its own.
 	if untilBoundary := time.Until(time.Now().Truncate(SettlementResumeInterval).Add(SettlementResumeInterval)); untilBoundary < 10*time.Second {
 		time.Sleep(untilBoundary + time.Second)
 	}

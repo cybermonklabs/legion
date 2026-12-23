@@ -140,7 +140,7 @@ func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunch
 		add("read/"+file, err)
 	}
 	arm := "older"
-	if name == "C-new-head" || name == "D-deployment-head" {
+	if name == "C-new-head" {
 		arm = "head"
 	}
 	imageFile := "images/" + arm + "/cri-identity.json"
@@ -162,8 +162,6 @@ func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunch
 	switch name {
 	case "A-new-older", "A-resumed-older", "C-new-head":
 		role = "implementer"
-	case "B-deployment-older", "D-deployment-head":
-		role = "checker"
 	}
 	require("launch", role != "" && c.Role == role && c.Claim == claim.Token(c.Pod.Name+"-"+string(role)) &&
 		c.Name == name && c.Complete && c.Claim != "" && c.Generation > 0 && c.Session != "" &&
@@ -271,10 +269,10 @@ func layoutEvidenceDigest(image string) bool {
 
 func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *layoutLaunchCapture, identity layoutImageIdentity) bool {
 	image, configured := layoutOlderImage, headImage
-	if name == "A-new-older" || name == "B-deployment-older" {
+	if name == "A-new-older" {
 		configured = layoutOlderImage
 	}
-	if name == "C-new-head" || name == "D-deployment-head" {
+	if name == "C-new-head" {
 		image = headImage
 	}
 	p := c.Pod
@@ -298,7 +296,7 @@ func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *lay
 		return first != nil && c.Claim == first.Claim && c.Session == first.Session && c.Generation > first.Generation &&
 			p.Name == first.Pod.Name && p.UID == first.Pod.UID && p.Created.Equal(first.Pod.Created) &&
 			layoutImageDigest(p.ImageID) == layoutImageDigest(first.Pod.ImageID) && c.DeliveredAt.After(first.CapturedAt)
-	case "B-deployment-older", "C-new-head", "D-deployment-head":
+	case "C-new-head":
 		return first != nil && c.Claim != first.Claim && c.Session != first.Session && p.Name != first.Pod.Name && p.UID != first.Pod.UID
 	}
 	return false
@@ -388,8 +386,6 @@ func layoutEvidenceArgv(body []byte, c layoutLaunchCapture) error {
 	if c.Name == "C-new-head" {
 		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion",
 			"/opt/legion/claude-envoy/legion/roles/implementer/superpowers", "/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering"}
-	} else if c.Name == "D-deployment-head" {
-		expected = []string{"/opt/legion/claude-envoy", "/opt/legion/claude-envoy/legion/roles/implementer/legion"}
 	}
 	if !slices.Equal(plugins, expected) || sessionFlags != 1 || mcpFlags != 1 || promptFlags != 1 {
 		return fmt.Errorf("plugin directories %q, want exactly %q in order; session/MCP/prompt counts %d/%d/%d", plugins, expected, sessionFlags, mcpFlags, promptFlags)
@@ -468,7 +464,7 @@ func layoutEvidenceHooks(body []byte, c layoutLaunchCapture, m layoutWrapperCapt
 	var epochErr error
 	loads, expectedLoads := 0, 0
 	plugin := "/opt/legion/claude-envoy/legion"
-	if c.Name == "C-new-head" || c.Name == "D-deployment-head" {
+	if c.Name == "C-new-head" {
 		plugin += "/roles/implementer/legion"
 	}
 	expected := "[DEBUG] Read hooks.json for plugin legion (enabled=true): " + plugin + "/hooks/hooks.json"

@@ -309,7 +309,8 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 // recallOldKeywordSearch is the old query's search with no preparation: nothing for a text with no
 // word or a query of stopwords alone, else search's own keyword search (runKeywordSearch) under
 // the normal statement bound. It ranks by BM25 over search_items, which the database measured must
-// hold filled, not by the weighted statement runFusedSearch ran.
+// hold filled, not by the weighted statement runFusedSearch ran. It runs past every route, so its
+// context is given the viewer its transaction reads (snapshotViewerOf), as its parameters name it.
 func recallOldKeywordSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
@@ -322,7 +323,7 @@ func recallOldKeywordSearch(ctx context.Context, srv *server, project, text stri
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
+	response, err := srv.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 

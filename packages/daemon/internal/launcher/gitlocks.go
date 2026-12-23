@@ -187,15 +187,9 @@ type gitLockSweep struct {
 	fromWorkDir bool
 
 	mu sync.Mutex
-	// ws is the workspace the sweep walks and the shared clone it belongs to, derived once
-	// (workspace.WorkspaceOf) by whoever gave the sweep its workspace, and read by every pass
-	// after. It is derived from the workspace's own path through the runtime's layout, and the
-	// two files jj resolves a git directory through — the workspace's .jj/repo and the
-	// repository's store/git_target — are not read at all: every role of the pod can write
-	// them, and an absolute path in either is taken as it stands, so a sweep that read them
-	// would walk and remove under whatever directory the last writer named, under another
-	// role's entry of /roles, which role-init hides from the role, as readily as under the
-	// clone's own.
+	// ws is derived from the workspace's layout and guarded before each sweep. For a virtual
+	// workspace, its jj pointers must resolve to that layout's clone; they never choose the
+	// directory to sweep.
 	//
 	// The first pass's rule and this derivation rest on two different properties, and a roles
 	// container that restarts on the pod's own disk keeps only one of them. The pod's restart
@@ -207,11 +201,8 @@ type gitLockSweep struct {
 	// lock no process holds whatever its age, and the launcher's own first pass runs before it
 	// serves anything (newGitLockSweep, serve).
 	//
-	// "What the pod's provisioning wrote is what is read" does not survive it: a role of the
-	// container before the restart could have written store/git_target, and the new launcher
-	// reading it would take a role's file for the provisioning's and send its first pass, which
-	// removes at any age, wherever that file points. That is why the clone is derived from the
-	// layout rather than read from the workspace's files.
+	// A role can rewrite the jj pointers before a launcher restart. The layout still determines
+	// the clone, and a pointer naming another clone is refused.
 	//
 	// What the derivation settles is the text of a path, which no role can write. The
 	// directories that text names are another matter: they are on the issue's volume, mounted
@@ -272,7 +263,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
+	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), managers[0].cfg.cover(), managers[0].cfg.Workspace)
 	sweep.microVM = managers[0].cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep
@@ -282,21 +273,24 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 	return done
 }
 
-// newGitLockSweep is the roles container's sweep over the workspace its own working directory is:
-// the pod sets that container's working directory to the issue's workspace
-// (internal/runtime/sandbox's podkind, WorkingDir: l.workspace), so the launcher needs nothing
-// from the daemon to know which clone is its own. A working directory that cannot be read, or
-// whose clone cannot be derived from it — a directory outside the runtime's workspace layout, a
-// directory of that layout below the state directory that is a symlink, a derived clone with no
-// git directory, and a workspace whose .git cannot be read, names no worktree entry, or names an
-// entry whose gitdir names another path (each named with the line that says so) alike, which is
-// every failure of workspace.WorkspaceOf — leaves the sweep without one: it writes that
-// here, once, and takes the workspace from the first role start it serves instead, which carries
-// LEGION_WORKSPACE. A workspace whose .git names an entry whose gitdir cannot be read is no such
-// failure: the derivation accepts it, so a container restarted over that disk still sweeps the
-// clone's git directory, and its first pass names the entry. A working directory that did supply
-// it is recorded as having done so (fromWorkDir), so a role start finds there is nothing to learn
-// without taking the sweep's lock.
+// newGitLockSweep is the roles container's sweep over the issue's workspace: named, the workspace
+// the launcher was told (Config.Workspace, which a pod that mounts a virtual workspace names, its
+// container working outside it), or else the launcher's own working directory, which every other
+// issue pod sets to the issue's workspace (internal/runtime/sandbox's podkind, WorkingDir:
+// l.workspace), so the launcher needs nothing from the daemon to know which clone is its own. A
+// virtual workspace that workspace-init's fallback linked to a checkout is swept as that checkout
+// (fallbackCheckout). A working directory that cannot be read, or a workspace whose clone cannot be
+// derived from it — a
+// directory outside the runtime's workspace layout, a directory of that layout below the state
+// directory that is a symlink, a derived clone with no git directory, and a workspace whose .git
+// cannot be read, names no worktree entry, or names an entry whose gitdir names another path (each
+// named with the line that says so) alike, which is every failure of workspace.WorkspaceOf —
+// leaves the sweep without one: it writes that here, once, and takes the workspace from the first
+// role start it serves instead, which carries LEGION_WORKSPACE. A workspace whose .git names an
+// entry whose gitdir cannot be read is no such failure: the derivation accepts it, so a container
+// restarted over that disk still sweeps the clone's git directory, and its first pass names the
+// entry. A workspace that did supply it is recorded as having done so (fromWorkDir), so a role
+// start finds there is nothing to learn without taking the sweep's lock.
 //
 // A working directory the layout accounts for gives its clone here and nowhere else (ws). The
 // derived clone goes out in a line of its own, as does the reason a derivation was refused, so a
@@ -319,26 +313,30 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // (procgroup.Starter). So is the cover the pack's namespaces are built over, cover: a default would
 // be a view of the container the launcher's process reaches without having chosen it. The pack's
 // program is git from the launcher's PATH, the image's own.
-func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover) *gitLockSweep {
+func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, named string) *gitLockSweep {
 	s := &gitLockSweep{
 		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
 		remove: gitLockRemove, now: time.Now, log: log,
 		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		s.log("launcher: the git lock sweep cannot read the launcher's working directory (%q); it takes its workspace from the first role start", err)
-		return s
+	dir, what, from := named, "workspace", "which --"+WorkspaceFlag+" names"
+	if dir == "" {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			s.log("launcher: the git lock sweep cannot read the launcher's working directory (%q); it takes its workspace from the first role start", err)
+			return s
+		}
+		what, from = "working directory", "which is the launcher's own working directory"
 	}
-	ws, err := workspace.WorkspaceOf(dir)
+	ws, err := workspace.WorkspaceOf(fallbackCheckout(dir))
 	if err != nil {
-		s.log("launcher: the git lock sweep's working directory %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start", dir, err)
+		s.log("launcher: the git lock sweep's %s %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start", what, dir, err)
 		return s
 	}
 	s.ws = ws
 	s.fromWorkDir = true
 	s.learned = true
-	s.log("launcher: the git lock sweep works the workspace %q, which is the launcher's own working directory, and its clone %q", dir, ws.Clone)
+	s.log("launcher: the git lock sweep works the workspace %q, %s, and its clone %q", dir, from, ws.Clone)
 	return s
 }
 

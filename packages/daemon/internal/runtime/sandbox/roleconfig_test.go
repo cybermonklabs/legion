@@ -100,90 +100,60 @@ func TestARolesOwnOverlaysStandAloneWithoutTheOperators(t *testing.T) {
 	}
 }
 
-// proberOverlay is the overlay role_config_files names for the deployment's prober
-// (withDeploymentProber), a file the operator's creds Secret volume holds (operatorPod).
-const proberOverlay = "/etc/legion-operator/creds/prober.yml"
+// implementerOverlay is the overlay role_config_files names for the implementer
+// (withImplementerOverlay), a file the operator's creds Secret volume holds (operatorPod).
+const implementerOverlay = "/etc/legion-operator/creds/implementer.yml"
 
-// withDeploymentProber is the operator's pod, with a deployment that defines the role prober,
-// acting as the implement App, and names proberOverlay as that role's own overlay.
-func withDeploymentProber(o *Options) {
+// withImplementerOverlay is the operator's pod, with implementerOverlay as the implementer's own
+// overlay, and the rig's issue's plan (planOfTheRigsIssue) read for the App of a role: its coder,
+// of the type implementation, has the implementer's gh files.
+func withImplementerOverlay(o *Options) {
 	o.Pod = operatorPod()
-	o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Implement}
-	// The deployment's prober acts as the implement App, so its gh files are the implementer's.
+	o.RoleApps.Plan = planOfTheRigsIssue
 	o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		if role == "prober" {
+		if role == "coder" {
 			role = claim.RoleImplementer
 		}
 		return staticCredential(ctx, issue, role, repo)
 	}, o.RoleApps)
-	o.RoleConfigFiles = map[claim.Role][]string{"prober": {proberOverlay}}
-}
-
-// A role the plan in force of its issue defines is the plan's role, even where the deployment
-// defines a role of that name, and it takes none of that role's own settings: its process names
-// none of the overlays role_config_files names for the name. The deployment's own prober,
-// launched for an issue whose plan defines no prober, names them after the operator's.
-func TestAPlansRoleNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
-	t.Parallel()
-	opts := testOptions()
-	withDeploymentProber(&opts)
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	operator := operatorPod().Env["PI_CONFIG_FILES"]
-	deployed := testSpec(t, claim.Token("legion-legion-legion-208-prober"), "prober", testTree)
-	planned := deployed
-	planned.PlanRole = true
-	for _, tc := range []struct {
-		name string
-		spec runtime.SpawnSpec
-		want string
-	}{
-		{"the deployment's prober", deployed, operator + ":" + proberOverlay},
-		{"the plan's prober", planned, operator},
-	} {
-		if got := envOf(workerOf(t, r, tc.spec))["PI_CONFIG_FILES"]; got != tc.want {
-			t.Errorf("%s's PI_CONFIG_FILES = %q, want %q", tc.name, got, tc.want)
-		}
-	}
+	o.RoleConfigFiles = map[claim.Role][]string{claim.RoleImplementer: {implementerOverlay}}
 }
 
 // A launch keeps a live pod and starts its role as that pod was built (keptBy), so it reads the
 // role's overlays from what the pod's stored template holds rather than from the configuration.
-// The plan's prober launched into a pod the deployment's prober was started in keeps that pod,
-// whose template holds the deployment prober's overlay, and its start still names none of it.
+// The plan's coder launched on the implementer's claim into the pod the implementer was started
+// in keeps that pod, whose template holds the implementer's overlay for that slot, and its start
+// still names none of it: a role of the plan takes none of the settings the deployment keys by a
+// role's name.
 //
-// Negative control: remove the PlanRole exclusion in keptOverlays. The deployment prober's
-// stored overlay is then included in the kept launch and the assertion below fails.
-func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfTheDeploymentRolesOverlays(t *testing.T) {
+// Negative control: remove the PlanRole exclusion in keptOverlays. The implementer's stored
+// overlay is then included in the kept launch and the assertion below fails.
+func TestAPlansRoleLaunchedIntoAKeptPodNamesNoneOfItsSlotsOverlays(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(withDeploymentProber))
+	g := newRig(t, nil, withOptions(withImplementerOverlay))
 	operator := operatorPod().Env["PI_CONFIG_FILES"]
-	token := claim.Token("legion-legion-legion-208-prober")
-	deployed := testSpec(t, token, "prober", testTree)
-	loc := g.spawn(deployed)
-	if got := startEnv(lastStart(t, g, token))["PI_CONFIG_FILES"]; got != operator+":"+proberOverlay {
-		t.Fatalf("the deployment's prober started with PI_CONFIG_FILES = %q, want %q: the pod must hold the overlay, or this case proves nothing",
-			got, operator+":"+proberOverlay)
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if got := startEnv(lastStart(t, g, deploymentImplementer))["PI_CONFIG_FILES"]; got != operator+":"+implementerOverlay {
+		t.Fatalf("the implementer started with PI_CONFIG_FILES = %q, want %q: the pod must hold the overlay, or this case proves nothing",
+			got, operator+":"+implementerOverlay)
 	}
 
-	planned := deployed
+	planned := testSpec(t, deploymentImplementer, "coder", testTree)
 	planned.PlanRole = true
-	planned.Generation, planned.BootToken, planned.ResumeSessionFile = 2, "boot-prober-g2", resumeSession
+	planned.Generation, planned.BootToken, planned.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
 	kept, err := g.r.Resume(g.ctx, &loc, planned)
 	if err != nil {
-		t.Fatalf("Resume the plan's prober: %v", err)
+		t.Fatalf("Resume the plan's coder: %v", err)
 	}
 	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s; this case is about the pod a launch keeps", loc.Sandbox.PodUID)
 	}
-	start := lastStart(t, g, token)
+	start := lastStart(t, g, deploymentImplementer)
 	if start.Generation != 2 {
-		t.Fatalf("the prober's launcher last received generation %d's start command, want generation 2's", start.Generation)
+		t.Fatalf("the implementer's launcher last received generation %d's start command, want generation 2's", start.Generation)
 	}
 	if got := startEnv(start)["PI_CONFIG_FILES"]; got != operator {
-		t.Errorf("the plan's prober in the kept pod started with PI_CONFIG_FILES = %q, want the operator's %q alone", got, operator)
+		t.Errorf("the plan's coder in the kept pod started with PI_CONFIG_FILES = %q, want the operator's %q alone", got, operator)
 	}
 }
 
@@ -224,7 +194,7 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 	}
 }
 
-// New refuses role overlays no role of the pod, Legion's or the deployment's, or PI_CONFIG_FILES could carry.
+// New refuses role overlays no role of the pod or PI_CONFIG_FILES could carry.
 func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

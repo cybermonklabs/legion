@@ -28,7 +28,6 @@ const (
 	openDocsDayLimitMatchWindow  = 60 * time.Second
 )
 
-// openDocsMemoryPoint is one [time, value] sample in a pod's memory series.
 type openDocsMemoryPoint struct {
 	Time  time.Time
 	Value int64
@@ -62,13 +61,11 @@ func (p *openDocsMemoryPoint) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// openDocsPodMemorySeries holds one pod's time series points, newest first.
 type openDocsPodMemorySeries struct {
 	Pod    string                `json:"pod"`
 	Points []openDocsMemoryPoint `json:"points"`
 }
 
-// openDocsMemoryExtract is the -memory / -memory-out file form.
 type openDocsMemoryExtract struct {
 	Source       string                    `json:"source"`
 	Window       []string                  `json:"window"`
@@ -78,7 +75,6 @@ type openDocsMemoryExtract struct {
 	RestartCount []openDocsPodMemorySeries `json:"restart_count,omitempty"`
 }
 
-// openDocsMonitoringReadParams names the project, container and time window for Cloud Monitoring.
 type openDocsMonitoringReadParams struct {
 	Project   string
 	Namespace string
@@ -87,7 +83,6 @@ type openDocsMonitoringReadParams struct {
 	To        time.Time
 }
 
-// openDocsMonitoringClient reads container memory and restart series from Cloud Monitoring v3.
 type openDocsMonitoringClient struct {
 	API string
 }
@@ -234,7 +229,6 @@ func (c *openDocsMonitoringClient) readMetric(
 	out := make([]openDocsPodMemorySeries, 0, len(podOrder))
 	for _, pod := range podOrder {
 		pts := byPod[pod]
-		// Keep newest first as Cloud Monitoring returns them.
 		slices.SortFunc(pts, func(a, b openDocsMemoryPoint) int {
 			return b.Time.Compare(a.Time)
 		})
@@ -243,11 +237,6 @@ func (c *openDocsMonitoringClient) readMetric(
 	return out, nil
 }
 
-// openDocsBuildDayProcesses turns per-pod working_set, limit and optional restart_count series into
-// the series.json processes list of the window [from, to], whether they came from Cloud Monitoring or
-// from a kept extract that spans more: a pod's working-set points count only in (from − cadence,
-// to], the intervals of the window's readings, and a pod with none there is no process of the
-// window; its restart is a rise of restart_count among its points in [from − cadence, to].
 func openDocsBuildDayProcesses(extract openDocsMemoryExtract, from, to time.Time, cadence time.Duration) []openDocsProcessSeries {
 	from = from.UTC()
 	to = to.UTC()
@@ -289,7 +278,6 @@ func openDocsBuildDayProcesses(extract openDocsMemoryExtract, from, to time.Time
 		start := 0
 		for t := from; !t.After(to); t = t.Add(cadence) {
 			lo := t.Add(-cadence)
-			// Interval (lo, t] overlaps [first, last] iff first <= t && lo < last.
 			if first.After(t) || !lo.Before(last) {
 				continue
 			}
@@ -342,7 +330,6 @@ type openDocsIndexedLimit struct {
 	idx int
 }
 
-// openDocsSortPointsAsc returns a copy of pts ordered oldest first.
 func openDocsSortPointsAsc(pts []openDocsMemoryPoint) []openDocsMemoryPoint {
 	sorted := slices.Clone(pts)
 	slices.SortFunc(sorted, func(a, b openDocsMemoryPoint) int {
@@ -351,7 +338,6 @@ func openDocsSortPointsAsc(pts []openDocsMemoryPoint) []openDocsMemoryPoint {
 	return sorted
 }
 
-// openDocsPointsIn returns the points of pts whose time in keeps, in their order.
 func openDocsPointsIn(pts []openDocsMemoryPoint, in func(time.Time) bool) []openDocsMemoryPoint {
 	var kept []openDocsMemoryPoint
 	for _, p := range pts {
@@ -362,8 +348,6 @@ func openDocsPointsIn(pts []openDocsMemoryPoint, in func(time.Time) bool) []open
 	return kept
 }
 
-// openDocsNearestLimit returns the value of the limit point closest to target within maxGap,
-// breaking ties by the lowest original index. pts must be sorted by time ascending.
 func openDocsNearestLimit(pts []openDocsIndexedLimit, target time.Time, maxGap time.Duration) (int64, bool) {
 	lo, hi := target.Add(-maxGap), target.Add(maxGap)
 	start := sort.Search(len(pts), func(i int) bool {
@@ -388,8 +372,6 @@ func openDocsNearestLimit(pts []openDocsIndexedLimit, target time.Time, maxGap t
 	return bestVal, found
 }
 
-// openDocsRestartRose reports whether a pod's restart_count points, those of the window
-// (openDocsBuildDayProcesses), rose.
 func openDocsRestartRose(pts []openDocsMemoryPoint) bool {
 	if len(pts) < 2 {
 		return false

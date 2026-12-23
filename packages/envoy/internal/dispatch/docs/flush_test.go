@@ -9,7 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// renderedState is the markdown an encoded document state renders.
 func renderedState(t *testing.T, state []byte) string {
 	t.Helper()
 	doc := newDocumentCopy()
@@ -49,7 +48,6 @@ func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 		if err := ledger.flushThrough(ctx, tx, artifactID, point); err != nil {
 			return err
 		}
-		// A second flush through the same point stores nothing again.
 		return ledger.flushThrough(ctx, tx, artifactID, point)
 	}); err != nil {
 		t.Fatalf("flush the room in a joined transaction: %v", err)
@@ -63,7 +61,6 @@ func TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit(t *testing.T) {
 	if stored := storedUpdateCount(t, service.store, artifactID); stored != before+1 {
 		t.Fatalf("the flush left %d stored updates, want %d: Bob's update, once", stored, before+1)
 	}
-	// The commit took the flushed version into the instance Bob's update was made in.
 	head, err := service.persistence.Head(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("read the stored head: %v", err)

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// On any other day a start of a role the deployment defined after the issue's pod was built, which
+// A start of a role the issue's plan named after its pod was built, which
 // waits on that pod (the outbox's roleWaitsForItsPod), opens the pod's update round at the next
 // sweep, and so does a claim whose pod the runtime reads as built without its role
 // (TestAStartThatWaitsOnThePodOpensARoundAtOnce). While the project release holds the daemon, the

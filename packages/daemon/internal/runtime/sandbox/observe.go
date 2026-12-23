@@ -544,11 +544,15 @@ func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
 // fetchCacheState is what a failed workspace-init's detail says of the repository cache that fills
 // its clone: that cache's state, with the kubelet's reason while it is failing, or that the
 // repository has none. The repository is the one workspace-init names (fetchRepository); a pod
-// whose workspace-init names none says nothing.
+// whose workspace-init names none says nothing. A pod that mounts a virtual workspace reads the git
+// cache (gitCacheOf), of which the runtime keeps no state, and names that cache's address.
 func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	repo, ok := fetchRepository(pod)
 	if !ok {
 		return ""
+	}
+	if address := gitCacheOf(pod.Spec); address != "" {
+		return "; workspace-init reads the git cache " + address
 	}
 	status, found := r.RepositoryCache(repo)
 	if !found {
@@ -892,8 +896,8 @@ func roleLines(log string, role claim.Role, n int) string {
 }
 
 // containerLines is the last n lines of an issue pod's one container's log that no role of roles
-// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
-// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// wrote (roleLog's: the runtime's issue roles and the slots the pod was built with): every role's
+// output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
 // launcher's own, PID 1's.
 func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string

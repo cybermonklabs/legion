@@ -2,7 +2,7 @@ package workflow
 
 import "testing"
 
-// firstStartState is the copy's Faults/FirstStartRejoin.lean firstStartCase "ha": on a plan that attests, a
+// firstStartState sets up an attesting plan: a
 // implements and passed at ha; d needs a, attests it (its one step tests), and stands running before its first
 // step (At 0, no wait). With started, d has entered that step (At 1), so its join of a is stale and it reads a
 // again.
@@ -25,7 +25,7 @@ func firstStartState(started bool) State {
 	}
 }
 
-// An attester's first start is a start, not a rejoin (the copy's FirstStartRejoin): a
+// An attester's first start is a start, not a rejoin: a
 // settle leaves d, which has not entered its first step, as it stands, Pass 0 and At 0, with no join asked, so its
 // first start reads a's head as a start does. The control is the same d once it has entered that step: its join is
 // stale, so the settle rejoins it (wait join, Pass 1), as main's stale-join rejoin does.

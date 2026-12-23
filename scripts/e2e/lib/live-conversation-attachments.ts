@@ -48,7 +48,6 @@ export function isClaudeAppendUuid(value: unknown): value is string {
   return typeof value === "string" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value);
 }
 
-/** Read the words Claude saved, not the attachment data it used to make them. */
 export function recordedAttachmentText(row: TranscriptRow): string | undefined {
   const words: string[] = [];
   for (const { content } of blocks(row.rendered)) {
@@ -65,7 +64,6 @@ export function recordedAttachmentText(row: TranscriptRow): string | undefined {
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i;
 const USER_OR_HOST = /^(?:file:)?(?:~[^\\/]|[\\/]{2}[^\\/])/i;
-// With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/;
 
 function pathReach(value: string): "none" | "whole" | "anywhere" {
@@ -77,10 +75,6 @@ function pathReach(value: string): "none" | "whole" | "anywhere" {
   return names > 1 ? "anywhere" : names === 1 ? "whole" : "none";
 }
 
-/**
- * No ASCII letter, digit, `.`, `_` or `-` touches the value; a sentence's closing `.` may follow
- * it. A value that ends in `/` or `\` already ends where a child name starts.
- */
 function standsWhole(text: string, at: number, value: string): boolean {
   const before = text.charAt(at - 1);
   const end = at + value.length;
@@ -109,11 +103,6 @@ function nextPrivate(text: string, value: string, from: number): number {
       : -1;
 }
 
-/**
- * A root alone never shows. A path of two or more names, or one whose first name is a user (`~bob`)
- * or a host (`\\server`), shows wherever it appears; a one-name path such as `/app` shows only as
- * a whole path, not inside a name like `src/app/main.ts`.
- */
 export function containsPrivatePath(text: string, value: string): boolean {
   return nextPrivate(text, value, 0) !== -1;
 }
@@ -128,7 +117,6 @@ function replacePrivatePath(text: string, value: string, replacement: string): s
   return replaced + text.slice(kept);
 }
 
-/** Metadata interpolated by the fixture's native renderers, but not public conversation words. */
 function privateFields(attachment: Record<string, unknown>): unknown[] {
   switch (attachment.type) {
     case "environment": {
@@ -165,7 +153,6 @@ function privateFields(attachment: Record<string, unknown>): unknown[] {
   }
 }
 
-/** Check authored fixtures against canonical native fields, independently of saved narration. */
 function canonicalMention(
   row: TranscriptRow,
   expected: NativeMentionExpectation
@@ -226,7 +213,6 @@ function canonicalMention(
   };
 }
 
-/** The oracle works from real journal text and the public wire contract, not the projector. */
 export function expectedClaudeAttachment(
   row: TranscriptRow,
   check: AttachmentExpectation
@@ -252,15 +238,11 @@ export function expectedClaudeAttachment(
       removedHookPrefix = true;
     }
   }
-  // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
-  // so it is never redacted or guarded.
   const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
     .filter((value): value is string => typeof value === "string" && pathReach(value) !== "none")
     .sort((a, b) => b.length - a.length);
   const command =
     check.kind === "hook_blocking_error" ? text(fields(attachment.blockingError).command) : "";
-  // A hook command is not a path and can carry a token, so it is hidden wherever it appears; an
-  // empty or root-only command such as "/" is kept, as a root alone is never redacted or guarded.
   const hookCommand = pathReach(command) === "none" ? "" : command;
   if (!mention) {
     for (const value of privateValues) {
@@ -326,8 +308,6 @@ export function expectedClaudeAttachment(
   ) {
     failures.push("native attachment did not exercise metadata withholding");
   }
-  // The exact body still checks redaction. The public heading can legitimately repeat the hook
-  // name when it is also the hook event, so it is not forbidden across the whole row.
   return {
     body: publicText === "" ? [] : [publicText],
     privateValues,

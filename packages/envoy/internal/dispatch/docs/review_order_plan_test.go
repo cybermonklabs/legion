@@ -6,18 +6,8 @@ import (
 	"testing"
 )
 
-// reviewOrderIndex is the index migration 0120 adds in docs.ReviewOrder's own order.
 const reviewOrderIndex = "artifact_reviews_by_artifact_event_seq"
 
-// The newest-review reads take one row in ReviewOrder: the approval an approval request names, a
-// carry candidate's latest review, read at every request and every version that holds an
-// answered block, and the document's own newest review, read by every document write that stored
-// a version (api.supersededApprovalAdvice). Each must read that row from the index in
-// ReviewOrder's order, the first entry of the document's range, rather than read every review of
-// the document and sort them, which artifact_reviews_by_artifact (created_at desc, id desc)
-// alone would make it do. newestReviewQueries names them all, each by its constant, and the
-// code-rule analyzer newestreview (internal/lint/newestreview) reports a constant of
-// approval_review.go that reads one row of artifact_reviews and is not named here.
 var newestReviewQueries = []struct {
 	name     string
 	constant string
@@ -28,7 +18,6 @@ var newestReviewQueries = []struct {
 	{"the newest review", "newestReviewQuery", newestReviewQuery, []any{reviewPlanDocument}},
 }
 
-// reviewPlanDocument stands for a document in every planned read.
 const reviewPlanDocument = "00000000-0000-4000-8000-000000000000"
 
 func TestNewestReviewReadsTakeTheReviewOrderIndex(t *testing.T) {
@@ -40,9 +29,6 @@ func TestNewestReviewReadsTakeTheReviewOrderIndex(t *testing.T) {
 		t.Fatalf("begin explain transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// An empty table makes every plan cheap, so the planner is left the ordered reads alone: no
-	// sequential scan and no bitmap scan, which reads its rows out of index order. What remains is
-	// an index scan, and the test asks which index it reads and whether it sorts what it read.
 	for _, setting := range []string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"} {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -70,7 +56,6 @@ func TestNewestReviewReadsTakeTheReviewOrderIndex(t *testing.T) {
 	}
 }
 
-// planSorts reports whether a plan node, at any depth, is a sort.
 func planSorts(t *testing.T, planJSON json.RawMessage) bool {
 	t.Helper()
 	var node struct {

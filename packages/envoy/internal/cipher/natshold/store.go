@@ -270,7 +270,6 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 		case errors.Is(err, pgx.ErrNoRows):
 			return &Conflict{Err: ErrGenMismatch, Current: &current}
 		case store.IsUniqueViolation(err):
-			// The statement's one unique key it can break is nats_hold_log's gen.
 			return &Conflict{Err: fmt.Errorf("%w: gen %d", ErrGenLogged, expectedGen+1)}
 		}
 		return err

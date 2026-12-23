@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -363,8 +364,8 @@ func prepushFixture(t *testing.T) string {
 		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
 			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = testcheckout.Dir(t)
-		if out, err := command.CombinedOutput(); err != nil {
-			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w\n%s", err, out)
+		if _, err := testgo.Output(command); err != nil {
+			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w", err)
 		}
 	})
 	if prepushExecutable.err != nil {

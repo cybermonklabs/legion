@@ -11,11 +11,12 @@ import (
 // Event is one agent fact the stream observed. The set is sealed: a connection arriving
 // (Hello), OMP starting and ending a turn (TurnStart, TurnEnd), one tool call of a turn
 // starting or ending (ToolStep), OMP saying how one prompt's work ended (PromptResult), OMP
-// taking back a prompt it had acknowledged (LateRefusal), the model that answered (Answered), a
-// launch's last model totals (FinalTotals), and the connection going away (Closed); and two marks
-// that are no agent fact, the place in the queue a consumer asked for (Drained, Passed). The
-// acknowledgement of a prompt is not one of them — it is Conn.Prompt's return, so the one
-// goroutine that sent the prompt is the one that learns it was taken (B4).
+// taking back the prompt it last acknowledged or refusing one whose wait ran out or that an
+// earlier connection sent (LateRefusal), the model that answered (Answered), a launch's last
+// model totals (FinalTotals), and the connection going away (Closed); and two marks that are no
+// agent fact, the place in the queue a consumer asked for (Drained, Passed). The acknowledgement
+// of a prompt is not one of them — it is Conn.Prompt's return, so the one goroutine that sent the
+// prompt is the one that learns it was taken (B4).
 type Event interface{ isEvent() }
 
 // AgentSecretsIdentity is the pod's session identity a hello2 carried (shimwire.AgentSecretsHello):
@@ -83,10 +84,15 @@ type ToolStep struct {
 // with no prompt_result behind it, which is how the supervisor tells that turn from the delivery's
 // own.
 //
-// DeliveryID is the delivery the prompt's request id names (promptDelivery), so a result read on
-// a connection that did not send the prompt still names its delivery. AgentInvoked is false for a
-// prompt that ran no turn at all. Error is OMP's reason when the work ended in one: the message
-// of the frame's error object (shimwire.PromptError), which is what the daemon's own log records.
+// DeliveryID is the delivery the prompt's request id names (runtime.SendDelivery), so a result read on
+// a connection that did not send the prompt still names its delivery, and SendID is that request id
+// itself (runtime.Send): the send whose frame the agent ran, or a later send of the same delivery
+// that the shim answered from its record of that turn, under whose id it replays the turn's result
+// (shimwire.Dedupe). The shim forwards only the first send of the delivery it carries and holds or
+// answers each later one itself, so the delivery, not the send, says a prompt of the task ran.
+// AgentInvoked is false for a prompt that ran no turn at all. Error
+// is OMP's reason when the work ended in one: the message of the frame's error object
+// (shimwire.PromptError), which is what the daemon's own log records.
 //
 // The other members of that error object come with it. Retryable is Oh My Pi's own word for a
 // failure that may succeed on a later try, HTTPStatus the status of the provider request that
@@ -109,6 +115,7 @@ type ToolStep struct {
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
+	SendID       string
 	AgentInvoked bool
 	Status       string
 	Error        string
@@ -122,19 +129,23 @@ type PromptResult struct {
 	Generation   uint64
 }
 
-// LateRefusal is OMP answering `{success:false}` for a prompt it had already answered
-// `{success:true}` — its busy answer once it finds a turn it did not start, and whatever a prompt
-// that failed before any turn began says (worker-rpc.ts:359-368). DeliveryID is the delivery that
-// prompt carried, so a delivery the supervisor counted as started by a turn that was never its own
-// can be taken back. A refusal OMP gave while no daemon was connected reaches the next connection
-// from the shim's backlog; the prompt's request id names its delivery, so it is a LateRefusal
-// there too. Error is OMP's reason, verbatim, for the log, and Outcome the member minted here from
-// the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
+// LateRefusal is OMP answering `{success:false}` for a prompt no request still waits on
+// (Conn.answer). For its last acknowledged prompt, the refusal takes the acknowledgement back:
+// OMP found a turn it did not start, or the prompt failed before its turn began
+// (worker-rpc.ts:359-368). A refusal can also answer a prompt whose wait ran out (Unanswered)
+// or one an earlier connection sent (Replayed). Other refusals that no request waits on are
+// logged without an event. DeliveryID is the delivery the prompt carried. Error is OMP's
+// reason for the log; Outcome is what the supervisor decides on, minted here from the code
+// beside that reason (PromptRefusalOutcome).
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
-	Error      string
-	Outcome    runtime.Outcome
+	// SendID is the request id of the send the refusal names (runtime.Send). Every prompt for a
+	// task carries its one delivery id, so only SendID tells which send was refused. A refusal
+	// the shim fans out to a later send of the same delivery names that later send (shimwire.Dedupe).
+	SendID  string
+	Error   string
+	Outcome runtime.Outcome
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool
@@ -146,11 +157,6 @@ type LateRefusal struct {
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
 	// through.
 	ConnSequence uint64
-	// Request is the request id of the prompt refused, as the refusal names it (Conn.Prompt): every
-	// prompt of a task carries its one delivery id, so only the request tells which send of the
-	// task is refused. A refusal the shim fans out to a later request of the same delivery names
-	// that later request (shimwire's Dedupe).
-	Request string
 }
 
 // Answered is OMP's message_end of an assistant message: the model that answered, under

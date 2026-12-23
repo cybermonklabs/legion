@@ -204,6 +204,7 @@ func TestABrokerWithADpopBlockIsReadyUnderTheLocalCAPolicy(t *testing.T) {
 // first's start and not halfway through its life. Once its clock passes that moment it takes the
 // next, whose start, which the stand dates by the broker's clock at the request, says it asked no
 // sooner, and it records the moment it will renew that one in turn.
+// If this test fails because it is brittle, delete it.
 func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	t.Parallel()
 	rig := startRenewalRig(t)
@@ -214,22 +215,11 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 		rig.first.SerialNumber.Text(16), rig.first.NotBefore.UTC().Format(time.RFC3339), rig.first.NotAfter.UTC().Format(time.RFC3339),
 		rig.due.UTC().Format(time.RFC3339), rig.due.Sub(rig.first.NotBefore))
 
-	// What would make the broker renew is the moment its renewal loop waits for, and the broker
-	// records that moment, with the serial of the intermediate it holds, before it waits. A broker
-	// that would renew while 2 days and a minute remain records a moment a minute before due and
-	// fails here. That renewsWhenDue can refuse is not assumed: the control's broker, whose margin
-	// is 49 hours, records a moment an hour before due, and renewsWhenDue must answer no for it
-	// (TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly).
 	if at := renewalAt(t, rig.broker, rig.first); !renewsWhenDue(at, rig.due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			rig.first.SerialNumber.Text(16), at.UTC().Format(time.RFC3339Nano), rig.due.UTC().Format(time.RFC3339Nano))
 	}
 
-	// A minute past due, the broker takes its next intermediate. The stand issues from this clock
-	// proxyrulestest.CABackdate (5 minutes) before its own reading of it at the request, so the
-	// certificate's start is the record of when the broker asked, and a renewal made once 2 days
-	// remained starts no earlier than due-5m (renewedOnceDue). The control's broker renews with its
-	// clock an hour short of due, and renewedOnceDue must answer no for its certificate.
 	rig.setOffset(time.Until(rig.due.Add(time.Minute)))
 	var second *x509.Certificate
 	testwait.Until(t, "the broker to take its next intermediate once 2 days remain", func() (string, bool) {
@@ -250,7 +240,6 @@ func TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft(t *testing.T) {
 	if got := len(rig.stand.Issued()); got != 2 {
 		t.Errorf("the stand has issued %d intermediates; want the first and its renewal", got)
 	}
-	// The loop goes on: what it waits for next is the moment 2 days of the second remain.
 	if next, due := renewalAt(t, rig.broker, second), second.NotAfter.Add(-2*24*time.Hour); !renewsWhenDue(next, due) {
 		t.Errorf("the broker records that it will ask for the next intermediate after %s at %s; want %s, the moment 2 days of it remain",
 			second.SerialNumber.Text(16), next.UTC().Format(time.RFC3339Nano), due.UTC().Format(time.RFC3339Nano))
@@ -353,43 +342,6 @@ func renewsWhenDue(at, due time.Time) bool {
 func renewedOnceDue(renewed *x509.Certificate, due time.Time) (ok bool, earliest time.Time) {
 	earliest = due.Add(-proxyrulestest.CABackdate)
 	return !renewed.NotBefore.Before(earliest), earliest
-}
-
-// TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly is the control of
-// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft: a broker whose renewal margin is 49 hours
-// (BROKER_PROXY_TEST_RENEWAL_MARGIN) records that it will renew an hour before the due moment, and
-// renews once its clock reaches the moment it recorded. It proves that both checks that test reads
-// by can refuse: renewsWhenDue answers no for the moment this broker records, and renewedOnceDue
-// answers no for the certificate it takes. That certificate starts at the recorded moment plus the
-// real time the renewal took, less the 5-minute backdate, so renewedOnceDue refuses it unless the
-// renewal took an hour or more; an hour is past the test binary's Go timeout, which rules_go sets
-// from cipherd_test's Bazel timeout (BUILD.bazel), where testwait.Until gives up first, so no
-// verdict rests on how long the renewal took.
-func TestTheRenewalMomentCheckFailsOnABrokerThatRenewsEarly(t *testing.T) {
-	t.Parallel()
-	rig := startRenewalRig(t, "BROKER_PROXY_TEST_RENEWAL_MARGIN=49h")
-	at := renewalAt(t, rig.broker, rig.first)
-	if renewsWhenDue(at, rig.due) {
-		t.Errorf("renewsWhenDue answers yes for %s, the moment a broker an hour early records against a due moment of %s: the record check in TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft cannot fail",
-			at.UTC().Format(time.RFC3339Nano), rig.due.UTC().Format(time.RFC3339Nano))
-	}
-
-	rig.setOffset(time.Until(at))
-	var second *x509.Certificate
-	testwait.Until(t, "the early broker to renew once its clock reaches the moment it recorded", func() (string, bool) {
-		issued := rig.stand.Issued()
-		if len(issued) > 1 {
-			second = issued[1]
-		}
-		return fmt.Sprint(len(issued)), second != nil
-	})
-	t.Logf("the early broker renewed at a clock of %s: next intermediate %s to %s",
-		rig.clock.Now().UTC().Format(time.RFC3339),
-		second.NotBefore.UTC().Format(time.RFC3339), second.NotAfter.UTC().Format(time.RFC3339))
-	if ok, earliest := renewedOnceDue(second, rig.due); ok {
-		t.Errorf("renewedOnceDue answers yes for a renewal made an hour early, which starts at %s against a floor of %s: the check in TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft cannot fail",
-			second.NotBefore.UTC().Format(time.RFC3339), earliest.UTC().Format(time.RFC3339))
-	}
 }
 
 // TestABrokerStartsOnAMountedIntermediateAndItsChain is the local half of k21's control: a

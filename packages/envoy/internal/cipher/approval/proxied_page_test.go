@@ -7,6 +7,7 @@ package approval_test
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,6 +41,11 @@ func proxiedSecret(kind string) memory.Secret {
 // empty allow as allowing none, rather than as no line. The decision form carries the secret's
 // fingerprint, as it carries a profile's.
 func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
+	r := newRig(t)
+	local := r.machine.Secrets.(*memory.Store)
+	local.Put(proxiedSecret("deel"))
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
+	enrollmentID, key := r.benSession(t, "ben-box")
 	for _, c := range []struct {
 		kind string
 		rows []string
@@ -49,16 +55,17 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 		{"sealed", []string{"Kind sealed", "Proxy hosts api.sealed.example", "Allowed requests none: the kind allows no request"}},
 	} {
 		t.Run(c.kind, func(t *testing.T) {
-			r := newRig(t)
-			local := r.machine.Secrets.(*memory.Store)
-			local.Put(proxiedSecret(c.kind))
-			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
+			r.retag(t, proxiedSecret(c.kind))
 			served := r.machine.Policy.Get().Secrets["DEEL_TOKEN"]
 			if served.Proxy != c.kind || served.Profile != nil || served.ProfileDigest == "" {
 				t.Fatalf("DEEL_TOKEN is served behind %q with profile %v and fingerprint %q; want behind %s by its tag alone, with a fingerprint", served.Proxy, served.Profile, served.ProfileDigest, c.kind)
 			}
-			enrollmentID, key := r.benSession(t, "ben-box")
 			p := r.request(t, enrollmentID, key, "export the payroll", nil, "", "DEEL_TOKEN")
+			defer func() {
+				if err := r.machine.Cancel(t.Context(), p.requestID, enrollmentID, nil); err != nil {
+					t.Errorf("close this row's request: %v", err)
+				}
+			}()
 
 			b := r.browser(t)
 			b.SignIn(t, p.recordID, person(ada))
@@ -93,7 +100,11 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 // once a tag puts it behind one. The page opened again prints the secret as it is now, and that
 // page's approval grants. The control: the same flow with no retag grants from the first page.
 func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
-	for _, c := range []struct {
+	r := newRig(t)
+	local := r.machine.Secrets.(*memory.Store)
+	local.Put(proxiedSecret("deel"))
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
+	for i, c := range []struct {
 		name, printed, live string
 		moved               bool
 	}{
@@ -103,11 +114,8 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 		{"a proxy tag is put on", "", "deel", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t)
-			local := r.machine.Secrets.(*memory.Store)
-			local.Put(proxiedSecret(c.printed))
-			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
-			enrollmentID, key := r.benSession(t, "ben-box")
+			r.retag(t, proxiedSecret(c.printed))
+			enrollmentID, key := r.benSession(t, "ben-box-"+strconv.Itoa(i))
 			p := r.request(t, enrollmentID, key, "export the payroll", nil, "", "DEEL_TOKEN")
 
 			b := r.browser(t)
@@ -117,7 +125,6 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 				t.Fatalf("the page for %s offers no decision", p.recordID)
 			}
 			if c.printed != c.live {
-				// The owner's retag, which the next policy read serves.
 				local.Put(proxiedSecret(c.live))
 				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
 					t.Fatalf("policy refresh: %v", err)

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -42,13 +41,13 @@ func withdrawnIn(at phase.Phase, why record.ConflictWhy) record.MergeForwardMess
 
 // queuedWithdrawalLeft is why the daemon's executor ends undelivered a queued withdrawal to role of
 // the merge forward of conflictHead on #42 of key, judged now as an attempt judges it
-// (MergeForwardAt over d), and "" where the attempt delivers it.
-func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, d plan.Deployment, key string, role claim.Role) string {
+// (MergeForwardAt), and "" where the attempt delivers it.
+func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	var left string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, d, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardWithdrawn,
+		_, _, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardWithdrawn,
 			Head: conflictHead, Repo: "sjawhar/legion", PullRequest: 42})
 		return err
 	})
@@ -176,7 +175,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the merge-forward messages are %+v, want %+v: the move into testing withdraws the ask", got, want)
 	}
-	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, "LEGION-208", claim.RoleImplementer); left != "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left != "" {
 		t.Fatalf("the implementer's withdrawal in testing ends undelivered (%s), want it delivered", left)
 	}
 
@@ -189,7 +188,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked != nil {
 		t.Fatalf("the record's merge forward = %+v, want none: the move into implementing drops it", asked)
 	}
-	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, "LEGION-208", claim.RoleImplementer); left == "" {
+	if left := queuedWithdrawalLeft(t, pool, "LEGION-208", claim.RoleImplementer); left == "" {
 		t.Errorf("the implementer's withdrawal is delivered at its own implementation step, want it ended undelivered: the merge is its own work there")
 	}
 }

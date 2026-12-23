@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// createdDocuments is a document service on a database of its own, holding project DOC and its
-// issue DOC-1, whose settlements wait an hour, so only a test's own calls run one. It counts each
-// room a settlement takes (afterSettleWarm).
 type createdDocuments struct {
 	database *store.Store
 	service  *Service
@@ -43,8 +40,6 @@ func newCreatedDocuments(t *testing.T) *createdDocuments {
 	return f
 }
 
-// create creates document slug holding markdown through CreateDocument, as alice, in a
-// transaction of its own: a document of issue, or of project DOC itself where issue is "".
 func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (model.Artifact, WrittenText) {
 	t.Helper()
 	project := "DOC"
@@ -64,7 +59,6 @@ func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (m
 	return artifact, written
 }
 
-// takes is how many times a settlement took room's room.
 func (f *createdDocuments) takes(room string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -77,7 +71,6 @@ func (f *createdDocuments) takes(room string) int {
 	return count
 }
 
-// owed is whether room's document has a pending-settlement row.
 func (f *createdDocuments) owed(t *testing.T, room string) bool {
 	t.Helper()
 	owes, err := settlementPending(context.Background(), f.database.Pool, room)
@@ -87,8 +80,6 @@ func (f *createdDocuments) owed(t *testing.T, room string) bool {
 	return owes
 }
 
-// record is whether the service holds a record of room's room, and whether that record holds an
-// edit source no settlement has read.
 func (f *createdDocuments) record(room string) (held, unsettled bool) {
 	state := f.service.lockExistingState(room)
 	if state == nil {
@@ -99,7 +90,6 @@ func (f *createdDocuments) record(room string) (held, unsettled bool) {
 	return true, unsettled
 }
 
-// armed is whether a settlement timer is armed for room.
 func (f *createdDocuments) armed(room string) bool {
 	state := f.service.lockExistingState(room)
 	if state == nil {
@@ -147,8 +137,6 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the plain document's latest version is %d holding %q by %v, want version 1 holding the seeded %q by alice",
 			number, markdown, authors, plainWritten.Markdown)
 	}
-	// What the store holds is what the decision read: a settlement would stamp no id into it and
-	// index no ask.
 	if stored, err := service.storedTree(ctx, plain.ID); err != nil {
 		t.Errorf("read the plain document's stored tree: %v", err)
 	} else if repairs := pmdoc.BlockIDRepairCount(stored); repairs != 0 || pmdoc.HoldsAskBlock(stored) {
@@ -184,7 +172,6 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 			f.takes(asking.ID), opened, f.owed(t, asking.ID))
 	}
 
-	// A load of the plain document's room arms no settlement: no row says one is owed.
 	liveTree(t, service, plain.ID)
 	state := service.lockExistingState(plain.ID)
 	if state == nil {
@@ -240,13 +227,9 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 	const heldCheck = `negative_control="Break the build and watch the run fail."`
 	for _, test := range []struct {
 		name, issue, slug, seed string
-		// edit makes the later write of document as bob, in a transaction of its own, and answers
-		// whether the write says a settlement is owed, which its caller reads to schedule one.
-		edit func(t *testing.T, document string) bool
-		// meanwhile, when set, runs after the write has committed and before its settlement.
-		meanwhile func(t *testing.T, document string)
-		// settled checks what the settlement did with the block the write added.
-		settled func(t *testing.T, document string)
+		edit                    func(t *testing.T, document string) bool
+		meanwhile               func(t *testing.T, document string)
+		settled                 func(t *testing.T, document string)
 	}{
 		{
 			name: "an ops edit inserts an ask block",
@@ -274,7 +257,6 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				if len(edit.AddedAskBlocks) != 1 || edit.AddedAskBlocks[0].ID != "ship" {
 					t.Errorf("the ops edit answered that it added the ask blocks %+v, want ship alone", edit.AddedAskBlocks)
 				}
-				// The edit route schedules a settlement for every batch that applied.
 				return edit.Applied > 0
 			},
 			settled: func(t *testing.T, document string) {
@@ -353,9 +335,6 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 			if held, unsettled := f.record(document.ID); !held || !unsettled {
 				t.Errorf("the write's commit left its room's record held %t, unsettled %t; want an unsettled record", held, unsettled)
 			}
-			// The commit of a write to a document no room holds arms its settlement
-			// (publishLiveWrite); the caller schedules it again once the transaction has
-			// committed, where the answer says one is owed.
 			if !f.armed(document.ID) {
 				t.Errorf("the write's commit armed no settlement")
 			}

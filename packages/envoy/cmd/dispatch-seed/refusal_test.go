@@ -162,6 +162,7 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	t.Setenv("DATABASE_URL", "not a Postgres DSN")
 	var stdout, stderr bytes.Buffer
@@ -180,8 +181,6 @@ func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	if got.Scale != 0.001 {
 		t.Errorf("scale = %v, want 0.001", got.Scale)
 	}
-	// These are the searchable rows of the small seed, counted in PostgreSQL as
-	// in TestPlanCountsEveryKindTheSeedWrites, not calculated by the planner.
 	want := map[string]int{"issue": 20, "document_block": 567, "comment_block": 370, "message_block": 60, "ask_part": 80}
 	if !maps.Equal(got.Kinds, want) {
 		t.Errorf("kinds = %v, want %v", got.Kinds, want)

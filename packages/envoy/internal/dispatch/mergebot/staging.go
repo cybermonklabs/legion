@@ -36,7 +36,6 @@ type RunJob struct {
 type stagingLogState struct {
 	mu      sync.Mutex
 	refused map[string]time.Time
-	retry   map[string]uuid.UUID
 }
 
 func (b *Bot) logTokenRefusal(repo, permission string, err error) {
@@ -81,19 +80,6 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 		}
 	}
 	return false, nil
-}
-
-func (b *Bot) logRetryError(s Staging, err error) {
-	b.stagingLogs.mu.Lock()
-	defer b.stagingLogs.mu.Unlock()
-	if b.stagingLogs.retry == nil {
-		b.stagingLogs.retry = map[string]uuid.UUID{}
-	}
-	if b.stagingLogs.retry[s.Repo] == s.ID {
-		return
-	}
-	b.stagingLogs.retry[s.Repo] = s.ID
-	b.log().Warn("dispatch: merge bot: retry record could not authorize a retry", "repo", s.Repo, "staging", s.ID, "error", err)
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
@@ -367,9 +353,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
 	}
 	if len(s.Pushes) == 0 {
-		return b.intendStagingPush(ctx, s, 0, 0, PushFirst, nil)
+		return b.intendStagingPush(ctx, s, 0, 0, PushFirst)
 	}
 	push := s.Pushes[len(s.Pushes)-1]
+	// An older executable may have started a keyed retry. Keep its journal, but never send
+	// or accept that push: the live bot no longer uses retry evidence to authorize landing.
+	if push.isKeyedRetry() {
+		return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
+	}
 	if push.SentAt.IsZero() {
 		req, ok := b.stagingRequest(ctx, s)
 		if !ok {
@@ -446,14 +437,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
 	// The jobs alone show it, so an unreadable run listing does not hold it.
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
-		if len(push.Retry) > 0 {
-			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-			if readErr != nil {
-				b.log().Warn("dispatch: merge bot: read retry execution before recovery", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", readErr)
-			} else {
-				push.Retry = retryPasses(push.Retry, push.Run, executed)
-			}
-		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
@@ -514,51 +497,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				break
 			}
 		}
-		if s.FirstFailure.Run == 0 {
-			started, err := b.StagingGitHub.AttemptStarted(ctx, s.Repo, push.Run, 1)
-			if err != nil {
-				return false, err
-			}
-			s.FirstFailure, err = b.Stagings.RecordFirstFailure(ctx, s.Repo, s.ID, push.Run, 1, started)
-			if err != nil {
-				return false, err
-			}
-		}
 	}
-	// Recovery changes the ref, not the evidence a previous retry still owes.
-	if len(push.Retry) > 0 {
-		executed, err := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-		if err != nil {
-			return false, err
-		}
-		push.Retry = retryPasses(push.Retry, push.Run, executed)
-		if unprovenRetryCache(s, push, executed) {
-			if state == RunRed {
-				record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-				if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-					return false, err
-				}
-			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
-		}
-		var admitted bool
-		admitted, cause = admitRetry(s, push, state, cause, executed)
-		if admitted {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
-		}
-	} else if state == RunGreen {
+	if state == RunGreen {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
-	}
-	pairs, err := retryPairs(ctx, b.Flaky, s.Repo, cause, s.Retried, s.FirstFailure)
-	if err != nil {
-		b.logRetryError(s, err)
-	} else if len(pairs) > 0 {
-		return b.intendStagingPush(ctx, s, push.N, push.Run, PushRetry, pairs)
 	}
 	switch verdict {
 	case CauseLands:
@@ -658,8 +604,8 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
-func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))
+func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
 	works = slices.Clone(works)
@@ -682,7 +628,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

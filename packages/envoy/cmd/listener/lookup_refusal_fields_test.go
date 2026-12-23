@@ -243,7 +243,7 @@ func TestARoleLookupWithNoLiveHolderSaysWhetherTheRolesProjectAnswers(t *testing
 				// The claim's holder has no session record: a stopped worker whose claim the role
 				// reaper has not taken yet. The 404 names a claim revision this row does not
 				// predict, so its other fields are read decoded below.
-				if _, err := rig.deps.registry.SetRole(handoffArchitect, "handoff-test", tc.role, false); err != nil {
+				if _, _, err := rig.deps.registry.SetRole(handoffArchitect, "handoff-test", tc.role, false); err != nil {
 					t.Fatalf("claim %s for %s: %v", tc.role, handoffArchitect, err)
 				}
 				rest = ""

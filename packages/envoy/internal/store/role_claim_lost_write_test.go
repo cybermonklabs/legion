@@ -56,7 +56,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 			}
 			reg.roleKV = withTwin(racing, reg.roleKV)
 
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID:        holder,
 				MachineID:        "example-host",
 				ClientInstanceID: tc.claimant,

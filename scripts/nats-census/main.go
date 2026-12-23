@@ -31,21 +31,6 @@ const (
 	jsPkg   = "github.com/nats-io/nats.go/jetstream"
 )
 
-// local lists the methods that send nothing to the server, send without waiting for an answer, or
-// wait only for the server's PONG to one PING, which carries no subject and no payload, under a
-// bound nats.go keeps: Flush, FlushTimeout, FlushWithContext and RTT. At nats.go v1.55.0, Flush and
-// RTT call FlushTimeout with 10 s (nats.go:6146-6164); FlushTimeout refuses a timeout <= 0 and ends
-// at its timer (nats.go:6105-6143); FlushWithContext refuses a context with no deadline and ends at
-// it (context.go:177-218); the PING is "PING\r\n" (nats.go:2108, 6071-6076). A listed ack that
-// passes an AckOpt is a request all the same (passesAckOpt). Every method not listed is a request.
-//
-// One listed method waits on a condition the census cannot see: Subscription.Unsubscribe of a
-// JetStream subscription whose consumer nats.go created sends DeleteConsumer and waits for the
-// answer (nats.go:5477-5500; js.go:1472-1488, 2033-2035). It is listed because the unsubscribe of a
-// core subscription, or of one bound to an existing consumer with nats.Bind, sends no request.
-// KeyWatcher.Stop and KeyLister.Stop are not listed: a KV watch's subscription is an ordered
-// consumer that nats.go creates (jetstream/kv.go:1335-1360), so a stop deletes it and waits
-// (jetstream/kv.go:1236-1241, 1495-1497).
 var local = map[string]bool{
 	"Conn.NewInbox": true, "Conn.IsConnected": true, "Conn.IsClosed": true, "Conn.IsReconnecting": true,
 	"Conn.IsDraining": true, "Conn.Status": true, "Conn.Stats": true, "Conn.LastError": true,
@@ -67,11 +52,8 @@ var local = map[string]bool{
 	"Subscription.SetClosedHandler": true, "Subscription.MaxPending": true, "Subscription.ClearMaxPending": true,
 	"Msg.Respond": true, "Msg.RespondMsg": true, "Msg.Ack": true, "Msg.Nak": true, "Msg.NakWithDelay": true,
 	"Msg.Term": true, "Msg.InProgress": true, "Msg.Metadata": true, "Msg.Equal": true, "Msg.Size": true,
-	// jetstream.Msg. DoubleAck is not listed: it sends the ack as a request and waits for the reply
-	// (jetstream/message.go:372-374, 441-442 at v1.55.0).
 	"Msg.Data": true, "Msg.Headers": true, "Msg.Subject": true, "Msg.Reply": true,
-	"Msg.TermWithReason": true,
-	// KV values and handles
+	"Msg.TermWithReason":  true,
 	"KeyValueEntry.Value": true, "KeyValueEntry.Revision": true, "KeyValueEntry.Key": true,
 	"KeyValueEntry.Bucket": true, "KeyValueEntry.Created": true, "KeyValueEntry.Delta": true,
 	"KeyValueEntry.Operation": true, "KeyValue.Bucket": true, "KeyWatcher.Updates": true,
@@ -208,8 +190,6 @@ func main() {
 		fmt.Println("UNKNOWN: scanned no non-test file")
 		os.Exit(2)
 	}
-	// Rows sort by position, then by callee, so two calls on one line print in one order whatever
-	// else the census found: sort.Slice is not stable.
 	sortRows := func(rows []row) {
 		sort.Slice(rows, func(i, j int) bool {
 			if rows[i].pos != rows[j].pos {
@@ -241,11 +221,6 @@ func main() {
 	fmt.Fprintf(os.Stderr, "packages %d, left out %d, non-test files %d, request calls %d, local calls %d, function calls %d\n", len(pkgs), len(skips), files, len(requests), len(others), len(funcs))
 }
 
-// passesAckOpt reports whether call passes an argument to sig's variadic nats.AckOpt parameter. A
-// nats.go ack (Ack, Nak, NakWithDelay, Term, InProgress) sends the ack as a request and waits for the
-// reply when it is given a ContextOpt or a positive AckWait, and publishes it otherwise (js.go:3777-3811
-// at v1.55.0). Those two are the AckOpt types a caller can pass (js.go:1288, 1318; the third, nakDelay,
-// is unexported), so the census counts an ack given any AckOpt as a request.
 func passesAckOpt(sig *types.Signature, call *ast.CallExpr) bool {
 	if sig == nil || !sig.Variadic() {
 		return false

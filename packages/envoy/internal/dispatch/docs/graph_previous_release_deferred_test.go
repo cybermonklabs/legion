@@ -35,10 +35,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
-	// The backfill gives them their nodes before the document exists, so it marks nothing of the
-	// document this test is about.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -51,8 +47,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatalf("backfill the comments and the route: %v", err)
 	}
 
-	// This build writes a version it defers: the request indexes the version's references and
-	// leaves its blocks to the reconciliation, under both marks.
 	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(deferredItems))
 	settle(t, database, document)
 	if rows := countRows(t, database, "document_blocks", document); rows != 0 {
@@ -71,8 +65,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Errorf("the request that deferred the version left it without this build's own mark (store_owed_at), which the release before this one cannot drain")
 	}
 
-	// The previous release's block index takes the lease first and indexes the version, writing
-	// its rows with no node, as it does for a version some build left owed.
 	markdown, blocks, err := service.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read the deferred document: %v", err)
@@ -90,7 +82,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`, document).Scan(&event); err != nil {
 		t.Fatalf("read the event that recorded the deferred version: %v", err)
 	}
-	// The version's one link: its last item cites CORE-2, as the document's own refs row says.
 	link := blockLinkRow{blockID: holderOf(t, service, document, "dispatch://CORE-2"), kind: "mentions"}
 	if err := database.Pool.QueryRow(ctx, `
 		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
@@ -107,7 +98,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// What the previous release left: every row naming no node, and the version settled.
 	unnamed := func() (blocks, links int) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
@@ -137,7 +127,6 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatalf("the census passes over the rows the previous release left, so this test proves nothing")
 	}
 
-	// This build's reconciliation runs as it does on every tick of every pod of it.
 	drainBlockIndex(t, service, "after the previous release indexed the deferred version")
 
 	if blocks, links := unnamed(); blocks != 0 || links != 0 {

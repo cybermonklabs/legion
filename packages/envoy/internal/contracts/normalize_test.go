@@ -3175,11 +3175,8 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-// TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes normalizes a captured real GitHub
-// push body (sjawhar/legion PR #966, commit 538bbf1a) and asserts the push payload's exact key set:
-// the twelve fields the listener publishes, the repository's two ids among them, and none of
-// changed_paths, changed_paths_truncated or forced, which no daemon reads since
-// sjawhar/legion#2354 moved Legion's handoffs onto their Dispatch issues.
+// The push payload includes the repository IDs and whether the branch was forced, not paths
+// from individual commits.
 func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "push_handoff_only.json"))
@@ -3190,6 +3187,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
+	body["forced"] = true
 	envelope := GithubEnvelope(GithubEnvelopeInput{
 		Event: "push", Delivery: "delivery", EventID: "event", TraceID: "trace", Body: body,
 	})
@@ -3207,6 +3205,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 		"sender":       "legion-implementer[bot]",
 		"head_subject": "implement: record handoff",
 		"commit_count": "1",
+		"forced":       "true",
 		"compare_url":  "https://github.com/sjawhar/legion/compare/da6d40f735b3...538bbf1ab6b9",
 		// The repository's ids, as GitHub sent them in the capture (INFRA-979 row 76).
 		"repository_id":      "1146927990",
@@ -3214,6 +3213,16 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 	if !maps.Equal(want, payload) {
 		t.Fatalf("push payload keys = %v, want %v; payload = %v", slices.Sorted(maps.Keys(payload)), slices.Sorted(maps.Keys(want)), payload)
+	}
+	for _, tc := range []struct {
+		raw  any
+		want string
+	}{{false, "false"}, {nil, ""}, {"true", ""}} {
+		body["forced"] = tc.raw
+		p := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{Event: "push", Body: body}).Payload)
+		if got, present := p["forced"]; got != tc.want || present != (tc.want != "") {
+			t.Errorf("forced for %v (%T) = %q (present %t); want %q", tc.raw, tc.raw, got, present, tc.want)
+		}
 	}
 }
 

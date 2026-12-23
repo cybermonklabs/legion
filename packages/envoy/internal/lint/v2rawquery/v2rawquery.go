@@ -51,7 +51,6 @@ type Census struct {
 	V1Reader      Function
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "v2rawquery",
@@ -110,12 +109,8 @@ var Index = Function{"internal/dispatch/api/v2_index.go", "server.getRouteIndexV
 // must reach, so the rule can tell a /api/v1 reader from a stray one.
 var V1Reader = Function{"internal/dispatch/api/issue_queries.go", "server.listIssues"}
 
-// apiPackage is the package whose route table names the handlers, and whose functions' reads the
-// rule judges.
 const apiPackage = routes.APIPackage
 
-// unreadFields are the fields of a route declaration the rule reads a route's mounts, its binding
-// and its handler from.
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979}
 
 func run(pass *analysis.Pass, census Census) error {
@@ -208,9 +203,6 @@ func run(pass *analysis.Pass, census Census) error {
 	return nil
 }
 
-// judgeWriter holds writer to its builder: every composite literal of it in a function of api is
-// in its builder (a function literal counting as the function whose body holds it), one is at
-// least, and no /api/v2 handler reaches the builder.
 func judgeWriter(pass *analysis.Pass, p *program.Program, api *program.Package, writer V1OnlyWriter, byV2 *walk) {
 	builder, builderPackage := p.Declaration(writer.BuiltBy.File, writer.BuiltBy.Name)
 	builtBy := named(builder, builderPackage, api, writer.BuiltBy)
@@ -246,8 +238,6 @@ func judgeWriter(pass *analysis.Pass, p *program.Program, api *program.Package, 
 	}
 }
 
-// v1OnlyWriterMethod reports whether fn is a method of package api's writer one of writers names,
-// or a function literal inside one.
 func v1OnlyWriterMethod(fn *program.Func, writers map[string]bool) bool {
 	declared := fn.Declared()
 	if declared == nil || declared.Package.Path != apiPackage {
@@ -257,9 +247,6 @@ func v1OnlyWriterMethod(fn *program.Func, writers map[string]bool) bool {
 	return isMethod && writers[receiver]
 }
 
-// walk is the functions some handlers reach: each function they call, through interfaces and
-// variables as package program resolves a call, and each function a call is handed, whatever the
-// callee does with it; skip names the functions the walk does not enter.
 type walk struct {
 	reached map[*program.Func]bool
 	skip    func(*program.Func) bool
@@ -269,7 +256,6 @@ func newWalk(skip func(*program.Func) bool) *walk {
 	return &walk{reached: map[*program.Func]bool{}, skip: skip}
 }
 
-// from marks fn and everything it reaches.
 func (w *walk) from(fn *program.Func) {
 	if fn == nil || w.reached[fn] || w.skip(fn) {
 		return
@@ -282,8 +268,6 @@ func (w *walk) from(fn *program.Func) {
 	}
 }
 
-// stale is where the rule reports a function it must see: its declaration, the clause of the
-// package of its file, or api's clause where the closure holds neither.
 func stale(fn *program.Func, pkg, api *program.Package) report.Site {
 	if pkg == nil {
 		pkg = api
@@ -291,8 +275,6 @@ func stale(fn *program.Func, pkg, api *program.Package) report.Site {
 	return program.Stale(fn, pkg)
 }
 
-// named is a function the rule must see, by the name package program gives it, or by its entry
-// where the closure keeps none.
 func named(fn *program.Func, pkg, api *program.Package, entry Function) string {
 	if fn != nil {
 		return fn.Name
@@ -303,7 +285,6 @@ func named(fn *program.Func, pkg, api *program.Package, entry Function) string {
 	return pkg.Name + "." + entry.Name
 }
 
-// names lists routes by "<method> <pattern>".
 func names(mounted []routes.Route) string {
 	var listed []string
 	for _, route := range mounted {

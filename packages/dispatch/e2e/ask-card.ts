@@ -451,16 +451,18 @@ async function recordedQuestion(
 }
 
 /** The stand-in's answer to a Rewrite whose request holds `contains` (any rewrite where it is
- *  the prompt's own sentence). */
+ *  the prompt's own sentence), sent in pieces `chunkMs` apart where that is given, as a model
+ *  writes its reply. */
 export function rewriteRule(
   text: string,
   {
+    chunkMs,
     contains = REWRITE_PROMPT,
     delayMs,
     held,
-  }: { contains?: string; delayMs?: number; held?: boolean } = {}
+  }: { chunkMs?: number; contains?: string; delayMs?: number; held?: boolean } = {}
 ): FakeModelRule {
-  return { contains, model: REWRITE_DEFINE_MODEL, reply: { delayMs, held, text } };
+  return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
 }
 
 /** Releases a Rewrite whose pending state the row has finished reading. The page can show that

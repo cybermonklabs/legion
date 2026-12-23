@@ -54,29 +54,20 @@ func TestShippedLegionYAMLExamplesRoleConfigFilesPassCheckConfig(t *testing.T) {
 
 // `legion config check` reads back the models a role of an owner's plan may name
 // (config.Config.ListedModels), on one line right after the project lines: the file's `models`,
-// then each model a role of `roles` names that `models` lacks, in the file's order. It says `none`
-// where there is no such model. A deployment whose only model is a role's prints that model, the
-// list the owner is told and register_plan judges a plan by.
+// in the file's order, the list the owner is told and register_plan judges a plan by. It says
+// `none` where the file lists none.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigPrintsTheListedModels(t *testing.T) {
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
-	const checkerLine = "roles.checker: type testing, model m-two, App review, prompt <dir>/checker.md\n"
-	for _, tc := range []struct{ name, key, line, roles string }{
+	for _, tc := range []struct{ name, key, line string }{
 		{name: "two models", key: "models: [m-one, m-two]\n", line: "models: m-one, m-two\n"},
 		{name: "no key", line: modelsNoneLine},
-		{name: "a role's model alone", key: checker, line: "models: m-two\n", roles: checkerLine},
-		{name: "the key, then a role's model", key: "models: [m-one]\n" + checker, line: "models: m-one, m-two\n", roles: checkerLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string { return example + "\n" + tc.key })
-			dir := filepath.Dir(config)
-			if err := os.WriteFile(filepath.Join(dir, "checker.md"), []byte("You check the change.\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line+strings.ReplaceAll(tc.roles, "<dir>", dir), 1)
+			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line, 1)
 			if code != 0 || out.String() != want {
 				t.Fatalf("legion config check with %q = %d, stdout %q, stderr %q; want 0 and %q", tc.key, code, out.String(), errb.String(), want)
 			}
@@ -664,77 +655,24 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	return config
 }
 
-// A role the deployment defines in `roles` gets one line of `legion config check` after
-// the projects' lines and the models line, which lists the role's model: its type, its model, the
-// GitHub App it names (the review App, since the file names none) and its prompt file as the
-// loader resolved it beside the file.
+// A model is any word to the loader, so the check's models line shows it as written only where
+// it holds no token's run, and names its entry, `models entry <n>`, in its place otherwise
+// (config.Config.ModelsShown): neither stream holds an 8-character piece of a token pasted there.
+// The token is made up, and joined so that no scanner of this file reads one.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
-func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
-	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
-	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
-	roleLines := "models: checker-model\nroles.checker: type testing, model checker-model, App review, prompt " + prompt + "\n"
-	want := strings.Replace(shippedExampleCheckOK, projectLines+modelsNoneLine, projectLines+roleLines, 1)
-	if code != 0 || out.String() != want {
-		t.Fatalf("legion config check with a role = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// A role whose prompt file boot cannot read refuses boot (daemon.CheckStart's readBoot, which
-// reads it as it reads a hook's), so the check of the file refuses it too, naming the key and the
-// path, rather than pass a file the start then refuses.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
-func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
-	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md}}\n"
-	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	want := "legion config check: roles.checker.prompt_file " + prompt + " could not be read: open " + prompt + ": no such file or directory\n"
-	if code != 1 || out.String() != "" || errb.String() != want {
-		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// A role's model is any string to the loader, so the check's line shows it as written only where
-// it holds no token's run, and names the key `roles.<name>.model` in its place otherwise
-// (config.Role.ModelShown), on the role's line and on the models line that lists it:
-// neither stream holds an 8-character piece of a token pasted there. The token is made up, and
-// joined so that no scanner of this file reads one.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
-func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
+func TestCheckConfigNamesATokenShapedModelByItsEntry(t *testing.T) {
 	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
 	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: " + pasted + "}}\n"
+		return example + "\nmodels: [m-one, " + pasted + "]\n"
 	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
-	roleLines := "models: roles.checker.model\nroles.checker: type testing, model roles.checker.model, App review, prompt " + prompt + "\n"
-	want := strings.Replace(shippedExampleCheckOK, projectLines+modelsNoneLine, projectLines+roleLines, 1)
+	want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, "models: m-one, models entry 2\n", 1)
 	if code != 0 || out.String() != want {
-		t.Fatalf("legion config check with a token as a role's model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+		t.Fatalf("legion config check with a token as a model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	for i := 0; i+8 <= len(pasted); i++ {
 		if strings.Contains(out.String()+errb.String(), pasted[i:i+8]) {

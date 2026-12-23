@@ -10,9 +10,8 @@ import (
 // on its pull request at a's head: a goes back to its implementation and x's attestation wait replaces its
 // join wait, with no joined head (the engine's rejectedAttestation and returnAttested, written here as the
 // record they leave). Once a passes again, no report of x's own can ever make its work stand, since its
-// reviewer's start was the one held behind the join, so the settle joins x again. The copy's
-// FirstJoinRules.lean holds the same states (fjState), and Faults/FirstJoinStalls.lean the settle without
-// the rule, which leaves x waiting for its attestation for good.
+// reviewer's start was the one held behind the join, so the settle joins x again. Without the
+// rejoin, x would keep waiting for its attestation.
 //
 // firstJoinSentBack is that state with a in aState and x's joined head joined: a implements and passed at
 // a1; x needs a, reviews (attesting) then accepts, and waits for its attestation at its review, join

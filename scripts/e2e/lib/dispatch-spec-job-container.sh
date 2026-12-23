@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# What the container of a Job of scripts/e2e/dispatch-spec-job.sh runs. A Job holds no checkout, so
-# that script writes this file into the Job's manifest, from the line after the first blank line on:
-# this header stays out. Every value comes from the container's environment (DSJ_*), which the
-# manifest sets. `steps` runs the Job's steps up to and with Playwright, stopping at the first that
-# fails (its own errexit), and records the stage it reached; whatever happened, the container then
-# uploads the report directory with the Job's whole log and exits 0, so a failed row or a failed
-# step does not make the Job run again. Only a failed upload exits non-zero: then nothing came back,
-# and the Job's next attempt starts from the beginning. Kubernetes expands one of the container's
-# variables named as $(DSJ_…) and reduces a doubled dollar sign to one in a container's arguments,
-# so the lines below write neither.
 
 set -uo pipefail
 S=/scratch
@@ -26,7 +16,6 @@ steps() {
   export BUN_INSTALL_CACHE_DIR=$S/bun-cache
   mkdir -p "$HOME" "$TMPDIR" "$S/tools/bin"
   export PATH="$S/tools/bin:$S/tools/go/bin:$PATH"
-  # phase <stage> <text>: a heading in the log, and the stage the run has reached.
   phase() { echo "$1" > "$OUT/stage"; printf '\n=== %s %s\n' "$(date -u +%FT%TZ)" "$2"; }
   disk() { df -h "$S" | sed 's/^/disk: /'; }
 
@@ -36,7 +25,6 @@ steps() {
   free -g || true
   disk
 
-  # 1. The tree, from GitHub.
   phase checkout "checkout ($DSJ_MODE)"
   git init -q "$S/src"
   cd "$S/src"
@@ -48,7 +36,6 @@ steps() {
       git checkout -q --detach "$DSJ_COMMIT"
       ;;
     merge-main)
-      # main's whole history, without its blobs, so the merge finds its base.
       git fetch -q --filter=blob:none origin "$DSJ_COMMIT" +refs/heads/main:refs/remotes/origin/main
       git checkout -q --detach "$DSJ_COMMIT"
       echo "tip of main: $(git rev-parse origin/main)"
@@ -95,7 +82,6 @@ steps() {
   fi
   sha256sum "$DSJ_SPEC" | tee -a "$OUT/run.txt"
 
-  # 2. Go and Bun, at the versions the tree pins, each held to the digest it pins beside it.
   phase tools "Go and Bun, as the tree pins them"
   dockerfile=packages/daemon/docker/worker.Dockerfile
   go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile")
@@ -105,8 +91,6 @@ steps() {
     return 1
   fi
   bun_version=$(tr -d '[:space:]' < .bun-version)
-  # The tree's one reader of .github/ci-tools.yaml, as .github/actions/setup-bun reads it. It reads
-  # the manifest with python3's yaml, which the image carries.
   . .github/scripts/ci-tools.sh
   bun_row_version=$(ci_tools_field bun-linux-x64 version)
   bun_sha256=$(ci_tools_digest bun-linux-x64)
@@ -131,10 +115,6 @@ steps() {
   node --version
   ls /ms-playwright
 
-  # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
-  #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
-  #    command with `go run`; building both here first leaves their packages in the cache. The web
-  #    app is the test build, spelled out because the checkout may predate build:web:test.
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
@@ -143,12 +123,9 @@ steps() {
   phase contracts "build:contracts"
   bun run build:contracts
   phase web "build:web (test build)"
-  DISPATCH_TEST_HOOKS=1 bun run build:web
+  DISPATCH_TEST_HOOKS=1 bun --bun run build:web
   disk
 
-  # With --client, that commit's web client too, built in a tree of its own from that tree's own
-  # install, which the harness then serves in place of this tree's: e2e/run-server.sh reads
-  # DISPATCH_E2E_SERVER_WEB_DIST before DISPATCH_E2E_WEB_DIST.
   client_dist=""
   if [ -n "$DSJ_CLIENT" ]; then
     phase client-checkout "checkout of the client, $DSJ_CLIENT"
@@ -163,7 +140,7 @@ steps() {
     phase client-contracts "build:contracts (the client's tree)"
     (cd "$S/client/packages/dispatch" && bun run build:contracts)
     phase client-web "build:web (the client's tree)"
-    (cd "$S/client/packages/dispatch" && bun run build:web)
+    (cd "$S/client/packages/dispatch" && bun --bun run build:web)
     client_dist=$S/client/packages/dispatch/web/dist
     if [ ! -f "$client_dist/index.html" ]; then
       echo "the client's build:web wrote no $client_dist/index.html"
@@ -172,7 +149,6 @@ steps() {
     disk
   fi
 
-  # 4. The spec, alone.
   phase playwright "playwright"
   export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
   export PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/report.json"
@@ -195,7 +171,6 @@ steps() {
   mv e2e/test-results "$OUT/test-results" 2> /dev/null || true
   disk
 
-  # 5. Each row, with its errors and every attachment, read from the JSON report.
   phase rows "rows"
   if [ ! -s "$OUT/report.json" ]; then
     echo "Playwright wrote no JSON report"
@@ -237,8 +212,6 @@ if [ "$worked" -ne 0 ]; then
   echo "THE RUN STOPPED IN STAGE $stage, EXIT $worked"
 fi
 
-# 6. The report directory, as one tarball, with the pod's own credential, which no process's
-#    arguments carry.
 token() {
   curl -sS -H 'Metadata-Flavor: Google' \
     "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |

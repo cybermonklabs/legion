@@ -16,12 +16,11 @@ import (
 // neither the issue nor an issue above it names a repository of its own (refs.IssueRepoResolved,
 // over projects.default_repo). A project has one or none.
 //
-// The write belongs to the deployment and to no person, so its route is scopeDeployment and
-// declares no personal scope (its route file). The default decides the repository of every issue
-// of the project that names none, so a credential that names one project is refused it by name,
-// the project its path names included. The credential the deployment configured writes it, and
-// so does a person. PATCH /api/v2/projects/{key} writes it as its default_repository member
-// (patchProjectV2), by the same rule and through the same write.
+// The write belongs to the deployment, so its route is scopeDeployment and requires the settings
+// scope. The default decides the repository of every issue of the project that names none, so a
+// credential that names one project is refused it by name, the project its path names included.
+// PATCH /api/v2/projects/{key} writes it as its default_repository member (patchProjectV2), by
+// the same rule and through the same write.
 
 // projectDefaultRepository is what the route answers: the project, and the default it holds now,
 // null for none.

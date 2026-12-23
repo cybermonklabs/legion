@@ -87,7 +87,6 @@ commands:
                   build the pinned golangci-lint at path
 `
 
-// commands are the subcommands, each run with the working directory and its own arguments.
 var commands = map[string]func(dir string, args []string, stdout io.Writer) error{
 	"write":               runWrite,
 	"lint":                runLint,
@@ -97,7 +96,6 @@ var commands = map[string]func(dir string, args []string, stdout io.Writer) erro
 	"build-golangci-lint": runBuildGolangci,
 }
 
-// errUsage is a command line that names no command or a wrong one.
 var errUsage = errors.New("usage")
 
 func main() {
@@ -109,8 +107,6 @@ func main() {
 	os.Exit(run(dir, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run runs the command that args name from dir, which must be packages/envoy, and returns the
-// exit status: 2 for a usage error, 1 for a failure.
 func run(dir string, args []string, stdout, stderr io.Writer) int {
 	var err error
 	if len(args) == 0 {
@@ -132,18 +128,12 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// repository is the checkout that the command reads and writes.
 type repository struct {
-	// envoy is packages/envoy, the command's working directory.
-	envoy string
-	// root is the repository's root, two directories above envoy.
-	root string
-	// modulePath is the module path of packages/envoy/go.mod.
+	envoy      string
+	root       string
 	modulePath string
 }
 
-// findRepository takes the repository's root from dir, which must be packages/envoy: it refuses a
-// dir where go.mod or ../../.dispatch/architecture is absent, naming it.
 func findRepository(dir string) (repository, error) {
 	repo := repository{envoy: dir, root: filepath.Join(dir, "..", "..")}
 	for _, need := range []struct {
@@ -168,7 +158,6 @@ func findRepository(dir string) (repository, error) {
 	return repo, nil
 }
 
-// modulePath reads the module directive of a go.mod file.
 func modulePath(goMod []byte) (string, error) {
 	for line := range strings.Lines(string(goMod)) {
 		code, _, _ := strings.Cut(line, "//")

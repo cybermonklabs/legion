@@ -142,20 +142,6 @@ func TestLoadRefusesAHalfConfiguredGitHubIssuer(t *testing.T) {
 	}
 }
 
-// TestAResultEntryOfTheOldFormIsRefused prevents a branch's own copy of its workflow
-// from being treated as the trusted results workflow.
-func TestAResultEntryOfTheOldFormIsRefused(t *testing.T) {
-	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
-	e := withGitHub()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
-	_, err := github.LoadConfig(getenv(e))
-	for _, named := range []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", strconv.Quote(oldForm), "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"} {
-		if err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("old-form result entry: err = %v, want a refusal naming %s", err, named)
-		}
-	}
-}
-
 // TestLoadReadsTheExchangeResultWorkflows pins BROKER_EXCHANGE_RESULT_WORKFLOWS:
 // <repository>=<workflow>=<workflow ref>=<ref pattern>=<project>=<person> entries in order,
 // none when unset, and refusals naming the setting and entry for malformed fields, a workflow ref

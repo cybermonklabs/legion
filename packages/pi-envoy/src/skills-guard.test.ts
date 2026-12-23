@@ -18,14 +18,7 @@ import {
   unresolvedAgentDispatches,
 } from "@legion/pi-shared/test/skills-guard";
 
-// The rules (`@legion/pi-shared/test/skills-guard`) over the skills this package stages into
-// dist/skills: the partition scripts/pi-plugin-prepack.sh gives @sjawhar/pi-envoy, staged here as
-// its prepack stages it. A `skill://` link resolves by name through Oh My Pi's discovery, and a
-// session with this plugin alone finds no other plugin's skills, so it is held to this partition.
 const packageRoot = path.resolve(import.meta.dir, "..");
-// LEGION_TEST_OMP names the pinned Oh My Pi binary, as in extensions/dispatch-first-omp.test.ts: the
-// omp tool its target declares. A run without one skips the rule that reads it, except on GitHub
-// Actions.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 let staged: string;
@@ -54,8 +47,6 @@ test("the injected dispatch-first skill fits its budget on every host", () => {
   const file = dispatchFirstSkillFile(staged);
   const skill = readFileSync(file, "utf8");
   expect(skill.split("\n").length).toBeLessThan(60);
-  // Oh My Pi and Claude Code inject the marker-wrapped body. Claude Code keeps a hook's context
-  // whole up to 10,000 characters; 6,000 leaves room for a later edit.
   expect(readDispatchFirstContext(file).length).toBeLessThan(6_000);
 });
 
@@ -67,10 +58,6 @@ test("every relative link resolves to a file inside the staged partition", () =>
   expect(brokenRelativeLinks(staged)).toEqual([]);
 });
 
-// This plugin's skills reach every session with Dispatch, including one with no other plugin
-// installed (the Envoy entry injects dispatch-first into each request), so a task agent they
-// dispatch must come with this plugin (`agents/`, which ships none today) or with Oh My Pi itself
-// (what `omp agents unpack` writes, read off the pinned binary rather than listed here).
 test.skipIf(omp === undefined && !onActions)(
   "every task agent the staged skills dispatch is one this plugin ships or Oh My Pi bundles",
   async () => {

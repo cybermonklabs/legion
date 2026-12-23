@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// stopSettlementShort makes each settlement of room that writes a version stop short before its
-// commit, while stop answers true: its transaction rolls back having written nothing into the
-// room, so the document still owes the settlement (settleRoomWithin).
 func stopSettlementShort(service *Service, room string, stop func() bool) {
 	service.afterSettleVersionWrite = func(settled string) error {
 		if settled == room && stop() {
@@ -27,18 +24,6 @@ func stopSettlementShort(service *Service, room string, stop func() bool) {
 	}
 }
 
-// newSettleRetryService is newTestService on fake: a document service (newSeamService) on a store
-// of its own that holds one document of the issue DOC-1 (createDocument), whose form gate finds no
-// break (formKept). Its clock (Deps.Clock) is fake and its settle delay an hour, so no settle timer
-// runs a settlement of its own: the one a write arms is pending until SettleIssueDocuments takes it
-// (settleOwedNow). SettleIssueDocuments' budget and its pause between attempts run on that clock, a
-// fake that moves only as the test moves it; so does the compaction queue, which arms its worker's
-// timer on it for a room's first check, compactTail after a commit or a load notes the room
-// (noteStoredUpdates), as the test's writes do. The queue is paused here, as Quiesce pauses it,
-// before the test writes anything: paused, it takes no note and arms nothing, so what is armed on
-// fake is the settlements' alone. It stays paused: Shutdown stops a paused queue as it stops a
-// running one, since shutDown wakes the worker, which waits on no timer while paused and returns
-// once it finds the queue shut.
 func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -51,11 +36,6 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 	return service, artifactID
 }
 
-// settleInBackground runs SettleIssueDocuments for the issue DOC-1 on a goroutine of its own, so
-// the test moves the service's clock while the call waits on it, and returns the channel the
-// call's result is sent on. The call runs on testwait.Context(t), so a test that ends early
-// cancels the call's pause and its wait for the room's appends, both on a fake nothing moves,
-// rather than leaving the call blocked for good.
 func settleInBackground(t *testing.T, service *Service) <-chan error {
 	settled := make(chan error, 1)
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
@@ -65,12 +45,6 @@ func settleInBackground(t *testing.T, service *Service) <-chan error {
 	return settled
 }
 
-// passRetryPause waits until the pause SettleIssueDocuments takes after attempt is armed on fake,
-// issueSettleRetryPause from fake's present, and nothing else is: the whole pause, which the
-// budget would cut short once nearly spent, with neither the wait an attempt arms for the room's
-// appends (bounded by the budget's end) nor the settle timer the call takes in its place still
-// pending. It then moves fake past the pause, which starts the next attempt. A result on settled,
-// the call's, fails the wait at once: a call that returned takes no pause.
 func passRetryPause(t *testing.T, fake *clocktest.Fake, attempt int, settled <-chan error) {
 	t.Helper()
 	due := fake.Now().Add(issueSettleRetryPause)
@@ -101,7 +75,6 @@ func TestSettlingAnIssuesDocumentsRetriesASettlementThatStoppedShort(t *testing.
 	actor := model.Actor{Kind: "session", ID: "retried-asking-session"}
 	writeThroughLedger(t, service, artifactID, actor, freshBlock, withoutVersion)
 
-	// The first attempt stops short before its commit; the next commits.
 	var attempts atomic.Int32
 	service.afterSettleWarm = func(room string) {
 		if room == artifactID {

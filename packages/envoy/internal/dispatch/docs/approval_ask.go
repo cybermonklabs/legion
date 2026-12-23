@@ -45,9 +45,6 @@ func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []s
 	return openApprovalAskAmong(ctx, tx, artifactIDs, nil)
 }
 
-// openApprovalAskAmong is OpenApprovalAskForDocuments with each ask of restored, whose restore the
-// caller's transaction has queued and not yet written (WriteRestoredAsks), read as that restore
-// leaves it: open, with no answer and no resolution.
 func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
 	args := []any{artifactIDs}
@@ -75,16 +72,6 @@ func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored 
 	return nil, fmt.Errorf("read open approval ask: %w", err)
 }
 
-// openApprovalAsk is OpenApprovalAsk as this transaction's own writes left it: the row a version
-// write of this transaction moved to its version (MoveApprovalAsk), edited_at included, else the
-// stored one, where a request whose restore this transaction queued reads open (the reopen's
-// follow, FollowClosedIssueVersions). A request naming several documents is held under each of
-// them (recordPendingApproval), so whichever document a later read finds it by - the carry that
-// follows the move, or the follow's move of the request's next document - reads the one row. A
-// request this transaction's carry has answered (answerApprovalAsk, which records the answered
-// row) is open no longer, so this answers none: the carry's answer is the one write that closes
-// the request, and refuseSecondCarry fails every later version write of that document in the same
-// transaction, so no reader that goes on to commit finds the entry either way.
 func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.Ask, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if ask := ledger.approvals[artifactID]; ask != nil {
@@ -140,25 +127,6 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement, origins)
 }
 
-// moveApprovalAsk is MoveApprovalAsk with stored, the version's row as the store holds it, or
-// its markdown alone where it is no stored version's (its SchemaVersion 0), and tree, the tree
-// that markdown was rendered from where the caller holds it (nil where it does not, and the
-// keep-turn rule reads stored back into a tree when it needs one: changesAskAttributesAlone), and
-// keptEditor, the editor a settlement on the document's closed issue kept, set by a settlement's
-// version that adds none of that editor's text and so names SettlementActor as mover
-// (versionWrite.keptEditor). A request that names a version before the one this version follows
-// was moved by none of the versions between, so each was written while the issue was closed
-// (versionWrite.closedIssue), and its move names keptEditor, as the reopen's move to such a
-// version does (FollowClosedIssueVersions). The rule takes those versions to hold that editor's
-// text; no stored version says whose text each added, so a version the close alone produced, or
-// one a settlement wrote for another edit, is read the same way. A request that names the version
-// this one follows moves over this version's text alone, in mover's name.
-//
-// The version the keep-turn rule reads is a stored one: the request names a version written
-// before this transaction, since the one transaction that moves a request with bySettlement set
-// writes at most one version of the document (a settlement's) or none (the reopen's follow). The
-// rule compares with that version, the one the request names, whatever versions a closed issue's
-// settlements wrote since, which moved no request.
 func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
@@ -265,9 +233,6 @@ func rewriteApprovalAsk(
 	sink := eventSink(ctx)
 	previous := model.NewAskEditPrevious(*ask)
 	ask.Question = ApprovalQuestion(documents, summary)
-	// A fresh approval rather than the old one changed in place: the event below keeps its own
-	// copy of the row, which a later rewording of the same request in this transaction must not
-	// reach before the event is appended.
 	reworded := *ask.Approval
 	reworded.Documents = documents
 	ask.Approval = &reworded
@@ -280,9 +245,6 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return fmt.Errorf("index approval ask: %w", err)
 	}
-	// The edit's time beside the spec of the request's issue, in one statement: a request is on
-	// no block and has no anchor, so its question map document, which its ask.edited names, is the
-	// project document that owns it, else that spec (refs.AskScopeOf).
 	var editedAt time.Time
 	var issueSpec *string
 	if err := tx.QueryRow(ctx, `select clock_timestamp(), `+refs.IssueSpec(`$1::text`), ask.IssueKey).Scan(&editedAt, &issueSpec); err != nil {
@@ -290,12 +252,6 @@ func rewriteApprovalAsk(
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
 	row := *ask
-	// The rewording is a revision of the request's question part, read through the one reader,
-	// which its ask.edited names beside the request's own references. The parts are planned from
-	// the row the update below writes, which the read of the index does not show yet, and written
-	// in that same step; the row carries the edited_at that update sets, so the plan marks the
-	// request edited without reading it back. The question's reconciliation is queued before the
-	// parts, so the parts' step settles the forms queue (questionReconciled).
 	changes, parts, err := planAskPartsCounted(ctx, tx, reader, row, editedAt, true, changes)
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)

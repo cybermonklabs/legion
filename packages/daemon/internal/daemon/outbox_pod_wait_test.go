@@ -518,7 +518,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if enqueue {
 					// Replace the task's step before its next start, as the workflow does. Each
-					// deployment role must own the open run the shared start fence reads.
+					// role of the plan must own the open run the shared start fence reads.
 					open, err := runner.records.OpenRuns(ctx, tx, []string{issue.Key})
 					if err != nil {
 						return err

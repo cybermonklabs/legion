@@ -1,26 +1,13 @@
-/**
- * Codex's own records of a thread's close, read from the Codex home of the app server that ran it:
- * the logs database (`logs_<n>.sqlite`) and the app server's trace (`daemon.stderr.log`, JSON lines
- * of the hook runtime and command runner, which daemon() in codex-shared-real.test.ts turns on).
- * A record is taken only where its own fields identify it (a span by its name and target, an event
- * by its target, level and message): a line that carries a SessionEnd mark and reads as no such
- * record is listed, as not in the catalogue where its target is one the catalogue holds and as
- * unreadable otherwise, never matched loosely and never passed over.
- * It also picks which daemon.stderr.log lines the failure dump in codex-shared-real.test.ts
- * prints: the last 12 (DUMP_LINES) of those it would print with no RUST_LOG.
- */
 import { Database } from "bun:sqlite"
 import { closeSync, openSync, readdirSync, readSync } from "node:fs"
 import { join } from "node:path"
 
-// Codex prunes daemon.stderr.log once it passes 1 MiB, so this reads every live trace whole.
 export const TRACE_READ_LIMIT = 2 * 1024 * 1024
 export const RECORDS_LIMIT = 4096
 const LINE_LIMIT = 600
 const QUOTE_LIMIT = 200
 const LIST_LIMIT = 6
 export const LOGS_ROW_LIMIT = 1000
-// The app server writes the logs database while the records read it.
 const LOGS_BUSY_MS = 2000
 const DUMP_LINES = 12
 
@@ -31,13 +18,7 @@ const RUN_SPAN = "run_session_end_hooks"
 const COMMAND_SPAN = "codex.hooks.command"
 const UNLOAD_TARGET = "codex_app_server::request_processors::thread_lifecycle"
 const LOGS_DATABASE = /^logs_[0-9]+\.sqlite$/
-// A logs row written inside a run_session_end_hooks span carries the span in its path.
 const RUN_SPAN_PATH = /(?:^|:)run_session_end_hooks(?:\{[^}]*\})?:/
-// Every span these targets declare in Codex 0.172.0's source (rust-v0.172.0, 3d86e43b:
-// core/src/hook_runtime.rs, hooks/src/engine/command_runner.rs, core/src/session/turn_context.rs),
-// each at level trace, so each new and close line of one is TRACE.
-// check-codex-shared.sh runs other versions, which can log a line of these targets that this
-// catalogue does not hold, so such a line is named with both versions.
 const CATALOGUE_VERSION = "codex-cli 0.172.0"
 const DECLARED_SPANS = new Map<string, readonly string[]>([
   [
@@ -52,8 +33,6 @@ const DECLARED_SPANS = new Map<string, readonly string[]>([
   [COMMAND_TARGET, [COMMAND_SPAN]],
   [CONTEXT_TARGET, ["turn_context.make", "turn_context.build"]],
 ])
-// Every event those targets log, by target and level, with its message as the source writes it:
-// an argument matches any text. command_runner.rs logs none.
 const DECLARED_EVENTS = new Map<string, readonly RegExp[]>([
   [
     `${RUN_TARGET} WARN`,
@@ -72,8 +51,6 @@ const DECLARED_EVENTS = new Map<string, readonly RegExp[]>([
     ],
   ],
 ])
-// A SessionEnd span's line carries its span name or event, or the target that writes it, so a line
-// that lost or changed any one field still carries one of these, and is read, never passed over.
 const INDICATORS = ["run_session_end_hooks", "SessionEnd", RUN_TARGET, COMMAND_TARGET]
 const NO_TARGET_LINE = `the trace has no line that names ${RUN_TARGET} or ${COMMAND_TARGET}`
 const COLUMNS = "id, ts, ts_nanos, level, target, feedback_log_body"
@@ -84,9 +61,6 @@ const THREAD_ROWS_READ = `the first ${LOGS_ROW_LIMIT} rows of this thread by id 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/
 const utf8 = new TextDecoder("utf-8", { fatal: true })
 
-/** One thread's close: the Codex home of the app server that ran the thread, what `codex --version`
- *  prints for that app server's binary, and the test's clock in ms from just before the close to
- *  the end of the wait. */
 export interface ThreadClose {
   readonly codexHome: string
   readonly codexVersion: string
@@ -99,7 +73,6 @@ type Json = Readonly<Record<string, unknown>>
 type Read<T> = { readonly value: T } | { readonly why: string }
 
 interface SpanLine {
-  /** Nanoseconds since the epoch, from the line's own timestamp. */
   readonly at: bigint
   readonly timestamp: string
   readonly message: "new" | "close"
@@ -111,9 +84,7 @@ interface SpanGroup {
   readonly news: readonly SpanLine[]
   readonly closes: readonly SpanLine[]
   readonly single: boolean
-  /** The first new line's time, undefined for a group with no read new line. */
   readonly first: bigint | undefined
-  /** The last close line's time, undefined for a group whose new lines outnumber its close lines. */
   readonly last: bigint | undefined
 }
 
@@ -123,10 +94,8 @@ type TraceLine =
   | { readonly kind: "uncatalogued"; readonly what: string; readonly at: bigint | undefined }
   | undefined
 
-/** A trace line that may be a run_session_end_hooks or SessionEnd hook line that no rule reads. */
 interface Unplaced {
   readonly number: number
-  /** Nanoseconds since the epoch, from the line's own timestamp, where it has a readable one. */
   readonly at: bigint | undefined
 }
 
@@ -169,7 +138,6 @@ function reason(error: unknown): string {
   return `${code}: ${error.message}`
 }
 
-/** A timestamp's time to the nanosecond, as precise as its own fraction gives it. */
 function timestampNanos(timestamp: string): bigint | undefined {
   const match = TIMESTAMP.exec(timestamp)
   const ms = match === null ? Number.NaN : Date.parse(`${match[1]}Z`)
@@ -181,17 +149,10 @@ function msNanos(ms: number): bigint {
   return BigInt(ms) * 1_000_000n
 }
 
-/** Whether `at` lies in the close's window, both ends included. */
 function inWindow(close: ThreadClose, at: bigint): boolean {
   return msNanos(close.from) <= at && at <= msNanos(close.to)
 }
 
-/** A run_session_end_hooks or SessionEnd command span's new or close line, undefined for a line
- *  read as neither, or why the line cannot be read. A line with no indicator is neither; one with
- *  an indicator is neither only when it is exactly what its target writes for another declared
- *  span, or an event its target logs, by target, level and message. A span or event of a target
- *  the catalogue holds that the catalogue does not hold is uncatalogued. An unreadable or
- *  uncatalogued line carries its time where it has a readable one. */
 function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!INDICATORS.some((mark) => bytes.includes(mark))) return undefined
   let at: bigint | undefined
@@ -251,9 +212,6 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
       `${message} line of span ${JSON.stringify(name)} at level ${level} of target ${target}`,
     )
   }
-  // A span's own new or close line is TRACE and comes from the target that declares the span, and
-  // a command span sits in its event's run span: a SessionEnd command in run_session_end_hooks, no
-  // other command there.
   if (level !== "TRACE") {
     return unreadable(
       `${message} line of span ${JSON.stringify(name)} at level ${level}, not TRACE`,
@@ -286,9 +244,6 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   return { kind: run ? "run" : "command", line: { at, timestamp, message, span, number } }
 }
 
-/** Spans from their new and close lines, in file order. The lines name no span instance, so a
- *  group runs from a new line with no such span open until none is open again, and only a group
- *  of one new and one close line pairs them. */
 function spanGroups(lines: readonly SpanLine[]): SpanGroup[] {
   const groups: { news: SpanLine[]; closes: SpanLine[] }[] = []
   let current: { news: SpanLine[]; closes: SpanLine[] } | undefined
@@ -406,9 +361,6 @@ function rowNanos(row: LogRow): bigint {
   return BigInt(row.ts) * 1_000_000_000n + BigInt(row.ts_nanos)
 }
 
-/** Whether the group's time range meets `[low, high]`, both ends included: a group with no read
- *  new line meets every time before its close line, and one with no read end every time after
- *  its first new line. A group covers a time it meets as `[time, time]`. */
 function meets(group: SpanGroup, low: bigint, high: bigint): boolean {
   return (
     (group.first === undefined || group.first <= high) &&
@@ -485,7 +437,6 @@ function spanCount(groups: readonly SpanGroup[]): number {
   return groups.reduce((sum, group) => sum + Math.max(group.news.length, group.closes.length), 0)
 }
 
-/** The first and last trace line numbers of `groups`' read lines. */
 function lineRange(groups: readonly SpanGroup[]): string {
   const lines = groups.flatMap((group) => [...group.news, ...group.closes])
   const numbers = lines.map(({ number }) => number)
@@ -494,10 +445,6 @@ function lineRange(groups: readonly SpanGroup[]): string {
   return low === high ? `trace:${low}` : `trace:${low}-${high}`
 }
 
-/** `groups`' time range as their read lines give it. A group whose new lines outnumber its close
- *  lines has no read end, and the lines name no span instance, so the range is the groups', not
- *  any one span's. No caller passes a group with no read new line: runRefusal and hookRefusal
- *  name such a group by its close line first. */
 function groupRange(groups: readonly SpanGroup[], name: string): string {
   const count = spanCount(groups)
   const read = `${groups.length} read-line group${groups.length === 1 ? "" : "s"}`
@@ -506,7 +453,6 @@ function groupRange(groups: readonly SpanGroup[], name: string): string {
   return `the time range of ${read} of ${spans} at ${lineRange(groups)}${open ? ", unbounded at its end" : ""}`
 }
 
-/** A SessionEnd hook's outcome as one of its lines gives it: Codex records it on the close line. */
 function outcomeText(line: SpanLine): string {
   const outcome = line.span["hook.command_outcome"]
   if (line.message === "new") return "outcome not read from a new line"
@@ -514,7 +460,6 @@ function outcomeText(line: SpanLine): string {
   return `outcome ${JSON.stringify(outcome)}`
 }
 
-/** A SessionEnd hook's own fields: the outcome Codex records on its close line, and its timeout. */
 function hookFields(line: SpanLine): string {
   const timeout = line.span["hook.timeout_sec"]
   const limit =
@@ -571,8 +516,6 @@ function spanItems(trace: Read<Trace>, close: ThreadClose, hook: boolean): strin
   )
 }
 
-/** That the logs read hold no row of `what` in the window, with the bound of the read where its
- *  query stopped at it. */
 function absent(what: string, limited: boolean, read: string): string {
   const none = `no row of ${what} in this window`
   return limited ? `the read logs have ${none} among ${read}` : `the logs have ${none}`
@@ -582,8 +525,6 @@ function noInsideRow(logs: Logs, thread: string): string {
   return absent(`thread ${thread} written inside ${RUN_SPAN}`, logs.rowsLimited, THREAD_ROWS_READ)
 }
 
-/** `trace line <n> carries a SessionEnd indicator`, or `trace lines <a>, <b> carry` it, with the
- *  pronoun that names one of them. */
 function candidates(lines: readonly Unplaced[]): {
   readonly subject: string
   readonly each: string
@@ -596,8 +537,6 @@ function candidates(lines: readonly Unplaced[]): {
   }
 }
 
-/** Why the read run groups that cover a row's time give it no one span with a new and a close
- *  line. */
 function runRefusal(containing: readonly SpanGroup[], where: string, to: number): string {
   const [group] = containing
   if (group === undefined) {
@@ -619,8 +558,6 @@ function runRefusal(containing: readonly SpanGroup[], where: string, to: number)
   return `${where} lies in ${groupRange(containing, RUN_SPAN)}; ${tail}`
 }
 
-/** Why the read hook groups that meet a run's time range give it no one hook with a new and a
- *  close line inside that range. */
 function hookRefusal(meeting: readonly SpanGroup[], span: string): string {
   if (meeting.length === 0) {
     return `${span}: no group of the trace's read SessionEnd hook lines meets its time range`
@@ -636,11 +573,6 @@ function hookRefusal(meeting: readonly SpanGroup[], span: string): string {
   return `${span}: its time range meets ${groupRange(meeting, "SessionEnd hook")}; ${tail}`
 }
 
-/** Which run_session_end_hooks span and SessionEnd hook are this close's, by the read lines: the
- *  span of the one read-line group that covers the thread's logs row written inside one, when that
- *  group is one new and one close line, and the one hook group that meets that span's time range,
- *  when it is one new and one close line inside it. The trace and the logs are stamped by one
- *  clock, the app server's. */
 function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): string {
   if ("why" in logs) return "not attributed: the logs database was not read"
   const row = logs.value.inside[0]
@@ -651,15 +583,11 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
   if (!traced) {
     return `not attributed: ${NO_TARGET_LINE}, though ${where} was written inside ${RUN_SPAN}`
   }
-  // A line with no readable time may be a span that contains the row or the hook.
   const untimed = unplaced.filter((line) => line.at === undefined)
   if (untimed.length > 0) {
     const { subject, each } = candidates(untimed)
     return `not attributed: ${subject} but no readable time, so ${each} may be a ${RUN_SPAN} or SessionEnd hook line that cannot be placed in time, and no time join is unique`
   }
-  // Only a timed line inside the window may be this close's own span or hook line. One outside it
-  // can still be a span line that would change how the read lines group, so every sentence below
-  // claims only what the read lines give.
   const here = unplaced.filter((line) => line.at !== undefined && inWindow(close, line.at))
   if (here.length > 0) {
     const { subject, each } = candidates(here)
@@ -758,8 +686,6 @@ function recordLines(close: ThreadClose): string[] {
   return lines
 }
 
-/** At most RECORDS_LIMIT characters: whole lines, each cut at LINE_LIMIT, then one line that says
- *  how many lines were left out. */
 export function boundedRecords(lines: readonly string[]): string {
   const kept: string[] = []
   let size = 0
@@ -776,13 +702,6 @@ export function boundedRecords(lines: readonly string[]): string {
   return kept.join("\n")
 }
 
-/**
- * Codex's own records of one thread's close, for the message of a SessionEnd wait that timed out:
- * whether the app server unloaded the thread, its run_session_end_hooks span and SessionEnd hook
- * (start, end, outcome, duration and timeout), which of those are this close's, and the thread's
- * logs rows inside that span. Each record names its source, a logs row id or a trace line; a record
- * neither source holds says so, and a source it cannot read says why. Never throws.
- */
 export function sessionEndRecords(close: ThreadClose): string {
   try {
     return boundedRecords(recordLines(close))
@@ -794,10 +713,6 @@ export function sessionEndRecords(close: ThreadClose): string {
   }
 }
 
-/** Whether the failure dump prints a daemon.stderr.log line as it did with no RUST_LOG: one that
- *  names the plugin's server, a hook or an error. With no RUST_LOG Codex 0.172.0 writes only its
- *  ERROR events there, so a trace event at any other level is one the hook trace's RUST_LOG adds;
- *  the wait's own message gives that trace's SessionEnd records. */
 function dumpedDaemonLine(line: string): boolean {
   if (!/envoy-channel|hook|ERROR/.test(line)) return false
   try {
@@ -808,8 +723,6 @@ function dumpedDaemonLine(line: string): boolean {
   }
 }
 
-/** The daemon.stderr.log lines the failure dump prints: the last DUMP_LINES of those it printed
- *  with no RUST_LOG, so no line the hook trace adds takes the place of one of them. */
 export function dumpedDaemonLines(lines: readonly string[]): string[] {
   return lines.filter(dumpedDaemonLine).slice(-DUMP_LINES)
 }

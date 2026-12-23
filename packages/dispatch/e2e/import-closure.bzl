@@ -9,8 +9,7 @@ import whose path is computed, unless it is inside a callback that Playwright ru
 (page.evaluate, evaluateHandle), whose module the served web build offers. A group's test key
 holds the directory's contents, not every file the action read: an edit to a module none of the
 group's files import runs the action again, which writes the same directory, and the test's key
-stays as it was. :import_closure_fixture_test in packages/dispatch/BUILD.bazel runs the rule on a
-fixture harness.
+stays as it was.
 """
 
 def _e2e_import_closure_impl(ctx):

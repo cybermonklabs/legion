@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Shutdown's drain waits for each room's appends to land before it settles the room, and a
-// shutdown's settlement waits a bounded time for its document's lock. Neither wait is the
-// settlement's own work, so what each costs is the question here: a wait that polls costs the
-// process a wake-up every millisecond for as long as the room's appends lag, and a lock wait that
-// polls costs the database a statement every millisecond. (A timer's settlement waits for no
-// append: it stores the room's unstored updates itself, Ledger.flushThrough.)
-
 // A room's append held while Shutdown drains the room: the drain waits for it
 // (waitForDurableAppends) and settles the document once it lands. Its wait wakes when the append
 // lands and on nothing else, and the drain's settlement starts on the wake the landing gives it.
@@ -59,8 +52,6 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	appends := &heldStore{VersionedStore: persist, room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	serviceClock := clocktest.Held()
 	service := newShutdownTestServiceOn(t, database, appends, serviceClock, nil)
-	// Registered after the service, so it runs before its shutdown: a row that fails while the
-	// room's append is held lets it go rather than leave that shutdown waiting on it.
 	testcleanup.Add(t, appends.let)
 	service.settlementWoke = func(room string) {
 		if room == artifactID && counting.Load() {
@@ -168,8 +159,6 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	}
 	unlock()
 
-	// pg_advisory_xact_lock is the lock that waits; pg_try_advisory_xact_lock, which gives up at
-	// once, is not it, and the shutdown's settlement sends none.
 	if locks := tracer.statements(artifactID, "pg_advisory_xact_lock(hashtext(", since); locks != 1 {
 		t.Errorf("the shutdown's settlement sent %d waiting lock statements for the document, want 1", locks)
 	}
@@ -187,9 +176,6 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	}
 }
 
-// lockWaitsUnder reports whether a pipeline recorded since sets lock_timeout to timeout and then,
-// in that pipeline, takes room's transaction-level advisory lock with the statement that waits for
-// it (pg_advisory_xact_lock, not pg_try_advisory_xact_lock).
 func (t *statementTracer) lockWaitsUnder(room, timeout string, since int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -208,9 +194,6 @@ func (t *statementTracer) lockWaitsUnder(room, timeout string, since int) bool {
 	return false
 }
 
-// armedBeyond is the deadlines of armed that before does not hold, each as often as armed holds
-// it more times than before does: what a fake's timers gained since before was read, whatever
-// it lost meanwhile.
 func armedBeyond(before, armed []time.Time) []time.Time {
 	left := slices.Clone(before)
 	var gained []time.Time
@@ -224,8 +207,6 @@ func armedBeyond(before, armed []time.Time) []time.Time {
 	return gained
 }
 
-// appendWaiters is how many waits for room's appends its record counts (waitForRoomIdle,
-// askRoomAppends), read under the record's lock; none when the room has no record.
 func appendWaiters(service *Service, room string) int {
 	state := service.lockExistingState(room)
 	if state == nil {

@@ -467,8 +467,7 @@ func (s *server) markInboxReadUnder(
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
-// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it.
 //
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself

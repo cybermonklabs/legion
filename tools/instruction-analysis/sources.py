@@ -21,9 +21,6 @@ _PG_PASSWORD = re.compile(r'(?i)\b(postgres(?:ql)?://[^/\s:@]+:)[^/\s@]+(@)')
 
 
 FIELD_LIMIT = 256 * 1024
-# Larger than the upstream 16 KiB key envelope and all fixed-size
-# formats here. A field with no safe cut is withheld, not scanned in
-# a giant regex call or split inside an opaque value.
 FIELD_OVERLAP = 32 * 1024
 WITHHELD_FIELD = '[redacted oversized field]'
 
@@ -37,9 +34,6 @@ def redact_field(text, scan, *, limit=FIELD_LIMIT, overlap=FIELD_OVERLAP):
     def withhold():
         return WITHHELD_FIELD + '\n' * text.count('\n')
 
-    # A PEM envelope can extend across any number of lines, and some
-    # named values permit unbounded whitespace. Do not assume the
-    # finite overlap is a cap on those matches.
     if '-----BEGIN ' in text:
         return withhold()
     core = limit - 4 * overlap

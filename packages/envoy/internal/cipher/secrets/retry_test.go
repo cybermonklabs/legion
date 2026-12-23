@@ -296,8 +296,6 @@ func TestMintCallRetriesWhatItsClassifierRetries(t *testing.T) {
 			if tc.class != "" && (secrets.MintErrorClass(err) != tc.class || secrets.MintAttempts(err) != tc.attempts) {
 				t.Fatalf("Mint = %v (class %s, %d attempts); want class %s after %d attempts", err, secrets.MintErrorClass(err), secrets.MintAttempts(err), tc.class, tc.attempts)
 			}
-			// The token call's attempts, each counted once: no row's token call is ok at its
-			// first attempt, which the installations call's own ok would share.
 			samples := attemptSamples(registry)
 			for number, outcome := range tc.outcomes {
 				sample := `broker_mint_attempts_total{type="github-app",outcome="` + outcome + `",attempt="` + strconv.Itoa(number+1) + `"} 1`
@@ -375,8 +373,6 @@ func TestMintCallRetriesATransportFailure(t *testing.T) {
 func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// bound is the test's own context (testwait.Context), which ends a handler whose client never
-	// hangs up.
 	bound := testwait.Context(t)
 	var tokenCalls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,9 +381,6 @@ func TestMintCallTriesACancelledContextOnce(t *testing.T) {
 			return
 		}
 		tokenCalls.Add(1)
-		// Every token request carries a body (secrets' accessTokensBody), and the server notices
-		// the client hang up, which ends r.Context(), only once the handler has read the body
-		// whole; unread, the handler would wait until the test's own bound.
 		_, _ = io.Copy(io.Discard, r.Body)
 		cancel()
 		select {
@@ -454,8 +447,6 @@ func TestAMintsTransportFailureWhileItsContextLivesIsTheUpstreams(t *testing.T) 
 func TestAMintCallItsDeadlineEndsIsTheUpstreams(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	// bound is the test's own context (testwait.Context), which ends a handler whose client never
-	// hangs up.
 	bound := testwait.Context(t)
 	var tokenCalls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -640,7 +631,6 @@ func TestMintCallRetriesOnlyWhenTheDeadlineHoldsTheWaitAndAnAttempt(t *testing.T
 				ctx, cancel = context.WithDeadline(ctx, start.Add(tc.deadline))
 				defer cancel()
 			}
-			// began is when each attempt reached Google, from the start on the Retry's clock.
 			var mu sync.Mutex
 			var began []time.Duration
 			google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

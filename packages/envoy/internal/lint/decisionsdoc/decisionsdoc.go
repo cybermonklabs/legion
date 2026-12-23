@@ -27,12 +27,9 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package the rule reads.
 	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
-	// reader is the retired reader of an issue's decisions document, and keep the Keep of a
-	// decision.
-	reader = "issueDecisionsDocument"
-	keep   = "keepDecision"
+	reader     = "issueDecisionsDocument"
+	keep       = "keepDecision"
 )
 
 func run(pass *analysis.Pass) (any, error) {

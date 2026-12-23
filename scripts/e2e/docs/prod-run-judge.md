@@ -39,8 +39,3 @@ Times are read to the nanosecond ([`lib/dispatch-time.ts`](lib/dispatch-time.md)
 - `finish` started after the cross-issue need was satisfied.
 
 The judge keeps no rule of joined tester-and-reviewer steps or of a step that keeps its agent session through a key: main ships neither, and no check of the Verification document takes its evidence from such a rule.
-
-## Controls
-
-`bun test scripts/e2e/prod-run-judge.test.ts` breaks each rule once, among them a planned step that ended after the close and one that ended later in the same millisecond, a step run again after a return, and each missing record, which must be `UNKNOWN`.
-The fixture controls are not acceptance evidence.

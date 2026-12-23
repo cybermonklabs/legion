@@ -7,14 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// clickhouseGitStore sends every statement of a run to one replica, the first address the store
-// URL's host resolves to, as code survival's store does, so each of the run's reads sees what the
-// run wrote before it.
 type clickhouseGitStore struct {
-	client *telemetry.Client
-	// mergeQuorum is the insert_quorum of each insert into events.git_merges: every replica Keeper
-	// registers for the table, live or not, as readMergeQuorum read it at the start of the run. 0
-	// until then.
+	client      *telemetry.Client
 	mergeQuorum int
 }
 
@@ -26,16 +20,11 @@ func newClickhouseGitStore(ctx context.Context, endpoint string, login telemetry
 	return &clickhouseGitStore{client: pinned.client}, nil
 }
 
-// unknownTable is ClickHouse's exception code for a table or view the server does not have, and
-// unknownFunction its code for a parameterized view it does not have: a call such as
-// events.git_pull_roots(...) names an unknown table function there.
 const (
 	unknownTable    = 60
 	unknownFunction = 46
 )
 
-// mergeReplicas reads, on one server, every replica of events.git_merges Keeper registers: a
-// replica that is down counts, so a quorum insert fails while it is.
 const mergeReplicas = `SELECT length(mapKeys(replica_is_active)) AS replicas FROM system.replicas
 WHERE database = 'events' AND table = 'git_merges'` + jsonRows
 
@@ -53,9 +42,6 @@ func (s *clickhouseGitStore) readMergeQuorum(ctx context.Context) error {
 	return nil
 }
 
-// insert sends one insert. One into events.git_merges goes with insert_quorum of every replica,
-// one at a time, so it answers success only once every replica holds the part, and the run's
-// git_pr_runs rows, sent after it, never reach a replica before its merge rows.
 func (s *clickhouseGitStore) insert(ctx context.Context, table string, body []byte) error {
 	settings := "deduplicate_insert = 'disable'"
 	if table == "git_merges" {
@@ -95,8 +81,6 @@ ORDER BY run_at DESC LIMIT 1`+jsonRows)
 	return rows[0], nil
 }
 
-// pullItems takes each pull request's newest pr item: its state and merged then are the pull
-// request's.
 func (s *clickhouseGitStore) pullItems(ctx context.Context, repository string) ([]pullItem, error) {
 	return rowsOf[pullItem](ctx, s.client, `SELECT number, argMax(state, received_at) AS state, argMax(merged, received_at) AS merged,
     toUnixTimestamp64Milli(max(received_at)) AS received_ms
@@ -105,7 +89,6 @@ WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
 }
 
-// reviewItems keeps one item of each review and action: a delivery stored twice is two equal rows.
 func (s *clickhouseGitStore) reviewItems(ctx context.Context, repository string) ([]reviewItem, error) {
 	return rowsOf[reviewItem](ctx, s.client, `SELECT number, review_id, action, review_state, commit_id, author,
     toUnixTimestamp64Milli(ifNull(submitted_at, received_at)) AS submitted_ms
@@ -128,8 +111,6 @@ WHERE repository = `+quote(repository)+jsonRows)
 	return rows[0].First, nil
 }
 
-// prRuns reads with FINAL: run_at is events.git_pr_runs' version, so each pull request's row is
-// its newest.
 func (s *clickhouseGitStore) prRuns(ctx context.Context, repository string) ([]prRun, error) {
 	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(run_at) AS run_ms, head_sha, state
 FROM events.git_pr_runs FINAL
@@ -162,9 +143,6 @@ FROM events.git_approvals FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }
 
-// pullRoots reads the parameterized view events.git_pull_roots for project's issues. A store
-// whose view is not there yet answers unknownFunction, and one whose tree walk is not there yet
-// unknownTable; the run then writes no pair rows.
 func (s *clickhouseGitStore) pullRoots(ctx context.Context, project, at string) ([]pullRoot, bool, error) {
 	rows, err := rowsOf[pullRoot](ctx, s.client, `SELECT repository, number, root
 FROM events.git_pull_roots(issues = `+quote(project+"-%")+`, at = `+quote(at)+`)`+jsonRows)

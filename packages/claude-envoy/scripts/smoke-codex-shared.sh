@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
-# Run after release from a machine connected to production Envoy and Dispatch.
-# Use the requested Codex binary on PATH and an interactive terminal.
 set -euo pipefail
 
-# Once L1 has read the shared app server into baseline ("<pid> <start> <version>"), every verdict
-# line names the version of that server. Print that note for SERVER instead when it is given: the
-# server the smoke read, or "unknown" when it could not read one.
 server_note() {
   local server="${1-${baseline:-}}"
   [[ -z "$server" ]] || printf ' (app server %s)' "${server##* }"
 }
-# Print an UNKNOWN line for MESSAGE and exit 2 with no app-server check: the app-server check's own
-# verdict, which names SERVER when it is given, and a line that is no row's verdict.
 unknown_now() { printf 'UNKNOWN %s%s\n' "$1" "$(server_note "${@:2}")" >&2; exit 2; }
 unknown() {
   local message="$*"
@@ -29,8 +22,6 @@ pass() {
   same_server "${message%% *}"
   printf 'PASS %s%s\n' "$message" "$(server_note)"
 }
-# Read UNKNOWN for row ROW when an app server other than the one that served L1 serves it now. A row
-# runs this before it prints any verdict, so such a row reads UNKNOWN whatever its checks found.
 same_server() {
   local row="$1" now
   now="$(app_server)" || unknown_now "$row could not read the shared app server" unknown
@@ -39,9 +30,6 @@ same_server() {
 }
 
 mux() { tmux -f /dev/null -L "$socket" "$@"; }
-# Print the start time of process PID, field 22 of /proc/PID/stat. Return 1 for an exited process,
-# including zombies, and 2 when its identity cannot be read, after a line that starts with LEAD and
-# names the process as NAME.
 process_start() {
   local pid="$1" lead="$2" name="$3" stat
   local -a fields
@@ -58,7 +46,6 @@ process_start() {
   fi
   printf '%s\n' "${fields[19]}"
 }
-# Print the PID of Codex's PID record FILE, a whole number above 1.
 record_pid() {
   jq -ers 'select(length == 1) | .[0].pid | select(type == "number") |
     select(. > 1 and . <= 2147483647 and . == floor)' "$1" 2>/dev/null
@@ -88,7 +75,6 @@ stop_updater() {
           ["CODEX_HOME=" + $home]' >/dev/null 2>&1; then
       verified=1
     fi
-    # Recheck after reading argv and the environment, before either exact-PID signal.
     current="$(process_start "$pid" "FAIL cleanup" updater)" || {
       status=$?
       (( status == 1 )) && return 0
@@ -129,7 +115,6 @@ cleanup() {
   exit "$status"
 }
 
-# Print "<pid> <start> <version>" of this home's shared app server, or return 1 when a read fails.
 app_server() {
   local pid start reported
   local -a argv
@@ -164,7 +149,6 @@ assert_listed() {
   (( status == 1 )) || unknown "$row could not read the Dispatch roster"
   fail "$row did not list $id within 10 seconds"
 }
-# Print every rollout under this Codex home, each path ended by a NUL.
 rollouts() {
   find "$CODEX_HOME/sessions" -type f -name 'rollout-*.jsonl' -print0 2>/dev/null
 }
@@ -179,24 +163,17 @@ transcript_for() {
   done < <(rollouts)
   return 1
 }
-# Print the thread ID of rollout LOG, from the session_meta record on its first line.
 thread_id() {
   head -n 1 "$1" |
     jq -er 'select(.type == "session_meta") | .payload.id |
       select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))'
 }
-# Print the thread ID of every rollout under this Codex home, one per line.
 thread_ids() {
   local log
   while IFS= read -r -d '' log; do
     thread_id "$log" 2>/dev/null || true
   done < <(rollouts)
 }
-# Return 0 when one assistant reply record of rollout LOG holds NONCE; an empty NONCE matches any
-# reply. Codex writes a reply as a response_item message in every history mode, as an agent_message
-# event in legacy mode and as an item_completed AgentMessage in paginated mode. Text that a user, a
-# developer message, a tool or another agent wrote never matches, nor does reasoning: the Envoy
-# message that carries the nonce reaches the thread as a user message.
 heard() {
   jq -e -Rs --arg nonce "$2" '
     def reply:
@@ -212,14 +189,8 @@ heard() {
       end;
     split("\n") | any(.[] | fromjson? | reply? | strings; contains($nonce))' "$1" >/dev/null
 }
-# Print the verdict of the thread whose rollout is LOG: UNKNOWN when no reply of LOG can be read, a
-# missing or unreadable LOG among them; else FAIL when no reply holds OWN, the thread's own nonce,
-# or one holds OTHER, the nonce sent to another thread; else PASS. A thread's rollout holds a reply
-# once it has answered its first prompt, so a rollout the smoke can read never reads UNKNOWN in L2
-# or L5.
 reply_verdict() {
   local log="$1" own="$2" other="${3:-}"
-  # jq names a file it cannot open: that is no reply to read, not a delivery that failed.
   if ! heard "$log" "" 2>/dev/null; then
     echo UNKNOWN
   elif ! heard "$log" "$own" || { [[ -n "$other" ]] && heard "$log" "$other"; }; then
@@ -228,8 +199,6 @@ reply_verdict() {
     echo PASS
   fi
 }
-# Print L2's verdict from FIRST and SECOND, its threads' verdicts. FAIL comes first: one thread's
-# failure shows that isolation broke, whatever the other thread's reply reads.
 pair_verdict() {
   local first="$1" second="$2"
   if [[ "$first" == FAIL || "$second" == FAIL ]]; then
@@ -244,8 +213,6 @@ pair_verdict() {
     echo UNKNOWN both
   fi
 }
-# Print the one rollout whose thread is not in KNOWN_IDS (one ID per line) and that holds an
-# assistant reply. Return 1 when there is none and 2 when there is more than one.
 new_thread() {
   local known="$1" log id found=""
   while IFS= read -r -d '' log; do
@@ -263,7 +230,6 @@ operator() {
   read -r -p "Press Enter here when ready. " || unknown_now "Operator input ended"
 }
 
-# With no CODEX_SMOKE_VERSION, the version is the first field of the repository root's .codex-pin.
 version="${CODEX_SMOKE_VERSION:-}"
 [[ -n "$version" ]] || read -r version _ <"$(dirname -- "${BASH_SOURCE[0]}")/../../../.codex-pin" ||
   unknown "Could not read the default version from the repository root's .codex-pin; set CODEX_SMOKE_VERSION"
@@ -285,9 +251,6 @@ mkdir -p "$CODEX_HOME" "$work"/{first,second,overview}
 socket="envoy-smoke-${work##*.}"
 trap cleanup EXIT
 trap 'exit 2' INT TERM
-# Codex's managed updater installs the newest release about 5 minutes after the shared app server
-# starts and restarts the server on it, so later rows would run on another version. With automatic
-# updates off, a daemon start launches no updater. CODEX_SMOKE_NO_HOLD=1 writes nothing.
 if [[ "$no_hold" == 0 ]]; then
   settings="$CODEX_HOME/app-server-daemon/settings.json"
   { mkdir -p "${settings%/*}" && printf '%s\n' '{"updater":{"autoUpdateEnabled":false}}' >"$settings"; } ||
@@ -330,7 +293,6 @@ mux new-session -d -s probe -n first -c "$work/first" codex -m "$model"
 mux new-window -t probe -n second -c "$work/second" codex -m "$model"
 printf 'Attach from another terminal with tmux -L %q attach -t probe\n' "$socket"
 operator "In the first and second windows, trust the plugin hooks and send a first prompt. Wait for each answer."
-# Both threads have answered, so the shared app server runs. Every later row must run on it.
 served="$(app_server)" || unknown_now "L1 could not read the shared app server" unknown
 [[ "${served##* }" == "$version" ]] || unknown_now "L1 the shared app server is Codex ${served##* }, not $version" "$served"
 baseline="$served"
@@ -352,7 +314,6 @@ done
 (( ${#l1_failed[@]} == 0 )) || fail "L1 missing threads ${l1_failed[*]}"
 pass "L1 listed $first_id and $second_id"
 
-# Sending stays in the operator's Oh My Pi session. This script only observes Codex and Dispatch.
 seed="${work##*.}"
 nonce_first="envoy-first-$seed"
 nonce_second="envoy-second-$seed"
@@ -360,8 +321,6 @@ first_target="$first_id"
 second_target="$second_id"
 if [[ "${CODEX_SMOKE_MISROUTE_SECOND:-0}" == 1 ]]; then second_target="$first_id"; fi
 operator "From an Oh My Pi session send 'Reply with $nonce_first' to $first_target and 'Reply with $nonce_second' to $second_target. Wait for the replies."
-# The misroute control reads FAIL, not UNKNOWN: the second thread's rollout holds its reply to the
-# first prompt of L1, and not its nonce.
 first_verdict="$(reply_verdict "$first_log" "$nonce_first" "$nonce_second")"
 second_verdict="$(reply_verdict "$second_log" "$nonce_second" "$nonce_first")"
 case "$(pair_verdict "$first_verdict" "$second_verdict")" in

@@ -18,10 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// R24, the parent-status rule, is rule 1 of the issue tree, as the proved model in
-// packages/daemon/internal/core/lean/Cores/Tree states it: a closed issue of a project the rule
-// holds in has no open issue below it, at any depth and in any project. Dispatch keeps it with
-// three refusals and one move:
+// R24, the parent-status rule: a closed issue in a listed project has no open issue below it,
+// at any depth and in any project. Dispatch enforces it with three refusals and one move:
 //
 //   - the close of an issue of such a project is refused while an issue below it is open
 //     (parentStatusConflictOf);

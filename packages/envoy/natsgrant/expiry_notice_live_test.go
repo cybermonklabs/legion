@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The grant rows (TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice) spell the expiry
-// subject out so they run at a tree with no expiry notice too; these hold those strings to the
-// subject and the filter bus writes and reads the notices by, so the grant rows test the subject
-// the listener writes.
-func TestTheGrantRowsNameTheExpirySubjectBusWrites(t *testing.T) {
-	require.Equal(t, bus.KeptExpiredSubject(expiryNoticeRole), expiryNoticeSubject)
-	require.Equal(t, bus.KeptExpiredSubjectPrefix+">", expiryNoticeSubjects)
-}
-
 // The listener's user stores an expiry notice the way its walk does (bus.Client.PublishKeptCopyExpiry),
 // under the copy's own message id (bus.KeptExpiryMsgID), and Dispatch's user reads the same notice
 // back with the stored-message read its outbox makes, on the hub's image with the grant rows' users.

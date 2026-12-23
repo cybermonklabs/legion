@@ -1,21 +1,7 @@
 # shellcheck shell=bash
-# The model endpoint a key file's key is for: Anthropic's own, or the Anthropic-compatible gateway
-# (a LiteLLM proxy, say) LEGION_E2E_MODEL_BASE_URL names. Sourced by claude-backend-tmux.sh,
-# whose own note and fail model_key_preflight calls, by clean-session-stop-tmux.sh and
-# envoy-session-states.sh, by dispatch-session-settings.sh, which checks each provider's base URL
-# with model_base_url_refusal, by lib/install-key-file-model-route.sh, which checks its --base-url
-# with model_base_url_refusal, by nats-callout-sessions.sh, which also holds Codex's OpenAI
-# Responses-compatible endpoint to its key with responses_key_preflight, and by
-# envoy-session-delivery.sh, which checks a Codex session's base URL with model_base_url_refusal
-# and holds that endpoint to its key with one turn, responses_turn_preflight.
 
-# anthropic_base_url is the endpoint when no base URL is named.
 anthropic_base_url=https://api.anthropic.com
 
-# model_base_url_refusal URL prints why URL cannot be a model base URL, and nothing when it can: an
-# http:// or https:// URL of letters, digits and :/._~- alone, so it carries no user or password
-# and stays a plain YAML scalar in an Oh My Pi models.yml and legion.yaml, ending in neither a colon
-# (YAML reads that as a mapping key) nor a slash (every caller appends /v1/… to it).
 model_base_url_refusal() {
   case "$1" in
   *[!A-Za-z0-9:/._~-]*) echo "holds a character other than letters, digits and :/._~- (so a URL carrying a user or password is refused)" ;;
@@ -26,10 +12,6 @@ model_base_url_refusal() {
   esac
 }
 
-# model_get URL HEADER BODY prints the HTTP code GET URL answered, the response body going to BODY,
-# sent with the key's header file HEADER (no key when HEADER is empty) and the anthropic-version
-# header Anthropic's API requires; `unreachable (curl exited N)` when nothing answered. The key
-# reaches curl by file, never in an argv.
 model_get() {
   local code
   local -a args=(-sS --max-time 30 -o "$3" -w '%{http_code}' -H 'anthropic-version: 2023-06-01')
@@ -38,15 +20,6 @@ model_get() {
   printf '%s\n' "$code"
 }
 
-# model_key_preflight BASE KEY HEADER WHAT holds the model endpoint BASE (Anthropic's own when
-# empty) to the key in KEY, the run's 0600 copy of the key file WHAT names, before anything is
-# created: GET /v1/models with the key must answer 200. With BASE named, two more. GET /v1/models
-# with no key must answer something else, or the endpoint checks no key and its 200 proves nothing
-# about this one. GET /key/info with the key, which a LiteLLM proxy answers with the key's
-# `key_alias`, notes that non-secret name, or that the endpoint names no alias, and never refuses.
-# The key reaches curl in HEADER, a 0600 header file removed before this returns (a refusal is the
-# caller's fail, an exit, so the caller's cleanup removes HEADER too); neither the key nor a
-# response body is printed.
 model_key_preflight() {
   local base=$1 key=$2 header=$3 what=$4 endpoint code alias
   endpoint=${base:-$anthropic_base_url}
@@ -69,7 +42,6 @@ model_key_preflight() {
       fail "the model endpoint $endpoint did not answer GET /v1/models with no key ($code), so whether it checks keys is unknown"
       ;;
     esac
-    # The body may echo the key back, so it is 0600 and read for key_alias alone.
     code=$(umask 077 && model_get "$endpoint/key/info" "$header" "$header.key-info")
     alias=
     [ "$code" != 200 ] || alias=$(jq -r '(.key_alias // .info.key_alias) | strings' "$header.key-info" 2>/dev/null) || alias=
@@ -83,14 +55,6 @@ model_key_preflight() {
   rm -f "$header"
 }
 
-# responses_key_preflight BASE KEY HEADER WHAT MODEL holds the OpenAI Responses-compatible endpoint
-# BASE (what a Codex model provider's base_url names, its /v1 included) to the key in KEY, the run's
-# 0600 copy of the key file WHAT names, before anything is created: GET BASE/models with the key as
-# a bearer must answer 200 and list MODEL, and GET BASE/models with no key must answer something
-# else, or the endpoint checks no key and its 200 proves nothing about this one. The key reaches
-# curl in HEADER, a 0600 header file removed before this returns (a refusal is the caller's fail,
-# an exit, so the caller's cleanup removes HEADER too); neither the key nor a response body is
-# printed.
 responses_key_preflight() {
   local base=$1 key=$2 header=$3 what=$4 model=$5 code listed
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$key")" >"$header")
@@ -122,12 +86,6 @@ responses_key_preflight() {
   rm -f "$header"
 }
 
-# responses_call METHOD URL HEADER BODY OUT prints the HTTP code METHOD URL answered, its body going
-# to OUT, a file its caller has made 0600, sent with the key's header file HEADER and, when BODY is
-# not empty, BODY as JSON; `unreachable (curl exited N)` when nothing answered. Its caller reads it
-# in a command substitution, where a fail would end that subshell alone, so the caller makes OUT
-# first; curl runs under umask 077, so an OUT that is gone is made 0600 too. The key reaches curl
-# by file, never in an argv.
 responses_call() {
   local code
   local -a args=(-sS --max-time 120 -X "$1" -o "$5" -w '%{http_code}' -H "@$3")
@@ -136,21 +94,6 @@ responses_call() {
   printf '%s\n' "$code"
 }
 
-# responses_turn_preflight BASE HEADER MODEL DIR holds the OpenAI Responses-compatible endpoint BASE
-# (what a Codex model provider's base_url names, its /v1 included) to the key in HEADER, a 0600
-# header file `Authorization: Bearer <key>` its caller wrote, before anything is started, with one
-# turn: GET BASE/models must answer 200 and list MODEL, and then one non-streaming POST
-# BASE/responses of MODEL must answer 200 with a result whose status is completed, whose error is
-# null or absent, and whose output holds an assistant message with non-empty output_text. Unlike
-# responses_key_preflight it keeps each call in DIR as evidence: <call>.request.json (the method,
-# the URL, the names of the headers it sets and the body, never a header's value), <call>.status
-# (the HTTP status, or `unreachable (curl exited N)`) and <call>.body (the answer, 0600), for the
-# calls `models` and `responses`. A response body is kept there alone and never printed, since an
-# endpoint may quote the key in it: a wrong answer fails naming the method, the URL, the HTTP
-# status, what the run needed and the body's file, and the note on success names the model and
-# the completed status alone. The key reaches curl in HEADER, which is removed before this returns
-# or fails (the caller's cleanup removes it too). Each body file is made 0600 here, before any call,
-# and outside the command substitution each call runs in, so a failure to make one fails the run.
 responses_turn_preflight() {
   local base=$1 header=$2 model=$3 dir=$4 code listed body call
   mkdir -p "$dir"

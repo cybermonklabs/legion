@@ -7,7 +7,7 @@ import (
 
 // A state event's change of an issue's step role is observed as the whole read of the same state
 // observes it (FieldStepRole, stepRoleValue): the role of the running step of an issue at step, a
-// role the deployment defines, which metric 2 puts that step's hours on. A move from one step of
+// role the issue's plan defines, which metric 2 puts that step's hours on. A move from one step of
 // the deployment to another moves no phase, so the step role is all the event names, and the move
 // out of the step names the phase and a step role of null. The daemon writes the field as
 // `stepRole` (packages/contracts' legionStateChange).

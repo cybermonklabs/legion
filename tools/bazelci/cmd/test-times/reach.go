@@ -25,8 +25,6 @@ func runReach(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "test-times reach:", err)
 		return 2
 	}
-	// No label is no count: a query that loaded too little reaches no target, and 0 would read as a
-	// change that reruns nothing.
 	if len(labels) == 0 {
 		fmt.Fprintf(stdout, "UNKNOWN: no labels read from %s\n", labelsPath)
 		return 2

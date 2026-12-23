@@ -165,7 +165,7 @@ func runSeed(args []string) error {
 	spec := flags.String("sets", "", "record sets, name=count[:variant],...")
 	role := flags.String("role", "", "role the first session of each set holds")
 	create := flags.Bool("create", false, "create a missing bucket with the config envoy-infra buckets creates it with")
-	ttl := flags.Duration("ttl", 0, "with -create, the session bucket's MaxAge in place of the copied bucket's "+bus.SessionBucketMaxAge.String())
+	ttl := flags.Duration("ttl", 0, "with -create, override MaxAge for the selected fixture buckets")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -195,16 +195,15 @@ func runSeed(args []string) error {
 	}
 	for _, kind := range list {
 		config, _ := bucketConfig(kind)
-		if kind == "sessions" && *ttl > 0 {
+		if *ttl > 0 {
 			config.TTL = *ttl
 		}
 		if *create {
 			// A rig command, run by hand until it ends: it runs under no context of its own.
 			_, err = bus.EnsureKeyValue(context.Background(), conn, js, config)
-			if err == nil && kind == "sessions" && *ttl > 0 {
-				// A fixture provisions the bucket with the listener's 5 minutes first, and an
-				// existing bucket keeps its age, so -ttl sets it on the bucket there is: no
-				// listener runs yet on this fixture's server.
+			if err == nil && *ttl > 0 {
+				// An existing bucket keeps its age. Set MaxAge on the bucket the
+				// fixture provisioned, before a listener starts watching it.
 				err = setFixtureMaxAge(js, config.Bucket, *ttl)
 			}
 		} else {

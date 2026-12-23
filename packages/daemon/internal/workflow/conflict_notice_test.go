@@ -413,8 +413,8 @@ func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(
 	}
 }
 
-// conflictChecker and conflictLinter are the roles of the deployment whose steps follow the
-// implementer's on LEGION-208's task in the tests of a conflict notice at step
+// conflictChecker and conflictLinter are plan-defined roles after the implementer
+// on LEGION-208's task in the tests of a conflict notice at step
 // (conflictAtTheCheckersStep).
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 

@@ -383,7 +383,7 @@ func TestAnUnansweredPromptsLateRefusalEndsWhatItsSendStoodFor(t *testing.T) {
 			task := h.pending()
 			sent := len(h.prompts())
 			refusal := StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
-				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: h.prompts()[sent-1].Request}
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, SendID: h.prompts()[sent-1].SendID}
 
 			if tc.refused {
 				h.mustQuiet(refusal)
@@ -444,7 +444,7 @@ func TestALateRefusalOfAnEarlierUnansweredSendLeavesTheNewerSendsMark(t *testing
 			sends := prompts[len(prompts)-2:]
 
 			h.mustQuiet(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
-				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: sends[tc.refuses].Request})
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, SendID: sends[tc.refuses].SendID})
 			h.mustQuiet(StreamTurnStart{Claim: testToken})
 			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
 				t.Fatalf("in the turn after the refusal the claim serves entry %d, want %d", entry, tc.entry)
@@ -480,7 +480,7 @@ func TestAnUnansweredPromptsLateRefusalEndsItsMarkAfterAnEarlierAcknowledgedSend
 				if first.DeliveryID != task.ID {
 					t.Fatalf("prompts = %+v, want the task's first send", prompts)
 				}
-				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Request: first.Request})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, SendID: first.SendID})
 				// The busy turn's end sends the task again, and that send goes unanswered.
 				h.conn.FailPrompt(unansweredFrame)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
@@ -498,7 +498,7 @@ func TestAnUnansweredPromptsLateRefusalEndsItsMarkAfterAnEarlierAcknowledgedSend
 			}
 
 			h.mustQuiet(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
-				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: last.Request})
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, SendID: last.SendID})
 			h.mustQuiet(StreamTurnStart{Claim: testToken})
 			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != 1 {
 				t.Fatalf("in the turn after the refusal the claim serves entry %d, want 1: the refused prompt runs no turn", entry)

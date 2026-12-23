@@ -47,12 +47,9 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// deliveryPackage is the package whose source and test files the rule reads.
 	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
-	// census is the test file's variable that names the kinds of change.
-	census = "changeKinds"
-	// kindPrefix starts the name of each kind of change.
-	kindPrefix = "ChangeKind"
+	census          = "changeKinds"
+	kindPrefix      = "ChangeKind"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -100,16 +97,11 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// kind is one ChangeKind constant of a non-test file: its name where it is declared, and its
-// object.
 type kind struct {
 	name   *ast.Ident
 	object *types.Const
 }
 
-// declaredKinds is each constant of a top-level const declaration of source whose name starts
-// ChangeKind, in source order. A constant declared with no value of its own, or with a value that
-// is no string literal, is reported at its name.
 func declaredKinds(pass *analysis.Pass, source []*ast.File) []kind {
 	var kinds []kind
 	for _, file := range source {
@@ -142,7 +134,6 @@ func declaredKinds(pass *analysis.Pass, source []*ast.File) []kind {
 	return kinds
 }
 
-// kindNamed is the kind an entry of the census names, an identifier of one of kinds, or nil.
 func kindNamed(pass *analysis.Pass, element ast.Expr, kinds []kind) *types.Const {
 	identifier, isIdentifier := element.(*ast.Ident)
 	if !isIdentifier {

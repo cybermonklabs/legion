@@ -64,14 +64,12 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			settings := settingsOf(t, withAudiences(c.k8s, c.google)).WithShared(identity.Shared{NATSServices: c.services})
-			reads := &countingKeys{reads: map[string]int{}}
+			reads := newCountingKeys(t)
 			b, err := boot.Open(context.Background(), settings, reads.keys)
 			if len(c.refusal) == 0 {
 				if err != nil {
 					t.Fatalf("Open = %v, want the boot to take it", err)
 				}
-				// Each kind of service has a verifier of its own, so the auth service can answer
-				// every connection the entries name.
 				for _, service := range c.services {
 					var served bool
 					for _, verifier := range b.Registry.Callers(identity.UseNATS) {

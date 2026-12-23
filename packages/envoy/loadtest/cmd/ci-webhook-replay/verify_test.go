@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// verifyCase is the sent lines, copies, record and check runs of one judged run.
 type verifyCase struct {
 	sent   []sentLine
 	copies []copyLine
@@ -16,9 +15,6 @@ type verifyCase struct {
 	runs   map[int64]bool
 }
 
-// goodRun is a run in which every delivery has its one outcome: a check run applied with its run's
-// row, a workflow job acknowledged, a workflow run parked at its copy's place, and a push, which
-// no CI copy stands for, ignored.
 func goodRun() verifyCase {
 	at := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	const epoch = 1_766_088_000_000_000
@@ -43,11 +39,6 @@ func goodRun() verifyCase {
 	}
 }
 
-// Verify passes a run in which every CI delivery has its one copy and its one outcome, and a copy
-// delivered again at its sequence; and it names the delivery of each break: a missing, doubled,
-// mislabelled, invalid or altered copy, an answer that is not 2xx, a missing, doubled or wrong
-// claim, a delivery applied and parked, a parked row with another reason or place, a held claim,
-// a check run with no row, and a run in which nothing was sent or no copy was seen.
 func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	if problems := judge(goodRun().sent, goodRun().copies, goodRun().facts, goodRun().runs); len(problems) != 0 {
 		t.Fatalf("the good run has mismatches: %v", problems)
@@ -106,8 +97,6 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	}
 }
 
-// The signature control's run has one mismatch alone: the delivery the listener answered 401,
-// which has no copy and no row. load.sh's control reads exactly this.
 func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	c := goodRun()
 	c.sent = append(c.sent, sentLine{GUID: "bad-1", Event: "check_run", SHA256: "sum-bad-1", Status: 401, BadSignature: true})
@@ -121,9 +110,6 @@ func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	}
 }
 
-// A copy is the copy of one delivery only under notifications.github.<owner>.<repo>.ci.<event>.<token>,
-// from GitHub, on its own subject, with a source_event_id and the raw copy's dedupe key
-// github-ci.<GUID>; its GUID, payload hash and check run come from the envelope.
 func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 	const subject = "notifications.github.o.r.ci.check_run.completed"
 	envelope := func(source, dedupe, topic string) []byte {

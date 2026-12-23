@@ -146,6 +146,7 @@ func TestAProjectReadUnderOrKeptIsAnsweredFromTheKeptAnswer(t *testing.T) {
 //
 // The fault: serving a kept visible project however old; PRIV is still shown at KeptAnswerTTL, and
 // the test fails naming that read.
+// If this test fails because it is brittle, delete it.
 func TestAVisibleKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -176,6 +177,7 @@ func TestAVisibleKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 //
 // The fault: applying the bound only to private visible answers; PUB is still shown at
 // KeptAnswerTTL, and the test fails naming that read.
+// If this test fails because it is brittle, delete it.
 func TestAPublicKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -208,6 +210,7 @@ func TestAPublicKeptProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 //
 // The fault: bounding only public and visible answers; the kept no-project answer is still served
 // as no project at the bound, and the test fails naming that read.
+// If this test fails because it is brittle, delete it.
 func TestAKeptNoProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())

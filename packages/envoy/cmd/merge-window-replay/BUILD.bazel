@@ -26,6 +26,7 @@ go_binary(
 
 go_test(
     name = "merge-window-replay_test",
+    size = "small",
     srcs = [
         "byte_log_helpers_test.go",
         "commits_test.go",

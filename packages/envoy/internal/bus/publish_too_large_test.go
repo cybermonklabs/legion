@@ -248,6 +248,59 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		}
 	})
 
+	// An envelope under a Legion daemon outbox key is stored under a Nats-Msg-Id too, one that
+	// carries a 64-digit digest of its content (StoredMsgID, MsgIDKey), and the check counts that
+	// id as the publish does, beside the relay's headers: the envelope at the bound is published,
+	// and the one a byte past it is refused, by the check and by the publish in the same words.
+	// Under the two keys the daemon writes the relay's headers are the larger reserve; under the
+	// third, an outbox key long enough that its id outgrows them, the id's header is the bound, so
+	// a check that left the stored id uncounted would let the envelope one byte past it through.
+	for _, row := range []struct {
+		name, key    string
+		headerBounds bool
+	}{
+		{"legion-outbox:1", "legion-outbox:1", false},
+		{"legion-outbox:1:1795017600000000", "legion-outbox:1:1795017600000000", false},
+		{"a 316-byte outbox key", "legion-outbox:1:" + strings.Repeat("9", 300), true},
+	} {
+		key := row.key
+		t.Run("an envelope stored under "+row.name+"'s Nats-Msg-Id", func(t *testing.T) {
+			outbox := func(payload string) contracts.Envelope {
+				item := sizeEnvelope(topic, payload)
+				item.Source = "agent"
+				item.DedupeKey = key
+				return item
+			}
+			if contracts.DedupeKeyNamesTheUpstreamEvent(outbox("p")) {
+				t.Fatalf("UNKNOWN: the outbox key %q names its event, so this row would weigh the header a minted key earns", key)
+			}
+			msgID := StoredMsgID(outbox("p"))
+			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
+				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
+			}
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			if (header > reserved) != row.headerBounds {
+				t.Fatalf("UNKNOWN: under %q the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve: %v", key, header, reserved, row.headerBounds)
+			}
+			bound := max(header, reserved)
+			fixed := encodedSize(t, outbox("p")) - 1
+			atBound, pastBound := outbox(strings.Repeat("p", rig.maxPayload-bound-fixed)), outbox(strings.Repeat("p", rig.maxPayload-bound-fixed+1))
+			checked := rig.client.TooLargeToPublish(pastBound)
+			if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) {
+				t.Fatalf("an envelope one byte past the max payload with its Nats-Msg-Id and the relay's headers: %v, want an ErrRefused naming ErrTooLarge", checked)
+			}
+			if published := rig.client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+				t.Fatalf("the publish of the envelope past the bound answered %v, want the check's own refusal %q", published, checked)
+			}
+			if err := rig.client.TooLargeToPublish(atBound); err != nil {
+				t.Fatalf("an envelope at the bound with its Nats-Msg-Id header was refused: %v", err)
+			}
+			if err := rig.client.Publish(atBound); err != nil {
+				t.Fatalf("the publish of the envelope at the bound: %v", err)
+			}
+		})
+	}
+
 	// An envelope the listener's routes publish under the message id of its own dedupe key (a
 	// request that names its key) carries that longer id, and TooLargeToPublishByKey measures it:
 	// under a key that outgrows the relay's headers the bound is exact with that header, and the

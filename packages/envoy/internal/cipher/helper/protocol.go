@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/protocol.go
-
 // Package helper is the host-session side of agent secrets: a per-user daemon
 // that pins each registered process by pidfd, holds that session's P-256 key in memory, enrolls
 // it with the secrets broker as kind "session", and signs proofs only for the session's
@@ -460,8 +458,6 @@ func CallContext(ctx context.Context, sock string, req Request) (Response, error
 		return Response{}, err
 	}
 	defer conn.Close()
-	// ctx's end sets a deadline already passed, which ends the write or the read in progress, and
-	// any later one, with os.ErrDeadlineExceeded, as a deadline at that moment would.
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 	data, err := json.Marshal(req)

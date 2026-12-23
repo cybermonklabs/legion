@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The CI webhook rig of W2-E1 (README.md beside this file). Run it in a remote build Job:
-#
-#   load.sh [--smoke] [--listener-bin PATH] [rates.json]
-#
-# It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
-# check reads (UNKNOWN), or on a usage error.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -49,7 +43,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# The listener under test: a binary given, or one built from the Job's second tree.
 LISTENER_ROOT=${RT_SECOND_ROOT:-}
 if [ -z "$LISTENER_BIN" ] && [ -z "$LISTENER_ROOT" ]; then
   unknown "no listener under test: give --listener-bin PATH, or run the Job with --second-ref <commit> (RT_SECOND_ROOT)"
@@ -66,8 +59,6 @@ cp "$DATA/run-started" "$OUT/run-started"
 mkdir -p "$DATA/bin" "$DATA/tools" "$DATA/home/.config" "$DATA/home/.cache" "$DATA/home/.local/share" "$DATA/web" "$DATA/tmp"
 mark() { printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u +%FT%T.%NZ)" >> "$OUT/phases.tsv"; }
 
-# The full run sizes the stream as Step 3b gives (D20): 40 GiB on each server, in a 48 GiB file
-# store each. The smoke run needs a fraction of that.
 if [ "$SMOKE" = 1 ]; then
   STREAM_MAX_BYTES=1073741824
   FILE_STORE=2147483648
@@ -76,7 +67,6 @@ else
   FILE_STORE=51539607552
 fi
 
-# The tools, each held to its release's sha256 (.github/ci-tools.yaml's rows).
 curl -fsSL -o "$DATA/tools/nats-server.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
 printf '%s  %s\n' f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85 "$DATA/tools/nats-server.tgz" | sha256sum -c -
 tar -xzf "$DATA/tools/nats-server.tgz" -C "$DATA/tools"
@@ -89,7 +79,6 @@ NATSCLI=$DATA/tools/natscli/nats-0.5.2-linux-amd64/nats
 chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
-# The rig and Dispatch from this checkout; the listener and envoy-infra from the listener's tree.
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
   go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
@@ -107,9 +96,6 @@ fi
 go version -m "$DATA/bin/listener" > "$OUT/listener-build.txt" || unknown "go version -m cannot read the listener binary"
 sha256sum "$DATA/bin/"* "$NATSD" "$NATSCLI" > "$OUT/binaries.sha256"
 
-# The background: that hour's other GitHub deliveries, from the rates file's mix, less every kind
-# dispatch-ci reads, which the classes send. Its merge_group and queue pull_request deliveries
-# still give CI copies, which no verify line judges, as in production.
 jq -e '.corpus.mix | objects' "$RATES" > "$DATA/mix.json" || unknown "the rates file has no .corpus.mix object"
 SEED=$(jq -er '.corpus.seed' "$RATES") || unknown "the rates file has no .corpus.seed"
 (cd "$ENVOY" && "$DATA/bin/corpus" -mix "$DATA/mix.json" -seed "$SEED" -out "$DATA/corpus") > "$OUT/corpus.log" 2>&1 || unknown "webhook-corpus failed; see $OUT/corpus.log"
@@ -118,8 +104,6 @@ jq -c 'select(.route == "github" and (.large != true) and (.event | IN("workflow
 [ -s "$DATA/corpus/background.jsonl" ] || unknown "the background corpus is empty"
 printf '%s' "$SECRET" > "$DATA/secret"
 
-# Three nats-server 2.15.4 in one cluster on loopback, with no authentication, each with a file
-# store of its own.
 for i in 0 1 2; do
   mkdir -p "$DATA/js-$i"
   cat > "$DATA/nats-$i.conf" << EOF
@@ -133,8 +117,6 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
-# The full /healthz answers 200 only once JetStream is current with a meta leader; js-enabled-only
-# answers before that, and the buckets' create then times out.
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do
@@ -145,11 +127,6 @@ for i in 0 1 2; do
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
-# The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): a build
-# that holds P3 and the interest-retention keeper, started with ENVOY_NOTIFICATIONS_RETENTION=interest
-# (unset, it keeps limits retention), switches the stream to interest retention once its keeper
-# exists; a build without the keeper leaves it on limits, and the run stops here. The listener's API
-# key is drawn for the run, and Dispatch presents it.
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-events-rig NATS_URLS="$NATS_URLS" \
@@ -167,9 +144,6 @@ for _ in $(seq 1 300); do
 done
 [ "$ready" = 1 ] || unknown "the listener did not open its webhooks; see $OUT/listener.log"
 
-# stream_holds FILE: the stream read into FILE is on interest retention, three copies and the run's
-# byte limit, and a keeper consumer of the stream's generation holds every subject but GitHub's CI
-# copies. Its reads are written beside FILE.
 stream_holds() {
   local file=$1 generation keeper
   nats stream info ENVOY_NOTIFICATIONS --json > "$file" 2> /dev/null || return 1
@@ -177,8 +151,6 @@ stream_holds() {
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
-      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>: the
-      # replay tool weighs each against the observer's CI pattern with bus.SubjectsOverlap.
       "$DATA/bin/replay" keeper -consumer "$file.keeper" > "$file.keeper-check" 2>&1
       return
     fi
@@ -193,7 +165,6 @@ for _ in $(seq 1 300); do
 done
 [ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on interest retention with a keeper that leaves out the CI copies, three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
 
-# Dispatch on a database of its own on the Job's server: it creates dispatch-ci at its first bind.
 DBNAME=ci_events_$$
 DATABASE=$(python3 -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[2], p.query, p.fragment)))' \
   "$DISPATCH_TEST_DATABASE_URL" "$DBNAME")
@@ -225,8 +196,6 @@ forget_pid() {
 start_dispatch
 cp "$DATA/dispatch-ci.json" "$OUT/dispatch-ci-start.json"
 
-# The observer's durable holds each CI copy until it has written it, so the copies are counted
-# though interest retention removes them once dispatch-ci and the observer have acknowledged them.
 "$DATA/bin/replay" observe -nats "$NATS_URL" -out "$OUT/copies.jsonl" > "$OUT/observe.log" 2>&1 &
 OBSERVER=$!
 PIDS+=("$OBSERVER")
@@ -238,10 +207,6 @@ for _ in $(seq 1 120); do
 done
 [ "$ready" = 1 ] || unknown "the observer did not create its durable; see $OUT/observe.log"
 
-# sample PHASE appends one line to samples.jsonl: Dispatch's metrics, dispatch-ci's state, the
-# stream's state and, in the live phase, the age of the oldest live CI send Dispatch has neither
-# applied nor parked, read in one repeatable-read snapshot. A read that fails stops the sampler
-# rather than writing a zero.
 : > "$OUT/samples.jsonl"
 sample() {
   local phase=$1 ts metrics consumer stream live=null
@@ -304,7 +269,6 @@ stop_sampler() {
   SAMPLER=
 }
 phase() { printf '%s' "$1" > "$PHASE_FILE"; mark "$1" "$2"; }
-# run_phase NAME RATES SENT [replay flags]: one phase of RATES with the background beside it.
 run_phase() {
   local name=$1 rates=$2 sent=$3
   shift 3
@@ -313,8 +277,6 @@ run_phase() {
 }
 start_sampler
 
-# The one-minute run: the 1x phase's CI kinds scaled to 60 deliveries in 60 seconds, apportioned by
-# largest remainder, with the background beside them.
 python3 - "$RATES" "$DATA/minute-rates.json" << 'PY'
 import json, math, sys
 rates = json.load(open(sys.argv[1]))
@@ -331,7 +293,6 @@ for c, n in zip(p['classes'], counts):
 p.update(name='minute', duration='1m')
 json.dump({'concurrency': rates.get('concurrency', 512), 'heads_every': rates.get('heads_every', 0), 'phases': [p]}, open(sys.argv[2], 'w'))
 PY
-# The control: 60 check_run deliveries in a minute, the first signed wrongly.
 jq '{concurrency: 8, heads_every: (.heads_every // 0), phases: [[.phases[] | select(.name == "1x")][0] |
   {name: "control", duration: "1m", corpus_rate: 0, classes: [.classes[] | select(.event == "check_run") | .rate = 1]}]}' \
   "$RATES" > "$DATA/control-rates.json"
@@ -353,17 +314,13 @@ BAD_GUID=$(jq -r 'select(.bad_signature) | .guid' "$OUT/control-sent.jsonl")
 jq -c 'select(.bad_signature | not)' "$OUT/control-sent.jsonl" > "$OUT/control-good.jsonl"
 cat "$OUT/minute-sent.jsonl" "$OUT/control-good.jsonl" > "$OUT/smoke-sent.jsonl"
 
-# verify_once SENT LOG: verify of SENT against the copies so far and the record, into LOG.
 verify_once() { "$DATA/bin/replay" verify -sent "$1" -copies "$OUT/copies.jsonl" -database "$DATABASE" > "$2" 2>&1; }
-# The copies and rows of the minute's deliveries arrive within seconds; verify is read again until
-# it passes or 2 minutes pass, and the last reading stands.
 verified=0
 for _ in $(seq 1 24); do
   if verify_once "$OUT/smoke-sent.jsonl" "$OUT/minute-verify.log"; then verified=1; break; fi
   sleep 5
 done
 [ "$verified" = 1 ] || failed "verify of the one-minute run and the control's good deliveries failed; see $OUT/minute-verify.log"
-# The control's verify must fail on exactly one mismatch: the wrongly signed delivery, answered 401.
 if verify_once "$OUT/control-sent.jsonl" "$OUT/control-verify.log"; then failed "verify passed the control's 401"; fi
 [ "$(grep -c '^MISMATCH ' "$OUT/control-verify.log")" = 1 ] &&
   grep -q "^MISMATCH delivery $BAD_GUID (check_run): answered status 401" "$OUT/control-verify.log" ||
@@ -379,14 +336,12 @@ if [ "$SMOKE" = 1 ]; then
   exit 0
 fi
 
-# Step 3b's phases: 5 minutes at 1x, 30 at 10x, 10 at 1x.
 for name in 1x 10x 1x-after; do
   phase "$name" start
   run_phase "$name" "$RATES" "$OUT/$name-sent.jsonl" > "$OUT/$name-replay.log" 2>&1 || failed "phase $name fell short; see $OUT/$name-replay.log"
   phase "$name" end
 done
 
-# The rebind: Dispatch stopped for an hour of 1x traffic, then started again under an hour more.
 stop_sampler
 kill "$DPID"
 wait "$DPID" || :
@@ -398,8 +353,6 @@ printf '%s' stopped > "$PHASE_FILE"
 mark offline start
 run_phase offline "$DATA/offline-rates.json" "$OUT/offline-sent.jsonl" > "$OUT/offline-replay.log" 2>&1 || failed "the offline hour fell short; see $OUT/offline-replay.log"
 mark offline end
-# The backlog's last sequence: the greatest sequence of the offline hour's CI copies, each of which
-# the observer must have seen; one not seen leaves the bound unknown, not small.
 python3 - "$OUT/offline-sent.jsonl" "$OUT/copies.jsonl" "$OUT/offline-backlog.json" << 'PY' || unknown "the observer did not see every offline CI copy"
 import json, sys, time
 kinds = ('workflow_job', 'check_run', 'workflow_run', 'check_suite', 'status')
@@ -441,7 +394,6 @@ wait "$REPLAY" || failed "the live hour fell short; see $OUT/live-replay.log"
 forget_pid "$REPLAY"
 mark live end
 
-# Dispatch drains what is left, then every delivery of the run is verified.
 drained=0
 for _ in $(seq 1 120); do
   kill -0 "$SAMPLER" 2> /dev/null || unknown "the sampler stopped; see $OUT/sampler.log"
@@ -463,9 +415,6 @@ cat "$OUT/smoke-sent.jsonl" "$OUT/1x-sent.jsonl" "$OUT/10x-sent.jsonl" "$OUT/1x-
 verify_once "$OUT/sent.jsonl" "$OUT/verify.log" || failed "verify of every delivery of the run failed; see $OUT/verify.log"
 stream_holds "$OUT/stream-end.json" || unknown "the stream's retention, copies, limit or keeper changed during the run; see $OUT/stream-end.json*"
 
-# The report: each phase's apply and park rates and batch p99, the lag curve, the 10x catch-up and
-# the rebind (README.md, "The report"), reduced by ci-webhook-replay report (report.go): it exits 2
-# on a missing sample or metric (UNKNOWN, never a zero) and 1 on a failed verdict.
 "$DATA/bin/replay" report -samples "$OUT/samples.jsonl" -phases "$OUT/phases.tsv" -backlog "$OUT/offline-backlog.json" \
   -stream-max-bytes "$STREAM_MAX_BYTES" -out "$OUT/report.json"
 printf 'PASS: every delivery verified, the signature control, the 10x catch-up and the rebind; evidence: %s\n' "$OUT"

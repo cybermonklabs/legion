@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// tokenCorpusSpecs lists the directory's markdown files in sorted file-name order.
 func tokenCorpusSpecs(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -30,10 +29,6 @@ func tokenCorpusSpecs(dir string) ([]string, error) {
 	return names, nil
 }
 
-// tokenCorpusDoc parses markdown into the document a room would hold: block ids renamed in
-// pre-order so every run mints the same ones, anchor marks on every fifth text node so the
-// tokens cover marks, written through encodeDocumentTree and applied into a fresh document as a
-// load applies the stored update. A panic in any step is returned as its error.
 func tokenCorpusDoc(markdown string) (doc *crdt.Doc, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -65,11 +60,6 @@ func tokenCorpusDoc(markdown string) (doc *crdt.Doc, err error) {
 	return doc, nil
 }
 
-// tokenCorpusMark gives every fifth text node under node, counted in pre-order by texts, a comment
-// mark as MarkQuote writes one, with the time a stored comment carries, and an authorship mark
-// unless the text is code, keeping the rule simple. Only the parent's subtree is validated: the
-// parsed tree is valid, and a text node's marks are judged only by the node and its parent, so a
-// node whose marks the parent refuses goes without them.
 func tokenCorpusMark(node, parent *pmdoc.Node, texts *int) {
 	if node.Type == "text" {
 		*texts++
@@ -83,7 +73,7 @@ func tokenCorpusMark(node, parent *pmdoc.Node, texts *int) {
 			"id": "c-" + strconv.Itoa(n), "by": "user:corpus", "at": int64(1700000000 + n),
 		})
 		if err != nil {
-			panic(err) // tokenCorpusDoc returns a fixture construction error as its own.
+			panic(err)
 		}
 		marks = append(marks, mark)
 		if parent.Type != "code_block" {

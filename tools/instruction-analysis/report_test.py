@@ -338,8 +338,6 @@ class ReportTest(unittest.TestCase):
         from sources import redact_credentials, redact_field
 
         width, overlap = 512, 64
-        # Core width is 256. The second half of the credential belongs
-        # to the next chunk. The input has a preserved line on each side.
         before, after = 'innocent log line\n' * 13, 'other useful context\n' * 30
         separator = 'authorization: Bearer\n'
         secret = 'q' * 48

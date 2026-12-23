@@ -257,9 +257,6 @@ describe("ask census output", () => {
       ],
     ];
 
-    // Each refusal is a process of its own that exits on its arguments and reads nothing another
-    // writes, so they run at once: eight in a row outlast bun's 5-second test limit on a slow
-    // machine.
     const answered = await Promise.all(
       refusals.map(async ([args, refusal]) => ({ refusal, refused: await spawnCensus(args) }))
     );

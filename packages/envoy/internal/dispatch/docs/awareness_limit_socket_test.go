@@ -32,8 +32,6 @@ import (
 // only after a pause on a clock the test does not own, before the give-up.
 func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade(t *testing.T) {
 	t.Parallel()
-	// 600 bytes claiming a document name of 100,000: the message names no document, let alone a
-	// type, within the maxDocumentMessageHeader bytes the filter reads for them.
 	unnameable := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(100_000)
 		encoder.WriteRaw(bytes.Repeat([]byte{'x'}, 600))
@@ -63,15 +61,11 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 			if err := socket.WriteMessage(gws.BinaryMessage, message.first); err != nil {
 				t.Fatalf("send a first message that names no document: %v", err)
 			}
-			// The filter decides on the frame itself, so the close follows the frame by a round trip.
 			awaitServerClose(t, socket, fmt.Sprintf("a %d-byte first message that names neither a document nor a type", len(message.first)))
 		})
 	}
 }
 
-// hijackedWriter is a response writer whose Hijack hands out conn and a buffered reader already
-// holding buffered - what an HTTP server has read of the socket past the request, which a client
-// that sends its first frame without waiting for the upgrade's answer leaves there.
 type hijackedWriter struct {
 	conn     net.Conn
 	buffered []byte

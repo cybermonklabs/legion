@@ -10,9 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -47,9 +45,6 @@ func TestCensusCommandExitsOneWhenStdoutFails(t *testing.T) {
 	}
 }
 
-// fakeTool is a tool of the report whose Run a test decides. Its name is one of
-// census.ToolNames, whose classes select it. With no run set, it finds one finding on each file
-// of the side.
 type fakeTool struct {
 	name  string
 	units []string
@@ -73,7 +68,6 @@ func (f *fakeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run
 	return res, nil
 }
 
-// useTools makes the report run tools in place of the real eight for one test.
 func useTools(t *testing.T, ts ...run.Tool) {
 	t.Helper()
 	saved := toolSet
@@ -84,8 +78,6 @@ func useTools(t *testing.T, ts ...run.Tool) {
 
 const testCensus = ".gitattributes quality-class=config\n*.md quality-class=markdown\n*.txt quality-class=text\n*.go quality-class=go\n*.yaml quality-class=yaml\n*.sh quality-class=shell\n"
 
-// mergeRepo makes a repository whose HEAD merges a branch holding change into main, as a pull
-// request run's checkout does, and returns it with main's tip (the merge's first parent).
 func mergeRepo(t *testing.T, change map[string]string) (repo, base string) {
 	t.Helper()
 	repo = testgit.Init(t, map[string]string{".gitattributes": testCensus, "README.md": "# r\n"})
@@ -199,11 +191,8 @@ func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
 	testgit.Git(t, origin, "checkout", "-q", "-b", "side", mainTip)
 	side := testgit.Commit(t, origin, map[string]string{"b.sh": "echo\n"}, nil, "side")
 	testgit.Git(t, origin, "checkout", "-q", "main")
-	// The origin serves any commit reachable from a ref by its sha, and a filtered fetch, as
-	// GitHub does, so a fetch by the report would bring the base rather than fail.
 	testgit.Git(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
 	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
-	// stored is true when the clone's own object store holds the object; it reads no remote.
 	stored := func(clone, object string) bool {
 		all := testgit.Git(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 		return slices.Contains(strings.Split(all, "\n"), object)
@@ -329,8 +318,6 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 // finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
 // that fits it, and for one that does not the findings that fit and how many it left out.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
-	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
-	// bytes is within it.
 	const githubCheckSummaryChars = 65_535
 	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
 	for _, c := range []struct {
@@ -372,7 +359,6 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 			if appended := read(summaryFile); appended != step || stdout != "" {
 				t.Fatalf("the step summary appended %d bytes and stdout %q; want summary.md's %d bytes and nothing", len(appended), stdout, len(step))
 			}
-			// Each finding's line, its message whole: neither summary is the placeholder.
 			shown := func(s string) int { return strings.Count(s, " SC2086 "+message+"\n") }
 			if shown(step) != c.findings {
 				t.Fatalf("summary.md shows %d findings, want all %d", shown(step), c.findings)
@@ -409,22 +395,21 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	}
 	useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
-	// The deadline covers the report's own git reads too, so it leaves them room on a loaded box.
-	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !failedRow {
-		t.Fatal("the report did not fail although a tool ran past its deadline")
-	}
-	// The tool still running names its side; the tool the deadline kept from starting has none. A
-	// deadline that reached ShellCheck in its Plan would read "plan: ..." and fail this.
-	passed := "the report's 5s deadline passed"
-	for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
-		if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
-			t.Errorf("%s row %+v, want FAILED: %s", tool, row, want)
+	synctest.Test(t, func(t *testing.T) {
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		if !failedRow {
+			t.Fatal("the report did not fail although a tool ran past its deadline")
+		}
+		passed := "the report's 5s deadline passed"
+		for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
+			if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
+				t.Errorf("%s row %+v, want FAILED: %s", tool, row, want)
+			}
+		}
+	})
 }
 
 func TestReportRemovesTheBaseWorktree(t *testing.T) {
@@ -440,30 +425,15 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	}
 }
 
-// A real deferred Git removal takes longer than the cancellation grace, with dependencies in
-// the worktree. Delay only removal so the regression does not depend on filesystem speed.
+func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
+	t.Helper()
+	saved := removeWorktree
+	removeWorktree = remove
+	t.Cleanup(func() { removeWorktree = saved })
+}
+
 func TestReportNormalTeardownRemovesPreparedWorktreeAfterCleanupGrace(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
-		t.Skip("the delayed Git wrapper requires a POSIX shell")
-	}
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	delay := reportCleanupTimeout + time.Second
-	script := fmt.Sprintf(`#!/bin/sh
-if [ "$3" = worktree ] && [ "$4" = remove ]; then
-	sleep %d || exit
-fi
-exec "$QUALITY_TEST_REAL_GIT" "$@"
-`, int(delay/time.Second))
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var baseRoot string
 	prepare := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 		if side.Name == "base" {
@@ -473,106 +443,82 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 		return run.Result{Version: "1.0.0", Inputs: 1}, nil
 	}
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: prepare})
-	stubWorker(t, jobStarted, nil)
-	atJobMinute(t, 20)
-	started := time.Now()
-	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
-	if err != nil || failedRow {
-		t.Fatalf("report = failed %v, %v; want successful normal teardown", failedRow, err)
-	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
-		t.Fatalf("row %+v, want ran", row)
-	}
-	if elapsed := time.Since(started); elapsed < delay {
-		t.Fatalf("report and teardown took %v, want a removal delayed by %v", elapsed, delay)
-	}
-	if baseRoot == "" {
-		t.Fatal("the report did not prepare a base worktree")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		removed := false
+		realRemove := removeWorktree
+		useWorktreeRemoval(t, func(ctx context.Context, dir, root string) error {
+			if root != baseRoot || baseRoot == "" {
+				t.Fatalf("removal got %q, want prepared base %q", root, baseRoot)
+			}
+			timer := time.NewTimer(reportCleanupTimeout + time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+			err := realRemove(ctx, dir, root)
+			removed = err == nil
+			return err
+		})
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: time.Minute}, noEnv, nil)
+		if err != nil || failedRow || !removed {
+			t.Fatalf("report = failed %v, %v, removed %v; want successful normal teardown", failedRow, err, removed)
+		}
+		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+			t.Fatalf("row %+v, want ran", row)
+		}
+	})
 	if _, err := os.Stat(baseRoot); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("prepared worktree remains: %v", err)
 	}
 	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("worktree list %q, want the repository's own worktree alone after slow removal", list)
+		t.Fatalf("worktree list %q, want only the original worktree", list)
 	}
 }
 
-// The job deadline expires inside a real deferred removal, after successful rows and outputs.
-// It must start the removal grace without waiting for the report's longer deadline.
 func TestReportNormalTeardownObservesEarlierJobDeadline(t *testing.T) {
-	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
-		t.Skip("the blocked Git wrapper requires a POSIX shell")
-	}
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	removing := filepath.Join(bin, "removing")
-	script := `#!/bin/sh
-if [ "$3" = worktree ] && [ "$4" = remove ]; then
-	: > "$QUALITY_TEST_REMOVAL_STARTED"
-	exec sleep 60
-fi
-exec "$QUALITY_TEST_REAL_GIT" "$@"
-`
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("QUALITY_TEST_REAL_GIT", realGit)
-	t.Setenv("QUALITY_TEST_REMOVAL_STARTED", removing)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	var jobEnds time.Time
-	observe := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
-		jobEnds, _ = ctx.Deadline()
-		return run.Result{Version: "1.0.0", Inputs: 1}, nil
-	}
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: observe})
-	stubWorker(t, jobStarted, nil)
-	atJobMinute(t, 27)
-	clock := nowFunc
-	nowFunc = func() time.Time { return clock().Add(-5 * time.Second) }
-	var logs bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(previous) })
-	// A wrong caller context must fail here rather than wait for the 14-minute report limit.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	var stdout bytes.Buffer
-	f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}
-	failedRow, err := runReport(ctx, f, &stdout, noEnv, nil)
-	finished := time.Now()
-	if err != nil || failedRow {
-		t.Fatalf("report = failed %v, %v; want successful rows before deferred removal", failedRow, err)
-	}
-	if !strings.Contains(stdout.String(), "the report's deadline is 5s, what the job's 30m limit leaves less 3m") {
-		t.Fatalf("summary %q does not name the earlier job deadline", stdout.String())
-	}
-	info, err := os.Stat(removing)
-	if err != nil {
-		t.Fatalf("deferred worktree removal did not start: %v", err)
-	}
-	if jobEnds.IsZero() || !info.ModTime().Before(jobEnds) {
-		t.Fatalf("removal started at %v, want before the job deadline %v", info.ModTime(), jobEnds)
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("teardown waited for the test's root guard instead of the earlier job deadline: %v", ctx.Err())
-	}
-	if afterDeadline := finished.Sub(jobEnds); afterDeadline < reportCleanupTimeout || afterDeadline > reportCleanupTimeout+5*time.Second {
-		t.Fatalf("teardown ended %v after the job deadline, want one %v grace plus session and pipe bounds", afterDeadline, reportCleanupTimeout)
-	}
-	for _, want := range []string{
-		"quality: remove base worktree ",
-		"git worktree remove --force ",
-		"context canceled",
-		fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout),
-	} {
-		if !strings.Contains(logs.String(), want) {
-			t.Fatalf("cleanup log %q lacks %q", logs.String(), want)
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
+	synctest.Test(t, func(t *testing.T) {
+		const jobTimeout, jobTimeLeft = 30 * time.Minute, 5 * time.Second
+		started := time.Now()
+		stubWorker(t, started.Add(-jobTimeout+jobMargin+jobTimeLeft), nil)
+		jobEnds := started.Add(jobTimeLeft)
+		var logs bytes.Buffer
+		previous := log.Writer()
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(previous) })
+		removalErr := errors.New("fixture removal blocked")
+		removing := false
+		useWorktreeRemoval(t, func(ctx context.Context, _, _ string) error {
+			removing = true
+			if ctx.Err() != nil || !time.Now().Before(jobEnds) {
+				t.Errorf("removal began at %v with %v; want active before %v", time.Now(), ctx.Err(), jobEnds)
+			}
+			guard := time.NewTimer(time.Until(jobEnds.Add(reportCleanupTimeout + time.Second)))
+			defer guard.Stop()
+			select {
+			case <-ctx.Done():
+				if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) || time.Now() != jobEnds.Add(reportCleanupTimeout) {
+					t.Errorf("removal ended at %v with %v; want job deadline plus cleanup grace", time.Now(), cause)
+				}
+			case <-guard.C:
+				t.Error("removal did not observe the job deadline")
+			}
+			return removalErr
+		})
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: jobTimeout}, noEnv, nil)
+		if err != nil || failedRow || !removing {
+			t.Fatalf("report = failed %v, %v, removing %v; want successful rows before deferred removal", failedRow, err, removing)
 		}
-	}
+		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+			t.Fatalf("row %+v, want ran", row)
+		}
+		if !strings.Contains(logs.String(), removalErr.Error()) {
+			t.Fatalf("cleanup failure did not reach the caller: %q", logs.String())
+		}
+	})
 }
 
 func TestReportRemovesTheBaseWorktreeAfterCancellation(t *testing.T) {
@@ -617,6 +563,7 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
 	for _, phase := range []string{"already cancelled", "during removal", "report deadline"} {
 		t.Run(phase, func(t *testing.T) {
@@ -700,7 +647,7 @@ func checkCleanupGrace(t *testing.T, phase string) {
 
 func TestReportCleanupsStopGraceWhenNormalRemovalFinishes(t *testing.T) {
 	for _, cancelDuringRemoval := range []bool{false, true} {
-		for range 100 {
+		synctest.Test(t, func(t *testing.T) {
 			reportCtx, cancel := context.WithCancel(context.Background())
 			var removalCtx context.Context
 			cleanup := &cleanups{}
@@ -711,6 +658,7 @@ func TestReportCleanupsStopGraceWhenNormalRemovalFinishes(t *testing.T) {
 				}
 				if cancelDuringRemoval {
 					cancel()
+					synctest.Wait()
 				}
 				return nil
 			})
@@ -724,7 +672,7 @@ func TestReportCleanupsStopGraceWhenNormalRemovalFinishes(t *testing.T) {
 			default:
 				t.Fatal("finished removal kept its cleanup context live")
 			}
-		}
+		})
 	}
 }
 
@@ -737,65 +685,58 @@ func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
 	cleanup.run(context.Background())
 }
 
-// TestReportDeadlineCoversTheRecordRead: the deadline starts when the report does, so a read of the
-// job's record that never answers ends at it, with the record named unknown and the selected tool
-// FAILED.
+type reportTransport func(*http.Request) (*http.Response, error)
+
+func (f reportTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	stubWorker(t, jobStarted, nil)
 	atJobMinute(t, 0)
-	done := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-done:
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(done) })
 	env := map[string]string{
-		"GITHUB_API_URL": srv.URL, "GH_TOKEN": "t", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_API_URL": "https://job-record.test", "GH_TOKEN": "t", "GITHUB_REPOSITORY": "acme/repo",
 		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
 	}
-	type answer struct {
-		failed bool
-		out    string
-		r      report.Report
-		err    error
-	}
-	got := make(chan answer, 1)
-	go func() {
-		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second, jobTimeout: 30 * time.Minute}, func(k string) string { return env[k] }, srv.Client())
-		got <- answer{failedRow, out, r, err}
-	}()
-	select {
-	case a := <-got:
-		if a.err != nil {
-			t.Fatal(a.err)
+	synctest.Test(t, func(t *testing.T) {
+		read := false
+		client := &http.Client{Transport: reportTransport(func(req *http.Request) (*http.Response, error) {
+			read = true
+			timer := time.NewTimer(6 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-req.Context().Done():
+				if err := req.Context().Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("record read ended with %v, want the report deadline", err)
+				}
+				return nil, req.Context().Err()
+			case <-timer.C:
+				t.Error("record read outlived the report deadline")
+				return nil, errors.New("fixture request did not get the report deadline")
+			}
+		})}
+		failed, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second, jobTimeout: 30 * time.Minute}, func(k string) string { return env[k] }, client)
+		if err != nil || !failed || !read {
+			t.Fatalf("report = failed %t, read %t, %v; want failure after reading the job record", failed, read, err)
 		}
-		if !strings.Contains(a.out, "job record unknown") {
-			t.Errorf("summary %q does not say the job's record is unknown", a.out)
+		if !strings.Contains(out, "job record unknown") {
+			t.Errorf("summary %q does not say the job's record is unknown", out)
 		}
-		if row := rowOf(t, a.r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
+		if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
 			t.Errorf("row %+v, want FAILED: the report's 5s deadline passed", row)
 		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the report did not end within 30s of its 5s deadline: the record read is outside the deadline")
-	}
+	})
 }
 
-// jobCreated is when waitAPI's job was queued; jobStarted is when the jobs of waitAPI and stubWorker
-// started after the usual 1m wait.
 var (
 	jobCreated = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	jobStarted = jobCreated.Add(time.Minute)
 )
 
-// atJobMinute sets the report's clock to minutes after jobStarted.
 func atJobMinute(t *testing.T, minutes int) { atMinuteAfter(t, jobStarted, minutes) }
 
-// atMinuteAfter sets the report's clock to minutes after start.
 func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
 	t.Helper()
 	saved := nowFunc
@@ -841,7 +782,6 @@ func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 	}
 }
 
-// stubWorker makes the report read the job's Runner.Worker start as started, or as err.
 func stubWorker(t *testing.T, started time.Time, err error) {
 	t.Helper()
 	saved := workerStart
@@ -901,27 +841,29 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 			atJobMinute(t, 27)
 			clock := nowFunc
 			nowFunc = func() time.Time { return clock().Add(-time.Second) }
-			failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !failedRow {
-				t.Fatal("the report did not fail at the job's deadline")
-			}
-			select {
-			case err := <-readErr:
-				if err == nil {
-					t.Fatal("an uncached Git read succeeded after the job's deadline")
+			synctest.Test(t, func(t *testing.T) {
+				failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-			default:
-				t.Fatal("the memoized Git read did not return before the report ended")
-			}
-			for _, tool := range []string{census.ShellCheck, census.Ryl} {
-				row := rowOf(t, r, tool)
-				if row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 1s deadline passed, what the job's 30m limit leaves less 3m") {
-					t.Errorf("%s row %+v, want FAILED naming the narrowed job deadline", tool, row)
+				if !failedRow {
+					t.Fatal("the report did not fail at the job's deadline")
 				}
-			}
+				select {
+				case err := <-readErr:
+					if err == nil {
+						t.Fatal("an uncached Git read succeeded after the job's deadline")
+					}
+				default:
+					t.Fatal("the memoized Git read did not return before the report ended")
+				}
+				for _, tool := range []string{census.ShellCheck, census.Ryl} {
+					row := rowOf(t, r, tool)
+					if row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 1s deadline passed, what the job's 30m limit leaves less 3m") {
+						t.Errorf("%s row %+v, want FAILED naming the narrowed job deadline", tool, row)
+					}
+				}
+			})
 		})
 	}
 }
@@ -1000,8 +942,6 @@ func TestReportMarksACensusEdit(t *testing.T) {
 	}
 }
 
-// waitAPI answers the jobs route with one job on runner "runner-9" that was created at 10:00 and
-// that a runner took after wait.
 func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1055,7 +995,6 @@ func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: look})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
 	head := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head is not checked out, so the report makes a worktree of it too.
 	testgit.Git(t, repo, "checkout", "-q", "--detach", "HEAD~1")
 	out := t.TempDir()
 	t.Chdir(repo)

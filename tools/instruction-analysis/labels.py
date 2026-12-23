@@ -30,7 +30,6 @@ def _records(store):
                     'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.'):
                 return
             raise SourceError(f'page labels: gcloud storage cat exited {result.returncode}')
-        # Object writers need not put a newline after the JSON object.
         decoder = json.JSONDecoder()
         index = 0
         data = result.stdout

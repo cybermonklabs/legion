@@ -349,6 +349,7 @@ export function Page() {
             <Kind key={kind.kind} value={kind} />
           ))}
         </div>
+        {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
         <div className="flex flex-wrap items-center gap-4">
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person

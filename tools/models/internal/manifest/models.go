@@ -68,7 +68,7 @@ func (m Model) NestedLinkTargets() []string {
 	var walk func(dir string, info fs.FileInfo, parents []fs.FileInfo)
 	walk = func(dir string, info fs.FileInfo, parents []fs.FileInfo) {
 		if slices.ContainsFunc(parents, func(parent fs.FileInfo) bool { return os.SameFile(parent, info) }) {
-			return // The copy refuses this cycle.
+			return
 		}
 		parents = append(parents, info)
 		entries, err := fs.ReadDir(root.FS(), dir)
@@ -96,10 +96,6 @@ func (m Model) NestedLinkTargets() []string {
 	return targets
 }
 
-// linkTargets returns each repository path the resolution of p passes through: every symlink it
-// follows, including those in p's parent directories, and the path it ends at. Retargeting a link
-// in the middle of a chain changes what the copy reads, so it counts as much as the end does.
-// Paths outside the repository, and p itself, are left out.
 func (m Model) linkTargets(p string) []string {
 	var targets []string
 	keep := func(full string) {
@@ -129,7 +125,6 @@ type Quint struct {
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
-	// Timeout, on a check that runs alone, replaces its kind's TLC bound for that run.
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
 	Depths                                      []string
@@ -156,7 +151,7 @@ type Depth struct {
 	Seeds                []string
 	Cases                json.Number
 	Fuzz, Limit          string
-	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+	Legs                 []Leg
 }
 
 // Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
@@ -178,17 +173,15 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	// SimulateTimeout bounds each simulator command; zero leaves the runner's default.
-	SimulateTimeout time.Duration
-	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
-	Timeouts map[string]string
+	SimulateTimeout                                       time.Duration
+	Timeouts                                              map[string]string
 }
 
 // FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
 // decides each planted fault by its FaultWitness, with the depth's simulate seed.
 type FaultModule struct {
 	Main, Module   string
-	Samples, Steps json.Number // The depth's simulate bounds where the manifest omits them.
+	Samples, Steps json.Number
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
@@ -255,7 +248,7 @@ func runnerDepth(o object) Depth {
 	}
 	seeds := texts(o, "seeds")
 	for i, seed := range seeds {
-		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
+		n, _ := ParseSeed(seed)
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
 	var faults *FaultModule

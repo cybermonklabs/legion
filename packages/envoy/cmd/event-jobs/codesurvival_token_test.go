@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// envelope is a token file as its minter writes it: one line of JSON whose other fields hold
-// values no error may show.
 func envelope(token string) string {
 	return `{"token":"` + token + `","expires_at":"2026-12-23T02:22:00Z","permissions":{"contents":"read","pull_requests":"read"},"repository_selection":"selected"}` + "\n"
 }
@@ -152,7 +150,7 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 // token file the job keeps the token it started with, GITHUB_TOKEN's, for both, though the file
 // changes.
 func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
-	// The first repository by name, which asks GitHub nothing; survivalRepo asks it.
+	t.Parallel()
 	const first = "example-org/an-earlier-repo"
 	header := func(token string) string {
 		return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
@@ -214,12 +212,14 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 		return clones
 	}
 	t.Run("a token file", func(t *testing.T) {
+		t.Parallel()
 		clones := run(t, true, "new-token")
 		if clones[first] != header("old-token") || clones[survivalRepo] != header("new-token") {
 			t.Fatalf("the clones carried %q, want %s's the old token's header and %s's the new one's", clones, first, survivalRepo)
 		}
 	})
 	t.Run("control: GITHUB_TOKEN alone", func(t *testing.T) {
+		t.Parallel()
 		clones := run(t, false, "env-token")
 		if clones[first] != header("env-token") || clones[survivalRepo] != header("env-token") {
 			t.Fatalf("the clones carried %q, want each the starting token's header", clones)

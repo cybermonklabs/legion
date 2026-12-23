@@ -19,7 +19,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -267,9 +269,10 @@ func windowStoredCause(cause string) string {
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, checks, merge_group and push (the default branch). It answers whether it wrote
-// a row. Intake.route records the payload it has decoded already (recordWindowFields), with the
-// process's approval check, which a settlement asks reads of; this asks none.
+// kinds pr, review, checks, merge_group and push. Pushes can update the default branch's head
+// or invalidate lists on any base branch. It answers whether it wrote a row. Intake.route records
+// the already decoded payload (recordWindowFields) with the process's approval check, whose runs
+// a settlement may ask the reconcile to read. RecordWindowEnvelope asks for no approval check.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -663,15 +666,61 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	return tag.RowsAffected() > 0, err
 }
 
+var errWindowBasePushNotRecorded = errors.New("merge window base branch move was not recorded")
+
 // recordWindowPush moves the default branch's recorded head only from the head the push extends
 // (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
-// the reconcile settles any base no push extends.
+// the reconcile settles any base no push extends. Rewriting or replacing a branch can move a
+// pull request's merge base without moving its head, so stale file lists must not count as answers.
 func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
+	var invalidated bool
+	var invalidationErr error
+	forced := e.p[contracts.GithubPushForcedField]
+	// A queued push from an older listener can't distinguish an update from a rewrite.
+	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
+		(forced == "" && before != "" && after != "" && before != after)
+	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, pool, e, branch)
+		if invalidationErr != nil {
+			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
+		}
+	}
 	tag, err := pool.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
-		e.repo, e.p["ref"], e.p["after"], e.p["before"])
-	return tag.RowsAffected() > 0, err
+		e.repo, ref, after, before)
+	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
+}
+
+// Only the delivery ID distinguishes a replay from another move in the same second.
+// An untimed delivery fences reads without advancing GitHub's clock.
+func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
+	var wrote bool
+	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
+		err := q.QueryRow(ctx, `
+		with marked as (
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
+			values ($1, $2, coalesce($3::timestamptz, '-infinity'), clock_timestamp(), $4)
+			on conflict (repo, base_ref) do update
+			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
+				invalidated_at = greatest(kept.invalidated_at, clock_timestamp()), uncertain = excluded.uncertain
+			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
+			returning repo, base_ref
+		)
+		select true, case when exists (
+			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
+				and h.state = 'open' and h.base_ref = m.base_ref
+		) or exists (
+			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
+		) then pg_notify($5, m.repo) end from marked m`,
+			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return wrote, err
 }
 
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by
@@ -704,10 +753,10 @@ func windowReviewer(login string) string {
 }
 
 // ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
-// branch, whose facts' stack_base_ref is, or whose stack is not known at its head and base, and
-// that has an approval a writers-only read returned (pull_request_reviews.write_access), is queued,
-// has its reviews unread, an approval no writers-only read has returned among the reasons, or has
-// a queue place no read has answered (windowSubject);
+// branch, whose facts' stack_base_ref is, or whose stack is not read now (windowMayLandOnDefault),
+// and that has an approval a writers-only read returned (pull_request_reviews.write_access), is
+// queued, has its reviews unread, an approval no writers-only read has returned among the reasons,
+// or has a queue place no read has answered (windowSubject);
 // and every open row a chain from one of those reaches by head_ref, up to the default branch. A
 // chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
 // answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
@@ -835,8 +884,7 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 // unknown rather than as one no writer approved, or with a queue place no read has answered
 // (mergewindow.UnreadQueue on its facts), so the evaluator can ask about a pull request that may
 // be in the queue, or, in a repository in check mode for check, with that mode's approval evidence
-// (windowCheckEvidence); and landing on the default branch, directly or as its stack's trunk, or
-// with a stack not known at its head and base.
+// (windowCheckEvidence); and landing on the default branch as windowMayLandOnDefault reads it.
 func windowSubject(p WindowPullRequest, repository *WindowRepository, check mergewindow.ApprovalCheck) bool {
 	approved := slices.ContainsFunc(p.Reviews, func(r PullRequestReview) bool { return r.State == "APPROVED" })
 	reviewsUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews)
@@ -844,24 +892,31 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository, check merg
 	if !approved && !reviewsUnread && !queueUnread && (p.Facts == nil || !p.Facts.Queued) && !windowCheckEvidence(p, repository, check) {
 		return false
 	}
-	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
-		return true
-	}
-	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
-	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
+	return windowMayLandOnDefault(p, repository)
 }
 
 // windowEverySubject is whether an open pull request that is no subject of windowSubject's is one
 // for a repository whose merge bot is on: not a draft as its facts last said, and landing on the
-// default branch as windowSubject lands it. A row with no facts yet is one, its state unread.
+// default branch as windowMayLandOnDefault reads it. A row with no facts yet is one, its state
+// unread.
 func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
 	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
 		return false
 	}
+	return windowMayLandOnDefault(p, repository)
+}
+
+// windowMayLandOnDefault is whether an open pull request may land on repository's default branch:
+// directly, as its stack's trunk, or with a stack not read now, which is one not stored at its head
+// and base or one whose last read failed (mergewindow.UnreadStack on its facts), since the
+// evaluator takes the trunk of such a pull request as not read, whatever trunk a stored stack
+// names.
+func windowMayLandOnDefault(p WindowPullRequest, repository *WindowRepository) bool {
 	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
 		return true
 	}
-	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
+	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef &&
+		!slices.Contains(p.Facts.Unread, mergewindow.UnreadStack)
 	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
 }
 

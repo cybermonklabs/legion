@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// rowInsertHost is a block that holds a table, written around the table's lines.
 type rowInsertHost struct {
 	name  string
 	write func(table []string) string
 }
 
-// rowInsertHosts are the places a table stands: the document's top level, a quote, a list item
-// and a callout, each with a paragraph or an item beside the table so the table is not the whole
-// document.
 var rowInsertHosts = []rowInsertHost{
 	{"the top level", func(table []string) string {
 		return "Intro.\n\n" + strings.Join(table, "\n") + "\n"
@@ -39,7 +35,6 @@ var rowInsertHosts = []rowInsertHost{
 	}},
 }
 
-// onlyTable is the one table tree holds.
 func onlyTable(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	var tables []*pmdoc.Node
@@ -55,8 +50,6 @@ func onlyTable(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	return tables[0]
 }
 
-// readsBackAsWritten is "" where tree's stored markdown reads back as tree, block ids aside
-// (pmdoc.Node.Equal), and otherwise the markdown and how it reads.
 func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
 	markdown, err := renderTree(tree)
 	if err != nil {
@@ -72,7 +65,6 @@ func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
 	return "", nil
 }
 
-// cellAlignment is the alignment a table cell holds, or nil where it holds none or null.
 func cellAlignment(cell *pmdoc.Node) any {
 	core, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
 	if alignment, held := core.Alignment.Get(); held {
@@ -94,8 +86,7 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 		host  rowInsertHost
 		table []string
 		row   string
-		// want is each column's alignment, which the table's delimiter row writes.
-		want []any
+		want  []any
 	}{
 		{"a centred column at the top level", rowInsertHosts[0], []string{"| a | b |", "| :-: | --- |", "| x | y |"}, "| new | row |", []any{"center", nil}},
 		{"a right-aligned column in a quote", rowInsertHosts[1], []string{"| a | b |", "| --- | --: |", "| x | y |"}, "| new | row |", []any{nil, "right"}},
@@ -232,8 +223,7 @@ func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	const rows = "| **A11** | [new](https://e.test/a) |\n| A12 |"
 	for _, test := range []struct {
 		name, document string
-		// want is what main 36267ca7 stored for the same insert.
-		want string
+		want           string
 	}{
 		{"at the top level", "| Key | Value |\n| --- | --- |\n| A10 | old |\n",
 			"| Key | Value |\n| --- | --- |\n| A10 | old |\n| **A11** | [new](https://e.test/a) |\n| A12 |  |\n"},
@@ -263,10 +253,6 @@ func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	}
 }
 
-// generatedCellPieces are what a generated cell is made of: plain text, code, links and escapes,
-// and the lone delimiters that fuse with a mark beside them. Marks and links also wrap a cell of
-// their own (generatedCell). No piece is a `|` (a cell past the table's width, refused before any
-// read-back) or a cell of hyphens alone (a delimiter row, which is no row insert).
 var generatedCellPieces = []string{
 	"word", "two words", "x1", "Ünï", "1.", "#", "+", "!", ".", "(", ")", "a-b", "snake_case", "it's",
 	"`c`", "`a b`", "``x`y``", "`a\\|b`", "`",
@@ -274,11 +260,8 @@ var generatedCellPieces = []string{
 	`\*`, `\_`, `\|`, `\\`, `\[`, `\]`, "\\`", `\~`, "&amp;", "&#42;", `\<`, "<", ">", "[", "]", "*", "_", "**", "~",
 }
 
-// generatedMarks are the spellings a generated cell wraps a cell of its own in.
 var generatedMarks = []string{"*%s*", "_%s_", "**%s**", "__%s__", "***%s***", "~~%s~~", "~%s~", "[%s](https://e.test)"}
 
-// generatedCell is a cell's markdown of one to four parts, next to each other or a space apart,
-// each a piece or, under depth two, a mark around a generated cell of its own.
 func generatedCell(random *rand.Rand, depth int) string {
 	var cell strings.Builder
 	for range 1 + random.IntN(4) {
@@ -294,7 +277,6 @@ func generatedCell(random *rand.Rand, depth int) string {
 	return cell.String()
 }
 
-// generatedDelimiters are a column's delimiter cells: no alignment, left, centre and right.
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
 // Random rows inserted into random aligned tables of each host (rowInsertHosts) read back as the
@@ -347,7 +329,6 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				cells[column] = generatedCell(random, 0)
 			}
 			op := model.EditOp{Op: "insert", Markdown: "| " + strings.Join(cells, " | ") + " |"}
-			// Row 0 is the header, which no row may stand before.
 			anchor := random.IntN(bodyRows + 1)
 			quote, side := fmt.Sprintf("h%d", 1+random.IntN(width)), "after"
 			if anchor > 0 {
@@ -373,8 +354,6 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				}
 				continue
 			case errors.As(err, &invalid) && invalid.Field == "markdown":
-				// The rows' own parse refuses a shape it knows the two parsers read apart before
-				// any read-back: nothing is stored, so nothing reads back otherwise.
 				refusedOtherwise++
 				if refusedOtherwise <= 3 {
 					t.Logf("refused by the rows' parse in %s: %q: %v", host.name, op.Markdown, err)

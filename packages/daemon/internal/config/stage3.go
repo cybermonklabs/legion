@@ -204,9 +204,9 @@ type GitHubApp struct {
 }
 
 // GitHubApps holds the App identities Legion's roles work as: the implement App acts for the
-// implementer, the merger, each role of the deployment whose github_app is implement and each role
-// of an issue's plan of the type implementation, the review App for every other role. With two
-// Apps, Legion's reviewer never reviews as the account that wrote the change.
+// implementer, the merger and each role of an issue's plan of the type implementation, the review
+// App for every other role. With two Apps, Legion's reviewer never reviews as the account that
+// wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
@@ -433,9 +433,8 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
 // entry is never handed to it.
 // A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the steps it names. It judges nothing else of the steps: the roles and types they
-// may name are the deployment's (`roles`, `role_types`), read in any order beside this key, so
-// checkDeploymentRoleKeys judges them, and their joins, once the whole file is read.
+// the entry is the steps it names. It judges nothing else of the steps: checkDeploymentRoleKeys
+// judges the roles they name, Legion's alone, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {

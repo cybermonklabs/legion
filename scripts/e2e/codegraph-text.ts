@@ -94,7 +94,6 @@ function parseArgs(args: string[]): Options | undefined {
 }
 
 class Checks {
-  // Model requests repeat earlier tool results. Judge each request, but print each verdict once.
   readonly #printed = new Set<string>();
   failed = false;
 
@@ -145,7 +144,6 @@ function descriptions(value: unknown): string[] {
 function guidelines(system: string): string {
   const start = system.indexOf(guidelinesStart);
   if (start === -1) return "";
-  // The contribution is a block of consecutive lines, separated from the role prompt.
   return system.slice(start).split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
 }
 
@@ -160,7 +158,6 @@ function unnumberedSource(line: string): string {
 
 function toolAuthoredText(action: Probe, text: string): string {
   if (action !== "explore" && action !== "node") return text;
-  // Omit the known fixture's verbatim source, not other text in a numbered or fenced excerpt.
   return text
     .split(/\r?\n/)
     .filter((line) => !sourceLines.has(unnumberedSource(line)))
@@ -321,7 +318,6 @@ function script(
         turn.done = true;
         return end("The expected tool is missing.");
       }
-      // messageStream assigns this id to the first (and only) tool use in the reply.
       turn.pending = `toolu_${id}_0`;
       if (action) turn.expected.set(turn.pending, action);
       progress(`${recipient} ${action ?? name} result`);
@@ -460,12 +456,10 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     await copyFile(deployedConfig, join(agent, "config.yml"));
     configFiles = [deployedConfig, ...configFiles];
   }
-  // The harness's single-model provider shape; keep the pod's config above intact.
   await writeFile(
     join(agent, "models.yml"),
     standinModelsYml(base, [{ provider, models: [model] }])
   );
-  // deep-worker asks for the `deep` role, which the harness's default roles leave out.
   const roles = new Set([...STANDIN_MODEL_ROLES, "deep"]);
   const disabled = new Set([
     "anthropic",
@@ -499,7 +493,6 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     }
   }
   disabled.delete(provider);
-  // JSON is YAML; using it here keeps model and provider names quoted.
   await writeFile(
     overlay,
     JSON.stringify(
@@ -587,8 +580,6 @@ async function driveRpc(
   }
 }
 
-// The directories a run's scratch must stay outside, each as given and as its real path, so a
-// trailing slash or a symbolic link does not hide that a path is inside one.
 async function protectedRoots(): Promise<string[]> {
   const given = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE]
     .filter((root): root is string => typeof root === "string" && isAbsolute(root))
@@ -597,8 +588,6 @@ async function protectedRoots(): Promise<string[]> {
   return [...new Set([...given, ...real])];
 }
 
-// A path is protected when either its form as given or its real path (through every symbolic
-// link) lies inside a protected root.
 async function isProtected(roots: string[], path: string): Promise<boolean> {
   const given = resolve(path);
   const real = await realpath(given).catch(() => given);
@@ -643,7 +632,6 @@ async function run(options: Options): Promise<number> {
       .split(delimiter)
       .filter(Boolean)
       .map((file) => resolve(file));
-    // Do not inherit any OMP_SESSION_* variable, credentials, or overrides of HOME/profile paths.
     const env = {
       ...bunCacheOff,
       HOME: home,
@@ -667,8 +655,6 @@ async function run(options: Options): Promise<number> {
     const standin = serveStandin(cleanup, steps.answer);
     requests = standin.requests;
     await writeProfile(profile, standin.base, overlay, overlays);
-    // Reuse the shared per-binary natives cache when it is outside the protected directories.
-    // Otherwise keep the cache and its staging directory under this run's scratch root.
     const cache = process.env.XDG_CACHE_HOME;
     if (!cache || !isAbsolute(cache) || (await isProtected(roots, cache))) {
       process.env.XDG_CACHE_HOME = scratch;

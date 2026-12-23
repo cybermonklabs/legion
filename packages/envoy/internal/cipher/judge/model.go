@@ -201,8 +201,6 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		return Verdict{Word: Deny}, agentloop.Usage{}, "", fmt.Errorf("the data for the model could not be encoded: %w", err)
 	}
 	result, err := agentloop.Run(ctx, agentloop.Request{
-		// No Price is set, so every Usage.CostUSD the run reports is zero (D13): the
-		// row records the token counts and says it prices nothing.
 		Model:  agentloop.Model{Endpoint: m.Endpoint, ID: m.ID},
 		System: systemPrompt,
 		Input: []agentloop.Message{{

@@ -6,22 +6,21 @@ name: envoy-single-node
 
 services:
   nats:
-    # nats:2.15.4-alpine by digest: the release packages/envoy/go.mod links, which Envoy's own
-    # tests run their embedded server on and the clustered hub runs, and the one an earlier file's
-    # 2.10.29 store was measured to open on (below). The version decides what the
-    # ENVOY_NOTIFICATIONS stream's consumer cap does. From nats-server 2.15 a stream that sets no cap
-    # is capped by the server at its own default of 1000, which is the limit the listener's 24000
-    # replaces; on every older server such a stream has no limit at all, so the listener leaves it
-    # as it is and the cap is set only on a stream the listener creates. What an older server does
-    # refuse is a raise of a cap the stream already holds: every server before v2.12.5 refuses an
-    # update that changes MaxConsumers on a stream that already exists (`nats: stream configuration
-    # update can not change MaxConsumers`), so a start against a stream an earlier listener created
-    # with a cap below 24000 fails there. An operator whose server is older and whose nats-data
-    # volume already holds such a stream upgrades the server first, keeping the volume, and then
-    # starts the listener, which sets the cap: a store written by nats-server 2.10.29 opens on
-    # 2.15.4 with its stream, its messages and its consumers intact. That upgrade is also what turns
-    # a stream carrying no cap from unlimited into one the server caps at 1000, and the listener's
-    # next start raises it to 24000.
+    # nats:2.15.4-alpine by digest: the upstream release of the version packages/envoy/go.mod
+    # requires, and the one an earlier file's 2.10.29 store was measured to open on (below). The
+    # version decides what the ENVOY_NOTIFICATIONS stream's consumer cap does. From nats-server
+    # 2.15 a stream that sets no cap is capped by the server at its own default of 1000, which is
+    # the limit the listener's 24000 replaces; on every older server such a stream has no limit at
+    # all, so the listener leaves it as it is and the cap is set only on a stream the listener
+    # creates. What an older server does refuse is a raise of a cap the stream already holds: every
+    # server before v2.12.5 refuses an update that changes MaxConsumers on a stream that already
+    # exists (`nats: stream configuration update can not change MaxConsumers`), so a start against
+    # a stream an earlier listener created with a cap below 24000 fails there. An operator whose
+    # server is older and whose nats-data volume already holds such a stream upgrades the server
+    # first, keeping the volume, and then starts the listener, which sets the cap: a store written
+    # by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers intact.
+    # That upgrade is also what turns a stream carrying no cap from unlimited into one the server
+    # caps at 1000, and the listener's next start raises it to 24000.
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     network_mode: host
     # No configuration file: the image's default one opens a cluster port this server has no use

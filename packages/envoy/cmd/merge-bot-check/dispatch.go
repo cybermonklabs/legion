@@ -13,7 +13,6 @@ func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst
 	return c.dispatchRead(ctx, "merge-bot/"+path, url.Values{"repo": {repo}, "day": {day}}, dst)
 }
 
-// dispatchRead reads GET /api/v2/<path>?<query> into dst. Its errors name the read by that path.
 func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Values, dst any) error {
 	return c.dispatchAnswer(ctx, "/api/v2/"+path, path, query, func(body io.Reader) error {
 		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
@@ -29,8 +28,6 @@ func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Val
 	})
 }
 
-// dispatchAnswer sends GET <route>?<query> and hands the body of a 200 answer to read, which
-// reads as much of it as it needs. Its errors name the read name.
 func (c *apiClient) dispatchAnswer(ctx context.Context, route, name string, query url.Values, read func(io.Reader) error) error {
 	if c.dispatch == "" {
 		return fmt.Errorf("DISPATCH_URL is unset for %s", name)
@@ -55,8 +52,6 @@ func (c *apiClient) dispatchAnswer(ctx context.Context, route, name string, quer
 	return read(resp.Body)
 }
 
-// dispatchStatusError is a Dispatch answer other than 200, so a caller can tell a route the server
-// lacks (404) from another failure.
 type dispatchStatusError struct {
 	name   string
 	status int

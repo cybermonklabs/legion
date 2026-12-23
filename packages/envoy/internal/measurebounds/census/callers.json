@@ -364,7 +364,7 @@
     "Function": "KeyValue.GetLatest",
     "Helper": "KeyValue.Get",
     "Calls": 1,
-    "RecoversIn": "session.readLatest, store.roleClaimToWrite or latestStored; returns the loss",
+    "RecoversIn": "session.readLatest or latestStored; returns the loss",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -1621,18 +1621,6 @@
   },
   {
     "Package": "internal/store",
-    "Function": "Registry.RoleClaimFromLeader",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "the session relay or kept-lane handover; returns the failed leader read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/store.TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/store",
     "Function": "Registry.SetRoleWithPrevious",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -1729,6 +1717,18 @@
   },
   {
     "Package": "internal/store",
+    "Function": "Registry.readRoleRecordFromLeader",
+    "Helper": "BoundedOn",
+    "Calls": 1,
+    "RecoversIn": "SetRoleWithPrevious, whose claim route answers 503 for a failed claim read, and RoleClaimFromLeader's session relay or kept-lane handover; returns the failed leader read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
+    "Source": "INFRA-7348"
+  },
+  {
+    "Package": "internal/store",
     "Function": "Registry.releaseReadExpiredRoleClaim",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -1785,18 +1785,6 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/store.TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/store",
-    "Function": "Registry.roleClaimToWrite",
-    "Helper": "BoundedOn",
-    "Calls": 2,
-    "RecoversIn": "SetRoleWithPrevious; the claim route answers 503 for a failed claim read, from the leader or by a direct get",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
     "Source": "main"
   },
   {

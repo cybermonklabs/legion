@@ -60,6 +60,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { goSpawnSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import type { BlockSchemaFile } from "./block-schema";
 import {
@@ -426,15 +427,10 @@ export function buildDispatchBlocks(
           ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
         ].join(" "),
       ];
-      return Bun.spawnSync(
-        ["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],
-        {
-          env: environmentOf(BUILD_ENVIRONMENT),
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
+      return goSpawnSync(["build", ...flags, "-o", binary, "./cmd/dispatch-blocks"], {
+        cwd: module,
+        env: environmentOf(BUILD_ENVIRONMENT),
+      });
     },
     path.dirname(binary)
   );
@@ -444,10 +440,10 @@ export function buildDispatchBlocks(
       commit,
       forms.glue,
       forms.docsGlue,
-      result.signalCode
+      result.signalCode !== null
         ? { exitCode: null, signal: result.signalCode }
         : { exitCode: result.exitCode, signal: null },
-      result.stderr.toString().trim()
+      result.stderr.trim()
     );
   }
   return new DispatchBlocks(binary, commit, forms.glue, forms.docsGlue, declares);

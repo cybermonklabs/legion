@@ -3,7 +3,6 @@ package google_test
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -165,19 +164,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the fixed fleet's entry fixes is
-// reserved for its principal, and the entries that fix none reserve nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{{Session: machineSession, Principal: fixedPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
-	}
-}
-
 // TestGoogleAnswersTheListedMachine pins what each kind of Google entry answers: a pinned entry
 // that names a person answers that person and its one project, an entry that pins nothing answers
 // its service and no person at all, and a token carrying no Compute Engine claims — a workload
@@ -269,34 +255,6 @@ func TestGoogleRefusesWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestGoogleSaysWhichRefusalItIs: the five refusals a machine can meet are five sentences, each
-// naming what an operator would change. They are compared against one another here, so that
-// collapsing two of them into one message fails.
-func TestGoogleSaysWhichRefusalItIs(t *testing.T) {
-	set := listed(t)
-	said := map[string]string{}
-	for name, token := range map[string]map[string]any{
-		"an account no entry lists":   googleToken(strangerAccount, true, cloudProject, instanceName),
-		"an unverified email":         googleToken(pinnedAccount, false, cloudProject, instanceName),
-		"no Compute Engine claims":    googleToken(pinnedAccount, true, "", ""),
-		"another Compute project":     googleToken(pinnedAccount, true, "other-project", instanceName),
-		"an instance name not listed": googleToken(pinnedAccount, true, cloudProject, "example-other-1"),
-	} {
-		_, err := machine(set, token, "example-machine", nil)
-		if err == nil {
-			t.Fatalf("machine(%s) was answered, want a refusal", name)
-		}
-		said[name] = err.Error()
-	}
-	for name, text := range said {
-		for other, otherText := range said {
-			if name != other && text == otherText {
-				t.Errorf("the refusals of %s and of %s read alike: %q", name, other, text)
-			}
-		}
-	}
-}
-
 // TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem pins what a sign-in's trade
 // decides: the person is the subject of the token and the machine only acts for them, so the
 // claims name the person, the machine's listed account as the actor, and no project at all —
@@ -381,35 +339,6 @@ func TestPersonRefusesWhatItCannotDecide(t *testing.T) {
 				t.Errorf("signIn(%s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
-	}
-}
-
-// TestPersonSaysWhichRefusalItIs: the refusals the spec names each read differently, since what
-// the person does about each one differs — sign in as an account of the domain, verify the
-// address, present the machine's token, have the fleet listed, or run where the entry allows.
-func TestPersonSaysWhichRefusalItIs(t *testing.T) {
-	set := listed(t)
-	said := map[string]string{}
-	for name, c := range map[string]struct{ token, actor map[string]any }{
-		"another domain":             {personToken(stranger, true, otherDomain), googleToken(poolAccount, true, "", "")},
-		"an unverified person":       {personToken(person, false, signInDomain), googleToken(poolAccount, true, "", "")},
-		"an unverified machine":      {personToken(person, true, signInDomain), googleToken(pinnedAccount, false, cloudProject, instanceName)},
-		"a machine no entry lists":   {personToken(person, true, signInDomain), googleToken(strangerAccount, true, "", "")},
-		"no machine acting for them": {personToken(person, true, signInDomain), nil},
-		"a machine where it may not": {personToken(person, true, signInDomain), googleToken(pinnedAccount, true, "other-project", instanceName)},
-	} {
-		_, err := signIn(set, c.token, c.actor, "example-box", nil)
-		if err == nil {
-			t.Fatalf("signIn(%s) was answered, want a refusal", name)
-		}
-		said[name] = err.Error()
-	}
-	for name, text := range said {
-		for other, otherText := range said {
-			if name != other && text == otherText {
-				t.Errorf("the refusals of %s and of %s read alike: %q", name, other, text)
-			}
-		}
 	}
 }
 

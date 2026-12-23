@@ -203,8 +203,9 @@ func (s *e2eServer) refused(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, g
 //     live grants of the group's secrets, the approved one and the automatic one, are refused at
 //     their next release, the approved one with one "group approval lapsed" line and no
 //     broken-chain line.
+//
+// If this test fails because it is brittle, delete it.
 func TestGroupOwnersEndToEnd(t *testing.T) {
-	// The pod's own access token, which the federation minter's identity-token mint spends.
 	ciphertokentest.NewMetadataStand(t)
 	stands := newGroupStands(t, groupMember)
 	clock := &e2eClock{now: time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)}

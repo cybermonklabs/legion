@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -27,19 +26,16 @@ import (
 // ends it (settleRuns), and the record names its claim (record.RunsAStepOn), so a fact that
 // agent's request applies waits for the agent's stream first. A place whose latest run is open or
 // ended is a run a start counted, or one a boot before this one opened, and stays as it stands, so
-// a boot that runs again opens nothing. A step whose role or model the deployment no longer defines
-// gets none either (Walk.lostWork): no agent of it can run, and the engine refused its start
-// (refuseLostStart), so the task stands there with its start owed and no run. Nor does a step whose
-// start the engine refused that way and the core still owes, whose role or model this deployment
-// defines again (CoreEvents.Refused): no release started it, and the boot's fact starts it
-// (booted's handBackRefusedStarts). Nor does any step of an issue held for its plan's tasks that no
-// task needs (record.SinksHold): the version that ends the hold starts each task it leaves standing
-// at a step with no open run (endSinksHold), the starts the hold deferred among them, and a step the
-// release before started, which then starts again at its next entry. It answers how many runs it
-// opened. The daemon runs it at each boot, before any fact applies (internal/daemon's
-// openUncountedRuns).
+// a boot that runs again opens nothing. A step whose model the deployment does not list has
+// no run: the engine refused its start. This pass must also leave a previously refused start
+// alone when its model comes back: the boot fact reuses the original obligation
+// (handBackRefusedStarts). No step of an issue held for its plan's tasks that no task needs
+// gets a run either (record.SinksHold): the version that ends the hold starts each task it
+// leaves standing at a step with no open run (endSinksHold), the starts the hold deferred among
+// them, and a step the release before started, which then starts again at its next entry. It
+// answers how many runs it opened. The daemon runs it at each boot, before any fact applies
+// (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
-	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return 0, err

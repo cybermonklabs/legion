@@ -63,8 +63,8 @@ func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return s
 }
 
-// The running agents the loader gives are in byte order of their tasks, the order the core's copy
-// keeps them in and searches them by: tasks ab and a-c, each an implementer of an agent of its own,
+// The loader orders running agents by task ID bytes: tasks ab and a-c, each an implementer
+// of an agent of its own,
 // and z, which needs both, start at the first step, and the state loaded then lists a-c's occupant
 // before ab's. The test server's collation puts ab before a-c (the control: a read in the
 // collation's order lists ab first there).

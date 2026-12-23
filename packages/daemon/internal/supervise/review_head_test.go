@@ -3,6 +3,8 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -442,17 +444,80 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	}
 }
 
-func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
-	t.Parallel()
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
+// A reviewer's read of the head its record holds that failed holds the task, or raises nothing at
+// the end of a turn, and the next send asks again. Its line names the record's failure at Warn, or,
+// where the daemon's own stop cut the read short (cutByStop), the stop's cut at Info
+// (storeFailureLine): the read of a task's send (reviewTaskHeadUnread) and of a turn's end
+// (reviewTurnHeadUnread). The stop, where there is one, comes while the read runs.
+func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
+	for _, path := range []struct {
+		name string
+		// before brings the reviewer, idle, to where the path reads its head; nil reads it from
+		// idle.
+		before func(h *harness)
+		read   func(t *testing.T, h *harness)
+		lines  storeFailureLines
+	}{
+		{
+			name: "a task's send",
+			read: func(t *testing.T, h *harness) {
+				_ = h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "review round two"})
+			},
+			lines: reviewTaskHeadUnread,
+		},
+		{
+			name: "a turn's end",
+			before: func(h *harness) {
+				h.must(StreamTurnStart{Claim: h.token})
+				h.reportActivity()
+			},
+			read: func(t *testing.T, h *harness) {
+				_ = h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token})
+			},
+			lines: reviewTurnHeadUnread,
+		},
+	} {
+		for _, stopped := range []bool{false, true} {
+			name := path.name + ", the record down"
+			if stopped {
+				name = path.name + ", the daemon's stop"
+			}
+			t.Run(name, func(t *testing.T) {
+				h, recorded := newReviewerHarness(t, "head-1")
+				h.reach(StateIdle)
+				if path.before != nil {
+					path.before(h)
+				}
+				h.m.Wait()
+				if stopped {
+					h.m.deps.ReviewHead = func(ctx context.Context, _ string, _ claim.Role, _ claim.Token) (string, error) {
+						h.shutdown()
+						return "", fmt.Errorf("read the head: %w", ctx.Err())
+					}
+				} else {
+					recorded.fail(errBoom)
+				}
+				path.read(t, h)
+				h.m.Wait()
+				h.wantPrompts(1)
+				h.wantCalls("Resume", 0)
+				wantStoreFailureLine(t, h, path.lines, slog.LevelWarn, stopped)
+			})
+		}
 	}
+}
+
+// Each role of type review the claim's issue's plan defines is a review role of its machine, as
+// the built-in reviewer is: its launch records the head it was given, and a task sent once the
+// record holds another head relaunches it at that head first.
+func TestPlanReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
+	t.Parallel()
+	commits := planRolesCommits(queuedClaim().Issue, map[claim.Role]plan.Type{"security-reviewer": plan.TypeReview, "critic": plan.TypeReview})
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			h := newBareHarness(t)
 			head := &recordedHead{head: "head-1"}
-			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(nil)
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, commits
 			h.specs.setReviewHead("head-1")
 			c := queuedClaim()
 			token, err := claim.NewToken("legion", c.Issue, role)
@@ -485,29 +550,23 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 	}
 }
 
-// A role of type review the claim's issue's plan defines is a review role of its machine, as a
-// deployment's is (Deps.RoleCommits, read for the claim's issue): its launch records the head it
-// was given (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches
-// it at that head first, on its session. Where the plan and the deployment define one name, the
-// plan's type decides, both ways: the plan's testing role over the deployment's review role of its
-// name records no head, and its task goes to the process it runs. The role's definition is read
-// once for each launch.
+// A role of type review the claim's issue's plan defines is a review role of its machine
+// (Deps.RoleCommits, read for the claim's issue): its launch records the head it was given
+// (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches it at
+// that head first, on its session. The plan's role of type testing records no head, and its task
+// goes to the process it runs. The role's definition is read once for each launch.
 func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		deployed, planned plan.Type
-		reviews           bool
+		name    string
+		planned plan.Type
+		reviews bool
 	}{
-		{name: "a review role of the plan alone", planned: plan.TypeReview, reviews: true},
-		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, reviews: true},
-		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+		{name: "a review role of the plan", planned: plan.TypeReview, reviews: true},
+		{name: "a testing role of the plan", planned: plan.TypeTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			if tc.deployed != "" {
-				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
-			}
 			var reads atomic.Int32
 			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
 				reads.Add(1)
@@ -576,6 +635,19 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 	}
 	h.start(c)
 	return h, head
+}
+
+// planRolesCommits is a machine's reader of whether a role commits in its phase (Deps.RoleCommits)
+// over Legion's roles and the plan of issue, which defines each role of planned, of its type; no
+// other issue's plan defines any.
+func planRolesCommits(issue string, planned map[claim.Role]plan.Type) plan.RoleCommits {
+	return plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsOf(func(_ context.Context, asked string, role claim.Role) (plan.PlanRole, bool, error) {
+		typ, defined := planned[role]
+		if asked != issue || !defined {
+			return plan.PlanRole{}, false, nil
+		}
+		return plan.PlanRole{Name: string(role), Type: typ}, true, nil
+	})
 }
 
 // A later version of the issue's plan changes the type of a role only once the task whose steps

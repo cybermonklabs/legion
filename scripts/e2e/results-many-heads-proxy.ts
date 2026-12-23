@@ -1,25 +1,3 @@
-// The capturing proxy results-many-heads.sh puts between the `dispatch` command and envoy-dispatch
-// (scripts/e2e/docs/results-many-heads.md). It forwards each request unchanged, streams each
-// answer back as it arrives, and records the exchange in <dir>/<n>.json beside the answer's bytes
-// in <dir>/<n>.body:
-//
-//   {"n","method","path","request_headers","t0","t_headers","t_end","status","response_headers",
-//    "bytes","complete","client_aborted","upstream_error"}
-//
-// The server logs `status=200` for an answer whose client gave up and wrote only part of it, so
-// `complete` is true only when the upstream body ended and every byte reached the client. The
-// Authorization, Cookie, Set-Cookie and DPoP headers are recorded as "<redacted>", so no credential
-// reaches a file. t0 is when the request reached the proxy, t_headers when the upstream's status
-// line arrived, t_end when the body ended or was cut, each in milliseconds since the epoch. A
-// record with no t_end is an exchange still open.
-//
-//   [RESULTS_MANY_HEADS_PROXY_PORT=<port>] RESULTS_MANY_HEADS_PROXY_UPSTREAM=<envoy-dispatch url> \
-//     RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts
-//
-// With RESULTS_MANY_HEADS_PROXY_PORT unset or empty the proxy binds port 0, so the kernel chooses,
-// and its last line names the port it got (`results-many-heads proxy on 127.0.0.1:<port>`), which
-// results-many-heads.sh reads back: a fixed port in the machine's ephemeral range can be held by a
-// client socket of the run itself.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -82,7 +60,6 @@ const server = Bun.serve({
       writeFileSync(join(dir, `${n}.body`), bytes);
       writeFileSync(join(dir, `${n}.json`), `${JSON.stringify(record, null, 2)}\n`);
     };
-    // A provisional record, with no t_end, marks the exchange open until it ends.
     write();
     const headers = new Headers(request.headers);
     headers.delete("host");

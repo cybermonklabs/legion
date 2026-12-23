@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch API limits response reports separate limits for new ask questions and approval summaries.
+time: 2026-12-22T17:52:10Z
+custom:
+    Issue: INFRA-9392

@@ -75,7 +75,6 @@ function parseOptions(argv: string[]): Options {
       compareWith: values["compare-with"],
     };
   } catch (error) {
-    // parseArgs throws a TypeError for an unknown flag, a missing value or a positional.
     throw error instanceof UsageError ? error : new UsageError((error as Error).message);
   }
 }
@@ -146,7 +145,6 @@ async function measureRun(
   const measuredAt = instant(Date.now());
   const { since } = source;
   const until = source.until ?? measuredAt;
-  // A bad window, then a bad --fixed commit, is refused before the long part of the run.
   const window = resolveWindow(since, until);
   const git = await openRepo(options);
   const specs = await resolveFixes(git, options.fixed);
@@ -181,7 +179,6 @@ async function main(argv: string[]): Promise<void> {
       : applyFixStates(counted, await classifyFixes(fixes.git, counted.fixPairs));
   console.log(renderSummary(summary));
   if (before !== null) {
-    // The before run's glob totals, without states: its merges need no git.
     const was = summarise(before, { prefix: options.prefix, fixes: fixes?.specs });
     console.log(renderComparison(compare(was, summary)));
   }

@@ -60,7 +60,9 @@
 #                          which whoever starts the server links into its config.d, and touches
 #                          $RIG_DIR/clickhouse/ready once it is written; it touches $RIG_DIR/done
 #                          when it ends, however it ends.
-#   RIG_NATS_SERVER        nats-server (default: the one on PATH)
+#   RIG_NATS_SERVER        nats-server: the one packages/envoy links (GOWORK=off go -C packages/envoy
+#                          build -o <out> github.com/nats-io/nats-server/v2), never a box's own,
+#                          which may be the stock release
 #   RIG_CALLOUTD           calloutd (internal/testnats/cmd/calloutd)
 #   RIG_CLICKHOUSERIG      clickhouserig (internal/testnats/cmd/clickhouserig)
 #   RIG_REDPANDA_CONNECT   redpanda-connect, the reader
@@ -113,7 +115,7 @@ if [ "$#" -ne 0 ]; then
 fi
 
 : "${RIG_DIR:?RIG_DIR names the work directory the ClickHouse server reads too}"
-NATS_SERVER="${RIG_NATS_SERVER:-nats-server}"
+NATS_SERVER="${RIG_NATS_SERVER:?RIG_NATS_SERVER names nats-server, the one packages/envoy links}"
 CALLOUTD="${RIG_CALLOUTD:?RIG_CALLOUTD names calloutd}"
 RIG="${RIG_CLICKHOUSERIG:?RIG_CLICKHOUSERIG names clickhouserig}"
 RP="${RIG_REDPANDA_CONNECT:?RIG_REDPANDA_CONNECT names redpanda-connect, the reader}"

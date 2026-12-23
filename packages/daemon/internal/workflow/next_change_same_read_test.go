@@ -748,7 +748,6 @@ func sameReadLifecycle(t *testing.T) {
 			if row.at == phase.Step || row.from == phase.Step {
 				seedStepsPlanDefining(t, rig.pool, waitRoot, changeGeneration, map[string]plan.Type{"checker": plan.TypeTesting},
 					"implementer", "checker")
-				withDeployment(rig.engine)
 			}
 			issue := rig.issue(waitRoot)
 			issue.Phase, issue.Status = row.at, row.status

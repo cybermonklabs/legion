@@ -289,7 +289,7 @@ func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence)
 	records := object{fmt.Sprintf("fields:%d", bypassCI.id): object{"inputs": inputs}}
 	if evidence.nativeSuite != "" {
 		row := nativeCI.at(r.newest).payload()
-		row["check_suite_id"] = nativeCISuite
+		row["check_suite_id"], row["run_attempt"] = nativeCISuite, 1
 		rows["merge_group"] = append(rows["merge_group"], row)
 		checks[r.newest] = []object{checkRow(nativeCISuite, evidence.nativeSuite), checkRow(nativeCISuite+1, "success")}
 	}

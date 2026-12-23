@@ -6,10 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// gatedOwedState is the copy's Witnesses.gatedState with a start still owed: task a stands at its
-// tester step of an attesting line that merges, task z keeps the merge's gate shut, a's tester has
-// run entries 1 and 2 at that step, and the start of entry 1 is still owed (CHECK's Go note
-// §2.10).
+// gatedOwedState puts task a at its tester step on an attesting line that merges. Task z keeps the
+// merge gate shut. The tester has run entries 1 and 2 at that step, and the start of entry 1 is still owed.
 func gatedOwedState() State {
 	return State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
@@ -34,10 +32,9 @@ func gatedOwedState() State {
 
 // A task's attestation wait withdraws the starts still owed at its place and role (moot, entry
 // superseded) as it forgets the task's occupant: the outbox would still send such a start, while no
-// occupant holds its agent any more, so the busy read would let a second task start on that agent
-// (the copy's Faults/AttestWaitKeepsOwed, report_reaches_wait). The tester's report of entry 2 passes,
-// and the gate z keeps shut holds a in its attestation wait; the start of entry 1, still owed, is
-// withdrawn there, once.
+// occupant holds its agent any more, so the busy read would let a second task start on that agent.
+// The tester's report of entry 2 passes, and the gate z keeps shut holds a in its attestation wait.
+// The start of entry 1, still owed, is withdrawn there once.
 //
 // The fault it catches is a wait that keeps the start owed (its control: waitAttestation without its
 // withdrawal, under which a's start stays owed and nothing is withdrawn). The case with no start owed

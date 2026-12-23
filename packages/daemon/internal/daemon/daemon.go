@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -139,19 +138,6 @@ func init() {
 	programbound.Register(&bootTimeout)
 }
 
-// stalePluginReadBound bounds each read of a claim's plan the stale-plugin pass makes, at boot
-// and at each sweep (refreshStalePlugins): a store that takes a read and never answers ends
-// that one read, which the next sweep makes again. It bounds one read; the boot's pass as a
-// whole is bounded by stalePluginBootBound. Both are the boot's budget, read as every reader of
-// it reads it (programbound.Of).
-func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout) }
-
-// stalePluginBootBound bounds the boot's stale-plugin pass as a whole (bootStalePlugins). The
-// API starts only once that pass returns, so a store that takes reads and never answers holds
-// the boot this long at most, whatever the number of stale claims, and the claims the pass has
-// not read by then are named in one line and left to the next sweep.
-func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
-
 // bootCallBound is the bound of each dependency call of the boot's claim steps
 // (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
 // makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
@@ -259,7 +245,6 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
-	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
 	}
@@ -494,11 +479,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	// The workflow and supervision share the reader of the issue's plan roles and their Apps, with
-	// the type of each role of the deployment, which names it to a token_command.
+	// The workflow and supervision share the reader of the issue's plan roles and their Apps, whose
+	// types name them to a token_command.
 	planRole := planRoleOf(st)
-	claimApps := roleApps(plan.deploymentApps, planRole)
-	claimApps.Types = appauth.TypesOf(cfg.Roles)
+	claimApps := roleApps(planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits, quota)
 	if err != nil {
 		st.Close()
@@ -554,6 +538,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
+		plan.repositoryRoles = workflow.roleFiles.definedRoles
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
@@ -589,6 +574,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
+		st.PublishWorkerEvents(workflow.queueWorkerEvent)
+		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerPrompt = workflow.enqueueWorkerPrompt
+		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the

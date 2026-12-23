@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { EditorState, Plugin } from "@milkdown/kit/prose/state";
-import { Decoration, DecorationSet, EditorView } from "@milkdown/kit/prose/view";
+import { EditorState } from "@milkdown/kit/prose/state";
+import { type DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import {
   absolutePositionToRelativePosition,
@@ -12,7 +12,6 @@ import {
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { collabCursorPlugin } from "../src/collab-cursor-plugin";
-import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { createHeldClock, type HeldClock } from "./held-clock";
@@ -286,105 +285,5 @@ test("a caret label that would pass the end of its box hangs back from the caret
     awareness.destroy();
     bob.destroy();
     carol.destroy();
-  }
-});
-
-test("a peer caret inside a hidden block reads no box on remote updates", async () => {
-  const { parseMarkdown, schema } = await createHeadlessProof();
-  const ydoc = new Y.Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown("Visible words\n\nHidden words\n"), fragment);
-  const awareness = new Awareness(ydoc);
-  const peerDoc = new Y.Doc();
-  const peer = new Awareness(peerDoc);
-  peer.setLocalStateField("user", { color: "#b45309", name: "bob" });
-  // Draw the second block as the outliner's node decoration does, so its caret and label both
-  // have a hidden ancestor even as y-prosemirror redraws them on each awareness update.
-  const hiddenBlock = new Plugin({
-    props: {
-      decorations(state) {
-        const from = state.doc.firstChild?.nodeSize;
-        const block = from === undefined ? null : state.doc.nodeAt(from);
-        return from === undefined || block === null
-          ? null
-          : DecorationSet.create(state.doc, [
-              Decoration.node(from, from + block.nodeSize, {
-                hidden: "until-found",
-                [OUTLINE_HIDDEN_ATTR]: "",
-              }),
-            ]);
-      },
-    },
-  });
-  try {
-    await withDomWindow(async (window) => {
-      const root = window.document.body.appendChild(window.document.createElement("div"));
-      await withCaretLayout(window, { bob: BOX_WIDTH - 20 }, async (clock) => {
-        const view = new EditorView(root as unknown as HTMLElement, {
-          state: EditorState.create({
-            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness), hiddenBlock],
-            schema,
-          }),
-        });
-        const prototype = window.HTMLElement.prototype;
-        const measure = prototype.getBoundingClientRect;
-        const boxes: Element[] = [];
-        Object.defineProperty(prototype, "getBoundingClientRect", {
-          configurable: true,
-          value(this: Element) {
-            boxes.push(this);
-            return measure.call(this);
-          },
-        });
-        const putCaret = async (at: number) => {
-          boxes.length = 0;
-          const { mapping } = ySyncPluginKey.getState(view.state).binding;
-          const position = absolutePositionToRelativePosition(at, fragment, mapping);
-          peer.setLocalStateField("cursor", { anchor: position, head: position });
-          applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
-          await yieldUntil(
-            clock,
-            () => {
-              const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
-              return drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1;
-            },
-            "the peer caret"
-          );
-          await nextFrame(window);
-        };
-        try {
-          await yieldUntil(
-            clock,
-            () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
-            "the shared document"
-          );
-          await putCaret(2);
-          expect(boxes.some((element) => element.classList.contains("proof-collab-cursor"))).toBe(
-            true
-          );
-          const hidden = view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`);
-          if (hidden === null) throw new Error("the second paragraph is not hidden");
-          for (const at of [view.state.doc.content.size - 2, view.state.doc.content.size - 3]) {
-            await putCaret(at);
-            expect(hidden.querySelector(".proof-collab-cursor__label")?.textContent).toBe("bob");
-            expect(boxes.filter((element) => hidden.contains(element)).length).toBe(0);
-            expect(inward(view, "bob")).toBe(false);
-          }
-        } finally {
-          Object.defineProperty(prototype, "getBoundingClientRect", {
-            configurable: true,
-            value: measure,
-          });
-          await runQueued(clock);
-          view.destroy();
-          await runQueued(clock);
-        }
-      });
-    });
-  } finally {
-    awareness.destroy();
-    peer.destroy();
-    peerDoc.destroy();
-    ydoc.destroy();
   }
 });

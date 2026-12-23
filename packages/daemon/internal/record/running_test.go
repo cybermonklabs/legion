@@ -9,7 +9,7 @@ import (
 )
 
 // Running names each running task's act and the role whose agent works it, and no task that
-// waits: at a step of a role the deployment defines, which runs as step, the role its step names.
+// waits: at a step of a role the issue's plan defines, which runs as step, the role its step names.
 // A running task whose place no role works is an error, so no answer names a running task with no
 // role: a step its steps do not hold, and no act at all. The fault is a role read from the phase
 // alone (lineRole, the role of a phase of today's line), which names no role at step.

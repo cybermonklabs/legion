@@ -40,16 +40,12 @@ import (
 	"time"
 )
 
-// loadTiming is the load driver's three time reads: opening a connection, bounding its I/O and
-// sleeping between the two events of gap mode. Production passes wallTiming, which makes the
-// standard library's own calls; tests pass a fake-clock timing through runOn.
 type loadTiming interface {
 	dial(addr string, d time.Duration) (net.Conn, error)
 	deadline(conn net.Conn, d time.Duration)
 	sleep(d time.Duration)
 }
 
-// wallTiming is production's loadTiming.
 type wallTiming struct{}
 
 func (wallTiming) dial(addr string, d time.Duration) (net.Conn, error) {
@@ -60,10 +56,6 @@ func (wallTiming) deadline(conn net.Conn, d time.Duration) { _ = conn.SetDeadlin
 
 func (wallTiming) sleep(d time.Duration) { time.Sleep(d) }
 
-// loadOptions is what the flags say, the proxy URL and the header read out of the files
-// --proxy-file and --header-file name, and the roots read out of the file --ca names. Every mode
-// reads the same set and ignores the ones it has no use for, as the one flag set of the program
-// this was does.
 type loadOptions struct {
 	proxyURL string
 	host     string
@@ -80,12 +72,8 @@ type loadOptions struct {
 	timing   loadTiming
 }
 
-// refusedLoadFlags are the flags that took a credential as an argument, each with the flag that
-// takes it from a file instead.
 var refusedLoadFlags = map[string]string{"proxy": "proxy-file", "header": "header-file"}
 
-// runLoad is `dev-airlock-stands load <mode>`, its dials, connection deadlines and gap on timing
-// (runOn).
 func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "dev-airlock-stands load: name a mode: load, tunnel, upload, gap or upgrade")
@@ -107,8 +95,6 @@ func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stde
 	fs.StringVar(&o.caFile, "ca", "", "a PEM file of roots to verify the host with")
 	fs.StringVar(&headerFile, "header-file", "", "a file holding the bearer each request's Authorization header carries")
 	for name, instead := range refusedLoadFlags {
-		// Defined so that a run passing one is refused by name below. A flag.Func refusing it
-		// here would have the flag package print the value, the credential, in its error.
 		fs.StringVar(&refused, name, "", "refused: give it in a file with --"+instead)
 	}
 	fs.IntVar(&o.rate, "rate", 50, "connections a second")
@@ -164,9 +150,6 @@ func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stde
 		o.pool = x509.NewCertPool()
 		o.pool.AppendCertsFromPEM(pem)
 	}
-	// The check stops the tunnel, and a run of its own it has given up on, with a signal, and
-	// main's signal.NotifyContext has taken the default disposition away from this process. So
-	// the signal ends the run here, as it ended the program this was, which handled none.
 	go func() {
 		<-ctx.Done()
 		os.Exit(1)
@@ -186,7 +169,6 @@ func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stde
 	return 0
 }
 
-// say writes one result as JSON, to the file --out names as well as to stdout.
 func (o *loadOptions) say(stdout io.Writer, result map[string]any) {
 	text, _ := json.MarshalIndent(result, "", " ")
 	if o.out != "" {
@@ -195,11 +177,7 @@ func (o *loadOptions) say(stdout io.Writer, result map[string]any) {
 	fmt.Fprintln(stdout, string(text))
 }
 
-// connect opens one tunnel to the bound host through the proxy and answers the connection the
-// CONNECT left behind.
 func (o *loadOptions) connect(timeout time.Duration) (net.Conn, error) {
-	// url.Parse's error quotes the whole URL, the grant's proxy password with it, so the error names
-	// the flag the URL came from instead.
 	u, err := url.Parse(o.proxyURL)
 	if err != nil {
 		return nil, errors.New("--proxy-file: the proxy URL is not a valid URL")
@@ -234,7 +212,6 @@ func (o *loadOptions) connect(timeout time.Duration) (net.Conn, error) {
 	return conn, nil
 }
 
-// speak is one tunnel with TLS to the bound host on top of it.
 func (o *loadOptions) speak(timeout time.Duration) (net.Conn, *bufio.Reader, error) {
 	raw, err := o.connect(timeout)
 	if err != nil {
@@ -249,7 +226,6 @@ func (o *loadOptions) speak(timeout time.Duration) (net.Conn, *bufio.Reader, err
 	return conn, bufio.NewReader(conn), nil
 }
 
-// ask writes one HTTP/1.1 request on an open connection and reads its answer.
 func (o *loadOptions) ask(conn net.Conn, reader *bufio.Reader, method, path string, body []byte, extra string) (*http.Response, error) {
 	request := method + " " + path + " HTTP/1.1\r\nHost: " + o.host + "\r\n"
 	if o.header != "" {
@@ -263,7 +239,6 @@ func (o *loadOptions) ask(conn net.Conn, reader *bufio.Reader, method, path stri
 	return http.ReadResponse(reader, nil)
 }
 
-// one call: a connection of its own, a request on it and the whole answer read.
 func (o *loadOptions) call(timeout time.Duration) error {
 	conn, reader, err := o.speak(timeout)
 	if err != nil {
@@ -285,7 +260,6 @@ func (o *loadOptions) call(timeout time.Duration) error {
 	return nil
 }
 
-// load opens rate connections a second for seconds seconds and answers what each one took.
 func (o *loadOptions) load(stdout io.Writer) {
 	var mu sync.Mutex
 	took := make([]float64, 0, o.rate*o.seconds)
@@ -339,8 +313,6 @@ func (o *loadOptions) load(stdout io.Writer) {
 	})
 }
 
-// tunnel is the baseline: a CONNECT proxy that reads no byte of what it carries, so what the
-// airlock adds is the difference between the same calls through this and through it.
 func (o *loadOptions) tunnel(stdout, stderr io.Writer) int {
 	listener, err := net.Listen("tcp", o.listen)
 	if err != nil {
@@ -363,8 +335,6 @@ func (o *loadOptions) tunnel(stdout, stderr io.Writer) int {
 			if err != nil || request.Method != http.MethodConnect {
 				return
 			}
-			// The bound hosts are .test names no resolver answers, so the tunnel is told
-			// where to dial rather than resolving what the CONNECT named.
 			target := request.Host
 			if o.to != "" {
 				target = o.to
@@ -388,10 +358,6 @@ func (o *loadOptions) tunnel(stdout, stderr io.Writer) int {
 
 func (o *loadOptions) upload(stdout io.Writer) {
 	body := make([]byte, o.size)
-	// Random bytes at the head, so the body is not one long run of zeroes that a transport
-	// could compress away, and the rest left as it is: the check sends 50 MiB and what is
-	// measured is the bytes on the wire rather than their content. The prefix is bounded by
-	// the body, since --size may name fewer bytes than it.
 	_, _ = rand.Read(body[:min(len(body), 4096)])
 	at := time.Now()
 	conn, reader, err := o.speak(60 * time.Second)
@@ -411,8 +377,6 @@ func (o *loadOptions) upload(stdout io.Writer) {
 		"seconds": time.Since(at).Seconds()})
 }
 
-// gapMode is one answer with a long gap in the middle of it, as the check's streamed answer is:
-// two events on one connection with the gap between them, which is what the idle limit bounds.
 func (o *loadOptions) gapMode(stdout io.Writer) {
 	conn, reader, err := o.speak(30 * time.Second)
 	if err != nil {
@@ -437,7 +401,6 @@ func (o *loadOptions) gapMode(stdout io.Writer) {
 	o.say(stdout, map[string]any{"first": first.StatusCode, "second": second.StatusCode, "gap": o.gap})
 }
 
-// upgrade is one WebSocket upgrade and, when the service answers 101, one frame each way.
 func (o *loadOptions) upgrade(stdout io.Writer) {
 	conn, reader, err := o.speak(30 * time.Second)
 	if err != nil {

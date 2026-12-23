@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# The controller orphan sweep's live proof on a throwaway kind cluster: the project controller the
-# daemon launches (`controller: daemon`) keeps its Sandbox through an orphan sweep at grace 0 whose
-# known set was read before the launch, because the store holds its claim unretired, and loses it,
-# with its volume, to the first sweep once the claim is retired. The controller is launched by
-# Legion's own code: the daemon's loader reads the legion.yaml, boot's factory builds the Agent
-# Sandbox runtime over a real Postgres store, and the runtime launches it through Agent Sandbox
-# v1.0.3's controller under gVisor (internal/daemon/controller_sweep_live_test.go). The negative
-# control runs the same launch and sweep on a driver built from a scratch copy of the checkout
-# whose sweep never reads the store (controllerOwned answers false): main's sweep before the fix,
-# which must delete the launched controller's Sandbox. Each check prints `== <name>`, what it
-# observed and `ok <name> (<s>s)`; the first that fails ends the run non-zero, naming it. A
-# driver's check holds only when the driver exits 0 and prints its test's own `--- PASS` line,
-# which lib/go-tests-passed.sh reads: a driver that skipped, or whose -test.run matched no test,
-# exits 0 too.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release and the static test
-# binary it builds are amd64 only — as
-#   LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/controller-sweep-kind.sh
-# with docker, go, kubectl, curl, zstd, a tar that supports --zstd, and kind (LEGION_E2E_KIND names
-# the binary when it is not on PATH) installed. The cluster and the Postgres are the run's own, and
-# every kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig is
-# never read. Both are deleted on any exit; CONTROLLER_SWEEP_EVIDENCE_DIR (default a fresh /tmp
-# directory, kept and printed) keeps the transcript and, on a failure, what the cluster held.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -37,7 +14,6 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-# The store's image: the pinned Postgres the repository's CI tests against.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 
 cluster=legion-controller-sweep-$$
@@ -53,9 +29,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement. A run a signal ended reads FAIL, and the
-# teardown keeps the cluster's evidence for it as it does for a failure.
 cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
@@ -67,19 +40,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# drive EXPECT BINARY WHO runs the driver BINARY, built with -tags e2e, in a container on the kind
-# network beside the node, its worker stream bound on that container's own address: the pods reach
-# the kind network's containers, while a host firewall can drop what they send the host at the
-# network's gateway. It reads the cluster through kind's internal kubeconfig, whose server is the
-# node's address on that network, and the store by the Postgres container's name there. The store's
-# URL reaches the container through a file of the run's own that only its user reads (--env-file),
-# not through docker's arguments, which every user of the machine can read while the container
-# runs. The driver's output reaches the terminal, and so the transcript, and driver-EXPECT.log in
-# the work directory, which the check reads and the run removes with that directory. drive fails,
-# naming WHO, when the driver fails, and when the driver printed no `--- PASS` line of its test's
-# own (lib/go-tests-passed.sh), since a driver that skipped, or whose -test.run matched no test,
-# exits 0. The test's name reaches the container's script as its first argument, after the
-# binary, so the pattern and the check read one name.
 drive() {
   local name=TestTheControllerOrphanSweepLive missing
   (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg" >"$work/driver.env")
@@ -94,8 +54,6 @@ drive() {
     fail "$3 printed no --- PASS line for $missing: it skipped, or -test.run matched no test; its output is above"
 }
 
-# left says what the legion namespace holds of Sandboxes and volume claims, and fails unless it
-# holds none.
 left() {
   local objects
   objects=$(kind_k -n legion get sandboxes,persistentvolumeclaims -o name)
@@ -115,9 +73,6 @@ note "worker image $image"
 pass
 
 begin drivers
-# The driver as the checkout builds it, and the negative control's: a scratch copy of the checkout
-# whose controllerOwned answers false before it reads the store, which leaves the sweep judging the
-# controller's Sandbox by the known set alone, as main's did before the fix.
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
 tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$work/reverted" -xf -

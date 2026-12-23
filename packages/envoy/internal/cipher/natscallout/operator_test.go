@@ -176,23 +176,6 @@ func (l *decisionLog) count(name string) int {
 	return len(l.byName[name])
 }
 
-// since is every decision admitting name past the first n.
-func (l *decisionLog) since(name string, n int) []decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.byName[name][n:])
-}
-
-// latest is the last decision admitting name, the zero decided when there is none.
-func (l *decisionLog) latest(name string) decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if decisions := l.byName[name]; len(decisions) > 0 {
-		return decisions[len(decisions)-1]
-	}
-	return decided{}
-}
-
 // after waits for a decision admitting name past the first n, and returns the latest.
 func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 	t.Helper()
@@ -211,11 +194,7 @@ func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPh
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
 
-// The names a decision answers the operator, a listener and the probe with.
-var (
-	operatorName = "operator/" + operatorAccount
-	listenerName = "listener/example-hub"
-)
+var operatorName = "operator/" + operatorAccount
 
 // operatorRig is the clustered hub each phase's grant is exercised on: three members of
 // testnats.StartClusterWithCallout, one auth service replica deciding with Decide and keeping its
@@ -692,19 +671,6 @@ func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// staticUserEntry is one nkey user of a lone server's configuration, holding exactly grant.
-func staticUserEntry(nkey string, grant natsgrant.Permissions) string {
-	quoted := func(subjects []string) string {
-		out := make([]string, len(subjects))
-		for index, subject := range subjects {
-			out[index] = fmt.Sprintf("%q", subject)
-		}
-		return strings.Join(out, ", ")
-	}
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(grant.Publish), quoted(grant.Subscribe))
-}
-
 // storedMessage is one message as the server stores it, read back with STREAM.MSG.GET.
 type storedMessage struct {
 	Subject string    `json:"subject"`
@@ -760,9 +726,6 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 		if !t.Failed() {
 			return
 		}
-		// A JetStream answer that names a stream missing which exists comes from a meta leader that
-		// has not applied the stream's assignment yet: each member's leader changes say whether one
-		// came during the test.
 		for i, server := range cluster.Servers {
 			for _, line := range strings.Split(server.Log(), "\n") {
 				if strings.Contains(line, "leader") {

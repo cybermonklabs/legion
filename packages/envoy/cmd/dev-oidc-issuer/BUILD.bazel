@@ -33,6 +33,7 @@ go_binary(
 
 go_test(
     name = "dev-oidc-issuer_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":dev-oidc-issuer_lib"],
     deps = [

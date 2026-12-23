@@ -41,8 +41,6 @@ type patchSide struct {
 	head  bool
 }
 
-// Registry pins the complete manifest and its patch files. The declared base is explicit in
-// the key too; this cache belongs to one carry, never to another command or repository.
 type patchPreimageKey struct{ registry, base string }
 
 type patchPreimage struct {
@@ -56,8 +54,6 @@ func WithPatchCarry(ctx context.Context, state *PatchCarry, head bool) context.C
 	return context.WithValue(ctx, patchCarryKey{}, patchSide{state: state, head: head})
 }
 
-// headFormatPending reports whether map id's bazel_format waits on the carried head, which holds
-// a native patch conflict of this map or an earlier one, and records that it waits.
 func headFormatPending(ctx context.Context, id string) bool {
 	side, _ := ctx.Value(patchCarryKey{}).(patchSide)
 	if side.state == nil || !side.head || len(side.state.Conflicts) == 0 {
@@ -79,8 +75,6 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			preimage.carriedBase = tree
 		}
 		p := m.Patches[i]
-		// Validate in application order, caching only completed declared-base results.
-		// A later invalid patch must not mask an earlier base-side application failure.
 		if preimage.patched == "" {
 			data, err := r.Blob(ctx, m.Registry+":"+p)
 			if err != nil {
@@ -123,8 +117,6 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 		}
 		var renames [][2]string
 		if side.state != nil && side.head && (len(preimages) > 1 || !applied.Clean) {
-			// Follow the path transitions of the Git command that applied the patch, within
-			// this map; the later-map refusal still applies only to later maps.
 			renames, err = patchRenames(ctx, r, preimage, merged)
 			if err != nil {
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p, Reason: err.Error(),
@@ -151,7 +143,6 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			}
 			for _, path := range applied.Conflicted {
 				k := slices.IndexFunc(side.state.Conflicts, func(c PatchConflict) bool { return c.Path == path })
-				// Preserve another map's attribution for the later-map refusal.
 				if k >= 0 && side.state.Conflicts[k].MapID != m.ID {
 					continue
 				}
@@ -168,8 +159,6 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 						conflict.Stages = append(conflict.Stages, stage)
 					}
 				}
-				// A later native conflict in this map supersedes its earlier preimage and
-				// stages, even if the ordered patches have no net change at this line.
 				if k >= 0 {
 					side.state.Conflicts[k] = conflict
 				} else {
@@ -182,9 +171,6 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 	return tree, nil
 }
 
-// patchRenames lists the renames, source then destination, that applied a validated patch. git
-// apply follows the renames the patch declares, at any similarity. Git's tree merge, which
-// stages a head deletion conflict, detects renames as diff-tree -M does.
 func patchRenames(ctx context.Context, r *gitx.Repo, preimage *patchPreimage, merged bool) ([][2]string, error) {
 	if !merged {
 		return gitx.PatchRenames(preimage.data)
@@ -211,9 +197,6 @@ func patchPreimages(ctx context.Context, r *gitx.Repo, m manifest.Manifest, stat
 			return cached, nil
 		}
 	}
-	// Full-index preimages may be kind-generated blobs that no commit holds. Generate
-	// them even for strict one-off Apply calls. Record neither this transform's split entries
-	// nor its split joins: the patches base's shared file is not the merge base's.
 	seed, err := applyKind(WithSplitJoins(WithSplitEntries(ctx, nil), nil), r, m.PatchesBase+"^{tree}", m)
 	if err != nil {
 		return nil, &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
@@ -283,7 +266,6 @@ func (p *PatchCarry) MergeBase(ctx context.Context, r *gitx.Repo, tree string) (
 			return "", err
 		}
 		edit.Path = c.Path
-		// If the carried base predates this path, Git's full-index stage supplies its ancestor.
 		if edit.Delete {
 			for _, s := range c.Stages {
 				if s.Number == 1 {
@@ -354,25 +336,14 @@ func (p *PatchCarry) RestoreConflicts(ctx context.Context, r *gitx.Repo, base, p
 	return merged, nil
 }
 
-// patchRepair is what the agreeing-hunk repair did at a path the final merge left conflicted.
 type patchRepair int
 
 const (
-	// patchUnresolved: a precondition failed, a merge of the repair conflicted or failed, or
-	// the regenerated path is not conflicted, so the merge is unchanged.
 	patchUnresolved patchRepair = iota
-	// patchKept: the repair's second merge is clean and leaves U unchanged, so the merge's own
-	// stages hold every choice.
 	patchKept
-	// patchRepaired: stage 3 is now U with the patch's change.
 	patchRepaired
 )
 
-// restorePatchContentConflict carries only the patch's conflicting choices from the head
-// probe H onto U, and only when that unbiased merge is clean: in each zone where the
-// intermediate takes the patch, U equals H or U equals the intermediate. The favored
-// intermediate is never staged; merge-tree regenerates the path from the ancestor, new
-// target and branch.
 func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patched, path string, merged gitx.MergeResult) (gitx.MergeResult, patchRepair, error) {
 	var sides [3]gitx.Stage
 	for _, s := range merged.Stages {
@@ -401,9 +372,6 @@ func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patche
 	if sides[0].OID != ancestor.OID {
 		return merged, patchUnresolved, nil
 	}
-	// merge-tree's ll_merge reads the default attribute stack, not an input tree.
-	// The same Repo and no --source give check-attr that same directory and environment.
-	// check-attr takes literal pathnames, not pathspecs; only an unspecified merge is safe.
 	attr, err := r.Run(ctx, nil, "check-attr", "-z", "merge", "--", path)
 	if err != nil {
 		return gitx.MergeResult{}, patchUnresolved, err
@@ -447,8 +415,6 @@ func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patche
 	if !slices.Contains(replayed.Conflicted, path) {
 		return merged, patchUnresolved, nil
 	}
-	// merge-tree groups stages by path. Replace this group in place, preserving every
-	// other path and the original order of the conflict-path list.
 	first := slices.IndexFunc(merged.Stages, func(s gitx.Stage) bool { return s.Path == path })
 	last := first
 	for last < len(merged.Stages) && merged.Stages[last].Path == path {

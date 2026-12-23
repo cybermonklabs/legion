@@ -11,7 +11,6 @@ bun scripts/e2e/daemon-writes.ts count --dsn-file FILE --repo OWNER/REPO --issue
 ```
 
 `FILE` holds the daemon store's PostgreSQL DSN, so the password is in no command line.
-Run `bun test scripts/e2e/daemon-writes.test.ts` for the judge's and the reader's fixture controls; `//scripts:bun_test_e2e_drivers` runs them in CI.
 
 ## The outbox record
 

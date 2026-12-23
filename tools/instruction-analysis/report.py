@@ -49,8 +49,6 @@ def _named_predictions(result):
 
 
 def _counted_kinds(result, reviews):
-    # A kind whose proposal the counted reviewer dismissed leaves the counts. A named prediction
-    # with no cited proposal has no case to review, so it stays.
     dismissed = {label['kind'] for label in result['labels'] if reviews is not None and reviews.dismisses(label)}
     return _named_predictions(result) - dismissed
 

@@ -2,8 +2,7 @@
  *  `web/src/route-data.ts`, which `web/src/app.tsx` maps over, each with the page component it
  *  renders, and the lazily loaded pieces that are no route of their own. A page whose chunk no
  *  walked route loads is a chunk the walk never asks the other build's process for, so the walk
- *  holds one row for each path of each page entry, and `e2e/__tests__/two-builds-routes.test.ts`
- *  holds `walkRoutes` to `ROUTES`.
+ *  holds one row for each path of each page entry.
  *  Redirects are walked at their old addresses, with the page their destination renders, so
  *  a tab of either build still lands a link kept from before.
  *

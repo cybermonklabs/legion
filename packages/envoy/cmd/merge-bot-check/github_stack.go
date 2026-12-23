@@ -22,19 +22,10 @@ import (
 const mergeAsyncWait = 5 * time.Minute
 
 var (
-	// requiredChecksWait bounds the wait for each pull request's required checks, and for GitHub to
-	// answer a pushed head.
 	requiredChecksWait = 10 * time.Minute
 	githubStackPoll    = 5 * time.Second
 )
 
-// The run acts as three identities, as production's common case does, and reads the approver's and
-// the author's tokens from the environment alone, never from a flag, so they stay out of argv and of
-// the record. reviewerTokenEnv holds App 5341240's token from its reviewer profile
-// (GITHUB_LEGION_REVIEWER in agent-infra's broker), which approves each pull request; authorTokenEnv
-// holds an agent profile's token (such as GITHUB_APP_SJAWHAR_AGENT), which opens them; GH_TOKEN holds
-// App 5341240's installation token, which posts merge-bot and merges. GitHub refuses an author's
-// approval of its own pull request, and the approver's counts because App 5341240 is not the author.
 const (
 	reviewerTokenEnv = "GH_REVIEWER_TOKEN"
 	authorTokenEnv   = "GH_AUTHOR_TOKEN"
@@ -56,7 +47,6 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		return err
 	}
 	c.http.Transport = &writeRecorder{base: cmp.Or(c.http.Transport, http.DefaultTransport), writes: &r.Writes}
-	// author and reviewer share the run's HTTP client, so the record holds their writes too.
 	author, reviewer := *c, *c
 	author.githubToken, reviewer.githubToken = authorToken, reviewToken
 	rules, err := pageList[branchRule](ctx, c, "/repos/"+o.repo+"/rules/branches/main", "")
@@ -110,8 +100,6 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	return nil
 }
 
-// readStackBypass reads, with the bot's token, current_user_can_bypass on each ruleset that applies
-// the route's rules to main, and records each read, one GitHub did not answer with no value.
 func (c *apiClient) readStackBypass(ctx context.Context, repo string, rules []branchRule, reads *[]rulesetBypass) error {
 	for _, id := range routeRulesets(rules) {
 		var answer struct {
@@ -126,8 +114,6 @@ func (c *apiClient) readStackBypass(ctx context.Context, repo string, rules []br
 	return nil
 }
 
-// writeRecorder records each write the run sends, so a record shows every merge, merge-async and
-// unstack call it made.
 type writeRecorder struct {
 	base   http.RoundTripper
 	writes *[]writeRequest
@@ -145,9 +131,6 @@ func (w *writeRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// landGroup opens the group with the author's client, stages it, then merges it as the route does:
-// the plain pull request with PUT .../merge, then the stack with one squash merge-async call on its
-// top layer. A fault run plants o.fault on the way.
 func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, required []requiredCheck, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
@@ -234,7 +217,6 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 	}
 	refused := g.MergeAsync.refused()
 	if o.fault == faultMovedLayer {
-		// The call is pinned to the tested head, which moved, so a 400 or 409 refuses it too.
 		refused = g.MergeAsync.pinRefused()
 	}
 	if refused {
@@ -245,10 +227,6 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 	return c.readGroupEnd(ctx, repo, g)
 }
 
-// moveTopLayer pushes one commit on a stack's top layer after its test, with the author's client,
-// and reads the pull request until GitHub answers that commit as its head. GitHub's read of a pull
-// request can lag a push by seconds, and a call pinned to the tested head while GitHub still
-// answers it would test the tested head, not the pin.
 func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, prefix string, stack []stackPull) (string, *headRead, error) {
 	top := stack[len(stack)-1]
 	moved, err := author.moveHead(ctx, repo, fmt.Sprintf("%s/layer-%d", prefix, len(stack)), top.Head, prefix+"/moved.txt")
@@ -259,8 +237,6 @@ func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, p
 	return moved, read, err
 }
 
-// runNegative runs one negative case on a fresh two-layer stack on main, opened with the author's
-// client: the route's approvals, posts and call with the one change the case names.
 func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, required []requiredCheck, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -333,9 +309,6 @@ func testedPulls(stack []stackPull) []pullRequest {
 	return prs
 }
 
-// postAfterRead reads main and posts merge-bot success at head only when main is expected. GitHub
-// keeps a success valid after main moves, so the post follows the read; a main that moved stops
-// the run.
 func (c *apiClient) postAfterRead(ctx context.Context, repo, expected string, number int, head string, reads *[]headRead) (mergeBotPost, error) {
 	sha, err := c.mainSHA(ctx, repo)
 	if err != nil {
@@ -348,8 +321,6 @@ func (c *apiClient) postAfterRead(ctx context.Context, repo, expected string, nu
 	return c.postMergeBot(ctx, repo, number, head, "success")
 }
 
-// postMergeBot posts merge-bot at head with the bot's installation token, as the bot does: success
-// on a head it merges from the tested staging, failure where it stopped.
 func (c *apiClient) postMergeBot(ctx context.Context, repo string, number int, head, conclusion string) (mergeBotPost, error) {
 	post := mergeBotPost{Number: number, PostedAt: time.Now().UTC()}
 	at := time.Now().UTC()
@@ -365,8 +336,6 @@ func (c *apiClient) postMergeBot(ctx context.Context, repo string, number int, h
 	return post, nil
 }
 
-// failStanding posts merge-bot failure at the head of each success in posts, so that no success
-// stands on a head the run did not merge.
 func (c *apiClient) failStanding(ctx context.Context, repo string, posts []mergeBotPost) ([]mergeBotPost, error) {
 	var failed []mergeBotPost
 	for _, post := range posts {
@@ -404,9 +373,6 @@ func (c *apiClient) mainSHA(ctx context.Context, repo string) (string, error) {
 	return ref.Object.SHA, nil
 }
 
-// stackPaths answers every file the run writes under prefix: the group's plain pull request and
-// layers, then each negative case's two layers and moved-head's moved file, or, in a fault run, its
-// fault's file. landGroup, moveTopLayer, openStack and runNegative name them so.
 func stackPaths(prefix string, layers int, fault string) []string {
 	group := prefix + "/group"
 	paths := []string{group + "/plain.txt"}
@@ -428,8 +394,6 @@ func stackPaths(prefix string, layers int, fault string) []string {
 	return append(paths, prefix+"/"+caseMovedHead+"/moved.txt")
 }
 
-// openStack opens layers one-file pull requests, each based on the one below it and the first on
-// main, makes them a GitHub stack, and reads each layer's stack object back before any post.
 func (c *apiClient) openStack(ctx context.Context, repo, prefix, base, baseTree string, layers int) ([]stackPull, int, []any, error) {
 	var stack []stackPull
 	var changes []any
@@ -466,9 +430,6 @@ func (c *apiClient) openStack(ctx context.Context, repo, prefix, base, baseTree 
 	return stack, created.Number, changes, nil
 }
 
-// openStackPull commits change on parent, pushes it to branch and opens a pull request of it
-// against base. It answers the pull request, with its author as GitHub reads it, and its commit's
-// tree.
 func (c *apiClient) openStackPull(ctx context.Context, repo, branch, parent, parentTree, base, title string, change map[string]any) (stackPull, string, error) {
 	tree, err := c.newTree(ctx, repo, parentTree, []any{change})
 	if err != nil {
@@ -497,8 +458,6 @@ func (c *apiClient) openStackPull(ctx context.Context, repo, branch, parent, par
 	return pr, tree, nil
 }
 
-// stage commits the group's tested tree, main's tree with every change of the group, on base, and
-// pushes it to branch as the group's staging ref.
 func (c *apiClient) stage(ctx context.Context, repo, branch, base, baseTree string, changes []any) (*mergeCommit, error) {
 	tree, err := c.newTree(ctx, repo, baseTree, changes)
 	if err != nil {
@@ -514,7 +473,6 @@ func (c *apiClient) stage(ctx context.Context, repo, branch, base, baseTree stri
 	return &mergeCommit{SHA: commit, Tree: tree, Parents: []string{base}}, nil
 }
 
-// moveHead pushes one commit on head, after the layer's test, to branch and answers it.
 func (c *apiClient) moveHead(ctx context.Context, repo, branch, head, path string) (string, error) {
 	tree, err := c.tree(ctx, repo, head)
 	if err != nil {
@@ -555,9 +513,6 @@ func stackBlob(path, content string) map[string]any {
 	return map[string]any{"path": path, "mode": "100644", "type": "blob", "content": content}
 }
 
-// measuredWrite sends a write whose refusal is the outcome being measured, with c's token as its
-// credential: it answers the status and body of any answer below 500, and an error only for no
-// answer or a server error.
 func (c *apiClient) measuredWrite(ctx context.Context, method, path string, body any) (int, []byte, error) {
 	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
@@ -578,8 +533,6 @@ func (c *apiClient) measuredWrite(ctx context.Context, method, path string, body
 	return resp.StatusCode, b, nil
 }
 
-// mergePull squash-merges number at sha with PUT .../merge, and records GitHub's answer, a refusal
-// included.
 func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha string) (*pullMerge, error) {
 	m := &pullMerge{Number: number, SHA: sha, MergeMethod: "squash", CalledAt: time.Now().UTC()}
 	status, b, err := c.measuredWrite(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, number), map[string]string{"merge_method": m.MergeMethod, "sha": sha})
@@ -598,9 +551,6 @@ func (c *apiClient) mergePull(ctx context.Context, repo string, number int, sha 
 	return m, nil
 }
 
-// approve approves pull request number at head with c's token, the approver's, and records GitHub's
-// answer. GitHub's refusal of an approval stops the run: a merge without one says nothing about
-// the route.
 func (c *apiClient) approve(ctx context.Context, repo string, number int, head string, reviews *[]stackReview) error {
 	status, b, err := c.measuredWrite(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, number), map[string]string{"commit_id": head, "event": "APPROVE"})
 	if err != nil {
@@ -628,8 +578,6 @@ func (c *apiClient) approve(ctx context.Context, repo string, number int, head s
 	return nil
 }
 
-// awaitPullHead reads pull request number, within requiredChecksWait, until GitHub answers head as
-// its head, and answers that read.
 func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, head string) (*headRead, error) {
 	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
 	defer cancel()
@@ -649,8 +597,6 @@ func (c *apiClient) awaitPullHead(ctx context.Context, repo string, number int, 
 	}
 }
 
-// mergeAsync asks GitHub to merge the stack up to number at sha, with method where it is set, and
-// records GitHub's answer, a refusal included.
 func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha, method string) (*mergeAsyncCall, error) {
 	call := &mergeAsyncCall{Number: number, SHA: sha, MergeMethod: method}
 	body := map[string]string{"sha": sha}
@@ -672,8 +618,6 @@ func (c *apiClient) mergeAsync(ctx context.Context, repo string, number int, sha
 	return call, nil
 }
 
-// mergeAsyncAnswer is merge-async's answer and its result endpoint's: a refusal carries only a
-// message.
 type mergeAsyncAnswer struct {
 	Status  string `json:"status"`
 	Message string `json:"message"`
@@ -685,8 +629,6 @@ type mergeAsyncAnswer struct {
 	} `json:"details"`
 }
 
-// awaitMergeAsync reads the request's result until it reads merged or failed, or mergeAsyncWait
-// passes from the answer; a result still pending then is left for the check to read as UNKNOWN.
 func (c *apiClient) awaitMergeAsync(ctx context.Context, repo string, call *mergeAsyncCall) error {
 	if !call.accepted() || call.UUID == "" {
 		return nil
@@ -736,8 +678,6 @@ func (c *apiClient) stackPull(ctx context.Context, repo string, number int) (sta
 	return out, err
 }
 
-// readPullsEnd reads each pull request's merge as it stands at the end, keeping the head it was
-// tested at and its stack object, and reads the merge commit of each one that merged.
 func (c *apiClient) readPullsEnd(ctx context.Context, repo string, pulls []stackPull, commits *[]mergeCommit) error {
 	for i := range pulls {
 		read, err := c.stackPull(ctx, repo, pulls[i].Number)
@@ -746,7 +686,6 @@ func (c *apiClient) readPullsEnd(ctx context.Context, repo string, pulls []stack
 		}
 		pulls[i].MergedAt, pulls[i].MergedBy, pulls[i].MergeCommitSHA = read.MergedAt, read.MergedBy, ""
 		pulls[i].Author = cmp.Or(pulls[i].Author, read.Author)
-		// An open pull request's merge_commit_sha is GitHub's test merge, not a merge.
 		if read.MergedAt == nil || read.MergeCommitSHA == "" {
 			continue
 		}
@@ -760,8 +699,6 @@ func (c *apiClient) readPullsEnd(ctx context.Context, repo string, pulls []stack
 	return nil
 }
 
-// readGroupEnd reads the group's pull requests and their merge commits, whether GitHub closed the
-// stack, and main's head with its tree, as they are when the run ends.
 func (c *apiClient) readGroupEnd(ctx context.Context, repo string, g *stackGroup) error {
 	pulls := append([]stackPull{*g.Plain}, g.Stack...)
 	if err := c.readPullsEnd(ctx, repo, pulls, &g.MergeCommits); err != nil {
@@ -806,10 +743,6 @@ func (c *apiClient) mergeCommit(ctx context.Context, repo, sha string) (mergeCom
 	return out, nil
 }
 
-// awaitRequiredChecks waits, within requiredChecksWait, until every check of required but
-// merge-bot has succeeded at each pull request's head, from the App it pins where it pins one.
-// GitHub refuses to merge a pull request whose required check is missing or still running, so
-// the checker goes no further before this holds; a timeout names the pull request and the check.
 func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, required []requiredCheck, prs []pullRequest) error {
 	var checks []requiredCheck
 	for _, check := range required {
@@ -857,7 +790,6 @@ func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, e
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
-// runPassed classes a check run's conclusion by cievidence's one table.
 func runPassed(run checkRun) bool {
 	return cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
 }

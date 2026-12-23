@@ -657,7 +657,8 @@ func (r *idleWakeRig) address() string {
 const idleRigControllerPod = "controller"
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim of and each
-// role the rig's configuration defines (cfg.Roles) whose claim the pod holds — or the
+// role outside Legion's six (claim.IsPlanRoleName) whose claim the pod holds, which only a test
+// that records it in the issue's plan gives a claim — or the
 // controller's, for the project controller's pod — once the pod's workspace is provisioned where
 // the rig makes workspaces, and records where each launcher writes its generations so the role
 // process can be handed its boot token. An issue pod starts its root architect's launcher too,
@@ -688,9 +689,9 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			wanted[string(role)] = token
 		}
 	}
-	for _, defined := range r.cfg.Roles {
-		if token, ok := roles[string(defined.Name)]; ok {
-			wanted[string(defined.Name)] = token
+	for role, token := range roles {
+		if claim.IsPlanRoleName(claim.Role(role)) {
+			wanted[role] = token
 		}
 	}
 	var prepare func(context.Context) error
@@ -1069,8 +1070,8 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Tokens = idleRigTokens{}
 	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
 	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
-	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
-	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
+	// liveRepo's owner, the rig's one, so a role the issue's plan defines takes the bundle of its
+	// App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 

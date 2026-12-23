@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -47,6 +48,7 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	mentionPeople  *[]string
 	// recordWith queues a caller's own record of the message in the transaction that stores it,
 	// after its first delivery attempt, so no reader can find the message sent and that record
 	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
@@ -112,12 +114,16 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	var people []string
+	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withAdvice(newShapedMessage(message, wantsDisplayTrees(r)), advice))
+	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
+		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+	}, advice))
 }
 
 // createAgentMessageInput is the body of POST /api/v1/agents/{session_id}/messages and of POST
@@ -167,7 +173,9 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
-// 201 the message once its first attempt has settled, or the refusal.
+// 201 the message with its first attempt as the relay settled it within a second of the commit,
+// or pending (awaitRelayOutcome), or the refusal: the outbox relays the attempt's delivery
+// intent.
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
@@ -218,9 +226,9 @@ type messageRecovery struct {
 	LiveView  bool   `json:"live_view,omitempty"`
 }
 
-// recoveredMessage is the message a keyed write committed, read once sendHeldMessageOn has put a
-// targeted one on its way, with its deliveries as they stand and the block it answers, read for
-// who, the writer the repeat answers. It is read from the database before the listener is, so a
+// recoveredMessage is the message a keyed write committed, with its deliveries as they stand and
+// the block it answers, read for who, the writer the repeat answers. It is read from the database
+// alone and sends nothing: the write committed its delivery intent, which the outbox relays, so a
 // repeat never fails because the listener is down.
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
@@ -232,11 +240,6 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 	// the block.
 	if err := hydrateMessageReplyBlocks(ctx, s.deps.Store.Pool, who, &message); err != nil {
 		return model.Message{}, err
-	}
-	if message.Target != nil {
-		if err := s.sendHeldMessageOn(ctx, message, point.Delivery); err != nil {
-			return model.Message{}, err
-		}
 	}
 	if err := s.hydrateWrittenMessage(ctx, s.deps.Store.Pool, &message); err != nil {
 		return model.Message{}, err
@@ -265,8 +268,8 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 // replayIssueMessage answers a repeat of a keyed issue message whose message committed: the
-// message as it stands (recoveredMessage), a targeted one's owed delivery made first, in the first
-// answer's shape - its advice kept - under the post's own 201.
+// message as it stands (recoveredMessage), in the first answer's shape - its advice kept - under
+// the post's own 201.
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -336,70 +339,6 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	s.writeRefreshed(w, r, status, stored, newShapedMessage(reply, wantsDisplayTrees(r)))
 }
 
-// sendHeldMessageOn makes sure a keyed send's message is on its way before its repeat is answered,
-// in the mode it was sent in, as its author's send: the attempt it owes (owedMessageAttempts) is
-// sent bound to its number (deliverMessageResuming), so of two senders that both find it owed, one
-// sends and the other finds the attempt taken and sends nothing. A pending attempt whose claim is
-// live is in flight and left to its sender, and an attempt that settled owes nothing. The send
-// runs on past the request, as the original's does, and a listener it cannot reach is recorded on
-// the attempt, never returned.
-func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, delivery string) error {
-	owed, err := s.owedMessageAttempts(ctx, []string{message.ID})
-	attempt := owed[message.ID]
-	if err != nil || attempt == 0 {
-		return err
-	}
-	sending := context.WithoutCancel(ctx)
-	if _, err := s.deliverMessageResuming(sending, message, delivery, message.Author, nil, attempt); err != nil &&
-		!errors.Is(err, errAttemptNotPending) {
-		return err
-	}
-	return nil
-}
-
-// owedMessageAttempts is the attempt each of the targeted messages owes, keyed by message id, with
-// a message that owes nothing absent: the first attempt of a message with no attempt at all,
-// which only a message an earlier release stored can be, since createStoredMessage writes attempt
-// 1 in the transaction that stores the message - or
-// the message's latest attempt when it is pending and its claim has lapsed, which Postgres judges
-// against the claimed_at it wrote (model.DeliveryClaimFreeSQL). A pending attempt whose claim is
-// live is in flight and left to its sender, and a latest attempt that settled owes nothing: an
-// earlier pending one a later retry from the agent card overtook is that retry's to answer. A
-// keyed send's repeat (sendHeldMessageOn) and a broadcast's (sendOwedBroadcastRecipients) both
-// ask it.
-func (s *server) owedMessageAttempts(ctx context.Context, messageIDs []string) (map[string]int, error) {
-	owed := make(map[string]int, len(messageIDs))
-	if len(messageIDs) == 0 {
-		return owed, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select m.id::text, coalesce(latest.attempt, 1), coalesce(latest.owed, true)
-		from unnest($1::uuid[]) as m(id)
-		left join lateral (
-			select attempt, state = 'pending' and `+model.DeliveryClaimFreeSQL+` as owed
-			from message_deliveries where message_id = m.id
-			order by attempt desc
-			limit 1
-		) latest on true
-	`, messageIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var messageID string
-		var attempt int
-		var stranded bool
-		if err := rows.Scan(&messageID, &attempt, &stranded); err != nil {
-			return nil, err
-		}
-		if stranded {
-			owed[messageID] = attempt
-		}
-	}
-	return owed, rows.Err()
-}
-
 // planMessageNode reads, in a request's read phase, the scope of message id, which the request
 // is about to store, and answers the write of its node (graphstore.MessageNode), held for the
 // event that records the message: the request queues the node write before the row's insert
@@ -442,7 +381,11 @@ func planMessageNode(
 
 // createStoredMessage writes one message in a single transaction, with it the keyed request's
 // recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
-// however this request ends, then sends a targeted message's first attempt. connectedOnly is the
+// however this request ends, and a targeted message's first attempt with its delivery intent,
+// which the outbox relays: it sends nothing itself. A targeted message's request then waits for
+// the relay's outcome of that attempt and answers it as the relay settled it, or pending (R5,
+// awaitRelayOutcome); an untargeted message opens no attempt and waits for nothing, so
+// postSystemMessage, which the outbox itself calls, never waits. connectedOnly is the
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
@@ -621,6 +564,8 @@ func (s *server) createStoredMessage(
 	// read-mark statement after the insert sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
+	var attempt model.MessageDelivery
+	var intentIDs []string
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
@@ -636,6 +581,11 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+		if input.mentionPeople != nil {
+			inbox.RecordMentions(b, inbox.MentionWrite{
+				ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor,
+			}, bodyPersonMentions(input.Body, s.deps.Origins), nil, mentionedPeople(input.mentionPeople))
+		}
 		// A direct Send's request key commits with its message (message_send_request_keys), so
 		// the author's read finds the key as soon as it finds the message.
 		if input.sendRequestKey != nil {
@@ -669,27 +619,33 @@ func (s *server) createStoredMessage(
 			return err
 		}
 		graphstore.QueueCaused(b, messageNode, graphstore.LatestEvent)
-		// A targeted message's attempt 1 is queued here, with the writes of the transaction that
-		// stores the message, unclaimed and naming no session yet, as writeBroadcast opens each
-		// recipient's: a process that dies, or a request whose connection is cut, between this
-		// commit and the send then leaves a pending attempt the delivery sweep
-		// (delivery_sweep.go) sends. An earlier release opened it after the listener lookup, so a
-		// message it stored could have no attempt at all, and the recovery that opens a first
-		// attempt for one (owedKeyedSend, openFirstMessageDeliveryAttempt) serves only the
-		// messages such a release stored. It records who asked for it, the urgency they chose and
-		// the request's own connected_only (connectedOnly, the agents route's alone), which every
-		// later attempt of the message inherits (insertMessageDeliveryAttempt). No attempt row
-		// records the switch rule (isSessionSwitch): each send judges it from the message and the
-		// mode it is sent in (deliverMessageResuming), so this request's own send of a switch asks
-		// for a running session while a later Use BTW instead, which changes no model, inherits
-		// nothing of it. The target is read here and not at validation, since a person's reply
-		// that names none takes its thread root's above.
+		// A targeted message's attempt 1 commits claimed (claimed_at = now()) with its delivery
+		// intent in the same batch: the outbox relays it after the commit, keeping the claim so
+		// older builds' senders do not send it again, and the request sends nothing.
 		if message.Target != nil {
 			b.Queue("", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by,
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by,
 				                                urgency, connected_only)
-				values ($1, 1, $2, '', 'pending', $3, $4, $5)
-			`, messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly))
+				values ($1, 1, $2, '', 'pending', now(), $3, $4, $5)
+				returning `+messageDeliveryColumns,
+				messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly),
+			).QueryRow(func(row pgx.Row) error {
+				var err error
+				attempt, err = scanMessageDelivery(row)
+				return err
+			})
+			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
+				postKind:      model.IntentPostMessage,
+				postID:        messageID,
+				target:        *message.Target,
+				attempt:       1,
+				eventOwner:    messageEventOwnerKey(message, *message.Target),
+				addressee:     intentAddressee(*message.Target),
+				reason:        model.IntentReasonDirect,
+				delivery:      delivery,
+				connectedOnly: connectedOnly,
+				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
+			}, &intentIDs)
 		}
 		if input.recordWith != nil {
 			input.recordWith(b, messageID)
@@ -697,6 +653,15 @@ func (s *server) createStoredMessage(
 		return nil
 	}); err != nil {
 		return model.Message{}, nil, err
+	}
+	if message.Target != nil && s.beforeDeliveryCommit != nil {
+		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+			PostKind:  model.IntentPostMessage,
+			PostID:    messageID,
+			IntentIDs: intentIDs,
+		}); err != nil {
+			return model.Message{}, nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
@@ -707,28 +672,21 @@ func (s *server) createStoredMessage(
 		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
 	}
 	if message.Target != nil {
-		// The send keeps the request's values (its transaction tracking) and drops its
-		// cancellation: a connection cut after the commit - a closed tab, a front door's pod
-		// roll - must not take the send with it, and nor must a deploy: http.Server.Shutdown
-		// waits for this handler, so the send finishes inside the drain, and the listener
-		// client's receipt timeout bounds it there.
-		sending := context.WithoutCancel(ctx)
-		// Bound to attempt 1, never the unbound send, so this request cannot open a second
-		// attempt beside one the delivery sweep or a person's Retry already took. Another sender
-		// owning attempt 1 - a repeat of a keyed send that found this message committed
-		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
-		// message is stored, so it is answered with the attempts as that sender has left them.
-		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
-		switch {
-		case errors.Is(err, errAttemptNotPending):
-			if err := s.hydrateWrittenMessage(sending, s.deps.Store.Pool, &message); err != nil {
-				return model.Message{}, nil, err
-			}
-		case err != nil:
-			return model.Message{}, nil, err
-		default:
-			message.Deliveries = []model.MessageDelivery{attempt}
-		}
+		message.Deliveries = []model.MessageDelivery{attempt}
+		// The request waits for the relay's outcome of the attempt it opened and answers the
+		// attempt as the relay settled it, or pending (R5, awaitRelayOutcome). The event is
+		// published first, so the outbox has the intent's event before the wait begins.
+		s.awaitRelayOutcome(ctx,
+			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
+			intentIDs,
+			func(ctx context.Context) (bool, error) {
+				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
+				if err != nil {
+					return false, err
+				}
+				message.Deliveries = []model.MessageDelivery{settled}
+				return settled.State != model.DeliveryStatePending, nil
+			})
 	}
 	return message, advice, nil
 }
@@ -800,7 +758,7 @@ func isSessionSwitchCommand(body string) bool {
 //
 // A send that is one asks the listener for a session that is running now whatever its request
 // said, at every attempt and every send, each judged in the mode that attempt is sent in and never
-// stored on a row (deliverMessageResuming): a switch an earlier release stored with no flag on its
+// stored on a row (messageRelay.prepare): a switch an earlier release stored with no flag on its
 // rows included, and a Retry or a Use Aside instead of a switch included, while a Use BTW instead
 // of it is queued. This rule decides a switch, not the client's connected_only, which a send to a
 // session may still set to ask the same (createAgentMessageInput.ConnectedOnly). A tab loaded

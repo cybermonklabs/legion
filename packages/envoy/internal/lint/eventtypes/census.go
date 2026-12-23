@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// writes finds the types each package of the module gives the events it writes and carries them,
-// with those of the packages its non-test files reach, to the packages that import it. It holds no
-// rule and reports nothing, and stays out of lint.Analyzers: the multichecker runs it because
-// Analyzer requires it, and its facts are no rows a test of Analyzer must match.
 var writes = &analysis.Analyzer{
 	Name:       "eventwrites",
 	Doc:        "finds the types each package of the module gives the events it writes (model.Event's Type) and the values it cannot follow to their strings, for the eventtypes rule; it holds no rule and reports nothing",
@@ -28,10 +24,6 @@ var writes = &analysis.Analyzer{
 	ResultType: reflect.TypeFor[*census](),
 }
 
-// census is the package fact of each package of the module that is no main package: what it and
-// each package its non-test files reach found, one Package each, sorted by path. It holds no map,
-// so it encodes to the same bytes on every run. It is also the result of a pass, with the pass's
-// own package in it.
 type census struct {
 	Packages []Package
 }
@@ -40,25 +32,15 @@ func (*census) AFact() {}
 
 // Package is what one package found in its non-test files.
 type Package struct {
-	Path string
-	// Writes is each type the package gives an event, sorted.
-	Writes []Write
-	// Faults is each value an event's type is set from that the package's pass cannot follow,
-	// sorted.
-	Faults []Fault
-	// Listed marks package internal/contracts where it declares DispatchEventTypes: List is each
-	// type the list holds, in its order, ListAt the list's value, and Unread the first element the
-	// rule cannot read as a string constant, or the value where it is no composite literal.
-	Listed bool
-	List   []string
-	ListAt report.Site
-	Unread string
-	// Unstored is each exported field or package-level variable of the package the rule followed
-	// and found no value the package stores in: a fault unless a package the server reaches stores
-	// one (Stores), since only another package can.
+	Path     string
+	Writes   []Write
+	Faults   []Fault
+	Listed   bool
+	List     []string
+	ListAt   report.Site
+	Unread   string
 	Unstored []Unstored
-	// Stores is the Key of each sink of another package the package stores a value in, sorted.
-	Stores []string
+	Stores   []string
 }
 
 // Unstored is an exported field or variable no value the package stores in reaches, by its Key
@@ -85,8 +67,6 @@ type Fault struct {
 	Into report.Site
 }
 
-// sinkParams is the object fact of an exported function whose parameters the rule followed: a
-// package that calls it follows the argument it passes each of them.
 type sinkParams struct {
 	Params []SinkParam
 }
@@ -100,13 +80,9 @@ type SinkParam struct {
 	Into  report.Site
 }
 
-// sinkVar is the object fact of an exported field or package-level variable the rule followed: a
-// package that stores a value in it follows that value. Into is where the value it was followed
-// from becomes an event's type.
 type sinkVar struct {
 	Into report.Site
-	// Key names the field or variable across packages: its declaration's site.
-	Key string
+	Key  string
 }
 
 func (*sinkVar) AFact() {}
@@ -124,17 +100,12 @@ func summarise(pass *analysis.Pass) (any, error) {
 	for _, path := range slices.Sorted(maps.Keys(closure)) {
 		result.Packages = append(result.Packages, closure[path])
 	}
-	// No package imports a main package, a test's generated one among them, so its census serves
-	// no pass and it exports none.
 	if pass.Pkg.Name() != "main" && len(result.Packages) > 0 {
 		pass.ExportPackageFact(&census{Packages: result.Packages})
 	}
 	return result, nil
 }
 
-// sourceFiles is each non-test file of the pass in the module's directory: a _test.go file adds
-// nothing, since the rule judges the server's writes, and a file outside the module (a cgo
-// output) holds none of them.
 func sourceFiles(pass *analysis.Pass) []*ast.File {
 	var files []*ast.File
 	for _, file := range pass.Files {
@@ -148,10 +119,6 @@ func sourceFiles(pass *analysis.Pass) []*ast.File {
 	return files
 }
 
-// carried is what the facts of the packages files import carry, by path. A package fact reaches
-// only the direct importers of its package, so each package carries its whole closure forward; and
-// a pass whose files hold a test file (a package's test variant, cmd/dispatch's among them)
-// imports packages its non-test files do not, so only an import a non-test file names counts.
 func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	named := map[string]bool{}
 	for _, file := range files {
@@ -176,8 +143,6 @@ func carried(pass *analysis.Pass, files []*ast.File) map[string]Package {
 	return closure
 }
 
-// find is what the pass's own package found in files, or nil where it found nothing; it exports
-// the sink facts of the package's exported functions, fields and variables the rule followed.
 func find(pass *analysis.Pass, files []*ast.File) *Package {
 	tr := newTracer(pass, files)
 	tr.followRoots()
@@ -202,18 +167,14 @@ func find(pass *analysis.Pass, files []*ast.File) *Package {
 	return pkg
 }
 
-// compareFaults orders two faults by their place, what they say, and where they become a type.
 func compareFaults(a, b Fault) int {
 	return cmp.Or(compareSites(a.At, b.At), cmp.Compare(a.What, b.What), compareSites(a.Into, b.Into))
 }
 
-// compareSites orders two sites by file, line and column.
 func compareSites(a, b report.Site) int {
 	return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 }
 
-// readList reads DispatchEventTypes, the list of package internal/contracts, into pkg: each of its
-// elements a string constant, in their order.
 func readList(pass *analysis.Pass, files []*ast.File, pkg *Package) {
 	value := astread.Value(files, "DispatchEventTypes")
 	if value == nil {
