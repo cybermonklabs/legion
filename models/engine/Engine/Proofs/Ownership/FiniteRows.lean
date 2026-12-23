@@ -185,7 +185,7 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       · exact obligations
     · rw [capturedSources]; exact sources
   case openChoice => exact ⟨boundedPut obligations, sources⟩
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 /-- Boot starts with empty tables. Each genuine finite prefix leaves an unused
 identity for an atomic Dispatch source commit. -/

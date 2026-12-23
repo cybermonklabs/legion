@@ -99,7 +99,8 @@ private theorem worldCascade {s t : World} {p e} (step : Move s p e t) : Cascade
     · subst j
       rw [fresh] at old
       cases old
-    · have sameRow := Option.some.inj (old.symm.trans (by simpa only [put, ite_eq_right same] using new))
+    · have sameRow := Option.some.inj (old.symm.trans
+        (by simpa only [Dispatch.createIssue, put, ite_eq_right same] using new))
       exact congrArg Issue.stopped sameRow.symm
   case admit => expose_names; exact unrelatedUpdate current rfl rfl
   case resume => expose_names; exact unrelatedUpdate found rfl rfl
@@ -120,7 +121,8 @@ private theorem admissionAnswerCascade (s : Admission.State) (reservation : Admi
   · exact unchangedIssues rfl
   · split <;> try exact unchangedIssues rfl
     split <;> try exact unchangedIssues rfl
-    exact unrelatedUpdate (‹s.world.dispatch.issues reservation.key.issue = some _›) rfl rfl
+    rename_i _ prev prevAt _ _ _ _ _
+    exact unrelatedUpdate (x := prev) prevAt rfl rfl
 
 private theorem admissionCascade {s t : Admission.State} {p e} (move : Admission.Step s p e t)
     (allowed : Fleet.allowAdmission e) : Cascade s.world t.world := by
@@ -214,7 +216,7 @@ private theorem nativeCascade {s t : RuleRunner.State} {p e}
   case drain =>
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedIssues rfl
-    all_goals first | cases addressed | (expose_names; exact unrelatedUpdate found rfl rfl)
+    all_goals first | (cases addressed <;> done) | (expose_names; exact unrelatedUpdate found rfl rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchangedIssues rfl
     case deliver delivery =>
@@ -229,14 +231,18 @@ private theorem nativeCascade {s t : RuleRunner.State} {p e}
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchangedIssues rfl
     case delivery => cases ‹False›
     case check => expose_names; exact unrelatedUpdate found rfl rfl
-    case finalized => exact trainCascade (by assumption)
+    case finalized => expose_names; exact trainCascade recorded
   case finalization => exact trainCascade (by assumption)
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedCascade (Audit.originalStep publish)
     · exact unchangedIssues rfl
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchangedIssues rfl
+  case workerDueSource =>
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchangedIssues rfl
 
 theorem parentStop (r : Runner Original) : ParentStop r := by
   intro n
