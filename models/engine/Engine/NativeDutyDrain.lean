@@ -68,8 +68,10 @@ structure State where
   dispositions : Table Address Disposition := fun _ => none
   inherited : Table Address (NativeDrain.Addr × Debt) := fun _ => none
   successors : Table Address Successor := fun _ => none
+  growingCuts : Table (IssueId × Nat) Unit := fun _ => none
 
-noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : State :=
+noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat)
+    (grow : Bool := false) : State :=
   match old with
   | .a1 => s
   | .a2 => { s with
@@ -81,17 +83,21 @@ noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueI
         if id = issue ∧ stamp = epoch then
           ((eligible f issue duty).bind fun d => (world f).daemon.architectAuthority d.key).orElse
             fun _ => s.readers (id, stamp, duty)
-        else s.readers (id, stamp, duty) }
+        else s.readers (id, stamp, duty)
+      growingCuts := if grow then put s.growingCuts (issue, epoch) (some ()) else s.growingCuts }
 
-/-- Work arriving during a drain stays in the original durable source table;
-conclusion examines both the fence snapshot and those late arrivals. -/
+/-- The old decider's coverage is fixed at the fence. Late work stays in
+its original source table for the installed decider. The selected control
+restores the late-arrival fallback only at marked fences. -/
 noncomputable def State.cut (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode)
     (epoch : Nat) (duty : Duty) : Option Debt :=
   match old with
   | .a1 => none
   | .a2 => (s.snapshots (issue, epoch, duty)).orElse fun _ =>
-      (eligible f issue duty).filter fun current =>
-        !(s.inherited (issue, epoch, duty)).any (fun prior => decide (prior.2 = current))
+      if (s.growingCuts (issue, epoch)).isSome then
+        (eligible f issue duty).filter fun current =>
+          !(s.inherited (issue, epoch, duty)).any (fun prior => decide (prior.2 = current))
+      else none
 
 /-- A successor created by an already-recorded opaque transfer belongs to
 the target. It is not a late arrival for the old decider to transfer again. -/
@@ -103,14 +109,22 @@ theorem State.inheritedExcluded {s : State} {f : TimedFleet.State} {i epoch : Na
     (missing : s.snapshots (i, epoch, duty) = none)
     (inherited : s.inherited (i, epoch, duty) = some (prior, debt))
     (stored : source f duty = some debt) : s.cut f i .a2 epoch duty = none := by
-  unfold State.cut
-  rw [missing, inherited]
-  cases found : eligible f i duty with
-  | none => rfl
-  | some actual =>
-    have equal := Option.some.inj ((eligibleSource found).1.symm.trans stored)
-    subst actual
-    simp
+  simp only [State.cut, missing]
+  change (if (s.growingCuts (i, epoch)).isSome then _ else none) = none
+  split
+  · rw [inherited]
+    cases found : eligible f i duty with
+    | none => rfl
+    | some actual =>
+      have equal := Option.some.inj ((eligibleSource found).1.symm.trans stored)
+      subst actual
+      simp
+  · rfl
+
+theorem State.frozenCut {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty}
+    (frozen : s.growingCuts (i, epoch) = none) :
+    s.cut f i .a2 epoch duty = s.snapshots (i, epoch, duty) := by
+  simp [State.cut, frozen]
 
 private def sameClock (old now : Debt) : Prop :=
   old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline ∧
@@ -231,6 +245,7 @@ theorem State.carriedClock {s : State} {f issue old epoch duty record}
 #print axioms eligibleSource
 #print axioms eligibleOfSource
 #print axioms State.inheritedExcluded
+#print axioms State.frozenCut
 #print axioms State.carriedClock
 #print axioms State.resolveCarry
 #print axioms State.resolveCancelled

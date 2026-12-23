@@ -55,22 +55,8 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
   have dutyCovered : ({} : Rules).permitsNativeDutyDrain c 1 (.finishSwitch 1 1 .a1) := by
     refine Or.inr (Or.inr ⟨?_, by intro _ _ missing; cases missing⟩)
     intro duty d present
-    cases duty with
-    | work id =>
-      by_cases same : id = 8
-      · subst id
-        have inherited : c.native.dutyDrain.cut c.fleet 1 .a2 0 (.work 8) = none :=
-          NativeDutyDrain.State.inheritedExcluded (prior := (.wait 42, 7)) rfl rfl rfl
-        change c.native.dutyDrain.cut c.fleet 1 .a2 0 (.work 8) = some d at present
-        rw [inherited] at present
-        cases present
-      · have noneThere : NativeDutyDrain.source c.fleet (.work id) = none := by
-          change ((put (fun _ => none) 8 (some _)) id).map _ = none
-          simp [put, same]
-        change ((NativeDutyDrain.eligible c.fleet 1 (.work id)).filter _) = some d at present
-        simp [NativeDutyDrain.eligible, noneThere] at present
-    | refusal id => cases present
-    | parent id => cases present
+    rw [NativeDutyDrain.State.frozenCut rfl] at present
+    cases duty <;> cases present
   exact ⟨_, _, _, _, _, liftDrain first rfl rfl left trivial, liftDrain a rfl rfl right trivial,
     liftDrain b rfl rfl transfer trivial, liftDrain c rfl rfl finish dutyCovered,
     phase, untouched, moved, _, obligation, rfl, rfl⟩
@@ -388,6 +374,415 @@ private theorem grantPrefix (merge : OpaqueMerge.State) :
     (grantLaunchStep merge 4 (by decide))
 
 #print axioms grantLaunchStep
+
+section FrozenDutyCut
+
+private def growingRule : Rules := { growsDutyCut := true }
+private def fenceRow : Issue := { grantIssue with modeEpoch := 1 }
+private def lateBasis : CloseBasis := { fenceRow.closeBasis with issueRevision := 2 }
+private def basisRow : Issue := { fenceRow with closeBasis := lateBasis }
+private def lateSubject : CheckSubject := ⟨0, 2⟩
+private abbrev basisEdge : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
+private abbrev grantAddr : NativeDrain.Addr := (.admissionGrant 0, 3)
+
+private theorem sameFleetBeforeFence {s t : State} {p e}
+    (step : Step {} s p (.fleet e) t) : Step growingRule s p (.fleet e) t := by
+  cases step with
+  | fleet move keep gap permitted parent native drain =>
+    exact .fleet _ move keep gap permitted parent native drain
+  | admission move keep gap permitted parent native drain =>
+    exact .admission _ move keep gap permitted parent native drain
+  | parent move keep gap permitted native drain =>
+    exact .parent _ move keep gap permitted native drain
+
+private theorem throughGrant (rules : Rules) (shape : rules = {} ∨ rules = growingRule)
+    (merge : OpaqueMerge.State) :
+    Path rules (grantLaunchState merge 0) (grantLaunchState merge 4) := by
+  have step (i : Nat) (h : i < 4) :
+      Step rules (grantLaunchState merge i) (grantLaunchOwner i) (grantLaunchEvent i)
+        (grantLaunchState merge (i + 1)) := by
+    have actual := grantLaunchStep merge i (by omega)
+    rcases shape with rfl | rfl
+    · exact actual
+    · rcases i with _ | _ | _ | _ | k
+      · exact sameFleetBeforeFence actual
+      · cases actual
+        exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+          (by assumption) (by assumption)
+      · exact sameFleetBeforeFence actual
+      · exact sameFleetBeforeFence actual
+      · omega
+  exact .next (.next (.next (.next .initial (step 0 (by decide))) (step 1 (by decide)))
+    (step 2 (by decide))) (step 3 (by decide))
+
+private noncomputable def fencedGrant (rules : Rules) (merge : OpaqueMerge.State) : State :=
+  let s := grantLaunchState merge 4
+  let f := NativeDrain.reflect s.fleet 0 grantIssue .a2 1
+  { s with fleet := f, native := { s.native with
+      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      dutyDrain := rules.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem fencedGrantStep (rules : Rules) (merge : OpaqueMerge.State) :
+    Step rules (grantLaunchState merge 4) .dispatch (.drain (.fence 0 .a1)) (fencedGrant rules merge) :=
+  .drain _ rfl (.fence _ _ 0 grantIssue .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def grantCompleted (s : State) : State :=
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose grantAddr .completed)
+  { s with native := { s.native with drain } }
+
+private theorem grantCompletedStep (rules : Rules) (merge : OpaqueMerge.State) :
+    Step rules (fencedGrant rules merge) .dispatch (.drain (.complete 0 grantAddr))
+      (grantCompleted (fencedGrant rules merge)) :=
+  .drain _ rfl (.complete _ _ 0 grantAddr ⟨3, .admissionGrant 0, .a2, 0⟩ 0
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide))
+    (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
+
+private def withBasis (s : State) : State :=
+  let w := s.fleet.fleet.engine.world
+  nextCaptured s basisEdge { s.fleet with fleet := { s.fleet.fleet with
+    engine := { s.fleet.fleet.engine with world := { w with dispatch := { w.dispatch with
+      issues := put w.dispatch.issues 0 (some basisRow) } } } } }
+
+private theorem lateBasisStep (rules : Rules) (merge : OpaqueMerge.State) :
+    let s := grantCompleted (fencedGrant rules merge)
+    Step rules s .dispatch (.fleet basisEdge) (withBasis s) := by
+  let s := grantCompleted (fencedGrant rules merge)
+  let f := (withBasis s).fleet
+  have raw : TimedFleet.Step s.fleet .dispatch basisEdge f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 0 fenceRow lateBasis rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  have native : rules.permitsNativeFleet s basisEdge f := by
+    refine ⟨trivial, fun before after old new => ?_⟩
+    have previous : fenceRow = before := Option.some.inj old
+    have next : basisRow = after := Option.some.inj new
+    subst before
+    subst after
+    exact ⟨rfl, rfl⟩
+  have drain : rules.permitsDrainFleet s basisEdge f := by
+    refine ⟨?_, ?_, ?_⟩
+    · intro i row found
+      by_cases same : i = 0
+      · subst i
+        have eq : fenceRow = row := Option.some.inj found
+        subst row
+        exact ⟨basisRow, rfl, rfl, rfl⟩
+      · change put (put (put (fun _ => none) 0 (some ({row := ⟨.todo, true, ⟨1, 0⟩⟩} : Issue)))
+          0 (some grantIssue)) 0 (some fenceRow) i = some row at found
+        simp [put, same] at found
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ consumed
+      cases kind <;> cases consumed
+  exact .fleet s (.native raw) (by intro i h; cases h) rfl trivial
+    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule])) native drain
+
+private def withLateDuty (s : State) : State :=
+  let f := NativeDuties.recordCheck s.fleet grantKey basisRow lateSubject (some .holds) 0
+  { s with fleet := f, native := { s.native with
+      duties := s.native.duties.markSource (.check lateSubject) grantKey 0
+      choice := s.native.captureChoice s.fleet f } }
+
+private noncomputable def lateCut (rules : Rules) (merge : OpaqueMerge.State) : State :=
+  withLateDuty (withBasis (grantCompleted (fencedGrant rules merge)))
+
+private theorem lateWrite (rules : Rules) (merge : OpaqueMerge.State) :
+    Step rules (withBasis (grantCompleted (fencedGrant rules merge))) .dispatch
+      (.duties (.check grantKey lateSubject (some .holds) 0)) (lateCut rules merge) :=
+  .duties _ trivial (.check _ _ _ grantKey lateSubject (some .holds) 0 basisRow
+    rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl⟩) (by intro i h; cases h)
+
+private theorem bootToLateCut (rules : Rules) (shape : rules = {} ∨ rules = growingRule)
+    (merge : OpaqueMerge.State) : Path rules (grantLaunchState merge 0) (lateCut rules merge) :=
+  .next (.next (.next (.next (throughGrant rules shape merge) (fencedGrantStep rules merge))
+    (grantCompletedStep rules merge)) (lateBasisStep rules merge)) (lateWrite rules merge)
+
+private def lateRow : Issue := { basisRow with closeBasis := { lateBasis with
+  results := put lateBasis.results lateSubject (some .holds) } }
+private def lateOwed : OwedRecord := ⟨grantKey, 0, 1⟩
+private def lateDebt : NativeDutyDrain.Debt := ⟨grantKey, 0, 1, none⟩
+
+private theorem lateOpen (rules : Rules) (merge : OpaqueMerge.State) :
+    NativeDutyDrain.eligible (lateCut rules merge).fleet 0 (.work 0) = some lateDebt :=
+  NativeDutyDrain.eligibleOfSource rfl rfl ⟨lateRow, rfl, rfl, Or.inl rfl⟩ ⟨lateOwed, rfl, rfl, rfl⟩
+
+private theorem oldEffectsCovered (rules : Rules) (merge : OpaqueMerge.State) (epoch : Nat) :
+    let s := lateCut rules merge
+    s.native.drain.coveredAtSwitch s.fleet 0 epoch := by
+  let s := lateCut rules merge
+  refine s.native.drain.coveredAtSwitchOfNoneHeld s.fleet 0 epoch ?_ ?_
+  · rintro ⟨kind, id⟩ effect found
+    cases kind <;> try cases found
+    rename_i generation
+    by_cases same : id = 3
+    · subst id
+      by_cases gen : generation = 0
+      · subst generation
+        exact ⟨.completed, rfl⟩
+      · change (if decide (0 = generation) then _ else none).orElse (fun _ => none) = some effect at found
+        simp [Ne.symm gen] at found
+    · change (if decide (3 = id ∧ _) && _ && _ then _ else none).orElse (fun _ => none) = some effect at found
+      simp [Ne.symm same] at found
+  · intro id
+    rintro ⟨res, held, idEq, _, _, _, unanswered, _⟩
+    change res ∈ [⟨3, grantKey, ⟨1, 0⟩, .needsGrant⟩] at held
+    have exactRes : res = ⟨3, grantKey, ⟨1, 0⟩, .needsGrant⟩ := by simpa using held
+    subst res
+    change 3 = id at idEq
+    subst id
+    cases unanswered
+
+private theorem abortNative (merge : OpaqueMerge.State) :
+    let s := lateCut {} merge
+    NativeDrain.Step s.native.drain s.fleet .dispatch (.abortSwitch 0 1)
+      ((s.native.drain.handoverGrants s.fleet 0 .a2 2).setControl 0 {phase := .active .a2, epoch := 2})
+      (NativeDrain.reflect s.fleet 0 lateRow .a2 2) :=
+  .abortSwitch _ _ 0 lateRow .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl (oldEffectsCovered {} merge 2)
+
+private noncomputable def lateAborted (merge : OpaqueMerge.State) : State :=
+  afterDrain (lateCut {} merge) 0 (abortNative merge)
+
+private theorem frozenCoverage (merge : OpaqueMerge.State) :
+    (lateCut {} merge).native.dutyDrain.covered (lateCut {} merge).fleet 0 .a2 0 := by
+  constructor
+  · intro duty _ found
+    rw [NativeDutyDrain.State.frozenCut rfl] at found
+    cases duty <;> cases found
+  · intro _ _ found
+    cases found
+
+private theorem growsObstructs (merge : OpaqueMerge.State) :
+    ¬ (lateCut growingRule merge).native.dutyDrain.covered (lateCut growingRule merge).fleet 0 .a2 0 := by
+  let s := lateCut growingRule merge
+  intro covered
+  have found : s.native.dutyDrain.cut s.fleet 0 .a2 0 (.work 0) = some lateDebt := by
+    change (NativeDutyDrain.eligible s.fleet 0 (.work 0)).filter _ = some lateDebt
+    rw [lateOpen growingRule merge]
+    rfl
+  have required := covered.1 _ _ found
+  rw [NativeDutyDrain.State.resolveWithoutProposal rfl rfl] at required
+  cases required
+
+/-- Both rules reach the same late check on a held slot. Only the growing
+cut takes it into the old drain; the original abort leaves the exact source
+open at the original clock for the newly installed decider. -/
+theorem frozenLateDutyAbortControl (merge : OpaqueMerge.State) :
+    Path {} (grantLaunchState merge 0) (lateCut {} merge) ∧
+    Path growingRule (grantLaunchState merge 0) (lateCut growingRule merge) ∧
+    (lateCut {} merge).native.dutyDrain.snapshots (0, 0, .work 0) = none ∧
+    (∀ id, ¬ (lateCut {} merge).nativeDutyReader grantKey (.work 0) id) ∧
+    Step {} (lateCut {} merge) .dispatch (.drain (.abortSwitch 0 1)) (lateAborted merge) ∧
+    (lateAborted merge).fleet.fleet.occupied = (lateCut {} merge).fleet.fleet.occupied ∧
+    NativeDutyDrain.source (lateAborted merge).fleet (.work 0) = some lateDebt ∧
+    (∀ next, ¬ Step growingRule (lateCut growingRule merge) .dispatch (.drain (.abortSwitch 0 1)) next) := by
+  refine ⟨bootToLateCut {} (.inl rfl) merge, bootToLateCut growingRule (.inr rfl) merge, rfl, ?_,
+    liftDrain _ rfl rfl (abortNative merge) (Or.inr (Or.inr (frozenCoverage merge))),
+    rfl, rfl, ?_⟩
+  · intro id allowed
+    rcases allowed with active | ⟨_, epoch, _, _, latest, _, found, _⟩
+    · obtain ⟨_, _, _, _, impossible, _⟩ := active.1
+      cases impossible
+    · change 1 = epoch + 1 at latest
+      have same : epoch = 0 := by omega
+      subst epoch
+      cases found
+  · intro next step
+    cases step
+    expose_names
+    have gate : growingRule.permitsNativeDutyDrain (lateCut growingRule merge) 0 (.abortSwitch 0 1) := by
+      obtain rfl : 0 = issue := Option.some.inj identified
+      exact duties
+    rcases gate with bad | bad | covered
+    · cases bad
+    · cases bad
+    · exact growsObstructs merge covered
+
+#print axioms frozenLateDutyAbortControl
+
+private def returnedRow : Issue := { lateRow with modeEpoch := 2 }
+private def readerStamp (kind : OpaqueModeDrain.Kind) : OpaqueModeDrain.Effect := ⟨3, kind, .a2, 2⟩
+
+private noncomputable def pendingReader (merge : OpaqueMerge.State) : State :=
+  let s := lateAborted merge
+  let w := s.fleet.fleet.engine.world
+  nextCaptured s (.start grantKey 3) { s.fleet with
+    starts := put s.fleet.starts 3 (some grantTicket)
+    fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world :=
+      { w with daemon := { w.daemon with attempts := put w.daemon.attempts 3 (some grantAttempt) } } } } }
+
+private theorem pendingReaderStep (merge : OpaqueMerge.State) :
+    Step {} (lateAborted merge) .daemon (.fleet (.start grantKey 3)) (pendingReader merge) := by
+  let s := lateAborted merge
+  let f := (pendingReader merge).fleet
+  have admitted : s.fleet.fleet.hasAdmittedSlot grantKey :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have noLive : ¬ LiveOrReplacing s.fleet.fleet.engine.world grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  have raw : TimedFleet.Step s.fleet .daemon (.start grantKey 3) f :=
+    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ grantKey 3 returnedRow 0 rfl rfl
+      (Or.inl rfl) (List.mem_cons_self ..) rfl (by rintro ⟨_, _, impossible, _⟩; cases impossible) (Nat.le_refl 0))
+      trivial ⟨⟨0, rfl⟩, admitted⟩) (Nat.le_refl 0) noLive rfl rfl
+  refine liftCapture raw rfl rfl trivial
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl, Or.inl ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩⟩ ?_
+  refine ⟨fun _ row read => ⟨row, read, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (3 = id ∧ grantKey.issue = i ∧ s.fleet.starts id = none) &&
+      (f.starts id).any (fun ticket => decide (ticket.key = grantKey)) then
+      (NativeDrain.world s.fleet |>.dispatch.issues i).map
+        (fun row => ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩)
+      else none) = some effect at queued
+    by_cases exactId : id = 3
+    · subst id
+      by_cases exactIssue : i = 0
+      · subst i
+        have exactStamp : readerStamp .start = effect := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, returnedRow, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · simp [grantKey, Ne.symm exactIssue] at queued
+    · simp [Ne.symm exactId] at queued
+  · rintro _ ⟨kind, _⟩ consumed
+    cases kind <;> cases consumed
+
+private noncomputable def sentReader (merge : OpaqueMerge.State) : State :=
+  let s := pendingReader merge
+  let w := s.fleet.fleet.engine.world
+  nextCaptured s (.send 3) { s.fleet with
+    sent := put s.fleet.sent 3 (some ())
+    fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world :=
+      { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 3 (some grantKey) } } } } }
+
+private theorem sendQueuesOnlyForAttemptIssue {d : NativeDrain.State} {f t : TimedFleet.State}
+    {i : IssueId} {id : Nat} {a : Attempt}
+    (attempt : (NativeDrain.world f).daemon.attempts id = some a)
+    (different : a.key.issue ≠ i) :
+    NativeDrain.captureQueue d f t (.send id) i (.executionGrant, id) = none := by
+  change (if id = id then
+    match (NativeDrain.world f).daemon.attempts id, (d.rows i).effects (.start, id) with
+    | some row, some intent =>
+      if row.key.issue = i ∧ t.sent id = some () then some { intent with kind := .executionGrant } else none
+    | _, _ => none
+    else none) = none
+  rw [ite_eq_left rfl, attempt]
+  cases (d.rows i).effects (.start, id)
+  · rfl
+  · simp [different]
+
+private theorem sentReaderStep (merge : OpaqueMerge.State) :
+    Step {} (pendingReader merge) .daemon (.fleet (.send 3)) (sentReader merge) := by
+  let s := pendingReader merge
+  let f := (sentReader merge).fleet
+  have raw : TimedFleet.Step s.fleet .daemon (.send 3) f :=
+    .send _ _ grantTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 3 grantAttempt returnedRow rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  refine liftCapture raw rfl rfl (Or.inl rfl) ?_ ?_
+  · refine ⟨trivial, trivial, fun attempt read => ?_⟩
+    have eq : grantAttempt = attempt := Option.some.inj read
+    subst attempt
+    exact ⟨Or.inl ⟨returnedRow, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero {} _ _ rfl⟩
+  · refine ⟨fun _ row read => ⟨row, read, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases exactId : id = 3
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have eq : readerStamp .executionGrant = effect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, returnedRow, rfl,
+            ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+        · have impossible : NativeDrain.captureQueue s.native.drain s.fleet f (.send 3) i
+              (.executionGrant, 3) = none :=
+            sendQueuesOnlyForAttemptIssue (a := grantAttempt) rfl (Ne.symm exactIssue)
+          have bad := impossible.symm.trans queued
+          cases bad
+      · simp [NativeDrain.captureQueue, exactId] at queued
+    · rintro i ⟨kind, id⟩ written
+      cases kind <;> try cases written
+      by_cases exactId : id = 3
+      · subst id
+        have exactIssue : i = 0 := by
+          change decide (0 = i ∧ some grantKey = some grantKey) = true at written
+          exact (of_decide_eq_true written).1.symm
+        subst i
+        refine ⟨?_, fun impossible => by cases impossible⟩
+        intro effect known
+        have eq : readerStamp .start = effect := Option.some.inj known
+        subst effect
+        exact ⟨returnedRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
+
+private noncomputable def bufferedReader (merge : OpaqueMerge.State) : State :=
+  let s := sentReader merge
+  { s with native := s.native.ingest s.fleet.now (.ready 3) }
+
+private noncomputable def acceptsReader (merge : OpaqueMerge.State) : State :=
+  let s := bufferedReader merge
+  let w := s.fleet.fleet.engine.world
+  let next := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 3 (some { grantAttempt with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority grantKey (some 3) } }
+  let f := NativeTiming.acceptReady s.fleet 3 grantTicket next
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 3) f with pendingInput := none } }
+
+private theorem acceptsReaderStep (merge : OpaqueMerge.State) :
+    Step {} (bufferedReader merge) .daemon (.acceptReady 3) (acceptsReader merge) := by
+  let s := bufferedReader merge
+  let f := (acceptsReader merge).fleet
+  have native : ({} : Rules).permitsDrainFleet s (.connected 3) f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro i ⟨kind, id⟩ written
+      cases kind <;> try cases written
+      by_cases exactId : id = 3
+      · subst id
+        have exactIssue : i = 0 := by
+          have flag := (Bool.and_eq_true_iff.mp written).1
+          change decide (0 = i) = true at flag
+          exact (of_decide_eq_true flag).symm
+        subst i
+        refine ⟨?_, fun impossible => by cases impossible⟩
+        intro effect known
+        have eq : readerStamp .executionGrant = effect := Option.some.inj known
+        subst effect
+        exact ⟨returnedRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
+  exact .acceptReady s 3 grantTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨returnedRow, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero {} _ _ rfl)⟩
+    (by change 0 < 1; decide)
+    (.receiveRunning _ 3 grantAttempt returnedRow rfl rfl rfl rfl rfl) (by intro i h; cases h) native
+
+/-- The new A2 reader is produced by a real start, send, ingress, and
+acceptance after abort. It receives the exact late obligation, whose source
+and original clock are unchanged. -/
+theorem lateDutyReadAfterAbort (merge : OpaqueMerge.State) :
+    ∃ live read : State,
+      Path {} (lateAborted merge) live ∧
+      (live.native.drain.rows 0).effects (.start, 3) = some (readerStamp .start) ∧
+      live.nativeActiveReader grantKey 3 ∧
+      Step {} live .daemon (.dutyInput (.work 0) 3) read ∧
+      read.native.duties.reads (.work 0, 3) = some grantKey ∧
+      NativeDutyDrain.source read.fleet (.work 0) = some lateDebt := by
+  let live := acceptsReader merge
+  let receipt := { live.native.duties with
+    reads := put live.native.duties.reads (.work 0, 3) (some grantKey) }
+  have active : live.nativeActiveReader grantKey 3 :=
+    ⟨⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  have read := Step.dutyInput (rules := {}) live
+    (.deliver (.delivery _ _ _ (.work 0) 3 grantKey ⟨lateOwed, rfl, rfl, rfl⟩
+      ⟨returnedRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩))
+    (by intro i h; cases h) (live.intakeOfReader (.work 0) 3 grantKey (Or.inl active))
+  have ingress : Step {} (sentReader merge) .daemon (.ingress (.ready 3)) (bufferedReader merge) :=
+    .ingress _ _ rfl
+  exact ⟨live, { live with native := live.native.captureDutyInput receipt live.native.finalization (.work 0) 3 live.fleet.now },
+    .next (.next (.next (.next .initial (pendingReaderStep merge)) (sentReaderStep merge)) ingress)
+      (acceptsReaderStep merge), rfl, active, read, rfl, rfl⟩
+
+#print axioms lateDutyReadAfterAbort
+
+end FrozenDutyCut
 
 /-- Reservation 3 was acknowledged by Dispatch; session 3 is still free to
 send. The ordinary daemon step writes the outbox and the first-turn queue
