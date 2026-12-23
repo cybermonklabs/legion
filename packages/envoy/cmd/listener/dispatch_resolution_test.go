@@ -43,7 +43,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	database := migratedDispatchDatabase(t)
-	dispatch := queueingDispatchMux(t, database, "", nil, nil, nil)
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
 	call := func(t *testing.T, method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -86,7 +86,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
 	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
-	runOutbox(t, rig.harness, database, events.NewBroker())
+	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
 
 	for _, row := range []struct {
 		name, write, status string
@@ -465,6 +465,20 @@ func queueingDispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
 	t.Helper()
+	mux, broker, background := dispatchMux(t, database, envoyURL, publisher, clk, configure)
+	relayIntentsBeside(t, database, broker, background)
+	return mux
+}
+
+// dispatchMux is queueingDispatchMux with no relay beside it, answering the API's events broker
+// and background too, for a test that runs Dispatch's one outbox itself, publishing events and
+// relaying the API's delivery intents, as cmd/dispatch's does with NATS on. Every outbox loop over
+// one database takes the same hold, so an outbox started beside the relay would stand by for as
+// long as the relay-only loop holds it, and publish nothing.
+func dispatchMux(
+	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
+) (http.Handler, *events.Broker, dispatchapi.Background) {
+	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
 	if err != nil {
 		t.Fatalf("parse the shared agent token: %v", err)
@@ -512,11 +526,11 @@ func queueingDispatchMux(
 	mux := http.NewServeMux()
 	// The wait returns once the server's lifetime, t.Context(), is cancelled, which it is just
 	// before the cleanups run, and it must finish before the database pool closes — the cleanup
-	// registered first, so the one registered here runs first. The relay beside it stops first.
+	// registered first, so the one registered here runs first. A relay or an outbox a caller starts
+	// after this stops first.
 	background := dispatchapi.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	relayIntentsBeside(t, database, broker, background)
-	return mux
+	return mux, broker, background
 }
 
 // relayIntentsBeside runs the outbox's relay of the delivery intents the Dispatch API's writes
