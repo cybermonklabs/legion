@@ -128,11 +128,12 @@ type workloadTestRolePublish struct {
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
-// it named, and when.
+// it named, when the stub took it, and when it had stored it and answered (zero for one it refused).
 type workloadTestSubscribe struct {
 	session  string
 	instance string
 	at       time.Time
+	answered time.Time
 }
 
 // workloadTestUnsubscribe is an unsubscribe a stub listener took: its session, the topics it named
@@ -208,6 +209,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.sessionHosts[body.SessionID] = req.Host
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
+			taken := len(r.subscribes) - 1
 			delay := r.subscribeDelay
 			r.mu.Unlock()
 			time.Sleep(delay)
@@ -215,6 +217,9 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				http.Error(w, err.Error(), 500)
 				return
 			}
+			r.mu.Lock()
+			r.subscribes[taken].answered = time.Now()
+			r.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
 				Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "load-test-stream", ConsumerStart: 1,
 			}})
@@ -338,15 +343,24 @@ func (r *workloadTestRig) webhookSecretFile() string {
 
 // subscribeTimes is when the stubs took each registration of session, in order.
 func (r *workloadTestRig) subscribeTimes(session string) []time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	var times []time.Time
-	for _, subscribe := range r.subscribes {
-		if subscribe.session == session {
-			times = append(times, subscribe.at)
-		}
+	for _, subscribe := range r.subscribesOf(session) {
+		times = append(times, subscribe.at)
 	}
 	return times
+}
+
+// subscribesOf is each registration of session the stubs took, in order.
+func (r *workloadTestRig) subscribesOf(session string) []workloadTestSubscribe {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var subscribes []workloadTestSubscribe
+	for _, subscribe := range r.subscribes {
+		if subscribe.session == session {
+			subscribes = append(subscribes, subscribe)
+		}
+	}
+	return subscribes
 }
 
 // sessionSubscribes is how many registrations the stubs took of each load session.
@@ -3202,8 +3216,9 @@ func (l *workloadReloadLog) Debugf(format string, args ...any) {
 // TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence runs a step whose every process sample
 // takes 600 ms of its 1 s sample interval, beside a schedule that registers its session every
 // 100 ms. The step samples beside its schedule, not in it: each registration reaches the listener
-// at its offset rather than after a sample, and the consumers are read at each tick of the
-// interval, so consumer_reads' max_gap_s stays within 10% of it.
+// at its offset, or once the stub answered the registration before it, rather than after a
+// sample, and the consumers are read at each tick of the interval, so consumer_reads' max_gap_s
+// stays within 10% of it.
 func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -3243,14 +3258,20 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
 	}
 	// The session's first registration is its start, before the schedule's clock starts.
-	times := run.rig.subscribeTimes("load-session-00000000")
-	if len(times) < 1+len(registrations) {
-		t.Fatalf("the session registered %d times, want its start's and the schedule's %d", len(times), len(registrations))
+	taken := run.rig.subscribesOf("load-session-00000000")
+	if len(taken) < 1+len(registrations) {
+		t.Fatalf("the session registered %d times, want its start's and the schedule's %d", len(taken), len(registrations))
 	}
 	for i, registration := range registrations {
-		// A registration that waited for a sample would be late by most of the sample's 600 ms.
-		if late := times[1+i].Sub(phases[0].StartedAt.Add(registration.At)); late > 200*time.Millisecond {
-			t.Errorf("the registration due at %v reached the listener %v late", registration.At, late)
+		// The schedule sends a registration once its offset passed and the one before it has its
+		// answer, which a stub slowed by other tests answers late. A registration that waited for
+		// a sample would reach the stub most of the sample's 600 ms after that.
+		ready := phases[0].StartedAt.Add(registration.At)
+		if answered := taken[i].answered; answered.After(ready) {
+			ready = answered
+		}
+		if late := taken[1+i].at.Sub(ready); late > 200*time.Millisecond {
+			t.Errorf("the registration due at %v reached the listener %v after its offset and the answer to the one before it", registration.At, late)
 		}
 	}
 	var reads R3ConsumerReads
