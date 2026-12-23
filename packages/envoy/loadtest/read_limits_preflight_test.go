@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -113,7 +114,8 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		"--token-file", credentialFileAt(t, "dispatch-token", agentToken),
 		"--listener-token-file", credentialFileAt(t, "listener-token", listenerToken), "--seed", seedPath,
 	}
-	if err := runSeedAsks(append(args, "--census", censusPath)); err != nil {
+	dispatchSeed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../cmd/dispatch-seed"})
+	if err := runSeedAsks(append(args, "--census", censusPath, "--dispatch-seed", dispatchSeed)); err != nil {
 		t.Fatalf("seed-asks: %v", err)
 	}
 	var stored int

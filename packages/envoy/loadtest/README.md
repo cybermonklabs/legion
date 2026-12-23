@@ -1119,7 +1119,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` links for it: the nats-server fork's release its `replace` names. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets`, `loadgen` and `dispatch-seed-harness` (`dispatch-seed` from the harness's tree) into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` links for it: the nats-server fork's release its `replace` names. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls] [--asks-census FILE]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--asks-census FILE` adds the ask, comment, reader and references populations; a kept seed must match the requested census. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -1332,6 +1332,13 @@ aggregate distribution exactly. It writes one byte where the census counted a le
 comment the API can no longer create.
 The seed dismisses zero-reply threads after creating their roots, in batches of up to 500
 per reader.
+A question longer than the 1,000 UTF-16 units a create takes is created cut to that cap, then
+stored whole, as an ask written before the cap holds it: in its row, its `ask.opened` event and
+revision 1 of its parts. Production still serves such questions. `--dispatch-seed` names the
+`dispatch-seed` binary whose `--stored-questions` writes them; `stack.sh setup` builds it from the
+harness's tree into `bin/dispatch-seed-harness`, so a base run seeds as the head's does. The plan
+refuses a census whose longest question and its option exceed the 32,000 units Dispatch ever took
+for an ask's wording.
 
 The committed census's `references` field contains `ordinary` (the same distribution shape) and
 `largest` (exactly twenty `{"edges":[{"kind":"comment","count":123}]}` rows), sorted by total inbound

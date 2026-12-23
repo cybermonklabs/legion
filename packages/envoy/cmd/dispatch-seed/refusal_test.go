@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -158,6 +160,30 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 		if code != 2 || stdout.Len() != 0 ||
 			stderr.String() != "dispatch-seed: --no-migrate cannot be used with --plan\n" {
 			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// --stored-questions writes nothing but the questions it reads, so it refuses a flag of the seed's
+// data set, and the database comes from one flag.
+func TestRunStoredQuestionsRefusesTheSeedsFlags(t *testing.T) {
+	urlFile := filepath.Join(t.TempDir(), "database-url")
+	if err := os.WriteFile(urlFile, []byte("postgres://seed@db.invalid/dispatch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		args    []string
+		refusal string
+	}{
+		{[]string{"--scale", "2"}, "dispatch-seed: --scale cannot be used with --stored-questions\n"},
+		{[]string{"--profile", "expert-press"}, "dispatch-seed: --profile cannot be used with --stored-questions\n"},
+		{[]string{"--plan"}, "dispatch-seed: --plan cannot be used with --stored-questions\n"},
+		{[]string{"--database-url", "postgres://seed@db.invalid/dispatch"}, "dispatch-seed: give the database as --database-url or --database-url-file, not both\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append([]string{"--stored-questions", "-", "--database-url-file", urlFile}, row.args...), &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || stderr.String() != row.refusal {
+			t.Fatalf("run %q = %d, stdout %q, stderr %q; want %q", row.args, code, stdout.String(), stderr.String(), row.refusal)
 		}
 	}
 }

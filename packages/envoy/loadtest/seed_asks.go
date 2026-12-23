@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,17 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -33,6 +31,7 @@ func runSeedAsks(args []string) error {
 	preview := fs.Bool("plan-only", false, "print the plan without contacting Dispatch")
 	requireReferences := fs.Bool("require-references", false, "refuse an unmeasured references census in plan-only mode")
 	verify := fs.Bool("verify", false, "verify the existing seed through Dispatch's read routes")
+	dispatchSeed := fs.String("dispatch-seed", "", "the dispatch-seed binary that stores the questions over the create's cap (its --stored-questions), built from the harness's tree; required when the plan holds one")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -104,19 +103,31 @@ func runSeedAsks(args []string) error {
 	if *preview {
 		return nil
 	}
+	var overCap int
+	for _, a := range plan.asks {
+		if a.question > asks.InputUnits {
+			overCap++
+		}
+	}
+	if overCap > 0 && *dispatchSeed == "" {
+		return fmt.Errorf("the plan holds %d questions over the create's cap of %d units, which need --dispatch-seed", overCap, asks.InputUnits)
+	}
 	a, ep, err := openAPI()
 	if err != nil {
 		return err
 	}
-	pg, err := workerPool(ctx, ep.pg, refWorkers)
+	s := askSeedWriter{api: a, dispatchSeed: *dispatchSeed}
+	if overCap > 0 {
+		if s.databaseURLFile, err = writeDatabaseURLFile(dir, ep.pg); err != nil {
+			return err
+		}
+		defer os.Remove(s.databaseURLFile)
+	}
+	ids, err := writeAskSeed(ctx, s, sf, c, plan)
 	if err != nil {
 		return err
 	}
-	defer pg.Close()
-	ids, err := writeAskSeed(ctx, askSeedWriter{api: a, pg: pg}, sf, c, plan)
-	if err != nil {
-		return err
-	}
+	log.Printf("seed-asks: stored %d questions over the create's cap through %s", overCap, *dispatchSeed)
 	if err := os.WriteFile(filepath.Join(dir, seedReadersFile), []byte(strings.Join(plan.checkReaderOrder(), "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -127,11 +138,27 @@ func runSeedAsks(args []string) error {
 	return os.WriteFile(idsPath, append(b, '\n'), 0o644)
 }
 
-// askSeedWriter writes the seed through Dispatch's routes, and through pg, the dispatch database,
-// the questions over the cap a route takes (storeQuestion).
+// askSeedWriter writes the seed through Dispatch's routes, and a question over the cap a create
+// takes through dispatchSeed's --stored-questions on the database databaseURLFile names
+// (storeQuestion).
 type askSeedWriter struct {
-	api *api
-	pg  *pgxpool.Pool
+	api                           *api
+	dispatchSeed, databaseURLFile string
+}
+
+// writeDatabaseURLFile writes url to a file of its own under dir, readable by its owner alone, and
+// answers its path, so no password reaches dispatch-seed's command line.
+func writeDatabaseURLFile(dir, url string) (string, error) {
+	f, err := os.CreateTemp(dir, "seed-asks-database-url-*")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.WriteString(url); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), f.Close()
 }
 
 var askSeedActor = sessionActor("ses-ask-seed")
@@ -405,64 +432,22 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 	return seedWrittenAsk{id: id, links: p.links.count, largest: p.largest}, nil
 }
 
-// storeQuestion writes question, longer than a create takes, as an ask written before the server
-// capped questions holds it: in the ask's row, its ask.opened event and revision 1 of its parts,
-// the index revision the create wrote, so a reference pinned to that revision reads the whole
-// question and the write owes no repair of the index. Production still serves such questions, and
-// the census's question sizes include them; the rewordings after it are writes of the route,
-// which takes them at any length. A read with display trees then stores the question's tree,
-// which production holds for each question, written with it or by the fill.
+// storeQuestion stores question, longer than a create takes, over the cut one the create took, as
+// an ask written before the server capped questions holds it: dispatch-seed's --stored-questions
+// writes it, through the server's own index of the ask's parts (cmd/dispatch-seed's
+// StoreQuestions). Production still serves such questions, and the census's question sizes
+// include them; the rewordings after it are writes of the route, which takes them at any length. A
+// read with display trees then stores the question's tree, which production holds for each
+// question, written with it or by the fill.
 func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) error {
-	fail := func(err error) error {
-		return fmt.Errorf("store the %d-byte question of ask %s: %w", len(question), id, err)
-	}
-	tx, err := s.pg.Begin(ctx)
+	line, err := json.Marshal(map[string]string{"id": id, "question": question})
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	ask := model.Ask{ID: id, Question: question}
-	var author, options []byte
-	if err := tx.QueryRow(ctx, `
-		update asks set question = $2 where id = $1::text::uuid
-		returning author, coalesce(options, '[]'::jsonb), created_at`, id, question).Scan(&author, &options, &ask.CreatedAt); err != nil {
-		return fail(err)
-	}
-	if err := json.Unmarshal(author, &ask.Author); err != nil {
-		return fail(err)
-	}
-	if err := json.Unmarshal(options, &ask.Options); err != nil {
-		return fail(err)
-	}
-	tag, err := tx.Exec(ctx, `
-		update events set payload = jsonb_set(payload, '{question}', to_jsonb($2::text))
-		where type = 'ask.opened' and payload->>'id' = $1::text`, id, question)
-	if err != nil {
-		return fail(err)
-	}
-	if tag.RowsAffected() != 1 {
-		return fail(fmt.Errorf("%d ask.opened events took it, want 1", tag.RowsAffected()))
-	}
-	// The question's references stay the create's because a seeded question holds none, so the
-	// origins a link would be read against change nothing.
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", id, dispatchtext.Origins{})
-	if found := dispatchtext.Refs(reader.Mentions(question)); len(found) > 0 {
-		return fail(fmt.Errorf("it holds %d references, whose edges this write does not reconcile", len(found)))
-	}
-	// Planned against an index that holds nothing, as the create's was, the parts take the
-	// create's block ids and revision 1: the write replaces that revision's rows and settles the
-	// queues the row's update owes.
-	indexing, err := refs.PlanAskParts(refs.ItemIndex{}, reader, ask, ask.CreatedAt)
-	if err != nil {
-		return fail(err)
-	}
-	batch := store.NewWriteBatch(ctx)
-	indexing.SettlingForms().SettlingGrammar().Queue(&batch)
-	if err := batch.Send(ctx, tx); err != nil {
-		return fail(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fail(err)
+	cmd := exec.CommandContext(ctx, s.dispatchSeed, "--database-url-file", s.databaseURLFile, "--stored-questions", "-")
+	cmd.Stdin = bytes.NewReader(append(line, '\n'))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))
 	}
 	path := "/api/v1/asks/" + id
 	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {

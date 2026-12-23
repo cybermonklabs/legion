@@ -13,6 +13,7 @@ go_library(
         "search_plan.go",
         "settle.go",
         "sizes.go",
+        "stored_questions.go",
         "term_statistics.go",
         "text.go",
         "words.go",
