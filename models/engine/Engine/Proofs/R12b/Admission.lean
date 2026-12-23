@@ -162,4 +162,29 @@ theorem stoppedGrantRefused {s : Admission.State} {res : Admission.Reservation} 
 
 #print axioms stoppedGrantRefused
 
+/-- The model's ranking and the property agree whenever both observed
+creation ordinals are those stored by the authoritative Dispatch writes. -/
+theorem reserveOrderProjectsWins (s : RuleRunner.State) (b : Boundary)
+    (i j : IssueId) (route other : Admission.Route)
+    (first : b.creationOrder i = (world s).dispatch.creationOrdinal i)
+    (second : b.creationOrder j = (world s).dispatch.creationOrdinal j) :
+    (fleet s).admission.precedesOrTies i route j other ↔ Wins s b i route j other := by
+  simp only [Admission.State.precedesOrTies, Wins, first, second, Fleet.State.admission, world, fleet]
+
+/-- The exact native consideration set uses the same candidate predicate
+as the property once the cached blocker verdict has been related to its
+authored, revision-matched input. -/
+theorem nativeCandidateProjects (s : RuleRunner.State) (b : Boundary) (n : Nat)
+    (i : IssueId) (row : Issue) (route : Admission.Route)
+    (published : PublishedVerdict s i row ↔ b.blockers n i = some (row.row.basis.revision, true)) :
+    (fleet s).admission.candidate i row route ↔ Candidate s b n i row route := by
+  have verdict : (fleet s).eligibility i = some ⟨row.row.basis, true⟩ ↔
+      b.blockers n i = some (row.row.basis.revision, true) := published
+  simp only [Admission.State.candidate, Candidate, Admission.State.current, CurrentVerdict,
+    Fleet.State.admission, world]
+  exact and_congr (and_congr Iff.rfl (and_congr Iff.rfl verdict)) Iff.rfl
+
+#print axioms reserveOrderProjectsWins
+#print axioms nativeCandidateProjects
+
 end Engine.V7.Proofs.R12b

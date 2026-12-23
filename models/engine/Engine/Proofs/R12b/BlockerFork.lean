@@ -364,7 +364,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
     native := s.native.captureFleet s.fleet (refusalEdge res.id) f }
   have answer : Admission.Step (fleet s).admission .dispatch (.reply res.id) next := by
     have native := Admission.Step.answer (fleet s).admission res.id res sent todoRoute unanswered
-    simpa only [reply] using native
+    simpa only [reply, next, Fleet.State.admission, world] using native
   have actual : TimedFleet.Step s.fleet .dispatch (refusalEdge res.id) f :=
     .base _ _ _ _ (.admission _ _ _ _ answer trivial trivial) trivial trivial
   have native : rules.permitsNativeFleet s (refusalEdge res.id) f := by
@@ -385,7 +385,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
           simp [NativeDrain.captureCommit, refusalEdge, f, next, put] at committed
         · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
   refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by simp [refusalEdge, ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
+    (Or.inr (by simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached
