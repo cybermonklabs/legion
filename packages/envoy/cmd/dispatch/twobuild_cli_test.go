@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -99,12 +100,54 @@ func (c cliBuild) program(t *testing.T) string {
 
 func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args ...string) cliRun {
 	t.Helper()
+	return c.runAll(t, server, []string{home}, [][]string{args})[0]
+}
+
+// runAll runs each of calls through c against server, as many at once as homes, each worker in a
+// home of its own: two runs in one home at once would share its state directory.
+func (c cliBuild) runAll(t *testing.T, server *dispatchProcess, homes []string, calls [][]string) []cliRun {
+	t.Helper()
 	component, err := twoBuildDigests.open(c.argv[1])
 	if err != nil {
 		t.Fatalf("measure %s's bundle: %v", c.name, err)
 	}
 	component.requirePath(t, c.argv[1])
-	cmd := exec.CommandContext(testwait.Context(t), c.program(t), append(slices.Clone(c.argv[1:]), args...)...)
+	ctx, program := testwait.Context(t), c.program(t)
+	runs := make([]cliRun, len(calls))
+	pids := make([]int, len(calls))
+	failures := make([]error, len(calls))
+	next := make(chan int)
+	var workers sync.WaitGroup
+	for _, home := range homes {
+		workers.Go(func() {
+			for index := range next {
+				runs[index], pids[index], failures[index] = c.exec(ctx, program, server, home, calls[index])
+			}
+		})
+	}
+	for index := range calls {
+		next <- index
+	}
+	close(next)
+	workers.Wait()
+	component.requirePath(t, c.argv[1])
+	path, err := filepath.Abs(c.argv[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range calls {
+		if failures[index] != nil {
+			t.Fatal(failures[index])
+		}
+		keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "cli", Input: c.input,
+			Component: "dispatch.js", Path: path, SHA256: component.sha256, Measurement: "pre-post-path-identity",
+			PID: pids[index], Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &runs[index].code})
+	}
+	return runs
+}
+
+func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProcess, home string, args []string) (cliRun, int, error) {
+	cmd := exec.CommandContext(ctx, program, append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -119,26 +162,18 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %s: %v", c.name, err)
+		return cliRun{}, 0, fmt.Errorf("start %s: %w", c.name, err)
 	}
-	err = cmd.Wait()
-	component.requirePath(t, c.argv[1])
+	err := cmd.Wait()
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
 		run.code = exit.ExitCode()
 	case err != nil:
-		t.Fatalf("run %s %v: %v", c.name, args, err)
+		return run, cmd.Process.Pid, fmt.Errorf("run %s %v: %w", c.name, args, err)
 	}
-	path, err := filepath.Abs(c.argv[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	keepTwoBuildConsumption(t, twoBuildConsumption{Kind: "cli", Input: c.input,
-		Component: "dispatch.js", Path: path, SHA256: component.sha256, Measurement: "pre-post-path-identity",
-		PID: cmd.Process.Pid, Address: server.url(""), ServerPID: server.Cmd.Process.Pid, ExitCode: &run.code})
-	return run
+	return run, cmd.Process.Pid, nil
 }
 
 func (c cliBuild) runOK(t *testing.T, server *dispatchProcess, serverName, home string, args ...string) cliRun {

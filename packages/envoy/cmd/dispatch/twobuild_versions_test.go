@@ -734,40 +734,41 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 
 	deltas := deltasOf(t, builds, world.documents)
+	began := time.Now()
+	restored, restoredProcess := startOnARestore(t, builds, tools, "read-back")
 	t.Run("restore", func(t *testing.T) {
-		began := time.Now()
-		restored, process := startOnARestore(t, builds, tools, "read-back")
 		awaitNothingOwed(t, restored)
 		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
-		lines, additions := manifest.differences(readEvery(reads, readThrough(t, process)), acrossBuilds)
+		lines, additions := manifest.differences(readEvery(reads, readThrough(t, restoredProcess)), acrossBuilds)
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database: %s", builds.currentName(), line)
 		}
 		for _, addition := range additions {
 			t.Logf("the %s on the restored database: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
 		}
-		stop(t, process)
 		t.Logf("the dump, the restore, the boot and the %d reads of the restored database took %s", len(reads), time.Since(began).Round(time.Millisecond))
 	})
-	t.Run("restore control: a dump without the version forms' rows reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
+	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		if len(deltas) == 0 {
 			t.Fatal("the pass stored no version of the read-back as a delta, so the control holds nothing")
 		}
-		_, process := startOnARestore(t, builds, tools, "read-back-without-forms", "artifact_version_forms")
+		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
+			t.Fatalf("empty the restored database's version forms: %v", err)
+		}
 		reads := make([]versionRead, len(deltas))
 		for index, delta := range deltas {
 			reads[index] = delta.document.downloadRead(delta.number)
 		}
-		reading := readEvery(reads, readThrough(t, process))
+		reading := readEvery(reads, readThrough(t, restoredProcess))
 		for _, read := range reads {
 			if line, _ := manifest.difference(read, reading, acrossBuilds); line != "" {
 				t.Logf("as the control needs: %s", line)
 				continue
 			}
-			t.Errorf("%s, %s: a restore without the version forms' rows answers it as the manifest holds it, so the restore's comparison would pass a dump that loses its delta", read.subject, read)
+			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the manifest holds it, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
 		}
-		stop(t, process)
 	})
+	stop(t, restoredProcess)
 
 	formerFiles := 0
 	for _, document := range world.documents {
@@ -1485,15 +1486,14 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 	return deltas
 }
 
-// startOnARestore dumps the pair's database whole with tools (storetest.Dump), the data of each
-// table of excludedData left out, restores the dump into an empty database (storetest.Restore) and
-// starts this tree's server alone on it, with the options the pair's current process starts with
-// but its version pass off and a NATS of its own: it then joins none of the pair's durable
-// consumers while the pair still serves. It answers the restored database and the server, once the
-// server serves.
-func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, name string, excludedData ...string) (*store.Store, *dispatchProcess) {
+// startOnARestore dumps the pair's database whole with tools (storetest.Dump), restores the dump
+// into an empty database (storetest.Restore) and starts this tree's server alone on it, with the
+// options the pair's current process starts with but its version pass off and a NATS of its own:
+// it then joins none of the pair's durable consumers while the pair still serves. It answers the
+// restored database and the server, once the server serves.
+func startOnARestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, name string) (*store.Store, *dispatchProcess) {
 	t.Helper()
-	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, name, excludedData...))
+	restoredURL := storetest.Restore(t, tools, storetest.Dump(t, tools, builds.database, name))
 	restored, err := store.Open(context.Background(), restoredURL)
 	if err != nil {
 		t.Fatalf("open the restored database: %v", err)
@@ -1685,17 +1685,23 @@ func writePassVersions(t *testing.T, issue string, builds []passBuild, documents
 	}
 }
 
+// cliReadsAtOnce bounds a reader's CLI reads at once. Each read is a bun process, and one at a time
+// the reads of every version take most of the time a dedicated two-build shard gives a test.
+const cliReadsAtOnce = 4
+
 // readPassVersions reads every version of documents through each of readers - its version JSON
 // (GET /api/v1/artifacts/{id}/versions/{n}), its download=true body and the reader's own CLI
 // (`dispatch doc-read --version <n>`) - and fails t naming each read that is not the text its
 // writer read once written, by text and SHA-256, or that answers as a file, and each version whose
-// artifact_version_text_sha256 is not its text's SHA-256. It answers how long the CLI reads took.
+// artifact_version_text_sha256 is not its text's SHA-256. Each reader's CLI reads run
+// cliReadsAtOnce at a time. It answers how long the CLI reads took.
 func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []passBuild, documents []*passDocument) time.Duration {
 	t.Helper()
 	var problems []string
 	var cliReads time.Duration
 	for _, reader := range readers {
-		home := t.TempDir()
+		var subjects, numbers, texts []string
+		var calls [][]string
 		for _, document := range documents {
 			for _, version := range document.versions {
 				n := strconv.Itoa(version.number)
@@ -1710,12 +1716,20 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 					problems = append(problems, fmt.Sprintf("%s through GET %s?download=true as %d, %d bytes of SHA-256 %x; want 200 and the %d bytes written, of SHA-256 %x",
 						subject, path, download.status, len(download.body), got, len(version.text), want))
 				}
-				began := time.Now()
-				run := reader.cli.run(t, reader.process, home, "doc-read", "--issue", issue, "--artifact", document.id, "--version", n)
-				cliReads += time.Since(began)
-				if run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, version.text) {
-					problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", subject, n, run))
-				}
+				subjects, numbers, texts = append(subjects, subject), append(numbers, n), append(texts, version.text)
+				calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
+			}
+		}
+		homes := make([]string, cliReadsAtOnce)
+		for index := range homes {
+			homes[index] = t.TempDir()
+		}
+		began := time.Now()
+		runs := reader.cli.runAll(t, reader.process, homes, calls)
+		cliReads += time.Since(began)
+		for index, run := range runs {
+			if run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, texts[index]) {
+				problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", subjects[index], numbers[index], run))
 			}
 		}
 	}
