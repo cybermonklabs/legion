@@ -325,7 +325,7 @@ go_test_part(
         args = [
             "-test.run",
             anchored([test]),
-        ] + (["-test.parallel=%d" % _ROUTE_CHECK_PARALLEL[test]] if test in _ROUTE_CHECK_PARALLEL else []),
+        ],
         shared = True,
         tools = ["clustered_hub"],
     )

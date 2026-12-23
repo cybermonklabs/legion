@@ -364,7 +364,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 	})
 
 	run(routeCheckConnections, "a refused route login from another address", func(t *testing.T) {
-		t.Parallel()
+		// control base: one case ahead of the rest, as a slot wait (run 51409878112)
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before the login; findings: %v", report.Findings)
@@ -381,7 +381,7 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 			"whose login the route credential refused"), "findings: %v", report.Findings)
 	})
 
-	run(routeCheckBareConnection, "a bare connection held open while the log is read", func(t *testing.T) {
+	run(routeCheckConnections, "a bare connection held open while the log is read", func(t *testing.T) {
 		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
