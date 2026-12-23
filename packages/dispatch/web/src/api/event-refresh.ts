@@ -16,6 +16,7 @@ import {
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
+  projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -411,11 +412,14 @@ function eventDocument(event: DispatchEvent): string | undefined {
   }
 }
 
+function askEventId(event: DispatchEvent): string | undefined {
+  return event.type === "ask.follower_added" || event.type === "ask.follower_removed"
+    ? payloadString(event, "ask_id")
+    : payloadString(event, "id");
+}
+
 function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
-  const id =
-    event.type === "ask.follower_added" || event.type === "ask.follower_removed"
-      ? payloadString(event, "ask_id")
-      : payloadString(event, "id");
+  const id = askEventId(event);
   if (id !== undefined) {
     targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] });
   }
@@ -586,10 +590,20 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
   );
 }
 
-function movesInboxRows(event: DispatchEvent): boolean {
+function inboxAskEventTarget(event: DispatchEvent): RefreshTarget {
+  const rowOnly =
+    (event.type === "ask.edited" && event.payload.kind === "question") ||
+    event.type === "ask.anchor_refreshed" ||
+    event.type === "ask.follower_added" ||
+    event.type === "ask.follower_removed" ||
+    event.type === "ask.rewriting" ||
+    event.type === "ask.rewrite_failed";
+  const id = rowOnly ? askEventId(event) : undefined;
+  return id === undefined ? { queryKey: inboxKey } : inboxRowOfAsk(id);
+}
+
+function movesDocumentInboxRows(event: DispatchEvent): boolean {
   return (
-    isAskEvent(event) ||
-    (isCommentLikeEvent(event) && payloadString(event, "ask_id") !== undefined) ||
     event.type === "artifact.approved" ||
     event.type === "artifact.changes_requested" ||
     event.type === "block.repaired" ||
@@ -768,6 +782,7 @@ function issueWriteTargets(
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1112,6 +1127,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     }
   }
   if (isAskEvent(event)) {
+    targets.push(inboxAskEventTarget(event), ASK_COUNTS);
     appendAskReads(targets, event);
     if (
       event.type === "ask.answered" ||
@@ -1123,8 +1139,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
+    const askId = payloadString(event, "ask_id");
+    if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
-  if (movesInboxRows(event)) {
+  if (movesDocumentInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
   }
   if (movesOpenAsks(event)) {
@@ -1233,7 +1251,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+  if (event.type === "project.access_changed") {
+    const project = payloadString(event, "project") ?? event.project;
+    return project === undefined
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+  }
+  if (event.type === "access_group.changed") {
     return [];
   }
   if (event.type === "github_repository.invalidated") {
@@ -1290,6 +1314,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
     { exact: true, queryKey: ["issue", key] },
+    { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
@@ -1433,12 +1458,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    targets.push(
+    const inbox =
       event.type === "ask.resolved" && approvalGateMoved
         ? inboxRowsOf(key)
-        : { queryKey: inboxKey },
-      ASK_COUNTS
-    );
+        : inboxAskEventTarget(event);
+    targets.push(inbox, ASK_COUNTS);
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1468,8 +1492,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] });
-    if (payloadString(event, "ask_id") !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, ...INBOX_AND_ASK_COUNTS);
+    const askId = payloadString(event, "ask_id");
+    if (askId !== undefined) {
+      targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
@@ -1578,6 +1603,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
+        { exact: true, queryKey: ["issue", target.id, "full"] },
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
