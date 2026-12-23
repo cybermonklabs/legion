@@ -1,10 +1,39 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _UNIT_TESTS = [
     "**/*.test.ts",
     "**/*.test.tsx",
 ]
+
+# The consumer page's builds that consumer/instruments.test.ts reads (scripts/instrument-builds.ts),
+# made in this action rather than in the test, so the test's time holds no Vite build.
+bun_build(
+    name = "dist",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "scripts/instrument-builds.ts",
+        "dist",
+    ],
+    # The three Vite builds run one after another; the script held 1,026 MiB at its peak.
+    memory = 2300,
+    out_dir = "dist",
+)
 
 bun_test(
     name = "bun_test",
@@ -25,7 +54,9 @@ bun_test(
     ) + [
         "bunfig.toml",
         "package.json",
+        "scripts/instrument-builds.ts",
         "tsconfig.json",
+        ":dist",
     ],
 )
 
