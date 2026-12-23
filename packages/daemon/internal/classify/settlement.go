@@ -76,7 +76,7 @@ type SettlementCandidate struct {
 	// (ApplySettlement). They are no check runs and decide nothing of the fence or what fails in
 	// it.
 	Statuses         []record.CommitStatus `json:"statuses,omitempty"`
-	VerificationApps []int64               `json:"verificationApps,omitempty"`
+	VerificationApps []int64               `json:"verificationApps,omitzero"`
 }
 
 // CiOutcome is the effective result of a partial listener settlement combined with the stored
@@ -120,11 +120,15 @@ type CiOutcome struct {
 // answer open, so a settlement either of them already makes newer builds no map of the kept
 // statuses.
 func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) SettlementClassification {
+	pr, in = applyVerificationAppPolicy(pr, in)
+	return classifySettlement(pr, in)
+}
+
+func classifySettlement(pr record.PullRequest, in SettlementCandidate) SettlementClassification {
 	if pr.CheckRuns == nil {
 		return SettlementNewer
 	}
 
-	pr = withoutForeignVerification(pr, in)
 	order := CompareAttemptSets(pr.CheckRuns, in.CheckRuns)
 	if order == AttemptSetNewer || order == AttemptSetMixed || (order == AttemptSetEqual && in.Generation > pr.Generation) {
 		return SettlementNewer
@@ -141,26 +145,43 @@ func ClassifySettlement(pr record.PullRequest, in SettlementCandidate) Settlemen
 	return SettlementConflict
 }
 
-// A newer configured settlement can remove a foreign run with a higher ID from before App
-// filtering was enabled. Ordinary partial settlements must still retain omitted runs.
-func withoutForeignVerification(pr record.PullRequest, in SettlementCandidate) record.PullRequest {
-	if len(in.VerificationApps) == 0 || in.Generation <= pr.Generation || in.Head != pr.CheckedHead {
-		return pr
-	}
-	const name = "Dispatch verification"
-	foreign := func(run record.AttemptRun) bool {
-		return run.Name == name && !slices.Contains(in.VerificationApps, run.AppID)
-	}
-	if !slices.ContainsFunc(pr.CheckRuns, foreign) {
-		return pr
-	}
-	pr.CheckRuns = slices.DeleteFunc(slices.Clone(pr.CheckRuns), foreign)
-	for _, group := range []*[]string{&pr.Failing, &pr.Cancelled} {
-		if slices.Contains(*group, name) {
-			*group = slices.DeleteFunc(slices.Clone(*group), func(check string) bool { return check == name })
+// An old settlement lacking App policy cannot reintroduce a foreign run with a higher ID.
+// An explicit empty policy is rollback, and must be newer than the policy it replaces.
+func verificationAppPolicy(pr record.PullRequest, in SettlementCandidate) ([]int64, int64) {
+	for i := len(pr.SettledHeads) - 1; i >= 0; i-- {
+		entry := pr.SettledHeads[i]
+		if entry.Head == in.Head && entry.VerificationApps != nil {
+			if in.VerificationApps == nil || in.Generation <= entry.VerificationAppsGeneration {
+				return entry.VerificationApps, entry.VerificationAppsGeneration
+			}
+			break
 		}
 	}
-	return pr
+	return in.VerificationApps, in.Generation
+}
+
+func applyVerificationAppPolicy(pr record.PullRequest, in SettlementCandidate) (record.PullRequest, SettlementCandidate) {
+	apps, _ := verificationAppPolicy(pr, in)
+	if len(apps) == 0 || in.Head != pr.CheckedHead {
+		return pr, in
+	}
+	pr.CheckRuns, pr.Failing, pr.Cancelled = excludeForeignVerification(apps, pr.CheckRuns, pr.Failing, pr.Cancelled)
+	in.CheckRuns, in.Failing, in.Cancelled = excludeForeignVerification(apps, in.CheckRuns, in.Failing, in.Cancelled)
+	return pr, in
+}
+
+func excludeForeignVerification(apps []int64, runs []record.AttemptRun, failing, cancelled []string) ([]record.AttemptRun, []string, []string) {
+	const name = "Dispatch verification"
+	foreign := func(run record.AttemptRun) bool {
+		return run.Name == name && !slices.Contains(apps, run.AppID)
+	}
+	if !slices.ContainsFunc(runs, foreign) {
+		return runs, failing, cancelled
+	}
+	verification := func(check string) bool { return check == name }
+	return slices.DeleteFunc(slices.Clone(runs), foreign),
+		slices.DeleteFunc(slices.Clone(failing), verification),
+		slices.DeleteFunc(slices.Clone(cancelled), verification)
 }
 
 // statusNews says whether in names a commit status the pull request does not hold yet for

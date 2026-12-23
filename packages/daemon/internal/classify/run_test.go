@@ -635,7 +635,7 @@ func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	}
 	remembered := settled.SettledHeads
 	for i := range maxSettledHeads - 1 {
-		remembered = rememberSettled(remembered, record.PullRequest{CheckedHead: fmt.Sprintf("other-%d", i),
+		remembered = rememberSettled(remembered, record.Settlement{Head: fmt.Sprintf("other-%d", i),
 			CheckRuns: []record.AttemptRun{{Name: "ci", ID: int64(10 + i), Head: fmt.Sprintf("other-%d", i)}}})
 	}
 	late := func(remembered []record.Settlement) bool {
@@ -645,7 +645,7 @@ func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	if late(remembered) {
 		t.Fatalf("with %d heads remembered head's memory is gone; want it kept", maxSettledHeads)
 	}
-	remembered = rememberSettled(remembered, record.PullRequest{CheckedHead: "one-more", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 99, Head: "one-more"}}})
+	remembered = rememberSettled(remembered, record.Settlement{Head: "one-more", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 99, Head: "one-more"}}})
 	if !late(remembered) {
 		t.Fatalf("with one more head than %d remembered head's memory still fences; want the oldest head gone", maxSettledHeads)
 	}

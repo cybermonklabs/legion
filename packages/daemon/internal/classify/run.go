@@ -175,7 +175,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	}
 	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
 		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
-		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses)}
+		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses), VerificationApps: clone(candidate.VerificationApps)}
 	if redundantSettlement(pr, step) {
 		return pr, false
 	}
@@ -222,7 +222,8 @@ func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bo
 func sameSettlement(a, b record.Settlement) bool {
 	return a.Head == b.Head && a.Generation == b.Generation && a.Snapshot == b.Snapshot && sameItems(a.CheckRuns, b.CheckRuns) &&
 		sameItems(a.Failing, b.Failing) && sameItems(a.Cancelled, b.Cancelled) && sameItems(a.Concluded, b.Concluded) &&
-		sameItems(a.Statuses, b.Statuses)
+		sameItems(a.Statuses, b.Statuses) && (a.VerificationApps == nil) == (b.VerificationApps == nil) &&
+		sameItems(a.VerificationApps, b.VerificationApps)
 }
 
 // settle applies candidate when it stands for the head and is newer than the fence it is weighed
@@ -242,7 +243,11 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 		return pr, false
 	}
 	if applied, ok := ApplySettlement(stood, candidate); ok {
-		applied.SettledHeads = rememberSettled(applied.SettledHeads, applied)
+		entry := fenceEntry(applied)
+		if apps, generation := verificationAppPolicy(stood, candidate); apps != nil {
+			entry.VerificationApps, entry.VerificationAppsGeneration = clone(apps), generation
+		}
+		applied.SettledHeads = rememberSettled(applied.SettledHeads, entry)
 		return applied, true
 	}
 	if stood.CheckedHead != pr.CheckedHead && ClassifySettlement(stood, candidate) != SettlementStale {
@@ -253,7 +258,8 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 
 func candidateOf(s record.Settlement) SettlementCandidate {
 	return SettlementCandidate{Head: s.Head, CheckRuns: clone(s.CheckRuns), Generation: s.Generation, Snapshot: s.Snapshot,
-		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Concluded: clone(s.Concluded), Statuses: clone(s.Statuses)}
+		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Concluded: clone(s.Concluded), Statuses: clone(s.Statuses),
+		VerificationApps: clone(s.VerificationApps)}
 }
 
 // judgementOf is the part of pr a head run replays.

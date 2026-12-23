@@ -55,6 +55,13 @@ go packages/daemon/internal/intake ^TestTheDecoderReadsARunInNoGroupByItsOwnWord
 go packages/daemon/internal/workflow ^TestAMarkedRunsConclusionChangeWakesTheMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
 go packages/daemon/internal/workflow ^TestASecondaryVerificationAppChangeWakesTheMergerBesideASkip$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
 go packages/daemon/internal/workflow ^TestASecondaryVerificationAppChangeTellsTheLiveMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/daemon/internal/workflow ^TestConfiguredSettlementReplacesAnOlderForeignVerificationView$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/daemon/internal/classify ^TestConflictReadinessRequiresPinnedVerificationRun$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/daemon ^TestConflictBaseRulesKeepVerificationPublisherPins$ packages/daemon/internal/daemon/conflict_second_read_test.go
+go packages/envoy/internal/cistore ^TestConfiguredReadersIgnoreVerificationStoredWithoutAnAppList$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAllowedVerificationReplacingAForeignPrimaryKeepsTheVerifiedSnapshot$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowReconcileDropsVerificationFromAnUnlistedAppAfterEnabling$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/mergewindow ^TestThePublisherAdvancesCompletionWhenFailureBecomesSuccess$ packages/envoy/internal/dispatch/mergewindow/publisher_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAKeptVerificationRunTakesTheLiveFoldedCorrection$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go

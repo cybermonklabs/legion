@@ -790,17 +790,17 @@ const maxSettledHeads = 16
 // settlement applied on last stands, and the oldest heads beyond maxSettledHeads gone. The fence
 // was the remembered one, or the one that stood at the head, when the settlement was applied to it
 // (SettlementFor), so the entry it replaces holds nothing the fence does not.
-func rememberSettled(settled []record.Settlement, pr record.PullRequest) []record.Settlement {
+func rememberSettled(settled []record.Settlement, next record.Settlement) []record.Settlement {
 	kept := make([]record.Settlement, 0, len(settled)+1)
 	for _, entry := range settled {
-		if entry.Head != pr.CheckedHead {
+		if entry.Head != next.Head {
 			kept = append(kept, entry)
 		}
 	}
 	if drop := len(kept) - (maxSettledHeads - 1); drop > 0 {
 		kept = kept[drop:]
 	}
-	return append(kept, fenceEntry(pr))
+	return append(kept, next)
 }
 
 // HeadPushKnown says whether a push the record holds left head, so the record already knows of a
@@ -1100,7 +1100,8 @@ func boundedPushes(pushes []record.ClassifiedPush, head string) ([]record.Classi
 // so the newer settlement delivered again is the duplicate it was before (ClassifySettlement says
 // why).
 func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
-	classified := ClassifySettlement(pr, candidate)
+	projected, candidate := applyVerificationAppPolicy(pr, candidate)
+	classified := classifySettlement(projected, candidate)
 	if classified == SettlementStatusesOnly && candidate.Head == pr.CheckedHead {
 		pr.Statuses = mergedStatuses(pr, candidate, SettlementStatusesOnly)
 		return pr, true
@@ -1108,7 +1109,7 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 	if classified != SettlementNewer {
 		return pr, false
 	}
-	pr = withoutForeignVerification(pr, candidate)
+	pr = projected
 	fence := mergeAttemptSets(pr.CheckRuns, stampedRuns(candidate))
 	outcome := concludedBy(fence, EffectiveOutcome(pr, candidate))
 	pr.CheckRuns = fence

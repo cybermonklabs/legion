@@ -273,18 +273,23 @@ func TestConfiguredSettlementReplacesAnOlderForeignVerificationView(t *testing.T
 		})
 		return pr
 	}
-	publish(1, "null", `{"name":"Dispatch verification","id":300,"app_id":41,"conclusion":"failure"}`,
-		`{"count":1,"checks":["Dispatch verification"]}`)
+	const foreign = `{"name":"Dispatch verification","id":300,"app_id":41,"conclusion":"failure"}`
+	const failure = `{"count":1,"checks":["Dispatch verification"]}`
+	publish(1, "null", foreign, failure)
 	if pr := readGeneration(1); !slices.Contains(pr.Failing, name) {
 		t.Fatalf("the unset settlement did not record the foreign failure: %v", pr.Failing)
 	}
 	publish(2, `["5341305"]`, `{"name":"Dispatch verification","id":200,"app_id":5341305,"conclusion":"success"}`, `{"count":0,"checks":[]}`)
-	// A marker with its own newer run applies even on the old fence. Wait for it so that
-	// rejecting generation 2 fails at the assertion, not at the wait's deadline.
-	publish(3, "null", `{"name":"marker","id":301,"app_id":42,"conclusion":"success"}`, `{"count":0,"checks":[]}`)
+	// A delayed envelope from an older listener has no App policy. A new ordinary run on
+	// it proves it was applied; the remembered policy must still exclude its foreign result.
+	publish(3, "null", foreign+`,{"name":"marker","id":301,"app_id":42,"conclusion":"success"}`, failure)
 	pr := readGeneration(3)
 	i := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == name })
 	if i < 0 || pr.CheckRuns[i].AppID != 5341305 || slices.Contains(pr.Failing, name) {
 		t.Errorf("configured settlement kept the foreign verification run: runs=%+v, failing=%v", pr.CheckRuns, pr.Failing)
+	}
+	publish(4, "[]", foreign, failure)
+	if pr := readGeneration(4); !slices.Contains(pr.Failing, name) {
+		t.Errorf("explicit rollback failed to restore ordinary verification grouping: %v", pr.Failing)
 	}
 }

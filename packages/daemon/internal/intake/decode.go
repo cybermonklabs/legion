@@ -1885,7 +1885,8 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 		var ids []string
 		if err := json.Unmarshal(encoded, &ids); err != nil {
 			unread = append(unread, "verification_apps was not an App ID list")
-		} else {
+		} else if ids != nil {
+			checks.VerificationApps = make([]int64, 0, len(ids))
 			for _, rawID := range ids {
 				id, err := strconv.ParseInt(rawID, 10, 64)
 				if err != nil || id <= 0 {

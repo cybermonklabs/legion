@@ -342,12 +342,14 @@ type RunStep struct {
 // such an entry in a row of its own rather than as this JSON (settled_heads.go), and reads it back
 // as it was put.
 type Settlement struct {
-	Head       string         `json:"head"`
-	CheckRuns  []AttemptRun   `json:"checkRuns"`
-	Generation int64          `json:"generation"`
-	Snapshot   string         `json:"snapshot"`
-	Failing    []string       `json:"failing"`
-	Cancelled  []string       `json:"cancelled"`
-	Concluded  []AttemptRun   `json:"concluded,omitempty"`
-	Statuses   []CommitStatus `json:"statuses,omitempty"`
+	Head                       string         `json:"head"`
+	CheckRuns                  []AttemptRun   `json:"checkRuns"`
+	Generation                 int64          `json:"generation"`
+	Snapshot                   string         `json:"snapshot"`
+	Failing                    []string       `json:"failing"`
+	Cancelled                  []string       `json:"cancelled"`
+	Concluded                  []AttemptRun   `json:"concluded,omitempty"`
+	Statuses                   []CommitStatus `json:"statuses,omitempty"`
+	VerificationApps           []int64        `json:"verificationApps,omitzero"`
+	VerificationAppsGeneration int64          `json:"verificationAppsGeneration,omitempty"`
 }

@@ -144,8 +144,8 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
-	// VerificationApps is the list used to select a verification result, omitted if unset.
-	VerificationApps []string `json:"verification_apps,omitempty"`
+	// VerificationApps is nil on older messages; an empty list explicitly disables filtering.
+	VerificationApps []string `json:"verification_apps,omitzero"`
 	// VerificationUpdates orders verification results for each run ID, independent of the
 	// primary run's App and the generation of a different record.
 	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
@@ -396,6 +396,9 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	const verification = checknames.DispatchVerificationCheck
+	if sum.VerificationApps == nil && (s.Checks[verification].CheckRunID != 0 || len(s.ChecksByApp[verification]) != 0) {
+		sum.VerificationApps = []string{}
+	}
 	addVerificationUpdate := func(run AppRun) {
 		run = s.verificationRead(run)
 		if run.CheckRunID == 0 || !verificationOrderApplies(run) {
