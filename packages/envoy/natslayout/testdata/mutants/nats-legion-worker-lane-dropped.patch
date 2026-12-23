@@ -2,6 +2,16 @@
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -516,7 +516,6 @@

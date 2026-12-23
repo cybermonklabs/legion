@@ -66,6 +66,14 @@ func listenerFamily(identity string) bool {
 	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
 }
 
+// requireListenerExposure holds g's reach of subject, an instance of family, a family of
+// listenerExposedFamilies: g is the listener family's, and its grant admits subject.
+func requireListenerExposure(t *testing.T, family string, g clientsGrant, subject string) {
+	t.Helper()
+	require.True(t, slices.ContainsFunc(g.identities, listenerFamily), "%s reaches %s, which only the listener family's grants reach with no deny", g.name, family)
+	require.True(t, g.admits(subject), "%s's grant refuses %s: drive the family as every other", g.name, subject)
+}
+
 // calloutGrant is the grant natsgrant builds for kind's rig entry (rigServices), the released
 // operator's for the operator's service user, which the callout answers with no hold row.
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
@@ -234,6 +242,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 				if len(writerSubjects(t, string(step), f, natslayout.ClientsAccount)) == 0 {
 					continue
 				}
+				exposure := slices.Contains(listenerExposedFamilies, f.Pattern)
 				writes := func(g clientsGrant) bool {
 					return slices.ContainsFunc(g.identities, func(identity string) bool { return slices.Contains(f.Writers, identity) })
 				}
@@ -242,12 +251,9 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 						continue
 					}
 					for _, subject := range reachedSubjects(f, g.allow) {
-						if slices.Contains(listenerExposedFamilies, f.Pattern) {
+						if exposure {
 							exposed++
-							t.Run(familyName(f.Pattern)+"/"+g.name+"/exposed", func(t *testing.T) {
-								require.True(t, slices.ContainsFunc(g.identities, listenerFamily), "%s reaches %s, which only the listener family's grants reach with no deny", g.name, f.Pattern)
-								require.True(t, g.admits(subject), "%s's grant refuses %s: drive the family as every other", g.name, subject)
-							})
+							t.Run(familyName(f.Pattern)+"/"+g.name+"/exposed", func(t *testing.T) { requireListenerExposure(t, f.Pattern, g, subject) })
 							continue
 						}
 						rows++

@@ -636,5 +636,6 @@ go_srcs(
     name = "go_list_go_srcs",
     deps = [
         ":natscallout",
+        "//packages/envoy/natslayout/reviewed",
     ],
 )

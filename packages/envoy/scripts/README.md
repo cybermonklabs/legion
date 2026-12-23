@@ -1296,7 +1296,7 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
 `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
-`infra/gcp`, `infra/barrierread` and `infra/routes`. Its header names each package whose tests
+`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
 must fail, each followed by its tests:
 
 ```text

@@ -62,16 +62,10 @@ func heldPublish(publish []string, dropped func(string) bool) []string {
 	return kept
 }
 
-// underJetStream reports whether entry is a JetStream API request or an acknowledgement by its
-// prefix.
-func underJetStream(entry string) bool {
-	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck)
-}
-
 // heldCut reports whether a held grant leaves entry out of its publish allow: a JetStream API
-// request or an acknowledgement (underJetStream), or an entry of the github_rate lane, whose
+// request or an acknowledgement, by its prefix, or an entry of the github_rate lane, whose
 // messages the notification stream stores, so a held daemon publishes none until the release
 // render gives its grant back.
 func heldCut(entry string) bool {
-	return underJetStream(entry) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
+	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
 }

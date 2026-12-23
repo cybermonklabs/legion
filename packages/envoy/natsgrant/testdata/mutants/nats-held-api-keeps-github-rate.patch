@@ -10,7 +10,7 @@
  func HeldAPI(p Permissions) Permissions {
  	return Permissions{
 -		Publish:       heldPublish(p.Publish, heldCut),
-+		Publish:       heldPublish(p.Publish, underJetStream),
++		Publish:       heldPublish(p.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) }),
  		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">", jsAck + ">"}),
  		Subscribe:     slices.Clone(p.Subscribe),
  		SubscribeDeny: slices.Clone(p.SubscribeDeny),

@@ -7,10 +7,10 @@
 # must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/explicit-daemon
 --- a/packages/envoy/natsgrant/held_static.go
 +++ b/packages/envoy/natsgrant/held_static.go
-@@ -73,5 +73,5 @@
+@@ -67,5 +67,5 @@
  // messages the notification stream stores, so a held daemon publishes none until the release
  // render gives its grant back.
  func heldCut(entry string) bool {
--	return underJetStream(entry) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
-+	return underJetStream(entry) || entry == contracts.GithubRateTopicPrefix
+-	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
++	return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, jsAck) || entry == contracts.GithubRateTopicPrefix
  }

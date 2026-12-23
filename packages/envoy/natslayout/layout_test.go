@@ -724,8 +724,9 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 // A context-source service row whose subject an earlier row names, with another response or the
 // same, and a row whose alias holds a token that is no one subject token, are refused where
 // topologyInputs converts the rows, so a fault of topology's own rows never reaches a declaration,
-// whose builder refuses an export with two responses and whose verifier refuses such an alias.
-// Each row's sound twin, the row under another subject and a well-formed alias, converts.
+// whose builder refuses an export with two responses and whose input check (checkInputs) refuses
+// such an alias. Each row's sound twin, the row under another subject and a well-formed alias,
+// converts.
 func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 	t.Parallel()
 	info := fixtureContextRows.Services[0]
@@ -807,6 +808,13 @@ func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
 		subject = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
 		sound   = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
 	)
+	base, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	require.NoError(t, err)
+	with := func(alias string) Inputs {
+		in := base
+		in.ContextSourceServices = append(slices.Clone(base.ContextSourceServices), ContextService{Subject: subject, Local: alias, Response: Response{Type: topology.ResponseSingleton}})
+		return in
+	}
 	for _, row := range []struct{ name, alias string }{
 		{"alias-late-token-space", "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx epoch-2"},
 		{"alias-late-token-empty", "$JS.envoyctx.API.CONSUMER.INFO..ctx-epoch-2"},
@@ -816,12 +824,6 @@ func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
 			for _, step := range declaredSteps {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					with := func(alias string) Inputs {
-						in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
-						require.NoError(t, err)
-						in.ContextSourceServices = append(in.ContextSourceServices, ContextService{Subject: subject, Local: alias, Response: Response{Type: topology.ResponseSingleton}})
-						return in
-					}
 					declared(t, step, with(sound))
 					_, err := Declared(step, with(row.alias))
 					require.Error(t, err)

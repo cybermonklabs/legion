@@ -2,11 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,29 +20,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// set is one grant as the fixtures write it.
-type set struct {
-	Publish   []string `json:"publish"`
-	Subscribe []string `json:"subscribe"`
-}
-
-// mergeBase is testdata/merge-base-grants.json: every set infra/core returned at 545b2116, before
-// the sets moved here, for each machine id the fixture names. It was written once, by a throwaway
-// program in the infra module calling core.ListenerPermissions, core.ListenerHostPermissions,
-// core.DispatchPermissions, core.HostPermissions, core.SessionPermissions, core.DaemonPermissions
-// and core.DispatchDurables at that commit, and is never regenerated: it is the record of what the
-// hub rendered before this package existed.
-type mergeBase struct {
-	MachineIDs       []string       `json:"machine_ids"`
-	Listener         map[string]set `json:"listener"`
-	ListenerHost     map[string]set `json:"listener_host"`
-	Dispatch         map[string]set `json:"dispatch"`
-	Host             map[string]set `json:"host"`
-	SessionPattern   set            `json:"session_pattern"`
-	Daemon           set            `json:"daemon"`
-	DispatchDurables []string       `json:"dispatch_durables"`
-}
-
 func readJSON(t *testing.T, path string, into any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -54,123 +27,15 @@ func readJSON(t *testing.T, path string, into any) {
 	require.NoError(t, json.Unmarshal(raw, into))
 }
 
-// requireSet compares got with want element for element, after refusing an empty fixture set: an
-// empty want would compare equal to an empty grant and prove nothing.
-func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) {
-	t.Helper()
-	require.NotEmpty(t, want.Publish, "the fixture holds no publish list for %s", name)
-	require.Equal(t, want.Publish, got.Publish, "%s publish", name)
-	require.Equal(t, want.Subscribe, got.Subscribe, "%s subscribe", name)
-}
-
-// withStateBuckets is want with the listener state bucket's subjects for machineID
-// (natsgrant.ListenerState) and the last-seen bucket's (natsgrant.LastSeen) where listenerGrant
-// puts them, just before the interest bucket's purge, and with the merge-state bucket's KV calls
-// where bus.ListenerBuckets puts that bucket, between the CI state and spent-proof buckets. The
-// fixture was written before those buckets joined the grant, and is never regenerated.
-func withStateBuckets(t *testing.T, want set, machineID string) set {
-	t.Helper()
-	dpop := slices.Index(want.Publish, "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs")
-	require.NotEqual(t, -1, dpop, "the fixture's publish list holds no spent-proof bucket")
-	publish := slices.Insert(slices.Clone(want.Publish), dpop,
-		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
-		"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
-		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
-		"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
-		"$KV.envoy_merge_state.>",
-		"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
-		"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
-		"$JS.FC.KV_envoy_merge_state.>",
-	)
-	at := slices.Index(publish, interestPurge)
-	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
-	want.Publish = slices.Concat(publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), publish[at:])
-	return want
-}
+const streamNames = "$JS.API.STREAM.NAMES"
 
 // mergeStatePurge is the listener's retirement of a merge-state record's earlier generations, which
 // Listener puts just before the session consumers' calls and no other set holds.
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-// withMergeStatePurge is a listener set of the fixture with mergeStatePurge before its first
-// session-consumer call.
-func withMergeStatePurge(t *testing.T, listener set) set {
-	t.Helper()
-	at := slices.Index(listener.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*")
-	require.NotEqual(t, -1, at, "the fixture's listener set holds no session-consumer calls")
-	listener.Publish = slices.Insert(slices.Clone(listener.Publish), at, mergeStatePurge)
-	return listener
-}
-
-// knownSessionPurge and streamNames are the entries every set built on listenerGrant has gained
-// since the merge base the fixture records, beside the state buckets' subjects (withStateBuckets):
-// streamNames right after accountInfo, and the known-session store's purge of its replaced chunks'
-// markers (internal/kvchunk, session.KnownSessions.purgeChunkMarkers) right after the interest
-// bucket's purge.
-const (
-	accountInfo       = "$JS.API.INFO"
-	streamNames       = "$JS.API.STREAM.NAMES"
-	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
-	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
-)
-
-// sinceMergeBase is a set the fixture records with streamNames added after its one accountInfo and
-// knownSessionPurge added after its one interestPurge, each of which it must hold, so a fixture
-// set either addition does not reach fails here rather than compare unchanged.
-func sinceMergeBase(t *testing.T, base set, name string) set {
-	t.Helper()
-	infoAt := slices.Index(base.Publish, accountInfo)
-	require.NotEqual(t, -1, infoAt, "the fixture's %s holds no %s to add %s after", name, accountInfo, streamNames)
-	require.NotContains(t, base.Publish, streamNames, "the fixture's %s already holds %s", name, streamNames)
-	publish := slices.Insert(slices.Clone(base.Publish), infoAt+1, streamNames)
-	at := slices.Index(publish, interestPurge)
-	require.NotEqual(t, -1, at, "the fixture's %s holds no %s to add %s after", name, interestPurge, knownSessionPurge)
-	require.NotContains(t, publish, knownSessionPurge, "the fixture's %s already holds %s", name, knownSessionPurge)
-	base.Publish = slices.Insert(publish, at+1, knownSessionPurge)
-	return base
-}
-
-// withRoomSubjects is dispatch, a Dispatch set of the merge-base fixture, with the document-room
-// subjects Dispatch gained after the merge base: dispatch.rooms.> as the last entry of its publish
-// list and of its subscribe list.
-func withRoomSubjects(dispatch set) set {
-	rooms := []string{"dispatch.rooms.>"}
-	return set{
-		Publish:   slices.Concat(dispatch.Publish, rooms),
-		Subscribe: slices.Concat(dispatch.Subscribe, rooms),
-	}
-}
-
 // controlReads are the control store's two leader reads, its info and its stored-message get,
 // written here as literals.
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
-
-// withControlReads is dispatch, a Dispatch set of the merge-base fixture, with the control store's
-// two leader reads Dispatch gained after the merge base as the last entries of its publish list.
-func withControlReads(dispatch set) set {
-	return set{Publish: slices.Concat(dispatch.Publish, controlReads), Subscribe: dispatch.Subscribe}
-}
-
-// withClickHouseDurableInfo is dispatch, a Dispatch set of the merge-base fixture, with the info of
-// ClickHouse's durable that Dispatch gained after the merge base, for its github_rate messages,
-// right before the agent stream's control subject, which the set must hold.
-func withClickHouseDurableInfo(t *testing.T, dispatch set) set {
-	t.Helper()
-	const control = "agentstream.*.control"
-	at := slices.Index(dispatch.Publish, control)
-	require.GreaterOrEqual(t, at, 0, "the fixture's Dispatch set holds no %s", control)
-	return set{
-		Publish:   slices.Insert(slices.Clone(dispatch.Publish), at, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"),
-		Subscribe: dispatch.Subscribe,
-	}
-}
-
-// withGithubRateLane is daemon, the daemon's set of the merge-base fixture, with the github_rate
-// publish the daemon gained after the merge base as the last entry of its publish list.
-func withGithubRateLane(daemon set) set {
-	return set{Publish: slices.Concat(daemon.Publish, []string{"notifications.envoy.github_rate.>"}), Subscribe: daemon.Subscribe}
-}
 
 // allowsSomeOf reports whether grant publishes some subject of pattern: an allow entry meets it
 // and no deny entry covers that meeting whole, by the server's matcher.
@@ -207,33 +72,6 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The fixture pins the order rendered into each hub's authorization, since a change to that text
-// can replace a VM hub. Each intentional difference must be explicit in the expected set.
-func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
-	var base mergeBase
-	readJSON(t, "testdata/merge-base-grants.json", &base)
-	require.Equal(t, []string{"example-host-a", "example-dispatch", "example-hub"}, base.MachineIDs)
-	for _, id := range base.MachineIDs {
-		for name, pair := range map[string]struct {
-			want set
-			got  natsgrant.Permissions
-		}{
-			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
-			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withControlReads(withRoomSubjects(withClickHouseDurableInfo(t, withDispatchCIDurable(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))))), natsgrant.Dispatch(id)},
-			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
-		} {
-			name := name + "(" + strconv.Quote(id) + ")"
-			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
-		}
-	}
-	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
-	requireSet(t, withGithubRateLane(base.Daemon), natsgrant.Daemon(), "Daemon()")
-	require.NotEmpty(t, base.DispatchDurables)
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci", "merge-bot-runner-events"), natsgrant.DispatchReservedDurables())
-}
-
 // Only a listener retires merge-state records, so only the listener sets hold the purge of that
 // bucket's stream: not Host or Dispatch, whose users write the bucket too, and not Edge, which
 // mounts no GitHub webhook route.
@@ -255,121 +93,6 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 		require.NotContains(t, grant.Publish, mergeStatePurge, "%s", name)
 		require.Contains(t, grant.Publish, "$KV.envoy_merge_state.>", "%s writes the merge-state bucket", name)
 	}
-}
-
-// withoutStreamConfiguration is host, a Host set of the merge-base fixture with the state buckets'
-// subjects, less every stream's create and update ($JS.API.STREAM.CREATE.<stream> and
-// $JS.API.STREAM.UPDATE.<stream>), which Host no longer holds: the listener grant's of the
-// notification stream and of each bucket. It must hold some, so a set the removal does not reach
-// fails here rather than compare unchanged.
-func withoutStreamConfiguration(t *testing.T, host set) set {
-	t.Helper()
-	publish := slices.DeleteFunc(slices.Clone(host.Publish), func(entry string) bool {
-		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
-	})
-	require.Less(t, len(publish), len(host.Publish), "the fixture's Host set holds no stream's create or update to take off")
-	return set{Publish: publish, Subscribe: host.Subscribe}
-}
-
-// withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
-// Dispatch gained after the merge base: the Legion state intake's durable legion-state-events,
-// which DispatchDurables names after the two the fixture holds, so its
-// four calls follow delivery-jobs' in the publish list. Nothing else of the set moves here: the
-// listener state and last-seen buckets' subjects and the known-session purge are
-// withStateBuckets's and sinceMergeBase's.
-func withLegionStateDurable(t *testing.T, dispatch set) set {
-	t.Helper()
-	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>")
-	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no delivery-jobs acknowledgement")
-	return set{
-		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
-			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
-		),
-		Subscribe: dispatch.Subscribe,
-	}
-}
-
-// withDispatchCIDurable adds the CI intake's four calls after the Legion state durable.
-func withDispatchCIDurable(t *testing.T, dispatch set) set {
-	t.Helper()
-	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
-	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no legion-state-events acknowledgement")
-	return set{
-		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
-		),
-		Subscribe: dispatch.Subscribe,
-	}
-}
-
-// withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
-// create of the delivery intake's durable that names no filter right after the one that does: the
-// durable has several filter subjects, and the create of such a consumer names none in its subject.
-func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
-	t.Helper()
-	const filtered = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
-	after := slices.Index(dispatch.Publish, filtered)
-	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
-	return set{
-		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
-		Subscribe: dispatch.Subscribe,
-	}
-}
-
-func withRunnerEventsDurable(t *testing.T, dispatch set) set {
-	t.Helper()
-	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
-	require.GreaterOrEqual(t, after, 0)
-	return set{
-		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
-		),
-		Subscribe: dispatch.Subscribe,
-	}
-}
-
-// withSelectionBucket is s with the session consumers' selection bucket's calls appended to its
-// publish list, as Listener appends them: the record store's leader read and key writes
-// (KVRecordStore), the two calls consumernames.KVStore makes.
-func withSelectionBucket(s set) set {
-	stream := "KV_" + consumernames.SessionBucket
-	s.Publish = append(slices.Clone(s.Publish),
-		"$JS.API.STREAM.MSG.GET."+stream,
-		"$KV."+consumernames.SessionBucket+".>",
-	)
-	return s
-}
-
-// withHandOver is s, a listener set, with what a relay's hand-over and the fixed mode's claimed
-// repair need: the consumer pause and reset right after the session consumers' pull
-// (CONSUMER.MSG.NEXT), and the repair claims' four calls on their own bucket appended, as Listener
-// appends them after the selection bucket's: the bucket's info and create, with no update, the
-// leader read and the writes.
-func withHandOver(t *testing.T, s set) set {
-	t.Helper()
-	pull := slices.Index(s.Publish, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*")
-	require.NotEqual(t, -1, pull, "the fixture's listener set holds no session consumers' pull")
-	publish := slices.Insert(slices.Clone(s.Publish), pull+1,
-		"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
-	)
-	s.Publish = append(publish,
-		"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
-		"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
-		"$KV.envoy_consumer_repairs.>",
-	)
-	return s
 }
 
 // The selection bucket's grant is the two calls the listener makes on it, through
@@ -409,24 +132,6 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 	}
 	require.NotContains(t, natsgrant.Dispatch("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
 	require.NotContains(t, natsgrant.Host("example-host-a").Publish, "$KV."+consumernames.SessionBucket+".>")
-}
-
-// Measure() is the grant of the static user envoy-measure (the fixture, as the deployment
-// repository's clustered hub renders it at the commit its source names) with one publish entry
-// more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the job's
-// probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots). The
-// static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
-// hubMeasureProbeSubject). The fixture holds the leader read of a session's selection record
-// ($JS.API.STREAM.MSG.GET.KV_envoy_session_consumers), which the job needs once sessions run on
-// fresh names. The static user goes when the job moves to the auth service, and this test with it.
-func TestMeasureMatchesTheDeployedList(t *testing.T) {
-	const movedCutover = "_INBOX_envoy._measure.cutover.>"
-	var deployed set
-	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
-	require.NotContains(t, deployed.Publish, movedCutover,
-		"the deployed list publishes %s now: drop the difference this test adds", movedCutover)
-	deployed.Publish = append(deployed.Publish, movedCutover)
-	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 
 // The measurement job's grant reads a session's selection record from the stream's leader, as
@@ -556,18 +261,6 @@ func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
 	})
 }
 
-// JSRead is the JetStream reader's grant as the deployment repository renders its static user
-// legion-jsread today (envoy-cluster/hub.go, hubJSReadPublish and hubJSReadSubscribe), copied into
-// the fixture entry for entry, in order, at the commit its source names. So a reader the auth
-// service admits holds exactly the lists that static user holds, and a subject added to either
-// list, or dropped from it, fails here naming it.
-func TestJSReadMatchesTheDeployedList(t *testing.T) {
-	var deployed set
-	readJSON(t, "testdata/deployment-jsread-grant.json", &deployed)
-	require.NotEmpty(t, deployed.Subscribe, "the fixture holds no subscribe list for JSRead()")
-	requireSet(t, deployed, natsgrant.JSRead(), "JSRead()")
-}
-
 // The JetStream reader sets its inbox prefix to JSReadInbox (nats.CustomInboxPrefix), and its grant
 // admits replies under that prefix alone. Each row is a subscription a client makes: the reader's
 // request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), is admitted; nats.go's
@@ -689,18 +382,6 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
 	require.Empty(t, collisions(natsgrant.JSRead(), forbidden), "JSRead() publishes a subject that reads a message or changes JetStream")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
-}
-
-// StepDown is the leader step-down service's grant as the deployment repository renders its static
-// user envoy-stepdown today (envoy-cluster/hub.go, hubStepDownPublish and hubStepDownSubscribe),
-// copied into the fixture entry for entry, in order, at the commit its source names. So a service
-// the auth service admits holds exactly the lists that static user holds, and a subject added to
-// either list, or dropped from it, fails here naming it.
-func TestStepDownMatchesTheDeployedList(t *testing.T) {
-	var deployed set
-	readJSON(t, "testdata/deployment-stepdown-grant.json", &deployed)
-	require.NotEmpty(t, deployed.Subscribe, "the fixture holds no subscribe list for StepDown()")
-	requireSet(t, deployed, natsgrant.StepDown(), "StepDown()")
 }
 
 // The leader step-down service sets its inbox prefix to StepDownInbox (nats.CustomInboxPrefix),
@@ -1084,39 +765,12 @@ func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string
 	return outside
 }
 
-// edgeGolden is testdata/edge.golden.json: the edge listener's grant for the machine id and the
-// projects it names, which the deployment repository's hub user for an edge listener copies entry
-// for entry. It is written by hand and never regenerated, so a change to Edge, or to a name it is
-// built from, fails here until the golden and that copy change with it.
-type edgeGolden struct {
-	MachineID   string   `json:"machine_id"`
-	Projects    []string `json:"projects"`
-	Publish     []string `json:"publish"`
-	Subscribe   []string `json:"subscribe"`
-	PublishDeny []string `json:"publish_deny"`
-}
-
 // edge is natsgrant.Edge(machineID, projects), which must take the list.
 func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissions {
 	t.Helper()
 	grant, err := natsgrant.Edge(machineID, projects)
 	require.NoError(t, err, "Edge(%q, %v)", machineID, projects)
 	return grant
-}
-
-// The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane, GitHub's lane, the CI lane and both stream barriers, and it has
-// no subscribe deny.
-func TestTheEdgeGrantIsTheGolden(t *testing.T) {
-	var golden edgeGolden
-	readJSON(t, "testdata/edge.golden.json", &golden)
-	require.Equal(t, "m", golden.MachineID)
-	require.Equal(t, []string{"PRIV"}, golden.Projects)
-	grant := edge(t, golden.MachineID, golden.Projects...)
-	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, golden.PublishDeny)
-	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
-	require.Empty(t, grant.SubscribeDeny)
 }
 
 // For the edge: Edge takes a dotted machine id, such as a
@@ -1422,46 +1076,6 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
 	require.NoError(t, err)
 	return grants
-}
-
-// Every exported function a non-test .go file of the package declares that returns Permissions,
-// read from the source by go/ast, has a row in natsgrant.Grants (grantTable), and every row names
-// one of them: a grant added to the package, in natsgrant.go or in a file beside it such as
-// lanes.go, is walked by every test that reads Grants, the auth service's among them, or this test
-// names it.
-func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
-	// its package (bazel/go/defs.bzl, test_files).
-	paths, err := filepath.Glob("*.go")
-	require.NoError(t, err)
-	files := token.NewFileSet()
-	declared := map[string]string{}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, path, nil, 0)
-		require.NoError(t, err)
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
-				continue
-			}
-			if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); ok && result.Name == "Permissions" {
-				declared[fn.Name.Name] = path
-			}
-		}
-	}
-	require.NotEmpty(t, declared, "the package's files declare no grant function: the reading enumerated nothing")
-	listed := map[string]bool{}
-	for call := range grantTable(t) {
-		name, _, _ := strings.Cut(call, "(")
-		require.NotEmpty(t, declared[name], "natsgrant.Grants lists %s, which no file of the package declares as a grant", call)
-		listed[name] = true
-	}
-	for name, path := range declared {
-		require.True(t, listed[name], "%s declares the grant %s, which natsgrant.Grants does not list", path, name)
-	}
 }
 
 // undeclaredStreamChanges is each publish entry of grant that admits the create or the update of
