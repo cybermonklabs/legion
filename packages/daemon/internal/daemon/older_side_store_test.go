@@ -16,11 +16,12 @@ import (
 // head's seed takes the project's tree lock (treelock.Exclusive, in OpenTreeLifecycle and
 // AdmitClaim), whose function only 20261212082621_tree_locks makes, and it writes and reads back a
 // default plan through records.Plan, which names plan_tasks.start_fresh, the column only
-// 20261222023602_start_fresh adds. A migration belongs here only when every statement of it creates
-// a function of a legion_ name no other migration of the head creates, which the older daemon never
-// calls, or adds a column with a constant default and no constraint but not null, which the older
-// daemon never names, so the older daemon reads and writes the store as it does the schema its own
-// release made (TestEachSeedMigrationAddsOnlyWhatTheOlderDaemonNeverReads).
+// 20261222023602_start_fresh adds. TestEachSeedMigrationAddsOnlyWhatTheOlderDaemonNeverReads holds
+// every statement of each entry to one of two forms: a function created under a legion_ name that
+// no other migration of the head creates, or a column added with a constant default and no
+// constraint but not null. It reads the head's SQL alone, so that every supported older side never
+// calls such a function, and reads and writes a table that gains such a column only by named
+// columns, is checked by hand for each entry.
 var seedMigrations = []string{"20261212082621_tree_locks.up.sql", "20261222023602_start_fresh.up.sql"}
 
 // olderSideStore is the set a driver applies before an older daemon boots: older, the older

@@ -19,7 +19,7 @@ An arm bites when its run fails at the check named for it below and every check 
 A run that passes, that fails at another check, that is void, or that ends before its first check is no control.
 For `m-limit-kill`, the expected first failure must also have a complete limit witness: the driver observed the original child L0 end without its marker before failure and teardown.
 A generation move alone, a child still running, a completed marker or a read error is no control.
-The arms of the rest of the main run are [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh)'s; these three, which hold the limit case's checks, are a script of their own, and with `--arm` each arm of either script can run as an external build Job of its own, so the controls can take the time of their longest arm rather than of all of them.
+The arms of the rest of the main run are [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh)'s; these three, which hold the limit case's checks, are a script of their own, so that a run of every arm of each script has a budget of its own by the 1.5 times rule below (280 minutes for those ten arms, 175 for these three) rather than one of 455 minutes, and with `--arm` each arm of either script can run as an external build Job of its own, so the controls can take the time of their longest arm rather than of all of them.
 The unit tests of the telling hold the other mutants of it, each in the focused test that fails it.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
