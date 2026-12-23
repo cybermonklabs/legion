@@ -197,9 +197,9 @@
 //
 // CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //

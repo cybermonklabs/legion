@@ -26,6 +26,8 @@
 # Such a file runs outside a transaction (pgmigrate.ExecNonTransactional) and is linted with
 # --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
 # (pgmigrate.Exec) and is linted with --assume-in-transaction.
+# A first line of `-- pgmigrate:baseline` marks a schema dump. Print each added baseline's path
+# and leave it out of the lint, because the migrations it covers were linted when added.
 #
 # Usage: packages/envoy/scripts/squawk-migrations.sh <state>
 #   <state>  the change-base repository's state file: base, or the no-base fact none, or unset.
@@ -94,6 +96,7 @@ if ! find packages/envoy -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >
 fi
 transactional=()
 non_transactional=()
+baselines=()
 refused=()
 while IFS= read -r -d '' file; do
   [[ /$file/ == */testdata/* ]] && continue
@@ -107,6 +110,8 @@ while IFS= read -r -d '' file; do
   first_line=$(head -n 1 -- "$file")
   if [[ ${first_line%$'\r'} == '-- pgmigrate:non-transactional' ]]; then
     non_transactional+=("$file")
+  elif [[ ${first_line%$'\r'} == '-- pgmigrate:baseline' ]]; then
+    baselines+=("$file")
   else
     transactional+=("$file")
   fi
@@ -117,8 +122,12 @@ if ((${#refused[@]} > 0)); then
   exit 1
 fi
 
+if ((${#baselines[@]} > 0)); then
+  echo "squawk-migrations: skipping ${#baselines[@]} baseline(s), each a dump of the migrations it covers, not linted:$(printf ' %q' "${baselines[@]}")"
+fi
+
 if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
-  echo "squawk-migrations: the change adds no migration under packages/envoy to the base"
+  echo "squawk-migrations: the change adds no migration to lint under packages/envoy"
   exit 0
 fi
 
