@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// recorder keeps every Call a Counter's recorder is told of (SetRecorder), in order.
 type recorder struct {
 	mu    sync.Mutex
 	calls []Call
 }
 
-// recording sets a recorder on counter and answers it.
 func recording(counter *Counter) *recorder {
 	r := &recorder{}
 	counter.SetRecorder(func(call Call) {
@@ -36,8 +34,6 @@ func recording(counter *Counter) *recorder {
 	return r
 }
 
-// take is every Call recorded since the last take, each with no Duration, since no test can name
-// a round trip's time; an answered call recorded with none fails the test.
 func (r *recorder) take(t *testing.T) []Call {
 	t.Helper()
 	r.mu.Lock()
@@ -53,7 +49,6 @@ func (r *recorder) take(t *testing.T) []Call {
 	return calls
 }
 
-// wantCalls fails t unless the calls recorded since the last take are want, in order.
 func (r *recorder) wantCalls(t *testing.T, what string, want ...Call) {
 	t.Helper()
 	if got := r.take(t); !slices.Equal(got, want) {
@@ -116,12 +111,10 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	core, _ := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})
 
-	// AppJWT answers a copy: what a reader does with it changes no count.
 	counter.AppJWT()["rate_reading"] = 40
 	wantCounts(t, "the App's calls after a reader wrote its copy", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
 }
 
-// graphQLAnswer is the rate headers of the real GitHub GraphQL answer captured in testdata.
 func graphQLAnswer(t *testing.T) http.Header {
 	t.Helper()
 	text, err := os.ReadFile("testdata/graphql-answer-headers.txt")
@@ -164,7 +157,6 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"data":{"viewer":{"login":"example-app[bot]"}}}`)
 	}})
-	// answering makes GitHub's next answers the captured one with used and reset in its place.
 	answering := func(used int, reset time.Time) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -187,7 +179,6 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 			t.Fatalf("%s: the answers cost %v points, want %v", what, got, want)
 		}
 	}
-	// spent is the GraphQL points installation's own calls cost in its window.
 	spent := func(installation string) map[string]int {
 		_, _, cost, _ := counter.OwnWithPoints(installation, false)
 		return cost
@@ -224,7 +215,6 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	wantCounts(t, "another installation's points", spent("202"), map[string]int{})
 }
 
-// roundTripFunc is a RoundTripper of a function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
