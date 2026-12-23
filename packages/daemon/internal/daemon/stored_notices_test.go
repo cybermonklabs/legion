@@ -699,31 +699,46 @@ func (r *storedNoticeRig) keptBack(key, interval string) {
 
 // The role service ends a copy that has not landed after 73 hours, and stores its lost notice later
 // still while a store is full, so a lost notice can reach the daemon long after Envoy's 72-hour
-// stream has dropped the message. A stored lost notice whose key the outbox kept 100 hours before
-// it arrives is this daemon's own, and is queued again as any lost notice is: one copy of its row,
-// due at once, and one info line. The outbox keeps another notice's key after it, as it does
-// before each publish, and that keep's sweep of old keys leaves it.
+// stream has dropped the message. A stored lost notice whose key the outbox kept 100 hours, or 167
+// hours, before it arrives is this daemon's own, and is queued again as any lost notice is: one
+// copy of its row, due at once, and one info line. The outbox keeps another notice's key after
+// them, as it does before each publish, and that keep's sweep of old keys leaves both.
 func TestTheDaemonQueuesTheCopyOfALostNoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
-	const row = 91
-	key := record.OutboxPublishKey(row, r.clock.Add(-101*time.Hour))
-	c := storedNoticeNamed(t, "lost").with(t, "lost, its key kept 100 hours ago", "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000091:4c8e2a6f0b3d5719",
-		func(body *listenerwire.RoleLaneException) { body.DedupeKey = key })
-	r.keptBack(key, "100 hours")
-	if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(row+1, r.clock)); err != nil {
+	rows := []struct {
+		row   int64
+		hours int
+		id    string
+	}{
+		{91, 100, "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000091:4c8e2a6f0b3d5719"},
+		{96, 167, "role-expired:01a26a0e-7c41-7d2f-9b8e-000000000096:2e8c6a0f4b9d1735"},
+	}
+	var notices []storedNoticeCase
+	for _, row := range rows {
+		key := record.OutboxPublishKey(row.row, r.clock.Add(-time.Duration(row.hours+1)*time.Hour))
+		notices = append(notices, storedNoticeNamed(t, "lost").with(t, fmt.Sprintf("lost, its key kept %d hours ago", row.hours), row.id,
+			func(body *listenerwire.RoleLaneException) { body.DedupeKey = key }))
+		r.keptBack(key, fmt.Sprintf("%d hours", row.hours))
+	}
+	if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(97, r.clock)); err != nil {
 		t.Fatalf("keep the next notice's key: %v", err)
 	}
-	last := r.publish(c)
+	var last uint64
+	for _, c := range notices {
+		last = r.publish(c)
+	}
 	r.run(r.connect(), r.handler())
 	r.acknowledged(last)
 
-	want := storedCopy{issue: "INFRA-12", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: row}, of: row}
-	if copies := r.copiesOf(row); len(copies) != 1 || !reflect.DeepEqual(copies[0], want) {
-		t.Errorf("the lost notice whose key was kept 100 hours ago queued %+v, want one copy %+v", copies, want)
-	}
-	if reheld := r.keyed("INFO", record.OutboxKey(row)); len(reheld) != 1 || reheld[0]["reason"] != storedLost {
-		t.Errorf("the lost notice whose key was kept 100 hours ago wrote the lines %v, want one naming its copy and the reason lost", reheld)
+	for i, row := range rows {
+		want := storedCopy{issue: "INFRA-12", notice: record.Notice{Kind: "design-approved", Version: 3, Resends: 1, ResendOf: row.row}, of: row.row}
+		if copies := r.copiesOf(row.row); len(copies) != 1 || !reflect.DeepEqual(copies[0], want) {
+			t.Errorf("the lost notice whose key was kept %d hours ago queued %+v, want one copy %+v", row.hours, copies, want)
+		}
+		if reheld := r.keyed("INFO", record.OutboxKey(row.row)); len(reheld) != 1 || reheld[0]["reason"] != storedLost {
+			t.Errorf("%s wrote the lines %v, want one naming its copy and the reason lost", notices[i].Name, reheld)
+		}
 	}
 }
 
