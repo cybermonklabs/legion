@@ -3347,23 +3347,6 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 	return append(problems, identifierDecisionKeepProblems(rows, own, delta)...)
 }
 
-// identifierTokenUseOnly reports whether row, a changed row of a token table, changed its
-// last_used_at alone: a token's use (agentTokenUse), which the own-request rule holds.
-func identifierTokenUseOnly(row r4TableRow) bool {
-	if row.Columns["operation"] != "changed" {
-		return false
-	}
-	before, _ := row.Columns["before"].(map[string]any)
-	after, _ := row.Columns["after"].(map[string]any)
-	var moved []string
-	for _, column := range sortedMapKeys(before, after) {
-		if !jsonEqualExact(before[column], after[column]) {
-			moved = append(moved, column)
-		}
-	}
-	return slices.Equal(moved, []string{"last_used_at"})
-}
-
 // identifierChangedRow is one row of a window's delta: its table, its key as the window wrote it,
 // its images before and after the window, and its name in a problem.
 type identifierChangedRow struct {

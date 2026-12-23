@@ -264,6 +264,26 @@ func wtobWB55Image(table string, named *time.Time) func(left, right any) (any, a
 	}
 }
 
+// wtobWB55ComparedRows is B's rows of a token table that the comparison holds to W's: a row whose
+// only change is its last use leaves the comparison where W's window changed no row of the same
+// token, one owner's token of one name (dropOneSidedTokenUses, bindFixtureTokens), so no rule
+// judges its images.
+func wtobWB55ComparedRows(w, b []r4TableRow) []r4TableRow {
+	token := func(row r4TableRow) [2]string {
+		image := wtobFxImage(row, "before")
+		return [2]string{wtobFxText(image["owner"]), wtobFxText(image["name"])}
+	}
+	changed := map[[2]string]bool{}
+	for _, row := range w {
+		if wtobFxOperation(row) == "changed" {
+			changed[token(row)] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(b), func(row r4TableRow) bool {
+		return identifierTokenUseOnly(row) && !changed[token(row)]
+	})
+}
+
 // wtobWB55Answer permits B's expires_at in its agent-token answers (wtobWB55Body) and in its
 // window's agent_tokens and agent_read_tokens images (wtobWB55Image), which W's answers and schema
 // lack: B's migration adds the column, its mint takes the default or the named expiry
@@ -274,9 +294,9 @@ func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wtobWB55Route(c.Request.Pattern) && wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
 		out.Paths = append(out.Paths, wtobFxPath("WB-55", "$", wtobWB55Body(named)))
 	}
-	if _, b, ok := wtobFxObserved(c); ok {
+	if w, b, ok := wtobFxObserved(c); ok {
 		for _, table := range identifierTokenTables {
-			wtobFxRowPaths(out, "WB-55", table, b.Tables[table], wtobWB55Image(table, named))
+			wtobFxRowPaths(out, "WB-55", table, wtobWB55ComparedRows(w.Tables[table], b.Tables[table]), wtobWB55Image(table, named))
 		}
 	}
 	return nil
