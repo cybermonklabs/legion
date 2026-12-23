@@ -58,7 +58,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+- A check's `ci_check` names a CI job. A merge gate does not prove an individual check.
+  Dispatch accepts an agent result for that job only when the listener verifies no runs or only skipped runs at the tested repository and commit.
+  Dispatch treats `cybermonklabs/legion`'s whole-suite `ci` job as absent because it can pass without running the tests for a check.
+  A counted run there takes precedence. If the listener record for a former head expires, the recorded outcome of the highest check-run ID still decides once CI supersedes the agent result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.

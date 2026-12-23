@@ -239,7 +239,7 @@ func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer che
 	}
 	number := head.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: head.repo, Commit: head.sha, PullRequest: &number}
-	subject := subjectState(placed, basis, passAndFailCommits(placed), ci)
+	subject := subjectState(placed, basis, head.repo, false, passAndFailCommits(placed), ci)
 	want := ciStateWant{state: subject.Answer, reason: subject.Reason, roles: subject.Roles, proved: proved}
 	if ci != nil {
 		want.ciCase = ci.Case
@@ -2937,6 +2937,53 @@ func verifiedYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *cireconcil
 	return rig, standIn, reconciler
 }
 
+func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCISettlementRigWith(t, checkStatesWithTwoJobs, checkStatesRigOptions{ciVerify: true, writeCIAbsenceResults: true})
+	standIn, client := newReconcileStandIn(t)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.startIntake(t, rig.issue)
+	standIn.concluded(eachHeadH1, 901, "success")
+	rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
+	reconciler := rig.reconciler(t, client, nil)
+	verifyRead(t, reconciler, standIn, eachHeadH1, 0)
+	rig.awaitSettlement(t, 70, 1)
+	rig.awaitSettled(t, 70, eachHeadH1)
+	response := recordResult(t, rig.handler, rig.issue, resultBody("k4", "pass", eachHeadH1, nil))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record at the first verified settlement: %d %s", response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	settleOwed(t, rig.checkStatesRig)
+	marker := func() ciSupersession {
+		t.Helper()
+		var value int16
+		if err := rig.database.Pool.QueryRow(t.Context(), `select ci_superseded from check_results where id=$1::uuid`, id).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return ciSupersession(value)
+	}
+	if got := marker(); got != ciNeverSuperseded {
+		t.Fatalf("agent's result before job B: supersession=%d", got)
+	}
+	previousReads := standIn.runsRead(eachHeadH1)
+	jobB := checkRunAnswer(eachHeadH1, checkStatesJobB, 902, "completed", "failure")
+	jobB["app"] = map[string]any{"id": 15368}
+	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), jobB)
+	rig.record(70, eachHeadH1, checkStatesJobB, 902, "completed", "failure")
+	verifyRead(t, reconciler, standIn, eachHeadH1, previousReads)
+	rig.awaitSettlement(t, 70, 2)
+	rig.awaitSettled(t, 70, eachHeadH1)
+	rig.awaitDueMark(t, rig.issue)
+	settleOwed(t, rig.checkStatesRig)
+	if got := marker(); got != ciSupersededFailure {
+		t.Errorf("settlement alone stored supersession=%d, want the counted failure", got)
+	}
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k4"); !held || row.state != "no" || row.ciCase != ciCaseFailure {
+		t.Errorf("published state after job B: %+v (held=%t), want the CI failure", row, held)
+	}
+}
+
 // verifyRead runs verify passes of reconciler until one has read the check runs at sha more than
 // reads times in all.
 func verifyRead(t *testing.T, reconciler *cireconcile.Reconciler, standIn *reconcileStandIn, sha string, reads int) {
@@ -3257,7 +3304,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
-		subjects, err := rig.settler.subjectsOf(t.Context(), []delivery.AttributedHead{{
+		subjects, err := checkStateSubjects(t.Context(), rig.settler.pool, []delivery.AttributedHead{{
 			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
 		}})
 		if err != nil {

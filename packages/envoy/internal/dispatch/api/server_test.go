@@ -468,6 +468,7 @@ type testServerOptions struct {
 	// is the process with no NATS. checkStatesCurrentHeadExpiry is
 	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
 	ciRecords                    delivery.CIRecords
+	writeCIAbsenceResults        bool
 	checkStatesCurrentHeadExpiry bool
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
@@ -749,6 +750,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Clock:                    options.clock,
 		Logger:                   cmp.Or(options.logger, logs),
 		CIRecords:                options.ciRecords,
+		WriteCIAbsenceResults:    options.writeCIAbsenceResults,
 
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})

@@ -203,8 +203,9 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string   `json:",omitempty"`
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	SkippedRunIDs                     map[string]uint64 `json:"-"`
+	StatusContexts                    []string          `json:",omitempty"`
+	CheckRuns                         []CheckRun        `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool

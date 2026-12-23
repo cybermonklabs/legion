@@ -731,7 +731,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	subjects, err := checkStateSubjects(ctx, c.pool, heads)
 	if err != nil {
 		return computed, err
 	}
@@ -740,6 +740,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	// Each subject's CI is read once, for the checks CI proves there. The result a run derived at
 	// a commit counts there in whatever repository it was read, when the results there are asked
 	// whether a pass and a fail meet (passAndFailCommits), as the results route counts it; a
@@ -769,7 +775,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{
+			repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests, keepExpired: !subject.current, resultStore: c.pool,
+		})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -788,12 +796,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	var words checkWordsMemo
-	for index := range checks {
-		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
-			return computed, err
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -840,7 +842,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, !proved && validCICheck(check), conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -953,7 +955,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-// subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
+// checkStateSubjects is the subjects of an issue whose stored heads are heads: the head of each open pull
 // request, and each former head of an open pull request, read across every case spelling of its
 // row's repository (check_states_repo_spellings) and kept only where it is of the pull request's
 // open lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
@@ -966,7 +968,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 // two differ for a pull request of a fork's parent, whose row is the parent's (PullRepo) while its
 // head and its former heads are the fork's commits. The former heads and the lifetime are read by
 // the row's key, and the CI record at the subject by the commit's repository (checkStatesCIAt).
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
@@ -997,7 +999,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := c.pool.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			with pulls as (
 				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
 				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)

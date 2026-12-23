@@ -143,6 +143,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
+	boot.WriteCIAbsenceResults, err = strictOnOffSetting(env, "DISPATCH_CI_ABSENCE_WRITES")
+	problems.invalid("DISPATCH_CI_ABSENCE_WRITES", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool

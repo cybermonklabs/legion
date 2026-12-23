@@ -37,6 +37,7 @@ type bootConfig struct {
 	// it; its repair (api.RunParentStatusRepairAtBoot) runs before a release serves and once a
 	// step-on process is ready. Empty is the rule off.
 	ParentStatusRuleProjects []string
+	WriteCIAbsenceResults    bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.

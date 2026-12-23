@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Dispatch can accept an agent's result when verified CI evidence shows no runs or only skipped runs for a named job at the tested repository and commit.
+  Dispatch treats the whole-suite `ci` job in `cybermonklabs/legion` as absent. For other jobs, the counted run with the highest ID supersedes the agent's result, even after the listener record for a former head expires.
+  Set `DISPATCH_CI_ABSENCE_WRITES=on` only after the configured rollback image can read and settle these results. Before rolling back further, follow the CI result rollback procedure in `docs/rollbacks`.

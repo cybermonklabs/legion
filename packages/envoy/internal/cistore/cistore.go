@@ -405,6 +405,10 @@ type State struct {
 	ExpiresAt     time.Time `json:"-"`
 	LastExpiresAt time.Time `json:"-"`
 	MultiKey      bool      `json:"-"`
+
+	// HeadRecords keeps the verified snapshots Reader.Head reads before folding case aliases.
+	// It is populated only on the read path: the folded record itself has no settlement hash.
+	HeadRecords []State `json:"-"`
 }
 
 // recordSchema stamps every record this listener writes.
