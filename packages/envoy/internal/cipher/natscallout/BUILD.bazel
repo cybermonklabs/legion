@@ -639,7 +639,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CLUSTER),
-        "-test.parallel=5",
+        "-test.parallel=%d" % len(CLUSTER),
     ],
     race = "on",
 )
@@ -656,7 +656,6 @@ go_test_part(
         ":go_list_go_srcs",
     ],
     race = "off",
-    services = [],
     tags = [],
     tools = [
         "go",
