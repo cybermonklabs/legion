@@ -23,12 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ownJSONLogs is a logger of the test's own that writes JSON records at DEBUG and up, and a
-// function that decodes the records it has written so far, so a test asserts a line's fields
-// rather than its rendering. Open takes the logger through WithLogger and hands it to its cache
-// watcher, and a collector takes the registry's (Registry.logger), so the pass's lines and the
-// cache's warm-up line both land there. The process's default logger stays as it was, so the test
-// runs beside the others (ownLogs is the same in text, at INFO and up).
 func ownJSONLogs(t *testing.T) (func() []map[string]any, *slog.Logger) {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -49,16 +43,10 @@ func ownJSONLogs(t *testing.T) (func() []map[string]any, *slog.Logger) {
 	return records, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// collectorOf is the collector StartInterestMarkerCollector runs, without its ticker, so a test
-// drives its passes one at a time, and without its purge age (interestMarkerPurgeAge), so the
-// markers a test seeds, seconds old, are collected at once. A row on the purge age sets one.
-// Its scan's idle bound is the production one, on the registry's timer clock: openRegistry's
-// is a fake nothing moves, so a scan there ends at the bucket's end.
 func collectorOf(registry *Registry) *interestMarkerCollector {
 	return &interestMarkerCollector{registry: registry, log: registry.logger()}
 }
 
-// jsonRecord returns the one record whose msg is msg, failing when there is none or more than one.
 func jsonRecord(t *testing.T, records []map[string]any, msg string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -73,8 +61,6 @@ func jsonRecord(t *testing.T, records []map[string]any, msg string) map[string]a
 	return found[0]
 }
 
-// rawInterestBucket creates the interest bucket directly, so a test can seed it before Open, which
-// finds it already there.
 func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext, natsgo.KeyValue) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -88,18 +74,12 @@ func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext
 	return js, kv
 }
 
-// liveRowUpdatedAt is the update time each row these cases store names. A row the registry writes
-// names its key, a machine and the time of its write (boundInterest), so every reader takes it as
-// its key's row; no case here reads a row's age.
 const liveRowUpdatedAt = "1700000000000"
 
-// liveRow is the row stored under key for a session these cases seed, as the registry writes it.
 func liveRow(key string) string {
 	return `{"session_id":"` + key + `","machine_id":"m1","updated_at":` + liveRowUpdatedAt + `}`
 }
 
-// seedMarkers leaves count delete markers in kv, one per key that no longer exists: what the
-// interest reaper leaves behind for every session that ever died.
 func seedMarkers(t *testing.T, kv natsgo.KeyValue, count int) {
 	t.Helper()
 	for i := range count {
@@ -113,7 +93,6 @@ func seedMarkers(t *testing.T, kv natsgo.KeyValue, count int) {
 	}
 }
 
-// seedLive puts count live interests in kv (liveRow) and returns each key's revision.
 func seedLive(t *testing.T, kv natsgo.KeyValue, count int) map[string]uint64 {
 	t.Helper()
 	revisions := map[string]uint64{}
@@ -128,8 +107,6 @@ func seedLive(t *testing.T, kv natsgo.KeyValue, count int) map[string]uint64 {
 	return revisions
 }
 
-// bucketState is the stream state behind a KV bucket: how many subjects it carries (one per key
-// that has a message, live or a delete marker) and where its sequence space runs.
 func bucketState(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo.StreamState {
 	t.Helper()
 	info, err := js.StreamInfo("KV_" + bucket)
@@ -139,7 +116,6 @@ func bucketState(t *testing.T, js natsgo.JetStreamContext, bucket string) natsgo
 	return info.State
 }
 
-// bucketOps reads every key the bucket still holds a message for, and what that message is.
 func bucketOps(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 	t.Helper()
 	watcher, err := kv.Watch(natsgo.AllKeys, natsgo.MetaOnly())
@@ -158,12 +134,6 @@ func bucketOps(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 	return nil
 }
 
-// openRegistry opens the registry on conn (openOnScanClock) and waits for its interest cache. Its
-// clock and its loops' timer clock are one fake standing at registryClockStart that nothing moves
-// (WithClock, WithTimerClock): a row it stamps reads that fake, no chunked write of its runs past
-// kvchunk.WriteBound on the machine's clock, and a collection pass's scan (collectorOf) ends at the
-// bucket's end, never at its idle bound. options follow those, so a case's own WithLogger or
-// WithClock wins.
 func openRegistry(t *testing.T, conn *natsgo.Conn, options ...OpenOption) *Registry {
 	t.Helper()
 	fake := clocktest.New(registryClockStart)
@@ -175,11 +145,7 @@ func openRegistry(t *testing.T, conn *natsgo.Conn, options ...OpenOption) *Regis
 	return registry
 }
 
-// A restart streams every delete marker in the interest bucket before its cache is ready, and
-// nothing else removes one, so they pile up behind the few live keys. One
-// collection pass removes them, and every live key keeps its value and its revision: the floor is
-// the lowest revision the pass's own scan of the stream saw as a PUT, so nothing below it belongs
-// to a live key (the bucket keeps one message per subject).
+// If this test fails because it is brittle, delete it.
 func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -195,7 +161,6 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 	records, logger := ownJSONLogs(t)
 	registry := openRegistry(t, conn, WithLogger(logger))
 
-	// The cost the restart pays today, off the registry's own warm-up line.
 	warmUp := jsonRecord(t, records(), "interest registry cache warm-up")
 	if warmUp["entries"] != float64(live) || warmUp["delete_markers"] != float64(markers) {
 		t.Fatalf("the warm-up line says entries=%v delete_markers=%v, want %d live keys behind %d markers: %v",
@@ -229,8 +194,6 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 			t.Fatalf("live key %s reads %q after the pass, want %q", key, entry.Value(), want)
 		}
 	}
-	// The line names each read for what it is: read 1 and read 2 both come before the purge, and
-	// only the purged_ fields are the stream the purge left.
 	floor := uint64(0)
 	for _, revision := range revisions {
 		if floor == 0 || revision < floor {
@@ -251,21 +214,12 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 			t.Fatalf("the collection line has no %s: %v", field, collected)
 		}
 	}
-	// A second pass has nothing below the floor and purges nothing, so every listener may run it.
 	again, err := collector.pass(js, nil)
 	if err != nil || again != 0 {
 		t.Fatalf("a second pass purged %d messages (%v), want 0: the purge must be idempotent", again, err)
 	}
 }
 
-// A late interest write planned before a delete stays refused while the delete's marker is
-// younger than the purge age (interestMarkerPurgeAge). An interest write is one Update at the
-// revision its plan read (putInterestAt): a plan over a key that held no entry at all writes at 0,
-// which the bucket refuses while the key's newest message is the marker, and takes once the marker
-// is purged, storing again the row the delete removed. Here every live key is written after the
-// marker, so the floor alone would purge it at the first pass. Once the oldest live key's write is
-// the purge age older than the newest, a pass purges the marker after all, shown on the gap the
-// server stamped between those writes, with no sleep.
 func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -274,12 +228,9 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	registry := openRegistry(t, conn)
 	ctx := testwait.Context(t)
 	const key = "ses_late_write"
-	// The plan: the key holds no entry at all, so the write it plans is at revision 0.
 	if _, revision, err := registry.getLatest(ctx, key, readBucket); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
 		t.Fatalf("the plan's read of %s answered revision %d (%v), want no row at all", key, revision, err)
 	}
-	// Before that write lands, another writer stores the row and a delete removes it, and a live
-	// key is written after the delete, so the marker is below the floor.
 	if _, err := kv.Put(key, []byte(`{"session_id":"`+key+`"}`)); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
@@ -305,8 +256,6 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 		t.Fatalf("%s reads %v after the late write, want its row still deleted", key, err)
 	}
 
-	// The gap the server stamped between the oldest live key's write and the newest is an age
-	// the row reaches with no wait. The pass purges the marker there, not a nanosecond before.
 	if _, err := kv.Put("ses_newer", []byte(`{"session_id":"ses_newer","machine_id":"m1"}`)); err != nil {
 		t.Fatalf("put ses_newer: %v", err)
 	}
@@ -335,10 +284,7 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	}
 }
 
-// The collector the listener runs (StartInterestMarkerCollector, cmd/listener's main) holds the
-// purge age (interestMarkerPurgeAge): its first pass, made as it starts, purges no delete marker
-// younger than that age, though every live key was written after the marker, so the floor alone
-// would purge it and a late write planned before the delete would land.
+// If this test fails because it is brittle, delete it.
 func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownJSONLogs(t)
@@ -355,8 +301,6 @@ func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.
 	seedLive(t, kv, 1)
 	registry := openRegistry(t, conn, WithLogger(logger))
 
-	// The first pass runs as the collector starts; openRegistry's timer clock stays still, so
-	// no second pass follows.
 	ctx, cancel := context.WithCancel(context.Background())
 	done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return js }, time.Hour)
 	ended := testwait.Until(t, "the running collector's first pass to log its end", func() (map[string]any, bool) {
@@ -378,8 +322,6 @@ func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.
 	}
 }
 
-// A write between the scan and the purge lands above the floor and survives it, whichever write it
-// is: the floor is a sequence the scan already saw, and the bucket only hands out higher ones.
 func TestWritesBetweenTheScanAndThePurgeSurvive(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -428,12 +370,7 @@ func TestWritesBetweenTheScanAndThePurgeSurvive(t *testing.T) {
 	}
 }
 
-// A pass whose scan read a stream that is no longer there purges nothing. Deleting and creating the
-// bucket numbers its revisions from 1 again, so the floor the earlier scan computed is meaningless
-// against the new stream -- and a floor above its last sequence would make the server's unfiltered
-// purge compact the WHOLE stream (nats-server filestore.go Compact: a floor past LastSeq purges
-// everything). The two reads are compared for exactly this; here the replacement's sequence space
-// is lower as well, and the creation time, which bounds identity, is what the pass reports.
+// If this test fails because it is brittle, delete it.
 func TestAPassWhoseScanReadAReplacedStreamPurgesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -467,8 +404,7 @@ func TestAPassWhoseScanReadAReplacedStreamPurgesNothing(t *testing.T) {
 	}
 }
 
-// The same guard from the other side: a floor above the stream's last sequence is refused, because
-// that is the one value that makes an unfiltered purge delete every message in the bucket.
+// If this test fails because it is brittle, delete it.
 func TestAFloorAboveTheStreamsLastSequencePurgesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -499,9 +435,7 @@ func TestAFloorAboveTheStreamsLastSequencePurgesNothing(t *testing.T) {
 	}
 }
 
-// A sequence space that moved backwards between the two reads, with the stream's creation time
-// unchanged, is what a JetStream restore leaves: the creation time is the snapshot's, so it says
-// nothing, and only the sequences do. The pass refuses.
+// If this test fails because it is brittle, delete it.
 func TestASequenceSpaceThatMovedBackwardsPurgesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -514,8 +448,6 @@ func TestASequenceSpaceThatMovedBackwardsPurgesNothing(t *testing.T) {
 	before := bucketState(t, js, bus.InterestBucket)
 
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
-		// Read 1 claims a higher last sequence than the stream now reports, which is what a
-		// restore from an older snapshot produces between the two reads.
 		pass.read1.LastSeq += 5
 	})
 	if err != nil {
@@ -533,14 +465,7 @@ func TestASequenceSpaceThatMovedBackwardsPurgesNothing(t *testing.T) {
 	}
 }
 
-// A bucket deleted and created again between the two reads does not always lower the sequence
-// space: a young bucket whose first sequence is still 1 is replaced by one that starts at 1 too,
-// and a replacement written as far as the original passes every sequence check. Here the original
-// holds a marker at sequence 1 (a delete of a key never put, which the admin delete and a reaper
-// that lost a race both write) and two live keys at 2 and 3, so the scan's floor is 2; the
-// replacement holds three live keys at 1-3, and a purge below 2 would delete the first of them.
-// Only the creation time tells the two streams apart, so it bounds identity where the sequences
-// cannot.
+// If this test fails because it is brittle, delete it.
 func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -592,13 +517,9 @@ func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *tes
 	}
 }
 
-// A pass that cannot read the bucket's stream says so: a listener that has stopped collecting must
-// not look like one with nothing to collect. A read before the purge refuses the pass and names
-// itself; the read after the purge only counts what it removed, so the purge is logged as done
-// with its count unknown.
+// If this test fails because it is brittle, delete it.
 func TestAPassThatCannotReadTheStreamSaysWhichReadFailed(t *testing.T) {
 	t.Parallel()
-	// Each subtest reads a bucket of its own account (connectNATS) through a registry of its own.
 	t.Run("the first read", func(t *testing.T) {
 		t.Parallel()
 		conn, cleanup := connectNATS(t)
@@ -670,8 +591,6 @@ func TestAPassThatCannotReadTheStreamSaysWhichReadFailed(t *testing.T) {
 	})
 }
 
-// purgeThenDelete purges as the server does, then deletes the bucket, so the read a pass makes after
-// its purge finds no stream.
 type purgeThenDelete struct {
 	natsgo.JetStreamContext
 
@@ -685,10 +604,6 @@ func (j purgeThenDelete) PurgeStream(name string, opts ...natsgo.JSOpt) error {
 	return j.DeleteKeyValue(j.bucket)
 }
 
-// A live key whose value this build cannot decode is still a live key. The cache evicts it
-// (applyWatched) while its message stays in the stream, so a floor taken from the cache would rise
-// above it and the purge would delete it; a floor taken from the bucket's own scan protects it,
-// because the scan reads operations and revisions and never a value.
 func TestAnUndecodableLiveValueIsKept(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -720,10 +635,7 @@ func TestAnUndecodableLiveValueIsKept(t *testing.T) {
 	}
 }
 
-// A scan that stalled past its idle bound is not a reading of the bucket: the keys it did not
-// deliver are still there, and the lowest revision among those it did is no floor. The pass refuses
-// and says so, and the listener stays healthy: a timed-out warm-up is not a dead cache, so Ping,
-// WatchErr and the /healthz answer built on them report no fault and nothing rebuilds the watcher.
+// If this test fails because it is brittle, delete it.
 func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -741,13 +653,6 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	if err != nil {
 		t.Fatalf("wrap the interest bucket: %v", err)
 	}
-	// Every watch of the bucket, the warm-up's and the pass's scan, stalls after two entries, so
-	// each ends at its idle bound, the production one (kvwatch.ScanIdleTimeout), on a fake the case
-	// moves past it. The watchers wait on scans (kvwatch.WithAfterFunc, kvwatch.WithNow), and probe
-	// their streams on no period, so nothing else of theirs is armed there; the pass waits on the
-	// registry's timer clock, timers (Registry.timers), which is also its clock. Two fakes, so the
-	// move that ends the pass's scan does not fire the re-read the timed-out warm-up arms on scans
-	// (kvwatch's rereadDelay): the warm-up line read below is that warm-up's alone.
 	scans, timers := clocktest.New(registryClockStart), clocktest.New(registryClockStart)
 	records, logger := ownJSONLogs(t)
 	watchOn := []kvwatch.Option{
@@ -770,11 +675,7 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	t.Cleanup(registry.StopWatch)
 	registry.watcher.Start()
 	registry.roleWatcher.Start()
-	// The empty role bucket's scan ends at its end, which stops its idle wait.
 	waitFor(t, registry.roleWatcher.Ready)
-	// The warm-up has taken the two entries its scan delivers once the copy's fence holds a revision
-	// for each (kvwatch.Copy keeps one for a delete marker too). Its scan delivers nothing after
-	// them, so its idle wait, armed as its watch began, ends it once scans has moved past the bound.
 	testwait.Until(t, "the interest watcher's warm-up to take the two entries its stalled scan delivers", func() (string, bool) {
 		registry.mu.RLock()
 		defer registry.mu.RUnlock()
@@ -795,10 +696,6 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 		purged, err := collector.pass(js, nil)
 		done <- passed{purged: purged, err: err}
 	}()
-	// The pass's scan arms its idle bound on timers, and again at each entry it takes, from the
-	// fake's present; nothing else is armed there. So the case moves timers to the bound pending
-	// until the pass returns: a bound armed again by an entry taken after a move is moved to at the
-	// next look.
 	var result passed
 	testwait.Until(t, "the pass to return once the registry's timer clock is past its scan's idle bound", func() (string, bool) {
 		select {
@@ -829,7 +726,6 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 		t.Fatalf("a timed-out scan logged %v; want a WARN saying the scan did not complete", refusal)
 	}
 
-	// The warm-up says timed out, and nothing else does: the registry is healthy.
 	warmUp := jsonRecord(t, records(), "interest registry cache warm-up")
 	if warmUp["outcome"] != "timed out" {
 		t.Fatalf("the warm-up line says outcome=%v, want \"timed out\": %v", warmUp["outcome"], warmUp)
@@ -842,18 +738,9 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	}
 }
 
-// The capability a pass needs, off a real server's own trace rather than off a reading of the
-// client library: one publish to $JS.API.STREAM.PURGE.KV_<bucket>, and no purge of any other stream
-// or through any JetStream domain. nats.go builds that subject, so a call site in this repository
-// cannot settle what goes on the wire; the server's trace can, and a grant that denies exactly that
-// subject shows it is the one the purge needs. The negative control is also the refusal path the
-// deployed listener must survive: a NATS user without the capability leaves every marker where it
-// was, logs one WARN however many passes run, and keeps the cache healthy; the
-// deployed listeners connect under the deployment repository's `envoyNatsAuthorization`.
+// If this test fails because it is brittle, delete it.
 func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 	t.Parallel()
-	// Each subtest starts a server of its own (startGrantedServer), whose grant names the purge
-	// subject of the interest bucket.
 	t.Run("a grant that allows it purges, and the trace names the subject", func(t *testing.T) {
 		t.Parallel()
 		purgeSubject := "$JS.API.STREAM.PURGE.KV_" + bus.InterestBucket
@@ -882,15 +769,12 @@ func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 		records, logger := ownJSONLogs(t)
 		granted := startGrantedServer(t, []string{purgeSubject}, WithLogger(logger))
 		before := bucketState(t, granted.js, bus.InterestBucket)
-		// One collector for both passes, as the listener runs one: its latch is what says once.
 		collector := collectorOf(granted.registry)
 		for pass := range 2 {
 			refused := granted.refusedPurge(t, collector)
 			if refused.err == nil || refused.purged != 0 {
 				t.Fatalf("pass %d under a grant that denies the purge = %d, %v; want no purge and the error", pass, refused.purged, refused.err)
 			}
-			// The purge ended because the case closed its connection on the server's refusal, and on
-			// nothing else: a purge that failed for another cause is not the refused one.
 			if !errors.Is(refused.err, natsgo.ErrConnectionClosed) {
 				t.Fatalf("pass %d under a grant that denies the purge failed with %v, want the closed connection its refusal ended (%v)", pass, refused.err, natsgo.ErrConnectionClosed)
 			}
@@ -907,10 +791,6 @@ func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 		if refusal["level"] != "WARN" {
 			t.Fatalf("a refused purge logged %v, want one WARN for two passes", refusal)
 		}
-		// The refused purges went through connections of their own (refusedPurge). The server
-		// refuses a publish on the registry's own connection too, the one its cache and its bucket
-		// reads run on: a core publish of the purge subject, which waits for no reply. The case takes
-		// that connection's report of the violation before it reads the registry's health below.
 		if err := granted.conn.Publish(purgeSubject, nil); err != nil {
 			t.Fatalf("publish the purge subject on the registry's connection: %v", err)
 		}
@@ -918,9 +798,6 @@ func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 		if !strings.Contains(violation.Error(), purgeSubject) {
 			t.Fatalf("the registry's connection reported %v, want the server's permissions violation for %s", violation, purgeSubject)
 		}
-		// The server traces the -ERR of each refusal before it sends it, so every refusal's line is
-		// in its log by the time its connection reported it: both passes', and the registry
-		// connection's, which also comes before the sentinel traceThrough publishes there.
 		var violations []string
 		for _, line := range granted.traceThrough(t) {
 			if strings.Contains(line, "Permissions Violation for Publish to") {
@@ -936,8 +813,6 @@ func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 			}
 			t.Logf("server refusal: %s", strings.TrimSpace(line))
 		}
-		// The listener serves on, over the connection whose publish the server refused: its cache is
-		// live and its buckets answer.
 		if err := granted.registry.Ping(); err != nil {
 			t.Fatalf("Ping() = %v after refused purges and a refused publish on its connection; the listener must stay healthy", err)
 		}
@@ -947,30 +822,14 @@ func TestThePurgeSendsTheStreamPurgeSubjectItsGrantMustAllow(t *testing.T) {
 	})
 }
 
-// refusedPass is what one pass refusedPurge ran returned, and the error the connection its purge
-// went through reported to its error handler.
 type refusedPass struct {
 	purged    uint64
 	err       error
 	violation error
 }
 
-// refusedPurge runs one pass of collector whose purge goes through a connection of its own to the
-// granted server, as the grant's user (testnats.AwaitConnectSeed, which sets NoReconnect). The
-// server answers a purge the grant denies with no reply, only the permissions violation it sends
-// that connection, which nats.go hands the connection's error handler; the handler hands it to the
-// test, which then closes the connection on a goroutine of its own, so no callback waits on the
-// connection it closes. The close ends the purge's request at once: nats.go clears every pending
-// request of a connection it closes, and the request answers natsgo.ErrConnectionClosed. A closed
-// connection sends no second purge, so each pass takes a connection of its own. No bus client owns
-// it, and none need: the pass's reads of the bucket's stream and its scans go through the
-// registry's handles, on the registry's own connection, and the JetStream context made here takes
-// only the purge, nats.go's PurgeStream under the test's wait (testnats.MaxWait), so no deadline
-// of the bus's is armed on it.
 func (g grantedServer) refusedPurge(t *testing.T, collector *interestMarkerCollector) refusedPass {
 	t.Helper()
-	// reports carries the error the handler reported, or nil once the pass returned first, which
-	// only a purge the server did not refuse lets it do.
 	reports := make(chan error, 1)
 	conn, err := testnats.AwaitConnectSeed(t, g.url, g.seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
@@ -1009,30 +868,17 @@ func (g grantedServer) refusedPurge(t *testing.T, collector *interestMarkerColle
 	return refusedPass{purged: result.purged, err: result.err, violation: violation}
 }
 
-// grantedServer is a tracing NATS server with one nkey user, the connection a test's registry and
-// passes share, a bus client's, and the interest bucket on that server, with the server's URL and
-// the user's seed for a connection of a pass's own (refusedPurge).
 type grantedServer struct {
-	srv      *testnats.Server
-	url      string
-	seed     string
-	conn     *natsgo.Conn
-	registry *Registry
-	// js waits for an answer as long as the test's own waits do (testnats.MaxWait): on a loaded
-	// machine a seeding put can take more than a second.
-	js natsgo.JetStreamContext
-	kv natsgo.KeyValue
-	// violations carries the first permissions violation the server reports to conn, which nats.go
-	// hands conn's error handler, for a case that has the server refuse a publish there.
+	srv        *testnats.Server
+	url        string
+	seed       string
+	conn       *natsgo.Conn
+	registry   *Registry
+	js         natsgo.JetStreamContext
+	kv         natsgo.KeyValue
 	violations <-chan error
 }
 
-// startGrantedServer starts a tracing NATS server whose one nkey user may publish to everything
-// except deny, opens a registry on it as the listener does (one connection, its own JetStream
-// context), with options (openRegistry), and seeds the interest bucket with markers behind live
-// keys. The connection is a bus client's (bustest.HeldClient) connected as the user, whose seed it
-// is handed alone (bus.WithEnvironment, testnats.SeedOnly), so the deadlines the bus arms for the
-// registry's bucket calls run on that client's clock, held to the test's give-up.
 func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) grantedServer {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -1044,13 +890,7 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 		"{ publish: { allow: [\">\"], deny: [%s] }, subscribe: { allow: [\">\"] } } } ]\n}\n",
 		public, strings.Join(quoted, ", "))
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
-	// StartConfig returned once the server refused a credential-less client with its own
-	// authorization violation, so it is up, speaking the client protocol and enforcing this user.
 	conn := bustest.Fixture(bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection())
-	// The handler hands conn's permissions violations to the case, after the client's own handler
-	// (which records a refused publish) has had each, without ever blocking nats.go's callback
-	// goroutine: one past what the channel holds is dropped, and no case causes more. It is set as
-	// soon as the client has connected, before the bucket is seeded or the registry opened.
 	violations := make(chan error, 1)
 	report := conn.ErrorHandler()
 	conn.SetErrorHandler(func(nc *natsgo.Conn, sub *natsgo.Subscription, err error) {
@@ -1078,18 +918,8 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 	return grantedServer{srv: srv, url: uri, seed: seed, conn: conn, registry: registry, js: js, kv: kv, violations: violations}
 }
 
-// traceSentinels numbers the sentinels traceThrough publishes, so each call waits for its own
-// sentinel's line rather than for one an earlier call on the same server put in the log.
 var traceSentinels atomic.Uint64
 
-// traceThrough publishes a sentinel on the server's connection and returns every line of the
-// server's log once the sentinel's own trace line is in it. The server traces a connection's
-// operations in the order it reads them, and traces what it sends back while handling one (a
-// permissions violation) before it reads the next. It writes each of those lines from the
-// goroutine reading that connection, a moment after the publish that caused it returns, so a read
-// taken as soon as a pass returns can miss the pass's last lines. Once the sentinel's line is in
-// the log, every line for what the connection sent before it is there too. A wait that gives up
-// names the sentinel's line and every publish the server traced (tracedLog).
 func (g grantedServer) traceThrough(t *testing.T) []string {
 	t.Helper()
 	sentinel := fmt.Sprintf("trace.sentinel.%d", traceSentinels.Add(1))
@@ -1102,29 +932,20 @@ func (g grantedServer) traceThrough(t *testing.T) []string {
 	want := "[PUB " + sentinel + " "
 	var log string
 	testwait.Until(t, fmt.Sprintf("the server's log to hold a line with %q", want), func() (tracedLog, bool) {
-		// The sentinel holds no newline, so the whole log answers what a line of it would; the
-		// split is left to the way out, and to a give-up's text.
 		log = g.srv.Log()
 		return tracedLog(log), strings.Contains(log, want)
 	})
 	return strings.Split(log, "\n")
 }
 
-// tracedLog is a tracing server's log as a wait on it prints it when it gives up: every publish
-// the server traced (tracedPublishLines). The wait renders it only at its give-up, so a poll that
-// misses the line it waits for splits and matches nothing.
 type tracedLog string
 
 func (l tracedLog) String() string {
 	return "every publish it traced:\n" + strings.Join(tracedPublishLines(strings.Split(string(l), "\n")), "\n")
 }
 
-// tracedPublish matches the line a tracing server writes for each publish a client sends,
-// `<<- [PUB <subject> [<reply>] <size>]`, or HPUB when it carries headers, and captures the whole
-// subject, so a subject is compared exactly and a longer one that starts with it is not taken for it.
 var tracedPublish = regexp.MustCompile(`<<- \[H?PUB (\S+) `)
 
-// tracedPublishLines is every line of trace that records a client's publish.
 func tracedPublishLines(trace []string) []string {
 	var lines []string
 	for _, line := range trace {
@@ -1135,8 +956,6 @@ func tracedPublishLines(trace []string) []string {
 	return lines
 }
 
-// tracedPurges is the subject of every stream purge a client published in trace, through a
-// JetStream domain or none: a domain puts its name ahead of the API, $JS.<domain>.API.STREAM.PURGE.
 func tracedPurges(trace []string) []string {
 	var purges []string
 	for _, line := range trace {

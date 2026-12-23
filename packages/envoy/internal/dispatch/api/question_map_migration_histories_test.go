@@ -181,10 +181,12 @@ func qmMessagesSchema(t *testing.T, database *store.Store) (map[string]string, s
 }
 
 // qmMigrationsWithoutReplaces keeps every embedded byte except the question revision up file's
-// first line, so the runner has no declaration accepting the first text's recorded checksum.
+// first line, so the runner has no declaration accepting the first text's recorded checksum, and
+// except the set's baselines (pgmigrate.WithoutBaselines), since the databases it judges applied
+// each file.
 func qmMigrationsWithoutReplaces(t *testing.T) fs.FS {
 	t.Helper()
-	embedded := store.Migrations()
+	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		t.Fatal(err)

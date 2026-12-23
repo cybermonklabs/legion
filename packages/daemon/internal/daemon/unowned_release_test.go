@@ -675,7 +675,7 @@ func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 	}
 }
 
-// issueSandboxSecrets are the Secrets an issue's Sandbox owns under a deployment that defines no
+// issueSandboxSecrets are the Secrets an issue's Sandbox owns where the issue's plan defines no
 // role of its own, named as the sandbox runtime names them: the provisioning Secret
 // `<sandbox>-boot` (secretName) and the Secret `<sandbox>-<role>-boot` of each of Legion's six
 // roles (roleSecretName).

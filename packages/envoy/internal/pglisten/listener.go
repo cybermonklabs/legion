@@ -31,57 +31,24 @@ const (
 	// went half-open after its connect waits until the operating system gives the socket up. A
 	// minute leaves a slow connect to a loaded database room to finish.
 	DefaultDialTimeout = time.Minute
-	// The default backoff's first wait and its ceiling.
-	backoffFirst = time.Second
-	backoffMax   = 30 * time.Second
+	backoffFirst       = time.Second
+	backoffMax         = 30 * time.Second
 )
 
 // Listener holds one LISTEN connection of its own (LEGION-690): it dials, listens on Channels,
 // reports each notification, pings the connection when it is idle, and redials on any error. Run
 // is the whole of it, and nothing is opened until it is called.
 type Listener struct {
-	// Owner names the subsystem this listener belongs to, and is the prefix of the one line a
-	// listener logs ("<owner>: a Postgres listener has no connection; redialing"). It is a field
-	// rather than the word baked into that line because the package now serves two programs whose
-	// logs an operator reads apart - envoy-dispatch and the secrets broker - and a line that
-	// names neither leaves the reader of one of those logs to guess which program lost its
-	// database. Empty is "dispatch" (owner), the exact text this line carried while the package
-	// was Dispatch's alone, so a deployment alarming on that text keeps matching whatever a new
-	// caller forgets to set; the five Dispatch call sites set it all the same, so each reads at
-	// its own site which subsystem it is.
-	Owner string
-	// Dial opens the connection the listener hijacks for itself: a caller passes
-	// store.Pool.Listener, a test a proxy's dial.
-	Dial func(ctx context.Context) (*pgx.Conn, error)
-	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
-	// the caller's own package constants, never a value read from the database or a request.
-	Channels []string
-	// DialTimeout, ListenIdle and PingTimeout are DefaultDialTimeout, DefaultListenIdle and
-	// DefaultPingTimeout when zero; a test sets them lower.
+	Owner       string
+	Dial        func(ctx context.Context) (*pgx.Conn, error)
+	Channels    []string
 	DialTimeout time.Duration
 	ListenIdle  time.Duration
 	PingTimeout time.Duration
-	// OnConnected runs after the LISTEN succeeds on a new connection, which is where a caller
-	// catches up what it missed while it had none. Nil for a caller with nothing to catch up.
 	OnConnected func()
-	// OnNotify is called once per notification, on the listener's goroutine, so a caller that
-	// does slow work in it delays the notifications behind it. Nil drops every notification:
-	// the listener keeps its connection, waits and pings on it and still runs OnConnected after
-	// each LISTEN, and a caller with nowhere to report a notification simply never hears one.
-	// Dropping rather than refusing to run such a listener, because the only louder answer
-	// available this far down is the panic the unchecked call used to make, and a nil field of
-	// one caller's takes every listener in the process with it - the delivery hub's and the
-	// event stream relay's included, since they run in it.
-	OnNotify func(channel, payload string)
-	// Backoff is the wait before the attempt-th redial in a row; nil is RedialBackoff.
-	Backoff func(attempt int) time.Duration
-	// Clock is the clock each of Run's waits runs on: the deadlines of the dial, of the LISTEN, of
-	// the ping and of the close, the idle period since the last proven round trip, and the backoff
-	// before a redial.
-	// Nil, which every caller leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it
-	// past the deadline it means, so a half-open connection is given up at the moment the test
-	// chooses, and no ping on a healthy one meets a deadline a loaded machine's clock reached first.
-	Clock clock.Clock
+	OnNotify    func(channel, payload string)
+	Backoff     func(attempt int) time.Duration
+	Clock       clock.Clock
 }
 
 // Run blocks until ctx ends, then closes its connection and returns. Each time a connection
@@ -114,9 +81,6 @@ func (l *Listener) Run(ctx context.Context) {
 	}
 }
 
-// listen dials one connection, listens on every channel, and reports what arrives on it until ctx
-// ends or the connection fails, then closes it. listened is whether its LISTEN succeeded; err is
-// why it stopped.
 func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	c := l.clock()
 	dialCtx, cancelDial := c.WithTimeout(ctx, l.dialWait())
@@ -132,9 +96,6 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("listen: %w", err)
 	}
-	// The last round trip this connection proved it could make: the LISTEN above, a notification
-	// it carried, a ping it answered. The ping in the loop below falls due one idle period after
-	// this stamp, so each wait runs only what is left of that period.
 	proven := c.Now()
 	if l.OnConnected != nil {
 		l.OnConnected()
@@ -145,8 +106,6 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		reached := errors.Is(waitCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if notification != nil {
-			// The connection carried it, which is a round trip of its own; stamped before
-			// OnNotify, whose work is the caller's and proves nothing further.
 			proven = c.Now()
 			if l.OnNotify != nil {
 				l.OnNotify(notification.Channel, notification.Payload)
@@ -161,9 +120,6 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 		if !reached {
 			return true, fmt.Errorf("wait for a notification: %w", err)
 		}
-		// The wait ran out the idle period since the last proven round trip. pgx keeps the
-		// connection open when a wait ends at its deadline, so the same connection answers the
-		// ping; one that has gone half-open fails it at pingTimeout.
 		pingCtx, cancel := c.WithTimeout(ctx, l.pingWait())
 		err = conn.Ping(pingCtx)
 		cancel()
@@ -177,8 +133,6 @@ func (l *Listener) listen(ctx context.Context) (listened bool, err error) {
 	}
 }
 
-// statement listens on every channel in one round trip: with no arguments pgx sends it over the
-// simple protocol, which runs every statement in it.
 func (l *Listener) statement() string {
 	if len(l.Channels) == 0 {
 		return ""
@@ -186,15 +140,12 @@ func (l *Listener) statement() string {
 	return "listen " + strings.Join(l.Channels, "; listen ")
 }
 
-// close closes conn within the ping timeout on the listener's clock, so a half-open connection's
-// Terminate cannot hold the listener; closing a connection pgx has already closed does nothing.
 func (l *Listener) close(conn *pgx.Conn) {
 	ctx, cancel := l.clock().WithTimeout(context.Background(), l.pingWait())
 	defer cancel()
 	_ = conn.Close(ctx)
 }
 
-// clock is the clock the listener's waits run on: Clock, or clock.Real() where that is nil.
 func (l *Listener) clock() clock.Clock {
 	if l.Clock == nil {
 		return clock.Real()
@@ -209,9 +160,6 @@ func (l *Listener) idle() time.Duration {
 	return l.ListenIdle
 }
 
-// owner is the prefix of the one line Run logs: the subsystem Owner names, or dispatch for a
-// listener that names none, which is the prefix this line carried for its whole life as
-// Dispatch's own (Owner says why that fallback is the old text and not the empty prefix).
 func (l *Listener) owner() string {
 	if l.Owner == "" {
 		return "dispatch"
