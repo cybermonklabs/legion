@@ -172,7 +172,7 @@ A socket value is:
 
 - a field read from a socket value, such as `resp.Body`;
 
-- a value whose source the walk cannot see (see "The reach of a test"), or the result of a call that does not resolve, where its type is an interface that `net.Conn`, one of `net`'s connection types, `*tls.Conn`, `*http.Transport`, `io.ReadWriteCloser` or `http.ResponseWriter` implements, such as `io.Writer`, `io.Reader` or `any`.
+- a value whose source the walk cannot see (see "The reach of a test"), or the result of a call that does not resolve, where its type is an interface that `net.Conn`, one of `net`'s connection types, `*tls.Conn`, `*http.Transport`, `io.ReadWriteCloser` or `http.ResponseWriter` implements and the test binary links that type's package, such as `io.Writer`, `io.Reader` or `any`.
 
 A NATS connection that is not in-process is a socket value too where a value of a type none of the NATS client's holds it, such as an `io.Closer`; a value of a NATS type is judged by the NATS rules above.
 A value of `error`, `context.Context` or `fmt.Stringer` is never a socket value.
@@ -275,7 +275,7 @@ The tables of locations and values they still fill are shared under locks, and t
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
 It follows every value of three kinds of type: functions, the NATS client's types, and interfaces the repository declares.
 Of every other interface but `error`, `context.Context` and `fmt.Stringer`, and of each pointer to a struct type declared outside the repository, it follows the socket values (see "clock") alone: a location of such a type holds socket values and NATS connections and nothing else.
-Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
+Its locations are each variable, parameter and result; each struct field, one location for that field of every value of the struct type; one location for each element or key type, by type identity as `types.Identical` reads it, so a parameter name or an alias makes no second location, shared by the elements of every slice, array, map and channel and the keys of every map of that type, so aliasing, `copy`, `slices.Clone`, a comma-ok lookup and passing a container to a callee hide no value; and each call's results.
 Its values are a function or method, a function literal, a value code outside the repository made (by the call that made it), a NATS connection (by its `Connect` call), the dynamic type of a value converted to an interface the repository declares, a value the walk cannot see, with why, and a socket value, with where it comes from.
 
 A call resolves through these rules, and through nothing else:
@@ -295,8 +295,10 @@ A call resolves through these rules, and through nothing else:
   It resolves, and where it names a function or method outside the repository, such as a method value `conn.Close`, it is classified as that function.
   A function value that a call of code outside the repository returns may call each function value that call was handed, so a body handed to `sync.OnceFunc` runs where the function `sync.OnceFunc` returns is called.
 
-Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address is taken, a value a range over a function yields, a call of a value of a type parameter's type, and what code outside the repository passes a parameter of a function it is handed.
+Any other value does not resolve: a type assertion, a type switch's variable, a value read through a pointer, a variable, a field or an element whose address a package the test binary links takes, a value a range over a function yields, a call of a value of a type parameter's type, and what code outside the repository passes a parameter of a function it is handed.
 A call through such a value does not resolve, and neither does a call of a method of an interface the repository declares on such a value, since the walk cannot see its dynamic type.
+A type assertion, a map index and a receive in the comma-ok form give their value as the single-value form does, and each result of a call passed as all of another call's arguments, `f(g())`, is an argument of its own.
+A call through a function value that holds no value the walk can see, or through a method of an interface the repository declares on a value that holds no dynamic type the walk can see, reaches no callee and does not resolve either, and takes its candidates (see "Against the base") as any call that does not resolve does.
 
 Where these rules are silent, the inventory reads code as follows:
 
@@ -324,7 +326,8 @@ A test's own fixpoint judges such a call with the functions its own reach uses a
 The inventory writes timestamped phase-start, progress and phase-end lines to standard error, which `architecture.sh` streams live and keeps as `logs/inventory.err`.
 Each line identifies the head or base, module and build, and the binary or test where the phase has one, with completed units, a total where known and elapsed time.
 Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs and compared commits, and the base pass records cache hits and misses.
-For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, and for each test binary the roots and bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
+For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time.
+The line before the last, `calls the binaries' fixpoints reach that reach no callee: N (base M)`, counts the calls the binaries' fixpoints reach that reach no callee, at the head and at the base.
 Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's per-test fixpoints took running at once).
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
@@ -348,7 +351,7 @@ A piece of evidence in the test's own reach is keyed by the test.
 A piece outside it that the binary's reach holds is keyed by the test binary and its build, so a new test adds none of those.
 A piece the test's own fixpoint holds outside both reaches, such as one a candidate from the test's own uses brings into a body of the binary's reach, is keyed by the test.
 
-Each piece of evidence has one key for each bubble that reaches it, and no key holds a position:
+Each piece of evidence has one key for each bubble that reaches it, each callee and each reason below, and no key holds a position:
 
 - the row;
 
@@ -358,9 +361,9 @@ Each piece of evidence has one key for each bubble that reaches it, and no key h
 
 - for the clock row, the bubble that reaches it: its holder, the function that starts it, qualified the same way, and its callee, `testing/synctest.Test` or `testing/synctest.Run`;
 
-- the callee: a resolved callee's full name, such as `net.Dial`, `(net.Conn).Close` or `io.WriteString`, a marker's full name, and an unresolved call's expression without its arguments;
+- the callee: a resolved callee's full name, such as `net.Dial`, `(net.Conn).Close` or `io.WriteString`, a marker's full name, and an unresolved call's expression without its arguments; a call that takes a socket value is keyed once by each callee outside the repository it reaches;
 
-- for a call that does not resolve and for a bubble whose callback the walk cannot see, the reason the runner gives, with each ` (file:line)`, each literal's position and each line number taken out.
+- for a call that does not resolve and for a bubble whose callback the walk cannot see, each distinct reason the runner gives, with each ` (file:line)`, each literal's position and each line number taken out, one key for each, so a reason that joins a call adds a key and changes no other; the piece prints its first reason and how many more there are.
 
 The rows count the occurrences of each key at the head and at the base.
 A clock occurrence is one bubble start and one call site; any other occurrence is one call site.
@@ -379,8 +382,8 @@ A key the base holds fails its row however many occurrences the base holds, with
 - a test that reaches real NATS in a package whose logic status cannot be read.
 
 For a value read through a pointer, the place is any target of a pointer of that type: a write there is a store through such a pointer, `*p = v`, or a `Store`, `Swap` or `CompareAndSwap` of `&v` into a `sync/atomic` `Pointer` of it.
-Otherwise the place is the variable, field or element whose address is taken, and a write there is a store into it.
-An address-taken variable, field or element is a target of a pointer of its type, wherever the code takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
+Otherwise the place is the variable, field or element whose address a package the test binary links takes, and a write there is a store into it.
+An address-taken variable, field or element is a target of a pointer of its type, wherever a package the test binary links takes the address: a store into it writes every target of such a pointer, and a store through such a pointer writes it.
 A parameter flows to the place where its function writes the parameter's value there, directly or through the locations the value reaches in two steps of that function's body, as `setRefused` stores its parameter into an `atomic.Pointer` that `knownRefused` reads.
 The finding's own fixpoint is the test's own for a test-keyed finding, and the binary's `TestMain` and initializer reach for a binary-keyed one.
 Shared package state, where another test or `TestMain` can leave a value, is every target of a pointer, since a read through a pointer names no target; an address-taken package-level variable of a package the binary links; and an address-taken field, and the elements and keys of a type, that the binary's package-level variables hold, through pointers, struct fields and containers, as a test's own fixpoint takes them from the binary's (see "The reach of a test").
@@ -395,7 +398,7 @@ A literal matches an unused base literal with identical text in the same enclosi
 The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
 A test-keyed finding's candidates come from the test's own fixpoint, the test-body reach with the binary's `TestMain` and initializer reach; a binary-keyed finding's from the `TestMain` and initializer reach alone.
 The candidates of a call through a method of an interface are that method of each runtime type of the reach that implements the interface (`types.Implements`).
-Those of a call through a function value the walk cannot see, and of a bubble's callback the walk cannot see, are the functions, method values and function literals of its signature that the reach uses as values, and such a bubble runs each of them.
+Those of a call through a function value the walk cannot see or that holds no value the walk can see, and of a bubble's callback the walk cannot see, are the functions, method values and function literals of an identical signature, as `types.Identical` reads it, that the reach uses as values, and such a bubble runs each of them.
 The binary's own fixpoint, which the walks read, takes no candidates.
 A candidate matters only to a call that does not resolve in a bubble, in a logic package whose test binary links NATS, or with the signature of a function that reaches `synctest.Test` or `synctest.Run`, and each of those gives the test its own fixpoint.
 

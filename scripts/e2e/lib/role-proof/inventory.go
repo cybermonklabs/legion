@@ -133,9 +133,12 @@ type runner struct {
 	changedPkgs, changedTests map[string]bool
 	records, shared           []testRecord
 	basePhases                map[string]time.Duration
-	baseCache                 string
-	baseTreeID                string
-	baseModules               []baseModule
+	// noCallee counts the calls the binaries' fixpoints reach that reach no callee, and
+	// baseNoCallee the base pass's.
+	noCallee, baseNoCallee int
+	baseCache              string
+	baseTreeID             string
+	baseModules            []baseModule
 	// failed names, in the base pass's runner, each module and build whose listing failed, with
 	// the first problem.
 	failed map[string]string
@@ -351,6 +354,7 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	if rep.BaseModules == nil {
 		rep.BaseModules = []baseModule{}
 	}
+	r.progress("calls the binaries' fixpoints reach that reach no callee: %d (base %d)", r.noCallee, r.baseNoCallee)
 	var phases []string
 	for _, phase := range phaseNames {
 		phases = append(phases, fmt.Sprintf("%s %s (base %s)", phase, seconds(r.phases[phase]), seconds(r.basePhases[phase])))

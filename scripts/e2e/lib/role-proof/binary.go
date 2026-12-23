@@ -5,6 +5,7 @@ package main
 import (
 	"go/ast"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -14,13 +15,16 @@ import (
 
 // binary is one test binary's fixpoint: every body its tests, benchmarks, fuzz targets,
 // examples, TestMain and its packages' initializers reach, solved once, and what each test's walk
-// reads from it.
+// reads from it. Its facts come from the packages it links alone: taken, what they take the
+// address of, and sockets, the socket types they declare.
 type binary struct {
 	p       *program
 	id      string
 	testIDs []string
 	linked  map[*typedPkg]bool
 	pkgs    []*typedPkg
+	taken   addresses
+	sockets []types.Type
 	// shared are the bodies every test of the binary runs with: its TestMain and its packages'
 	// init functions and variable initializers; common is what the call graph reaches from them.
 	shared      []*funcNode
@@ -33,14 +37,17 @@ type binary struct {
 	succ        map[*funcNode][]*funcNode
 	seedState   *state
 	heldState   *heldTypes
-	statePlaces map[string]bool
+	statePlaces map[place]bool
 	// hidden guards the seed's hidden-bubble verdicts, which the per-test fixpoints, running at
 	// once, ask for: seedUses and seedStarts are what the seed's reach uses as values, and
-	// seedHidden the verdict of each call asked about.
+	// seedHidden the verdict of each call asked about. holdersMu guards holders, the memo of
+	// couldHoldSocket, which they ask too.
 	hidden     sync.Mutex
 	seedUses   []*funcNode
 	seedStarts []*types.Func
 	seedHidden map[*callSite]string
+	holdersMu  sync.RWMutex
+	holders    map[types.Type]bool
 }
 
 // bubbleSig is a signature through which a call that does not resolve may start a bubble the
@@ -51,13 +58,16 @@ type bubbleSig struct {
 	desc string
 }
 
-// newBinary solves one test binary from every body go test can start it at.
+// newBinary solves one test binary from every body go test can start it at, with the facts of the
+// packages it links, deps by the listing's ids.
 func (p *program) newBinary(importPath string, deps []string) *binary {
 	b := &binary{
 		p:       p,
 		id:      importPath + ".test",
 		testIDs: []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"},
 		linked:  map[*typedPkg]bool{},
+		taken:   addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
+		holders: map[types.Type]bool{},
 	}
 	for _, id := range append(slices.Clone(b.testIDs), deps...) {
 		if t := p.l.typed[id]; t != nil && t.types != nil {
@@ -66,6 +76,13 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	}
 	for t := range b.linked {
 		b.pkgs = append(b.pkgs, t)
+		maps.Copy(b.taken.vars, p.taken[t].vars)
+		maps.Copy(b.taken.elems, p.taken[t].elems)
+	}
+	for _, st := range p.sockets {
+		if slices.Contains(deps, st.path) {
+			b.sockets = append(b.sockets, st.t)
+		}
 	}
 	slices.SortFunc(b.pkgs, func(x, y *typedPkg) int { return strings.Compare(x.id, y.id) })
 	var tests []*funcNode
@@ -96,7 +113,7 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 		}
 	}
 	b.roots = len(b.shared) + len(tests)
-	b.state = newState(p, nil)
+	b.state = newState(b, nil)
 	for _, root := range append(slices.Clone(b.shared), tests...) {
 		b.state.activate(root)
 	}
@@ -178,7 +195,7 @@ func (b *binary) walk(test *funcNode) reached {
 // testFixpoint solves the test's own fixpoint on the binary's seed, walking candidates, and reads
 // its evidence.
 func (b *binary) testFixpoint(test *funcNode) reached {
-	s := newState(b.p, b.seed())
+	s := newState(b, b.seed())
 	s.candidates = true
 	s.activate(test)
 	s.settle()
@@ -322,7 +339,7 @@ func (b *binary) bubbleSigs() []bubbleSig {
 		}
 		sig := withoutRecv(use.sig)
 		if !slices.ContainsFunc(sigs[first:], func(have bubbleSig) bool { return types.Identical(have.sig, sig) }) {
-			sigs = append(sigs, bubbleSig{sig: sig, desc: use.describe(p.fset)})
+			sigs = append(sigs, bubbleSig{sig: sig, desc: use.name(p.fset)})
 		}
 	}
 	return sigs
@@ -354,7 +371,7 @@ func (b *binary) seed() *state {
 		return b.seedState
 	}
 	p := b.p
-	seed := newState(p, nil)
+	seed := newState(b, nil)
 	seed.candidates = true
 	held := b.held()
 	for v, n := range p.vars {
@@ -373,7 +390,7 @@ func (b *binary) seed() *state {
 		}
 	}
 	for _, t := range held.elems {
-		if n := p.elems[types.TypeString(t, nil)]; n != nil {
+		if n := p.elemNodeOf(t); n != nil {
 			for _, o := range b.state.objects(n) {
 				seed.add(n, o)
 			}
@@ -398,7 +415,7 @@ func (b *binary) seed() *state {
 // struct fields and containers, found once.
 func (b *binary) held() *heldTypes {
 	if b.heldState == nil {
-		b.heldState = &heldTypes{}
+		b.heldState = &heldTypes{p: b.p}
 		for _, t := range b.pkgs {
 			scope := t.types.Scope()
 			for _, name := range scope.Names() {
@@ -416,28 +433,65 @@ func (b *binary) held() *heldTypes {
 // pointer names no target; an address-taken package-level variable of a package the binary
 // links; and an address-taken field, and the elements and keys of a type, that its package-level
 // variables hold, as the seed takes them.
-func (b *binary) sharedPlaces(places map[string]bool) map[string]bool {
+func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
 	if b.statePlaces == nil {
 		held := b.held()
-		b.statePlaces = map[string]bool{}
+		b.statePlaces = map[place]bool{}
 		fields := map[*types.Var]bool{}
 		for _, f := range held.fields {
 			fields[f] = true
 		}
-		for v := range b.p.addr {
+		for v := range b.taken.vars {
 			if fields[v] || (!v.IsField() && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() && b.linked[b.p.repo[v.Pkg()]]) {
-				b.statePlaces[b.p.varPlaces(v)[0]] = true
+				b.statePlaces[varPlace(v)] = true
 			}
 		}
 		for _, t := range held.elems {
-			b.statePlaces[elemPlaces(t)[0]] = true
+			b.statePlaces[place{kind: placeElement, t: t}] = true
 		}
 	}
-	shared := map[string]bool{}
-	for place := range places {
-		if strings.HasPrefix(place, "pointer ") || b.statePlaces[place] {
-			shared[place] = true
+	shared := map[place]bool{}
+	for pl := range places {
+		if pl.kind == placePointer || b.statePlaces[pl] {
+			shared[pl] = true
 		}
 	}
 	return shared
+}
+
+// couldHoldSocket reports whether a value of the type whose source the walk cannot see is a
+// socket value in the binary: the type is an interface carriesSocket takes that a socket type of
+// a package the binary links implements.
+func (b *binary) couldHoldSocket(t types.Type) bool {
+	if !b.p.carriesSocket(t) {
+		return false
+	}
+	t = b.p.intern(t)
+	b.holdersMu.RLock()
+	holds, ok := b.holders[t]
+	b.holdersMu.RUnlock()
+	if ok {
+		return holds
+	}
+	if iface, ok := t.Underlying().(*types.Interface); ok {
+		holds = slices.ContainsFunc(b.sockets, func(st types.Type) bool { return types.Implements(st, iface) })
+	}
+	b.holdersMu.Lock()
+	b.holders[t] = holds
+	b.holdersMu.Unlock()
+	return holds
+}
+
+// noCallee counts the calls of the binary's fixpoint that reach no callee, each a call through a
+// function value or an interface the repository declares that holds no value the walk can see.
+func (b *binary) noCallee() int {
+	n := 0
+	for _, fn := range b.state.order {
+		for _, site := range b.p.template(fn).calls {
+			if len(b.state.siteCallees(site)) == 0 {
+				n++
+			}
+		}
+	}
+	return n
 }

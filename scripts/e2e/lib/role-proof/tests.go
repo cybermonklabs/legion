@@ -377,7 +377,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			activity := r.activity("fixpoint", unit, 0)
 			b = p.newBinary(importPath, links)
 			activity.end()
-			r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
+			none := b.noCallee()
+			r.noCallee += none
+			r.progress("binary %s: its fixpoint from %s reaches %s in %s; %s reach no callee", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started), count(none, "call", "calls"))
 		}
 	}
 	// walkedTest is one test as its walk left it, and as its own fixpoint left it where it needs

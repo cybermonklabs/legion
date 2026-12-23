@@ -269,7 +269,7 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 		}
 	}
 	r.progress("cache file=%q held=%d missing=%d", cache, len(held), len(b.wanted))
-	defer func() { r.basePhases = b.phases }()
+	defer func() { r.basePhases, r.baseNoCallee = b.phases, b.noCallee }()
 	tree, err := indexTree(b.headTree)
 	if err != nil {
 		r.finding("boundary", "the base's tree cannot be read: %v", err)

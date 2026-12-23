@@ -285,10 +285,14 @@ type bubbleStart struct {
 	pos      token.Pos
 }
 
+// unresolvedCall is a call that does not resolve: why, as its evidence prints it, the reasons it
+// is keyed by, one for each distinct reason with its positions taken out, and whether one of its
+// callees is a repository function whose body the walk cannot enter.
 type unresolvedCall struct {
-	site   *callSite
-	why    string
-	defect bool
+	site    *callSite
+	why     string
+	reasons []string
+	defect  bool
 }
 
 // bodyRead is what one body contributes to the evidence of every reach that holds it: its items,
@@ -399,8 +403,11 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 	}
 	if len(unseen) > 0 {
 		slices.Sort(unseen)
-		reason := "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: " + unseen[0]
-		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: types.ExprString(b.site.call) + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
+		const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
+		text := types.ExprString(b.site.call) + ": " + cannotSee + unseen[0]
+		for _, why := range reasonKeys(unseen) {
+			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true}, b.holder})
+		}
 	}
 	seen := map[*funcNode]bool{}
 	for len(queue) > 0 {
@@ -445,6 +452,17 @@ func noPositions(text string) string {
 		text = re.ReplaceAllString(text, replace)
 	}
 	return text
+}
+
+// reasonKeys are the distinct reasons of a call's whys, each with its positions taken out, sorted:
+// a call is keyed once by each, so a reason that joins a call adds a key and changes no other.
+func reasonKeys(whys []string) []string {
+	keys := make([]string, 0, len(whys))
+	for _, why := range whys {
+		keys = append(keys, noPositions(why))
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // reachOf reads a test's evidence from the bodies its reach holds, or with no test the evidence
@@ -547,8 +565,11 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			c = r.bin.seedHiddenBubble(u.site)
 		}
 		if c != "" {
-			reason := fmt.Sprintf("%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see", u.why, c)
-			items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: types.ExprString(u.site.call) + ": " + reason, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: types.ExprString(u.site.call.Fun), reason: reason, defect: u.defect, call: u.site}, u.site.holder})
+			const hides = "%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see"
+			text := types.ExprString(u.site.call) + ": " + fmt.Sprintf(hides, u.why, c)
+			for _, why := range u.reasons {
+				items = append(items, heldItem{item{kind: kindClockUnresolved, pos: u.site.call.Pos(), text: text, in: u.site.holder.holder(), site: u.site.call.Pos(), callee: types.ExprString(u.site.call.Fun), reason: fmt.Sprintf(hides, why, c), defect: u.defect, call: u.site}, u.site.holder})
+			}
 		}
 	}
 	record := func(list, text string, it item, holder *funcNode, bubbles []bubbleRef) {
@@ -662,15 +683,15 @@ func (r *reader) countedTarget(it item, st *state) string {
 			lost = st.sourceObjects(it.call.args[i])
 		}
 	case it.call.iface != nil:
-		lost = st.sourceObjects(it.call.recv)
+		lost = append(st.sourceObjects(it.call.recv), st.siteCallees(it.call)...)
 	default:
 		lost = st.siteCallees(it.call)
 	}
-	places := map[string]bool{}
+	places := map[place]bool{}
 	for _, o := range lost {
 		if o.kind == objUnknown {
-			for _, place := range o.places {
-				places[place] = true
+			for _, pl := range o.places {
+				places[pl] = true
 			}
 		}
 	}
@@ -692,7 +713,7 @@ func (r *reader) countedTarget(it item, st *state) string {
 
 // writesTo describes each write to one of places by code the range adds or alters that st holds:
 // an assignment, or an argument passed to a repository parameter that flows there.
-func writesTo(st *state, places map[string]bool) []string {
+func writesTo(st *state, places map[place]bool) []string {
 	p := st.p
 	var why []string
 	for _, a := range p.altered {
@@ -700,9 +721,9 @@ func writesTo(st *state, places map[string]bool) []string {
 			continue
 		}
 		t := p.template(a)
-		for _, place := range writtenPlaces(p, t, nil) {
-			if places[place] {
-				why = append(why, fmt.Sprintf("%s assigns a value to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(place)))
+		for _, pl := range writtenPlaces(st, t, nil) {
+			if places[pl] {
+				why = append(why, fmt.Sprintf("%s assigns a value to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(p.placeText(pl))))
 			}
 		}
 		for _, site := range t.calls {
@@ -723,9 +744,9 @@ func writesTo(st *state, places map[string]bool) []string {
 					if pn == nil || i >= len(site.args) || len(site.args[i]) == 0 {
 						continue
 					}
-					for _, place := range writtenPlaces(p, p.template(f), pn) {
-						if places[place] {
-							why = append(why, fmt.Sprintf("%s passes a value to %s's parameter %s, which flows to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(f.describe(p.fset)), params.At(i).Name(), noPositions(place)))
+					for _, pl := range writtenPlaces(st, p.template(f), pn) {
+						if places[pl] {
+							why = append(why, fmt.Sprintf("%s passes a value to %s's parameter %s, which flows to %s, where the call reads the value it calls through", noPositions(a.describe(p.fset)), noPositions(f.describe(p.fset)), params.At(i).Name(), noPositions(p.placeText(pl))))
 						}
 					}
 				}
@@ -735,15 +756,28 @@ func writesTo(st *state, places map[string]bool) []string {
 	return why
 }
 
-// writtenPlaces lists the places a body's template writes: every place it writes, or with from
-// set, the places it writes a value of from to, directly or through the locations from flows to
-// in two steps.
-func writtenPlaces(p *program, t *template, from *node) []string {
+// writtenPlaces lists the places a body's template writes in st's binary: every place it writes,
+// or with from set, the places it writes a value of from to, directly or through the locations
+// from flows to in two steps. A read of a variable or field whose address no package the binary
+// links takes is that variable's or field's own location here.
+func writtenPlaces(st *state, t *template, from *node) []place {
+	own := map[*node]*node{}
+	for _, r := range t.unseen {
+		if r.v != nil && !st.bin.taken.vars[r.v] {
+			own[r.node] = r.vn
+		}
+	}
+	location := func(n *node) *node {
+		if vn := own[n]; vn != nil {
+			return vn
+		}
+		return n
+	}
 	reach := map[*node]bool{from: true}
 	if from != nil {
 		for range 2 {
 			for _, f := range t.flows {
-				if f.from.obj == nil && reach[f.from.node] {
+				if f.from.obj == nil && reach[location(f.from.node)] {
 					reach[f.to] = true
 				}
 			}
@@ -754,13 +788,13 @@ func writtenPlaces(p *program, t *template, from *node) []string {
 			return true
 		}
 		for _, src := range srcs {
-			if src.obj == nil && reach[src.node] {
+			if src.obj == nil && reach[location(src.node)] {
 				return true
 			}
 		}
 		return false
 	}
-	var out []string
+	var out []place
 	for _, w := range t.writes {
 		if holds(w.from) {
 			out = append(out, w.place)
@@ -768,7 +802,7 @@ func writtenPlaces(p *program, t *template, from *node) []string {
 	}
 	for _, f := range t.flows {
 		if holds([]source{f.from}) {
-			out = append(out, p.placesOf(f.to)...)
+			out = append(out, st.placesOf(f.to)...)
 		}
 	}
 	return out
@@ -800,7 +834,7 @@ func (s *state) where(it item, test *funcNode) string {
 
 // calleeSig is the signature of a call's callee as the type of a function value, or nil.
 func calleeSig(site *callSite) *types.Signature {
-	callee := site.holder.pkg.info.TypeOf(site.call.Fun)
+	callee := site.holder.pkg.info.TypeOf(site.call.Fun) // a call's callee is one value, never a tuple
 	if callee == nil {
 		return nil
 	}
@@ -836,7 +870,7 @@ func (s *state) hiddenBubble(site *callSite, uses []*funcNode, starts []*types.F
 	if found == nil {
 		return ""
 	}
-	return found.describe(s.p.fset)
+	return found.name(s.p.fset)
 }
 
 // startsBubble reports whether a body reaches testing/synctest's Test or Run: by a call of one,
@@ -913,10 +947,12 @@ func (s *state) startsBubble(n *funcNode) bool {
 }
 
 // classify reads one call of the reach: a callee the walk cannot see, an interface value whose
-// dynamic type it cannot see, a socket operation, a method of an interface the repository
-// declares called on a NATS value of a real connection, a socket handed to code outside the
-// repository, a call that takes a socket value, a natsd process, a synctest bubble, and synctest's
-// own start handed to code outside.
+// dynamic type it cannot see, a call that reaches no callee at all, a socket operation, a method of
+// an interface the repository declares called on a NATS value of a real connection, a socket
+// handed to code outside the repository, a call that takes a socket value, a natsd process, a
+// synctest bubble, and synctest's own start handed to code outside. A call is keyed once by each
+// distinct reason, and by each callee, so no key of it changes when another reason or callee
+// joins it.
 func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleStart, unresolved *[]unresolvedCall) {
 	holder := site.holder
 	info := holder.pkg.info
@@ -946,7 +982,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		case o.kind == objUnknown:
 			unseen = append(unseen, o.why)
 		case o.kind == objFunc && s.p.decls[o.fn] == nil && s.p.inRepo(o.fn.Pkg()):
-			unseen = append(unseen, funcLabel(o.fn)+", a repository function whose body the walk cannot enter")
+			unseen = append(unseen, o.fn.FullName()+", a repository function whose body the walk cannot enter")
 			defect = true
 		}
 		if origin := s.socketOrigin(o); origin != "" {
@@ -969,17 +1005,31 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			add(kindSocket, site.call.Pos(), funcLabel(site.method)+" on a NATS value of a connection that is not in-process", site.method.FullName(), "")
 		}
 	}
+	// A call reaches no callee only through a function value or an interface the repository
+	// declares, where the walk sees no value: every other call has its function or method. The
+	// candidates a state that walks them takes for such a call leave it one that does not resolve.
+	if s.reachesNoCallee(site) && len(unseen) == 0 {
+		reason := "a function value that holds no value the walk can see"
+		if site.iface != nil {
+			reason = "an interface value that holds no dynamic type the walk can see"
+		}
+		unseen = append(unseen, reason)
+	}
 	if len(unseen) > 0 {
 		slices.Sort(unseen)
+		reasons := reasonKeys(unseen)
 		why := unseen[0]
 		if len(unseen) > 1 {
 			why += fmt.Sprintf(" (and %d more)", len(slices.Compact(unseen))-1)
 		}
-		add(kindUnresolved, site.call.Pos(), types.ExprString(site.call)+": "+why, expr, why)
-		it := &(*items)[len(*items)-1].it
-		it.defect = defect
-		it.call = site
-		*unresolved = append(*unresolved, unresolvedCall{site, why, defect})
+		text := types.ExprString(site.call) + ": " + why
+		for _, reason := range reasons {
+			add(kindUnresolved, site.call.Pos(), text, expr, reason)
+			it := &(*items)[len(*items)-1].it
+			it.defect = defect
+			it.call = site
+		}
+		*unresolved = append(*unresolved, unresolvedCall{site, why, reasons, defect})
 	}
 	callsOutside := false
 	var outsideNames []string
@@ -999,7 +1049,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		name := nameOf(o)
 		outsideNames = append(outsideNames, name)
 		for i, arg := range site.argExprs {
-			t := info.TypeOf(arg)
+			t := site.argTypes[i]
 			typeName := socketType(t)
 			if typeName == "" || (isNATSConn(t) && !s.onRealConnection(site.args[i])) {
 				continue
@@ -1013,7 +1063,7 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 			}
 			if fn.Pkg() != nil && fn.Pkg().Path() == "os/exec" && recvTypeName(fn) == "" && (fn.Name() == "Command" || fn.Name() == "CommandContext") {
 				for _, arg := range site.argExprs {
-					if tv := info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String {
+					if tv := info.Types[arg]; tv.Value != nil && tv.Value.Kind() == constant.String { // a constant is never a tuple
 						if value := constant.StringVal(tv.Value); path.Base(value) == "natsd" || path.Base(value) == "nats-server" {
 							add(kindNATS, site.call.Pos(), fmt.Sprintf("exec.%s(%q)", fn.Name(), value), name, "")
 						}
@@ -1042,7 +1092,11 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 		for i, arg := range site.argExprs {
 			for _, a := range s.sourceObjects(site.args[i]) {
 				if a.kind == objFunc && isSynctestStart(a.fn) {
-					reason := fmt.Sprintf("passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", a.fn.Name(), outside)
+					to := outside
+					if o.kind == objFunc {
+						to = o.fn.FullName()
+					}
+					reason := fmt.Sprintf("passes testing/synctest.%s to %s, outside the repository, so the bubble it starts cannot be judged", a.fn.Name(), to)
 					add(kindClockUnresolved, arg.Pos(), types.ExprString(site.call)+": "+reason, name, reason)
 				}
 			}
@@ -1050,14 +1104,16 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 	}
 	if !operates && (callsOutside || site.iface != nil) {
 		if taken := s.socketTaken(site, !callsOutside); taken != "" {
-			name := ""
+			var names []string
 			if callsOutside {
 				slices.Sort(outsideNames)
-				name = strings.Join(slices.Compact(outsideNames), " or ")
+				names = slices.Compact(outsideNames)
 			} else {
-				name = site.method.FullName()
+				names = []string{site.method.FullName()}
 			}
-			add(kindBubbleSocket, site.call.Pos(), fmt.Sprintf("%s takes a socket value: %s", expr, taken), name, "")
+			for _, name := range names {
+				add(kindBubbleSocket, site.call.Pos(), fmt.Sprintf("%s takes a socket value: %s", expr, taken), name, "")
+			}
 		}
 	}
 }
@@ -1066,7 +1122,6 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 // argument, or "": a socket value, or a NATS connection that is not in-process, held by a value of
 // a type that is not one of the NATS client's, which the NATS rules judge.
 func (s *state) socketTaken(site *callSite, recvOnly bool) string {
-	info := site.holder.pkg.info
 	var origins []string
 	look := func(t types.Type, srcs []source) {
 		if isNATS(t) {
@@ -1079,19 +1134,11 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 		}
 	}
 	if site.recvExpr != nil {
-		look(info.TypeOf(site.recvExpr), site.recv)
+		look(site.recvType, site.recv)
 	}
 	if !recvOnly {
-		if site.tuple != nil {
-			if tuple, ok := info.TypeOf(site.argExprs[0]).(*types.Tuple); ok {
-				for i, srcs := range site.tuple {
-					look(tuple.At(i).Type(), srcs)
-				}
-			}
-		} else {
-			for i, srcs := range site.args {
-				look(info.TypeOf(site.argExprs[i]), srcs)
-			}
+		for i, srcs := range site.args {
+			look(site.argTypes[i], srcs)
 		}
 		for _, e := range site.argElems {
 			if e != nil {
