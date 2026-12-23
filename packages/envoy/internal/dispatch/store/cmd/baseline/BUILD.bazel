@@ -100,7 +100,9 @@ baseline_history(
 )
 
 # The proof builds every historical driver from the declared Git fixture and its Go module proxy.
-# It runs in every merge group, not on each pull request that reaches the store.
+# It runs in every merge group, not on each pull request that reaches the store. Its three driver
+# builds, two history passes and one upgrade took 52 s on a build-cluster runner and 214 s in a
+# gVisor pod, so its deadline is above moderate's 300 s.
 # keep
 go_test_part(
     name = "baseline_prove_test",
@@ -115,7 +117,7 @@ go_test_part(
         ]),
     ],
     data = [":baseline_history"],
-    deadline = 840,
+    deadline = 480,
     env = {
         "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
         "CGO_ENABLED": "0",

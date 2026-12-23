@@ -22,12 +22,13 @@ var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
 // OpenBeforeVersionForm returns a store on a new database carrying every embedded migration but
-// the three of the version form (VersionFormMigrations): the schema of the release before the
-// version form, with every migration of main, those numbered after the version form's among them,
-// and without the version form. A tool that reads or fills a database before this release's
-// migrations run meets it (`envoy-dispatch census`, `dispatch-seed --no-migrate`). Each call
-// clones a template made once (OpenFrom), with autovacuum off for embeddings as in Open
-// (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// the three of the version form (VersionFormMigrations) and each baseline that covers one of them,
+// whose other files it applies one by one: the schema of the release before the version form,
+// with every migration of main, those numbered after the version form's among them, and without
+// the version form. A tool that reads or fills a database before this release's migrations run
+// meets it (`envoy-dispatch census`, `dispatch-seed --no-migrate`). Each call clones a template
+// made once (OpenFrom), with autovacuum off for embeddings as in Open (migrateWith). It skips t
+// when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, beforeVersionFormKey, func(databaseURL string) error {

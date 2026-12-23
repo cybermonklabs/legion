@@ -23,7 +23,7 @@ const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
 // main's history into it (.github/scripts/fetch-main-history.sh), as a clone's fetch does.
 const mainRef = "refs/remotes/origin/main"
 
-// driverPath is where buildDriver adds the driver to a commit's archive: inside the module, so it
+// driverPath is where buildDriverMain adds a driver to a commit's archive: inside the module, so it
 // may import the commit's internal packages.
 const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 
@@ -114,19 +114,12 @@ func main() {
 // A test can cut several sets at once, but its child Go builds share the pod's memory.
 var driverBuildMu sync.Mutex
 
-// buildDriver builds the driver of commit, a commit of the checkout repo, in dir, and answers the
-// binary's path. It builds from git archive of the commit's packages/envoy, as
-// packages/envoy/scripts/build-dispatch-build.sh builds an earlier commit, so it makes no worktree
-// and changes no ref. Go selects the needed toolchain and builds with the historical module's
-// dependencies, with no workspace. The archive is removed once the binary is built.
-func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
-}
-
-func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
-}
-
+// buildDriverMain builds main, a driver's source, into the archive of commit, a commit of the
+// checkout repo, in dir, and answers the binary's path. It builds from git archive of the commit's
+// packages/envoy, as packages/envoy/scripts/build-dispatch-build.sh builds an earlier commit, so it
+// makes no worktree and changes no ref. It builds with the historical module's dependencies, with
+// no workspace, under toolchain as GOTOOLCHAIN ("auto" where it is empty). The archive is removed
+// once the binary is built.
 func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()

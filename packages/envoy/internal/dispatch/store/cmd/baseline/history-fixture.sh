@@ -38,6 +38,10 @@ upstream=$work/upstream
 "$git" -C "$upstream" config remote.origin.promisor true
 "$git" -C "$upstream" config remote.origin.partialCloneFilter blob:none
 "$git" -C "$upstream" fetch -q --no-tags --depth="$depth" --filter=blob:none origin "$main"
+# Every later read of a missing object fails rather than fetch it on its own: a pin below the depth
+# or off main would otherwise fetch its history before the check below refuses it, and a blob the
+# one request below missed would be fetched one request at a time.
+export GIT_NO_LAZY_FETCH=1
 
 for pin in "${pins[@]}"; do
   if ! "$git" -C "$upstream" merge-base --is-ancestor "$pin" "$main"; then

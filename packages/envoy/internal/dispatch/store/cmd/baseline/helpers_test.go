@@ -195,6 +195,16 @@ func editedFixtureFile() crafted {
 	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original + "-- an accepted comment edit\n"}
 }
 
+// buildDriver and buildSourceDriver build a scratch repository's drivers with Go's automatic
+// toolchain, as the cut builds its source commit's (buildDriverMain).
+func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
+}
+
+func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
+}
+
 type scratchRepo struct {
 	t   *testing.T
 	dir string
