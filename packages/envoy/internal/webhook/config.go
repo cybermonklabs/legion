@@ -2,7 +2,6 @@ package webhook
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"slices"
 	"strconv"
@@ -185,7 +184,6 @@ func loadGitHub(cfg *WebhookConfig) error {
 		if name == "ENVOY_VERDICT_APP_ID" {
 			return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", name, verdictAppID)
 		}
-		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
 	}
 	// The merge window's and the merge bot's App ids. A value that is not a GitHub App's id would
 	// match no App, so every such run would take a waiting claim away without a word: it refuses
