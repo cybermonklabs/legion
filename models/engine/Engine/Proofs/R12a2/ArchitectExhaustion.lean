@@ -609,7 +609,7 @@ local macro "exhaustion_samples " n:ident "," merge:ident "," bad:ident : tactic
     (by_cases early : $n < 12
      · obtain ⟨owner, event, wire⟩ := (exhaustionBefore $merge $bad).2 $n early
        rcases $n:ident with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail <;>
-         first | omega | simp_all
+         first | omega | (simp_all <;> (subst_vars; assumption))
      · obtain ⟨owner, wire, taken⟩ := exhaustionAfter $merge $bad $n (by omega)
        have noInput := exhaustionPastCommands $n (by omega)
        unfold ExhaustionTailEvent at taken
@@ -625,9 +625,6 @@ private theorem exhaustionFits (merge : OpaqueMerge.State) (bad : Bool) :
   · intro n entry; exhaustion_samples n, merge, bad
   · intro n entry native seen
     exhaustion_samples n, merge, bad
-    all_goals
-      rw [← seen] at native
-      exact native
   · intro n id; exhaustion_samples n, merge, bad
   · intro n stop; exhaustion_samples n, merge, bad
   · intro n id; exhaustion_samples n, merge, bad
@@ -643,9 +640,6 @@ private theorem exhaustionFits (merge : OpaqueMerge.State) (bad : Bool) :
   · intro n e; exhaustion_samples n, merge, bad
   · intro n e owner seen command
     exhaustion_samples n, merge, bad
-    all_goals
-      rw [← seen] at command
-      exact command
   · rw [((exhaustionBefore merge bad).1 0 (by decide)).1]
     rfl
 
