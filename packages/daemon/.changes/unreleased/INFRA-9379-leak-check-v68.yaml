@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The worker image uses `leak-check-v68`. The pre-push check avoids repeating full-history diffs when it compares new changes with versions already on the remote.
+
+  In a partial clone, the checker stops a watched Git read after two minutes without progress. For a GitHub CLI write, a link in a comment or release body no longer replaces the checkout repository as a candidate destination when no repository was named.
+
+  If your deployment pins the checker's manifest digest (`leak_check.manifest_sha256` or `LEGION_LEAK_CHECK_MANIFEST_SHA256`), set it to `3aafedca6503c3952c974625769471d9cdb375a550e1e0e32830a0d22864a96b` in the same change as the worker image. A pod with the old digest does not start a role agent on the new image.
+time: 2026-12-23T13:35:09Z
+custom:
+  Issue: INFRA-9379
