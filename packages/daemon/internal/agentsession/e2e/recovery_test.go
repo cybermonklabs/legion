@@ -49,6 +49,7 @@ func TestExecutorReconcile(t *testing.T) {
 		})
 		t.Run("a tool that exited is collected", func(t *testing.T) {
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-exited", "exited")
+			r.file("work/e2e-exited-go", "")
 			if m == apart {
 				// The executor can commit the result and remove the exit record while the driver is down.
 				r.waitEvent(sid, "the executor to commit the tool result while no driver runs", event.KindToolResult, func(ev event.Event) bool {

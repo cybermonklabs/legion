@@ -333,6 +333,7 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 		if n := len(ofKind(r.events(sid), event.KindToolResult)); n != 0 {
 			t.Fatalf("the turn's tool had ended (%d results) when the repeats were in: they must land while the turn runs", n)
 		}
+		r.file("work/e2e-dup-go", "")
 		one, two := first.wait(t, time.Minute), second.wait(t, time.Minute)
 
 		evs := r.events(sid)

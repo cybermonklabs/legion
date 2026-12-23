@@ -803,7 +803,9 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	releasing, released := make(chan struct{}), make(chan struct{})
 	allowRelease := sync.OnceFunc(func() { close(released) })
 	defer allowRelease()
-	l := &wakeTestLog{Log: r.log, beforeRelease: func(ctx context.Context) {
+	// Use explicit notices so other database notifications cannot race the
+	// one whose sequence this test means to exercise.
+	l := &wakeTestLog{Log: r.log, wakes: make(chan sessionlog.Notice), beforeRelease: func(ctx context.Context) {
 		select {
 		case <-releasing:
 		default:
@@ -816,14 +818,15 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	}}
 	d, _ := r.start("driver", func(c *Config) { c.Log = l })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	r.send(sid, "start", "go")
+	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: r.send(sid, "start", "go")})
 	end := r.await(sid, "the turn to end", turnEnded(1))
 	testwait.Receive(t, "the driver to start releasing the lease", releasing)
 	// A commit notification can arrive after the loop decides to release, but before it leaves.
 	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	time.Sleep(3 * time.Second)
+	// Held reaches zero only after serve has decided whether to go again.
+	d.Wait()
 	if n := l.acquires.Load(); n != 1 {
 		t.Fatalf("the driver acquired the session %d times; want one", n)
 	}

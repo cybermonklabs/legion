@@ -255,7 +255,7 @@ rules:
     steps:
       - calls:
           - name: bash
-            input: {command: "echo start >> e2e-dup.marks; sleep 8; echo dup-finished"}
+            input: {command: "echo start >> e2e-dup.marks; until test -f e2e-dup-go; do sleep 0.05; done; echo dup-finished"}
       - text: e2e-dup done
 
   # Recovery: a tool still running, one that exited, and one whose record is lost.
@@ -271,7 +271,7 @@ rules:
     steps:
       - calls:
           - name: bash
-            input: {command: "echo start >> e2e-exited.marks; sleep 2; echo exited-finished"}
+            input: {command: "echo start >> e2e-exited.marks; until test -f e2e-exited-go; do sleep 0.05; done; echo exited-finished"}
       - text: e2e-exited done
   - name: lost
     match: e2e-lost
@@ -325,12 +325,15 @@ rules:
       - text: e2e-file-steps done
   - name: short-steps
     match: e2e-short-steps
-    steps:
+    steps: &short-steps
       - calls:
           - name: bash
             input: {command: "true step {{step}}"}
         repeat: 49
       - text: e2e-short-steps done
+  - name: baseline-steps
+    match: e2e-baseline-steps
+    steps: *short-steps
 
   - name: clock-delayed
     match: e2e-clock-delayed
