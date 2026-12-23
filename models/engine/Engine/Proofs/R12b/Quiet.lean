@@ -236,7 +236,7 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       rcases attempt with ⟨key, role, phase⟩
       cases role <;> cases phase <;> first | rfl | exact (noWorker id key found).elim
   have drainFrame : s.native.drain.afterFleet before.fleet .tick after.fleet = s.native.drain :=
-    NativeDrain.afterFleetUnchanged (fun _ _ => ⟨tickDoesNotQueue, tickDoesNotCommit⟩)
+    NativeDrain.afterFleetUnchanged (fun i a => ⟨tickDoesNotQueue _ _ _ i a, tickDoesNotCommit _ _ i a⟩)
   have nativeFrame : s.native.captureFleet before.fleet .tick after.fleet = s.native := by
     cases configured : s.native.limits.isSome <;>
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
