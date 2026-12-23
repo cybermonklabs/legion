@@ -3138,10 +3138,9 @@ func heldLayout(write *liveWrite) (*pmdoc.Layout, string) {
 
 // stampSparseAskBlockIDs stamps the sparse document's block ids before the batch reads them.
 // The census names every top-level block the stamp needs (BlockIDCensus.RepairBlocks);
-// those blocks are filled and stamped through pmdoc.EnsureBlockIDsSparse. It answers the ask
-// blocks renamed, whether any id changed, which invalidates the held rendering for splicing, and
-// whether the stamp gave a typed block the id it lacked (typedBlockWithoutID): the document
-// before the stamp was then outside the Proof schema, as a whole read of it answers.
+// those blocks are filled and stamped through pmdoc.EnsureBlockIDsSparse. It answers the renamed
+// ask blocks, whether any id changed, and whether a typed block lacked its id before the stamp.
+// Only that last case puts the unstamped document outside the Proof schema.
 // registerStampedAskBlocks stages renamed ids and authors only for the transaction's own write;
 // a later batch refusal must leave no rename in the room.
 func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, bool, error) {
