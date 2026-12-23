@@ -1,12 +1,18 @@
 """The registry test's comparison inputs, keyed on CI's selection, not the checkout tree."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
 _BUILD = """\
 exports_files(["comparison.json", "trees.pack", "unused"])
 """
+
+def registry_modules(name, srcs, **kwargs):
+    """The module tree a module_merge map's go mod tidy reads in the registry test: every module
+    version the srcs name: the go.sum and go.work.sum contents that registryinputs writes."""
+    go_module_proxy(name = name, srcs = srcs, mode = "sums", **kwargs)
 
 def _registry_inputs_impl(rctx):
     environment = {}
@@ -30,10 +36,15 @@ def _registry_inputs_impl(rctx):
     rctx.file("unused", "", executable = False)
     for name, tool in {
         "bun": rctx.attr._bun,
-        "go": rctx.attr._go,
         "typescript": rctx.attr._typescript,
     }.items():
         build.append('alias(name = "%s", actual = "%s", visibility = ["//visibility:public"])' % (name, str(tool) if has_moves else ":unused"))
+
+    if rctx.path("modules").exists:
+        build.insert(0, 'load("@@//tools/moves/registry:inputs.bzl", "registry_modules")')
+        build.append('registry_modules(name = "modules", srcs = glob(["modules/*/go.sum"]), visibility = ["//visibility:public"])')
+    else:
+        build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
 def _project(rctx, workspace, environment):
@@ -65,13 +76,12 @@ registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
         "_bun": attr.label(default = "@bun//:bun"),
-        "_go": attr.label(default = "//bazel/tools:go"),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees and ordering logs.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
 )
 
 def _registry_test_files_impl(ctx):
