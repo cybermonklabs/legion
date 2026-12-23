@@ -340,10 +340,11 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
 // code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view; the views
-// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
-// project deploys migration, each of which it reads through its public view; the prerequisite
-// edges migration's records and waits, which it reads only as edges through
+// timeline's tables and views, each view of which it reads through its public view, and the stored
+// tree facts, tree_fact_rows, which it reads through issue_roots_public and first_starts_public;
+// the views of the versions, prompts and blockers migration, of the acceptance and edges migration
+// and of the project deploys migration, each of which it reads through its public view; the
+// prerequisite edges migration's records and waits, which it reads only as edges through
 // issue_blocked_by_edges_public; the step and repository CI views, each of which it reads through
 // its public view, and their inputs; and Dispatch's views (dispatchReadViews), each read through
 // its public view too. events.github_rate's malformed count, events.github_rate_malformed, names
@@ -353,7 +354,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths",
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, dispatchReadViews)
 

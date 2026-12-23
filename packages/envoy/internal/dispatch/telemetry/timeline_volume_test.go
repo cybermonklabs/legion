@@ -75,6 +75,7 @@ SELECT 9900000 + number, 'issue.created', if(number = 0, 'P1', 'CH') AS p,
 FROM numbers(33)`); err != nil {
 			t.Fatal(err)
 		}
+		refreshTreeFacts(t, store)
 		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
 			t.Errorf("the 32-link tree on the volume store: got %q", got)
 		}
