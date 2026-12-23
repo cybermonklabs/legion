@@ -305,6 +305,20 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 		}
 		return n
 	}
+	drifted := func() []string {
+		rows, err := db.Pool.Query(t.Context(), upkeepIssueDrift, []string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
+		t.Fatalf("before the stalled recount the issue states that differ from their source are %v, want STALL-1's", keys)
+	}
 	stalled := false
 	deps := CountsDeps{Store: db, recountBound: 5 * time.Second, measuring: func() {
 		stalled = true
@@ -316,10 +330,16 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 	if _, err := deps.recountUpkeep(t.Context()); err == nil || !stalled {
 		t.Fatalf("the stalled recount returned %v (stalled: %t), want an error", err, stalled)
 	}
+	if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
+		t.Fatalf("after the stalled recount the issue states that differ from their source are %v, want STALL-1's still", keys)
+	}
 	deps.measuring, deps.recountBound = nil, 0
 	active, err := deps.recountUpkeep(t.Context())
 	if err != nil || !active {
 		t.Fatalf("the next recount returned active=%t, %v", active, err)
+	}
+	if keys := drifted(); len(keys) != 0 {
+		t.Fatalf("after the next recount the issue states that differ from their source are %v, want none", keys)
 	}
 	requireHeadAnswer(t, db, "after the stalled recount and the next", true)
 }
