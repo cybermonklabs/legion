@@ -97,7 +97,7 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 	}
 	if named {
 		number, err := strconv.Atoi(r.PathValue("number"))
-		if err != nil {
+		if err != nil || number < 1 {
 			writeError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
 			return
 		}

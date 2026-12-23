@@ -619,11 +619,10 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.PullRequest.attributes(ErrStepInput)
-	if err != nil {
+	if err := write.PullRequest.validate(ErrStepInput); err != nil {
 		return "", nil, err
 	}
-	return id, slices.Concat(stated, rated, drawn, pulled), nil
+	return id, slices.Concat(stated, rated, drawn, write.PullRequest.attributes()), nil
 }
 
 // answersAttribute checks the models that answered a run's agent against the rules of a step
@@ -716,23 +715,30 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	}, nil
 }
 
-func (pull *StepPullRequest) attributes(sentinel error) ([]attribute, error) {
+func (pull *StepPullRequest) validate(sentinel error) error {
 	if pull == nil {
-		return nil, nil
+		return nil
 	}
-	if pull.Number < 1 {
-		return nil, refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
+	if pull.Number < 0 {
+		return refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if pull.Repo == "" {
-		return nil, refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
+	if pull.Repo == "" || pull.Number == 0 {
+		return refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
 	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
-		return nil, refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+		return refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	}
+	return nil
+}
+
+func (pull *StepPullRequest) attributes() []attribute {
+	if pull == nil {
+		return nil
 	}
 	return []attribute{
 		{AttributeRepo, pull.Repo, pull.Repo},
 		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
-	}, nil
+	}
 }
 
 // missingIdentity names each field of a step's identity the write does not state, in the order the
