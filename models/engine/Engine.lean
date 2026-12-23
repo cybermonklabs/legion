@@ -44,6 +44,7 @@ import Engine.Proofs.R9.TypedAnswerWriter
 import Engine.Proofs.R9.WakeExactProposal
 import Engine.Proofs.R9.WakeDrainService
 import Engine.Proofs.R9.WorkingReader
+import Engine.Proofs.R9.ChoiceScope
 import Engine.Proofs.R9.WorkingClassification
 import Engine.Proofs.R9.R9BAssembly
 import Engine.Proofs.R9.WakeLegacyOrigin

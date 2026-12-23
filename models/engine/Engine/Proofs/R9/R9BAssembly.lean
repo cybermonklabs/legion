@@ -5,6 +5,7 @@ import Engine.Proofs.R9.WakeDrainService
 import Engine.Proofs.R9.WakeProgress
 import Engine.Proofs.R9.WorkingClassification
 import Engine.Proofs.R9.WorkingReader
+import Engine.Proofs.R9.WorkingReaderFence
 import Engine.Proofs.R9.WorkerRetention
 
 namespace Engine.V7.Contracts.Proofs.R9
@@ -19,12 +20,10 @@ theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Bo
     (outboxes : OutboxProgress r)
     (drains : ∀ n key, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
       ∀ old target, IssueDrainPhase (r.state n) key.issue old target → CutoverOwed r n key)
-    (reader : ∀ n key attempt, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
-      RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key →
-      (world (r.state n)).currentArchitect key attempt →
-      ∀ duty, DutyOpen (r.state n) key duty →
-        DeliveryOutcome r (project r input) n key duty ∨ DepartedDuty r (project r input) n key duty attempt ∨
-        DutyModeDisposition r n key duty ∨ LateDutyCutover r (project r input) n key duty ∨ LegacyCarriedDuty r n key duty)
+    (typed : ∀ n key duty old fence, n ≤ fence → DutyOpen (r.state n) key duty →
+      (timed (r.state fence)).current key → DutyOpen (r.state fence) key duty →
+      DutyFenceAt r key.issue old fence →
+        DeliveryOutcome r (project r input) n key duty ∨ DutyModeDispositionAt r n key duty old fence)
     (choose : ∀ n key, NativeChoice.ready (timed (r.state n)) key → PendingChoice r n key)
     (silent : SilentReplacement r (project r input)) : r9B r (project r input) := by
   have config : (r.state 0).native.limits = some input.limits := by
@@ -40,8 +39,14 @@ theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Bo
     certifiedKeepPersonWait r input boot causal, wake, certifiedParentProgress r input boot causal service,
     silent, certifiedWorkerRetention r input boot⟩
   intro n key attempt current admitted native running
-  exact workingReaderOfDutyAndIdleService r (project r input) boot wake terminal n key attempt current admitted
-    running (reader n key attempt current admitted native running) (choose n key)
+  apply workingReaderOfDutyAndIdleService r (project r input) boot wake terminal n key attempt current admitted
+    running _ (choose n key)
+  intro duty opened
+  rcases workingReaderOfTypedFenceService r input boot causal service.1 typed n key attempt duty current admitted native
+    running opened with delivery | departure | disposition
+  · exact Or.inl delivery
+  · exact Or.inr (Or.inl departure)
+  · exact Or.inr (Or.inr (Or.inl disposition))
 
 #print axioms r9BOfExactServices
 

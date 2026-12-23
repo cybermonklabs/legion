@@ -116,7 +116,7 @@ private theorem coreMarkers {s t : World} {p e} (step : Move s p e t) : Preserve
     change key.issue = i at scope
     subst i
     exact stopFamilyKeepsOlder current epoch
-  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
   all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem versionMarkers {s t : V7.State} {p e} (step : V7.Step s p e t) : PreservesMarkers s.world t.world := by
@@ -133,7 +133,7 @@ private theorem admissionMarkers {s t : Admission.State} {p e} (step : Admission
     split <;> try exact unchanged rfl
     split <;> try exact unchanged rfl
     split <;> try exact unchanged rfl
-    refine knownEdit ?_ rfl ?_ ?_ ?_
+    refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
     · assumption
     · rfl
     · rfl
@@ -166,7 +166,7 @@ private theorem timedMarkers {s t : TimedFleet.State} {p e} (step : TimedFleet.S
 private theorem observedMarkers {s t : TimedFleet.State} {e} (step : AdmissionControls.DispatchObservation s e t) :
     PreservesMarkers (NativeDrain.world s) (NativeDrain.world t) := by
   cases step <;> try exact unchanged rfl
-  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
   all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem readyMarkers {s : TimedFleet.State} {id ticket w}
@@ -181,11 +181,11 @@ private theorem trainMarkers {flag s t f next p e} (step : NativeFinalization.St
   cases step <;> try exact unchanged rfl
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
-    split <;> try exact unchanged rfl
+    split <;> first | exact unchanged rfl | exact knownEdit (before := ‹Issue›) (by assumption) rfl rfl rfl (Nat.le_refl _)
   case record =>
     unfold NativeFinalization.recordFleet
-    split <;> try exact unchanged rfl
-  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+    split <;> first | exact unchanged rfl | exact knownEdit (before := ‹Issue›) (by assumption) rfl rfl rfl (Nat.le_refl _)
+  all_goals refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
   all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem attachedMarkers (f : TimedFleet.State) (issue : IssueId) (next old : OpaqueModeDrain.State)
@@ -204,7 +204,7 @@ private theorem drainMarkers {s t : NativeDrain.State} {f g p e owner}
   cases step <;> try exact unchanged rfl
   case fleet => cases addressed
   case cancelWorkerReservation => expose_names; cases successor <;> exact unchanged rfl
-  all_goals refine knownEdit ?_ rfl ?_ ?_ ?_
+  all_goals refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
   all_goals first | assumption | rfl | exact Nat.le_refl _
 
 private theorem nativeMarkers {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
@@ -237,7 +237,7 @@ private theorem nativeMarkers {s t : RuleRunner.State} {p e} (step : RuleRunner.
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
     case delivery => contradiction
     case check =>
-      refine knownEdit ?_ rfl ?_ ?_ ?_
+      refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
       all_goals first | assumption | rfl | exact Nat.le_refl _
     case finalized =>
       expose_names
