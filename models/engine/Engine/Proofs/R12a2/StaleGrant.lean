@@ -912,7 +912,8 @@ private abbrev TapeInput (bad : Bool) (n : Nat) :=
 
 local macro "prove_stale_samples " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| stale_indices $n <;> first | omega |
-    (cases $b <;> constructor <;> simp <;> (intros; simp_all)))
+    (cases $b <;> constructor <;> simp <;>
+      (intros; simp_all) <;> (intro same; cases same; contradiction)))
 
 private theorem staleFirstInputs (bad : Bool) (n : Nat) (within : n < 7) : TapeInput bad n := by
   prove_stale_samples n, bad
