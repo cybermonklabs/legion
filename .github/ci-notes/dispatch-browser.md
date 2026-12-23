@@ -155,7 +155,7 @@ The alone and visual ceilings are 22 and 17 minutes for the cold data build.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`, and also the Dismissed timing row: its 367 s, which [the alone job's budget](#alone-budget) derives from the 333 s of job 151060783510 of run 49107222212 and the timing row's thirty-two counted pairs; the other legs' bound stays 3 minutes, from 141 s.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 8 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
-The multiprocess job builds its declared inputs first, then tests the six members of
+The multiprocess job builds its declared inputs first, then tests the members of
 `//packages/dispatch:e2e_multiprocess` in a step capped at 10 minutes.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
@@ -1212,12 +1212,12 @@ It reports the shard and withholds the total if an expected blob or usable row c
 
 ## Multiprocess rows
 
-`//packages/dispatch:e2e_multiprocess` runs four Chromium dashboard shards, one sign-in target,
-and one previous-release dashboard target. Each starts two Dispatch processes behind the
-round-robin proxy, with PostgreSQL and Chromium supplied by Bazel.
+`//packages/dispatch:e2e_multiprocess` runs twelve dashboard shards, one Define recovery target,
+one sign-in target, and three previous-release shards. Each starts two Dispatch processes
+behind the round-robin proxy, with PostgreSQL and Chromium supplied by Bazel.
 
-Only `e2e_multiprocess_two_builds` needs the pinned previous release. It serves that release's
-web files from the current server and checks that each build has a lazy asset the other lacks.
+Only the `e2e_multiprocess_two_builds_*` shards read the pinned previous release. They serve
+that release's web files from the current server and check that each build has a lazy asset the other lacks.
 If the pair has no such witnesses, the test fails instead of fetching and building another release.
 
 ## Chromium install
@@ -1280,16 +1280,17 @@ binaries: `.github/scripts/dispatch-browser-built-inputs.sh` runs it before the 
 
 ## Two builds
 
-`e2e_multiprocess_two_builds` serves this tree's web app from Dispatch A and the pinned
-release's web app from Dispatch B, using the current server for both. The roll rows stop one
-of the processes and check that a tab from its build can still load lazy files from the survivor.
+The previous-release shards serve this tree's web app from Dispatch A and the pinned release's
+web app from Dispatch B, using the current server for both. The roll rows stop one of the
+processes and check that a tab from its build can still load lazy files from the survivor.
 `e2e_cross_build_previous` is separate: it boots the older release's server as well as its web app.
 
 ## Multiprocess dashboard
 
-The four targets `e2e_multiprocess_dashboard_1` through `_4` each run one Playwright worker and
-serve this tree's dashboard from both processes. Each target has its own stall directory and
-test outputs. The disk-stall row preloads `e2e/fsync-stall.c` into its PostgreSQL server.
+The dashboard targets each run one Playwright worker and serve this tree's dashboard from
+both processes. Playwright assigns each case to one shard using the measured row times in
+`e2e/multiprocess-shard-weights.json`. Each target has its own stall directory and test outputs.
+The disk-stall row preloads `e2e/fsync-stall.c` into its PostgreSQL server.
 
 ## Multiprocess sign-in
 

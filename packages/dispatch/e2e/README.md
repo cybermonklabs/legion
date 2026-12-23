@@ -1004,7 +1004,7 @@ The mark is read from the element's computed outline: its style, width and colou
 An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
 After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`); and the document and the selection must equal the step's entry in `transitions-hiding-off.json`, so a key that edits differently while the comment is hidden fails the row, naming the step.
 Every read step is recorded in the row's evidence.
-CI runs the file in the multiprocess dashboard's four one-worker shards; to run it alone:
+CI assigns the file's cases to one-worker dashboard shards by measured case time. To run the file alone:
 
 ```bash
 cd packages/dispatch
