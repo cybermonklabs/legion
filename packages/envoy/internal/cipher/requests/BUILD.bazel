@@ -212,6 +212,7 @@ go_test(
     embed = [":requests"],
     services = ["postgres"],
     shards = 4,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -260,6 +261,5 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
-        "@org_golang_x_sync//errgroup",
     ],
 )

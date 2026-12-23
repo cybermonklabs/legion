@@ -64,6 +64,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		}
 	}
 	delete(want, "LEGION_GIT_CREDENTIAL_CONFIG_DIR")
+	delete(want, "LEGION_GITHUB_PROBE_REPOSITORY")
 	maps.Copy(want, controllerOwned)
 	maps.Copy(want, composed)
 	names := map[string]bool{}

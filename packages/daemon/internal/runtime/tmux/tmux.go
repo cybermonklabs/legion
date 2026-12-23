@@ -42,6 +42,7 @@ type Options struct {
 	NatsURLs                []string
 	DispatchURL             string
 	DispatchTokenFile       string
+	DispatchTokenBroker     bool
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
 	GH                      string
@@ -111,6 +112,9 @@ type Runtime struct {
 	roleConfigFiles         map[claim.Role][]string
 	takeOver                string
 	leakCheckManifestSHA256 string
+	paneBroker              *paneBroker
+	paneMu                  sync.Mutex
+	paneSessions            map[claim.Token]*paneSession
 
 	run         func(ctx context.Context, argv []string) (result, error)
 	readProc    func(path string) ([]byte, error)
@@ -196,8 +200,14 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != "", opts.DispatchTokenBroker); err != nil {
 		return nil, err
+	}
+	var broker *paneBroker
+	if opts.DispatchTokenBroker {
+		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
+			return nil, err
+		}
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)
 	for _, files := range opts.RoleConfigFiles {
@@ -262,6 +272,8 @@ func New(opts Options) (*Runtime, error) {
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
 		paneReplaced:            map[string]paneReplacement{},
+		paneBroker:              broker,
+		paneSessions:            map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout

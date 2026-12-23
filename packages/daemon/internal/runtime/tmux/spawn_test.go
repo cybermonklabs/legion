@@ -431,6 +431,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec := testSpec()
 	spec.Env, spec.Secrets = nil, nil
 	spec.IssueTrailer = spec.Issue
+	spec.Repository = ghrepo.MustParse("acme/widgets")
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
@@ -447,6 +448,9 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	for i := 1; i < len(pairs); i += 2 {
 		name, _, _ := strings.Cut(pairs[i], "=")
 		told[name] = true
+	}
+	if !slices.Contains(pairs, "LEGION_GITHUB_PROBE_REPOSITORY=acme/widgets") {
+		t.Fatal("the pane did not receive its selected repository for the GitHub capability probe")
 	}
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
@@ -524,11 +528,11 @@ func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
 	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
 		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
 	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true),
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true, false),
 		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
 		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
 	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true),
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
 		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
 		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
 	}
