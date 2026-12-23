@@ -233,6 +233,26 @@ func (s *server) readReferences(
 			return graphReferencesRead{}, false
 		}
 		listed, edges = read, read.edges
+		var followers []string
+		for _, edge := range edges {
+			if edge.Kind == graphstore.TupleFollowedBy && edge.Node.Kind == graphstore.KindSession {
+				followers = append(followers, edge.Node.ID)
+			}
+		}
+		hidden, err := s.hiddenSessionsOf(r.Context(), followers, s.requestViewer)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		if len(followers) != 0 {
+			w.Header().Set("Cache-Control", taggedAnswerCacheControl)
+		}
+		if len(hidden) != 0 {
+			edges = slices.DeleteFunc(edges, func(edge refs.Edge) bool {
+				return edge.Kind == graphstore.TupleFollowedBy && edge.Node.Kind == graphstore.KindSession && hidden[edge.Node.ID]
+			})
+			listed.edges = edges
+		}
 	}
 	// The node's own text and the text its pin recorded go through the request's reader; each
 	// edge's excerpt is a cut, read where it stands (graphEdgeReads), without each task-form

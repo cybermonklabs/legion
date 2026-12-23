@@ -255,6 +255,9 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not start"))
 		return
 	}
+	if kind == liveEventsView {
+		ctx = context.WithValue(ctx, liveFollowerReaderKey{}, socket.caller)
+	}
 	stream := &liveSubscriptionStream{socket: socket}
 	running, refusal := other.start(ctx, stream, sub, frame.View, eventsResume)
 	if refusal != nil {

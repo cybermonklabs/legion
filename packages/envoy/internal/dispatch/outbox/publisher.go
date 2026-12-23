@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -117,6 +118,8 @@ type Deps struct {
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// WriterJudge shares an event's access reads across every route under consideration.
 	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
+	// FollowerTopicVisible checks whether a public-project viewer can see a follower.
+	FollowerTopicVisible func(context.Context, string) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state
@@ -251,8 +254,9 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
 // destinations with the batch's followers, authors, recipients and mention deliveries read
-// in at most eight statements (loadLookups) and its role routes' holders read once per role
-// (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
+// in at most nine statements (loadLookups), daemon settings read once if an addressed copy needs
+// them (controllerCopies), and holders read once per role (resolveRoleHolders). It sends through
+// one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key go one at a time, in id order,
 // each once the one before it reached its destination or was refused for good, and each send of
 // the owner to a key other than its topic family once the owner's earlier topic sends reached that
@@ -1157,12 +1161,18 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	if deps.WriterJudge != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps, resolved: resolved}
+	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
+	}
+	if found.controllers != nil {
+		resolved = found.controllers.resolved
 	}
 	return resolved, nil
 }
@@ -1178,6 +1188,8 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	reach          *copyReach
+	controllers    *controllerCopies
+	addressed      map[string]struct{}
 	reachErr       error
 }
 
@@ -1200,7 +1212,8 @@ func (d *destinations) addDestination(dest destination) {
 }
 
 func (d *destinations) allowsCopy(subject, way string) bool {
-	allowed, err := d.reach.allows(subject, way)
+	_, addressed := d.addressed[subject]
+	allowed, err := d.controllers.allows(d.reach, subject, way, addressed)
 	if err != nil && d.reachErr == nil {
 		// A later event must not overtake a copy whose eligibility could not be read.
 		d.reachErr = &unansweredRecipients{err: err}
@@ -1308,8 +1321,12 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	var failed []mentionAction
 	var failures []error
 	var reach *copyReach
-	if _, collecting := look.(*wanted); !collecting {
+	_, collecting := look.(*wanted)
+	if !collecting {
 		reach = newCopyReach(ctx, deps, item.event, true)
+	}
+	if found, ok := look.(*lookups); ok && found.controllers == nil && reach != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps}
 	}
 	for {
 		selected, err := selectEventDestinations(item, look, reach)
@@ -1341,6 +1358,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 			}
 		}
 		if !performed {
+			if !collecting && deps.FollowerTopicVisible != nil {
+				if topicErr := checkFollowerOwnerTopics(ctx, deps.FollowerTopicVisible, item.event, selected); topicErr != nil {
+					err = errors.Join(err, topicErr)
+				}
+			}
 			if len(failures) == 0 {
 				return selected, err
 			}
@@ -1351,12 +1373,60 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	}
 }
 
+// Owner topics have no individual reader. An unreadable verdict keeps those topics owed,
+// so the ordinary topic barrier holds the owner's later events behind the retry.
+func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context, string) (bool, error), event model.Event, selected *destinations) error {
+	if event.IssueKey == nil && event.ArtifactID == nil {
+		return nil
+	}
+	switch event.Type {
+	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	default:
+		return nil
+	}
+	for _, dest := range selected.list {
+		if dest.key() != ownerTopicKey {
+			continue
+		}
+		if _, sent := selected.delivered[dest.subject]; sent {
+			continue
+		}
+		session := payloadString(event.Payload, "session_id")
+		var allowed bool
+		var err error
+		if session == "" {
+			err = errors.New("follower receipt has no session_id")
+		} else {
+			allowed, err = visible(poolguard.ForConcurrentWorker(ctx), session)
+		}
+		switch {
+		case err != nil:
+			for i := range selected.list {
+				if selected.list[i].key() == ownerTopicKey {
+					selected.list[i].waiting = true
+				}
+			}
+			return fmt.Errorf("check follower visibility for owner topics: %w", err)
+		case !allowed:
+			selected.list = slices.DeleteFunc(selected.list, func(dest destination) bool {
+				return dest.key() == ownerTopicKey
+			})
+		}
+		break
+	}
+	return nil
+}
+
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
 func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, reach: reach}
 	var err error
+	if found, ok := look.(*lookups); ok && reach != nil {
+		d.controllers = found.controllers
+		d.addressed = controllerAddresses(event, found)
+	}
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
 		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {

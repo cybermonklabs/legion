@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -369,7 +370,9 @@ type Client struct {
 	logger *slog.Logger
 	// recordsSends lists each send in the SendRecorder its context carries (WithSendRecorder);
 	// false, production's, reads no context value for it.
-	recordsSends bool
+	recordsSends  bool
+	registryMu    sync.Mutex
+	registryRoles map[string]confirmedRegistryRole
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -1053,8 +1056,23 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+type confirmedRegistryRole struct {
+	token string
+	until time.Time
+}
+
+const registryRoleTTL = 5 * time.Second
+const maxCachedRegistryRoles = 2048
+
 // LegionAgentRole uses the persistent registry because a stopped session no longer lists its roles.
 func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
+	now := c.clock.Now()
+	c.registryMu.Lock()
+	cached, found := c.registryRoles[sessionID]
+	c.registryMu.Unlock()
+	if found && now.Before(cached.until) {
+		return cached.token, nil
+	}
 	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "")
 	if err != nil {
@@ -1072,6 +1090,8 @@ func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string,
 			}
 		}
 		return "", fmt.Errorf("%w: GET %s returned an unrecognized 404", ErrUnavailable, route)
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		return "", ErrNotFound
 	default:
 		return "", unavailableGetStatus(response, route)
 	}
@@ -1082,6 +1102,13 @@ func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string,
 	if answer.RoleToken == "" {
 		return "", fmt.Errorf("%w: GET %s returned a registry entry without a role token", ErrUnavailable, route)
 	}
+	// Cache confirmed roles only: an absent entry can become a private role before the next read.
+	c.registryMu.Lock()
+	if c.registryRoles == nil || len(c.registryRoles) >= maxCachedRegistryRoles {
+		c.registryRoles = make(map[string]confirmedRegistryRole)
+	}
+	c.registryRoles[sessionID] = confirmedRegistryRole{token: answer.RoleToken, until: now.Add(registryRoleTTL)}
+	c.registryMu.Unlock()
 	return answer.RoleToken, nil
 }
 

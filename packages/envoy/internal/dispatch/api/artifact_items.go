@@ -104,8 +104,8 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
+	if _, ok := s.readEventResponse(w, r, who, events); !ok {
+		return
+	}
 	WriteJSON(w, http.StatusOK, events)
 }

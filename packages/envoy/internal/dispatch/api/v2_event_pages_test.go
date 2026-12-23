@@ -149,6 +149,9 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 		where issue_key = any($1::text[]) and type = 'tour.marker'
 	`, keys, actors)
 	get := eventPagesTestGet(t, tour, "alice")
+	// Allow only the scalar used to judge follower actors, not full event payloads.
+	followerSession := statementOf(`\bcase when e\.type = any\(\$4::text\[\]\) then e\.payload->>'session_id' end as follower_session\b`)
+	fullRead := statementOf(`\b(payload|text_trees)\b|\bcount\s*\(`)
 	for _, limit := range []int{200, 73} {
 		t.Run(strconv.Itoa(limit)+" events per issue", func(t *testing.T) {
 			before := map[string]string{}
@@ -166,7 +169,7 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 					if !statement.marked {
 						continue
 					}
-					if statementOf(`\b(payload|text_trees)\b|\bcount\s*\(`).MatchString(statement.sql) {
+					if fullRead.MatchString(followerSession.ReplaceAllString(statement.sql, "")) {
 						t.Fatalf("projected page reads a payload, tree or count: %s", statement.sql)
 					}
 					if statementOf(`\bevents\b`).MatchString(statement.sql) {

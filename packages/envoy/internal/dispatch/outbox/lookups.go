@@ -121,6 +121,11 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
+type askFollowing struct {
+	sessions      []string
+	authorSession string // non-empty only when the ask's recorded author still follows
+}
+
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
 // kind is keyed by the id's canonical form (canonicalID), as every read keys its rows, and
 // primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
@@ -128,14 +133,15 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks      map[string][]string
-	roots     map[string]json.RawMessage
-	messages  map[string]json.RawMessage
-	documents map[string][]string
-	threads   map[string][]threadRecipient
-	primaries map[string][]string
-	mentions  map[string]mentionDeliveries
-	leaves    map[string][]string
+	asks        map[string]askFollowing
+	roots       map[string]json.RawMessage
+	messages    map[string]json.RawMessage
+	documents   map[string][]string
+	threads     map[string][]threadRecipient
+	primaries   map[string][]string
+	mentions    map[string]mentionDeliveries
+	leaves      map[string][]string
+	controllers *controllerCopies
 	// editOnly names each comment only an edit asked for (wanted.editMentions): its reading is
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
@@ -147,7 +153,7 @@ func (l *lookups) followers(askID string) ([]string, error) {
 	if err := l.failed["ask:"+id]; err != nil {
 		return nil, err
 	}
-	return l.asks[id], nil
+	return l.asks[id].sessions, nil
 }
 
 func (l *lookups) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
@@ -278,7 +284,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
-		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
+		asks: map[string]askFollowing{}, roots: map[string]json.RawMessage{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		mentions: map[string]mentionDeliveries{}, leaves: map[string][]string{},
@@ -433,16 +439,24 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 		return nil
 	}
 	rows, err := db.Query(ctx, `
-		select ask_id::text, session_id from ask_followers
-		where ask_id = any($1::text[]::uuid[])
-		order by ask_id, since, session_id
+		select f.ask_id::text, f.session_id,
+		       coalesce(a.author->>'kind' = 'session' and a.author->>'id' = f.session_id, false)
+		from ask_followers f join asks a on a.id = f.ask_id
+		where f.ask_id = any($1::text[]::uuid[])
+		order by f.ask_id, f.since, f.session_id
 	`, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
 	var askID, sessionID string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
-		found.asks[askID] = append(found.asks[askID], sessionID)
+	var author bool
+	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID, &author}, func() error {
+		following := found.asks[askID]
+		following.sessions = append(following.sessions, sessionID)
+		if author {
+			following.authorSession = sessionID
+		}
+		found.asks[askID] = following
 		return nil
 	})
 	if err != nil {

@@ -80,6 +80,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
 	}
+	if deps.WriterJudge != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps, resolved: resolved}
+	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {

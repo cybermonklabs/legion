@@ -453,6 +453,27 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
+test("follower events without a readable session show no agent link", () => {
+  const actor = { id: "alice", kind: "user" } as const;
+  const base = {
+    actor,
+    created_at: "2026-11-28T00:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    seq: 3,
+  };
+  for (const [type, payload, description] of [
+    ["ask.follower_added", { ask_id: "ask-1" }, "added a follower to an ask"],
+    ["ask.follower_removed", { ask_id: "ask-1" }, "removed a follower from an ask"],
+    ["thread.follower_added", { comment_id: "comment-1" }, "added a follower to a thread"],
+    ["thread.follower_removed", { comment_id: "comment-1" }, "removed a follower from a thread"],
+  ] as const) {
+    const event = { ...base, type, payload: { ...payload, by: actor } } as DispatchEvent;
+    expect(activityDescription(event)).toEqual([description]);
+  }
+});
+
 // The Activity tab reads the issue's events with no check of the type, so an event a later build
 // of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
 // list holds its line beside every other.

@@ -43,6 +43,7 @@ func (startup *startupState) startOutbox() {
 		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.FollowerTopicVisible = startup.background.FollowerTopicVisible
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met

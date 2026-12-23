@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session the person may reach. A bearer without the person scope names its session in actor. An inaccessible target answers 404 TARGET_NOT_FOUND. Returns the follower, without changing an existing follow.",
+    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session. A bearer without the person scope names its session in actor. Returns the follower, without changing an existing follow.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -90,7 +90,6 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
-      "ENVOY_UNAVAILABLE": 503,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -119,7 +118,6 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
-      "TARGET_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
@@ -220,7 +218,6 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
-      "ENVOY_UNAVAILABLE": 503,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,

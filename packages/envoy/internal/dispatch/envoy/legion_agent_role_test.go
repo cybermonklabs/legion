@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 func TestLegionAgentRoleDistinguishesAbsenceFromAnUnreadRegistry(t *testing.T) {
@@ -28,7 +32,8 @@ func TestLegionAgentRoleDistinguishesAbsenceFromAnUnreadRegistry(t *testing.T) {
 		{"record could not be decoded", `{"error":"not a registry entry"}`, http.StatusInternalServerError, "", ErrUnavailable},
 		{"malformed reply", `{`, http.StatusOK, "", ErrUnavailable},
 		{"missing role", `{"session_id":"ses-example"}`, http.StatusOK, "", ErrUnavailable},
-		{"session ID refused", `{"error":"session_id is invalid"}`, http.StatusBadRequest, "", ErrUnavailable},
+		{"session ID refused", `{"error":"session_id is invalid"}`, http.StatusBadRequest, "", ErrNotFound},
+		{"session ID too large", `{"error":"session_id is too large"}`, http.StatusRequestEntityTooLarge, "", ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,5 +50,40 @@ func TestLegionAgentRoleDistinguishesAbsenceFromAnUnreadRegistry(t *testing.T) {
 				t.Errorf("LegionAgentRole = (%q, %v), want (%q, %v)", role, err, tc.wantRole, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestLegionAgentRoleCachesAConfirmedRoleOnlyBriefly(t *testing.T) {
+	t.Parallel()
+	const token = "legion-private-priv-42-tester"
+	var requests atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"role_token":"`+token+`"}`)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":"legion_agent_not_found"}`)
+		}
+	}))
+	defer listener.Close()
+	clock := clocktest.New(time.Now())
+	c := New(listener.URL, WithClock(clock))
+	for range 2 {
+		if got, err := c.LegionAgentRole(t.Context(), "ses-example"); got != token || err != nil {
+			t.Fatalf("confirmed role = (%q, %v), want %q", got, err, token)
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("confirmed role required %d listener reads, want 1 within the cache interval", got)
+	}
+	clock.Advance(6 * time.Second)
+	if _, err := c.LegionAgentRole(t.Context(), "ses-example"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("expired role hid a failed registry read: %v", err)
+	}
+	if _, err := c.LegionAgentRole(t.Context(), "ses-example"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("failed read was cached instead of reading the now available registry: %v", err)
 	}
 }

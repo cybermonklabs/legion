@@ -258,6 +258,11 @@ interface DispatchEventBase {
   readonly trees?: Readonly<Record<string, DisplayTree>>;
 }
 
+type ReadFollowerEvent<Payload extends { readonly by: unknown }> = Omit<Payload, "session_id" | "by"> & {
+  readonly session_id?: string;
+  readonly by?: Payload["by"];
+};
+
 export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.created";
@@ -638,21 +643,21 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "ask.follower_added";
-      readonly payload: AskFollowerEventPayload;
+      readonly payload: ReadFollowerEvent<AskFollowerEventPayload>;
     })
   | (DispatchEventBase & {
       readonly type: "ask.follower_removed";
-      readonly payload: AskFollowerEventPayload;
+      readonly payload: ReadFollowerEvent<AskFollowerEventPayload>;
     })
   /** A session joined a comment thread, or left it: `comment_id` names the thread's root
    *  comment. An ask's thread is followed through its ask, never through these. */
   | (DispatchEventBase & {
       readonly type: "thread.follower_added";
-      readonly payload: ThreadFollowerEventPayload;
+      readonly payload: ReadFollowerEvent<ThreadFollowerEventPayload>;
     })
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
-      readonly payload: ThreadFollowerEventPayload;
+      readonly payload: ReadFollowerEvent<ThreadFollowerEventPayload>;
     });
 
 export type EventType = DispatchEvent["type"];

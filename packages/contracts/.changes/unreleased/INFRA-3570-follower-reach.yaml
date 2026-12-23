@@ -1,5 +1,5 @@
 kind: Fixed
-body: The Dispatch API documents the standard inaccessible-target response for follows and which followers the reader can see.
+body: Follower events returned by Dispatch read APIs omit the session ID when the reader cannot see the follower.
 time: 2026-12-23T04:09:29Z
 custom:
   Issue: INFRA-3570

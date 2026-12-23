@@ -200,7 +200,7 @@ func (s *server) writeAskFollower(
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
 	reached := true
-	if s.checkFollowerReach(actor, sessionID) {
+	if !follow && s.checkFollowerReach(actor, sessionID) {
 		// The listener lookup must not hold the write transaction open.
 		own, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
 		if err != nil {
@@ -209,11 +209,7 @@ func (s *server) writeAskFollower(
 		}
 		reached, err = s.followerReached(r, own, sessionID)
 		if err != nil {
-			s.writeEnvoyError(w, r, err)
-			return false
-		}
-		if follow && !reached {
-			writeInaccessibleFollower(w, r, sessionID)
+			s.writeHandlerError(w, r, err)
 			return false
 		}
 	}

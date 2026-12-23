@@ -720,7 +720,7 @@ var (
 	// and context. A reply_to_block or in_reply_to_block quote instead reports no candidates.
 	TargetAmbiguous = both("TARGET_AMBIGUOUS", http.StatusConflict)
 	// TargetNotFound means an anchor or edit quote has no match, a reply's quote has no match at
-	// the requested occurrence, or the caller cannot reach the session named by a follow.
+	// the requested occurrence.
 	// The v1 block read also uses this wire name for [BlockNotFound].
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
 	// TargetSpansBlocks refuses an edit quote whose every match crosses textblock boundaries.

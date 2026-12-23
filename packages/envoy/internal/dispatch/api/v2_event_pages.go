@@ -112,23 +112,27 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The requesting reader affects only payload hydration (attachAskEventFields) in
-// readOwnerEventsV2, not event membership or these four fields. This projection therefore
-// performs no reader-dependent payload or graph reads.
+// A follower event can identify its follower in the actor as well as in the payload. Read only
+// the follower receipt's session ID for that check; the page still carries no payload.
 // The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+	var kinds []string
+	if s.deps.Envoy != nil {
+		kinds = followerEventKinds
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
+		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor, page.follower_session
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
 		left join issues i on i.key = requested.issue_key
 		left join lateral (
-			select e.seq, e.type, e.created_at, e.actor
+			select e.seq, e.type, e.created_at, e.actor,
+				case when e.type = any($4::text[]) then e.payload->>'session_id' end as follower_session
 			from events e
 			where e.issue_key = i.key and e.seq < requested.before_seq
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit)
+	`, query.Issue, before, query.EventsLimit, kinds)
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}
@@ -137,7 +141,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 	for index, key := range query.Issue {
 		pages[index] = issueEventPageV2{IssueKey: key, Events: []projectedIssueEventV2{}}
 	}
-	actors := make([][]byte, 0)
+	type eventAttribution struct {
+		actor   []byte
+		session string
+	}
+	var attributions []eventAttribution
 	for rows.Next() {
 		var ordinal int
 		var held bool
@@ -145,7 +153,8 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		var kind pgtype.Text
 		var createdAt pgtype.Timestamptz
 		var actor []byte
-		if err := rows.Scan(&ordinal, &held, &seq, &kind, &createdAt, &actor); err != nil {
+		var session pgtype.Text
+		if err := rows.Scan(&ordinal, &held, &seq, &kind, &createdAt, &actor, &session); err != nil {
 			return nil, fmt.Errorf("scan issue event page: %w", err)
 		}
 		page := &pages[ordinal-1]
@@ -160,20 +169,41 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 			page.Events = make([]projectedIssueEventV2, 0, query.EventsLimit)
 		}
 		page.Events = append(page.Events, projectedIssueEventV2{Seq: int(seq.Int32), Type: kind.String, CreatedAt: createdAt.Time})
-		actors = append(actors, actor)
+		attributions = append(attributions, eventAttribution{actor: actor, session: session.String})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read issue event page rows: %w", err)
 	}
 	// As in readEventRows, drain the rows before decoding the actors, releasing the connection
 	// before JSON work. Use model.Actor rather than a second actor scanner or wire shape.
+	var sessions []string
+	type followerAttribution struct {
+		event   *projectedIssueEventV2
+		session string
+	}
+	var followers []followerAttribution
 	actorIndex := 0
 	for page := range pages {
 		for event := range pages[page].Events {
-			if err := json.Unmarshal(actors[actorIndex], &pages[page].Events[event].Actor); err != nil {
+			item := &pages[page].Events[event]
+			attribution := attributions[actorIndex]
+			if err := json.Unmarshal(attribution.actor, &item.Actor); err != nil {
 				return nil, fmt.Errorf("decode event actor: %w", err)
 			}
+			if attribution.session != "" && followerActorNamesSession(item.Actor, attribution.session) {
+				sessions = append(sessions, attribution.session)
+				followers = append(followers, followerAttribution{event: item, session: attribution.session})
+			}
 			actorIndex++
+		}
+	}
+	hidden, err := s.hiddenSessionsOf(ctx, sessions, s.requestViewer)
+	if err != nil {
+		return nil, err
+	}
+	for _, follower := range followers {
+		if hidden[follower.session] {
+			follower.event.Actor = redactFollowerActor(follower.event.Actor, follower.session)
 		}
 	}
 	return pages, nil

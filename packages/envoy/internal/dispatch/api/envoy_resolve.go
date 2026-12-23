@@ -443,9 +443,9 @@ func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func
 	return nil
 }
 
-// resolveThroughTakeover resolves one target as resolveMentionTarget does, with nothing held,
-// and, when wait is set, waits out a listener take-over the way a sender does: a resolution whose
-// outcome is a take-over's (retryableDeliveryFailure) is taken again after takeoverRetry's backoff
+// resolveThroughTakeover runs lookup with nothing held and, when wait is set, waits out a
+// listener take-over the way a sender does: a resolution whose outcome is a take-over's
+// (retryableDeliveryFailure) is taken again after takeoverRetry's backoff
 // until the listener answers otherwise or the window closes. A comment resolves this way the
 // mentions and the route its transaction decides suppress_route and the payload's mentions from,
 // which the outbox's session routes skip, so those are decided on what the listener answered
@@ -458,12 +458,15 @@ func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func
 // waits on a held lane starts a window of its own at its delivery, as that wait has no bound
 // (mentionSend.takeover).
 func (s *server) resolveThroughTakeover(
-	ctx context.Context, target, delivery string, wait bool,
+	ctx context.Context, wait bool, lookup func() ResolvedMention,
 ) (ResolvedMention, takeoverRetry) {
 	takeover := s.newTakeoverRetry()
 	var resolved ResolvedMention
 	resolve := func() string {
-		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
+		resolved = lookup()
+		if resolved.reachDenied {
+			return ""
+		}
 		return resolved.ResolveError
 	}
 	if !wait {

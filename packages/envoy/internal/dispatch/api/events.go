@@ -42,13 +42,11 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-// listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
-// to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
-// the issue row this is the feed of, that column, the paging query that chooses the page and the
-// variant lines both lists' ETags carry are the whole of what decides the page. The feed's
-// validator is therefore read before the page is: a reader holding the ETag is answered 304 for
-// one short statement, and one that is not is answered from the kept bytes when the cache holds
-// them, having built, encoded and compressed nothing (list_answers.go).
+// listIssueEvents answers an issue's activity feed. A page with no follower receipts can use the
+// issue's last_seq and paging query as its validator. A kept page proves it has no receipts,
+// so a repeat read needs only the metadata statement. Without a kept page, a read checks its rows
+// first. A receipt's visibility can change without an append; such pages revalidate against
+// their current projection and never enter the kept answers.
 //
 // What the validator does not cover is the handful of fields an ask event's payload is given at
 // read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
@@ -117,11 +115,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		if answerNotModified(w, r, etag) {
-			return
-		}
 		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
-		if s.listAnswers.answer(w, key) {
+		if s.writeCachedIssueEventPage(w, r, key) {
 			return
 		}
 		issueHeld = held
@@ -135,11 +130,13 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// One pass over the page: the reader takes each payload's texts as the shaping registers
-	// them, reads their stored trees in one query and fills what the table did not hold.
-	reader := s.readDisplayTrees(r.Context(), trees)
-	attachEventTrees(events, reader)
-	reader.resolve()
+	followers, ok := s.readEventResponse(w, r, who, events)
+	if !ok {
+		return
+	}
+	if !atCut && !followers && answerNotModified(w, r, key.etag) {
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -147,6 +144,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if atCut {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	if followers {
+		s.writeProjectedEventPage(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, key, encoded, issueHeld)
@@ -182,13 +183,8 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	return s.listETag(hash, trees)
 }
 
-// issueEventSequence is the newest event sequence of the issue key names and the created_at that
-// tells that issue from the next one to take its key, with whether any issue holds that key at
-// all. A key no issue holds reads zero for both, and its feed is the empty page readEvents
-// answers rather than a refusal; the server keeps that page under no key, since the key is the
-// path the caller spelled (writeListAnswer). Every append to the issue advances the column in
-// the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
-// statement is the whole of what the feed's validator reads.
+// issueEventSequence reads the metadata used to validate an issue's follower-free event pages.
+// A key no issue holds still has an empty feed and its answer is not kept.
 func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
 	var lastSeq int
 	var createdAt time.Time
@@ -255,12 +251,9 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The page's stored texts carry their display trees under the header, as an issue's event log
-	// carries them (listIssueEvents): one pass registers each payload text and reads its stored
-	// tree.
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
+	if _, ok := s.readEventResponse(w, r, who, events); !ok {
+		return
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 

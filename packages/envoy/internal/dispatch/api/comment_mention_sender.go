@@ -113,12 +113,13 @@ type mentionSend struct {
 // (mentionCopyRecipientOf), behind h.by, from now, a moment its caller read on the mention
 // sender's clock (mentionSender.sendClock), when it had not waited behind an event before; or,
 // when h's read of the rule failed (h.unread), behind no event, which leaves what the send last
-// waited behind as it was and stamps no wait. Either way its next try reads the rule alone for
-// that recipient (sendCommentMention), so a send whose read keeps failing makes the whole
-// delivery no more than one the rule holds.
+// waited behind as it was and stamps no wait. After a failed reach check there is no recipient
+// whose copy rule to read on its own: the next try checks reach first (sendCommentMention).
 func (m *mentionSend) held(h *mentionHeldForOrder, now time.Time) {
 	m.unread = h.unread
-	if recipient := mentionCopyRecipientOf(h.target); recipient != (mentionCopyRecipient{}) {
+	if h.reachUnread {
+		m.heldFor = mentionCopyRecipient{}
+	} else if recipient := mentionCopyRecipientOf(h.target); recipient != (mentionCopyRecipient{}) {
 		m.heldFor = recipient
 	}
 	if h.unread {

@@ -394,15 +394,19 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "subscription.removed":
       return ["Unsubscribed ", { sessionId: event.payload.session_id, storedTitle: undefined }];
     case "ask.follower_added":
+      if (event.payload.session_id === undefined) return "Follower added to an ask";
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows an ask"];
     case "ask.follower_removed":
+      if (event.payload.session_id === undefined) return "Follower removed from an ask";
       return [
         { sessionId: event.payload.session_id, storedTitle: undefined },
         " unfollowed an ask",
       ];
     case "thread.follower_added":
+      if (event.payload.session_id === undefined) return "Follower added to a thread";
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
     case "thread.follower_removed":
+      if (event.payload.session_id === undefined) return "Follower removed from a thread";
       return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;

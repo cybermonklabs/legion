@@ -20,6 +20,23 @@ beforeAll(async () => {
 /** The record an ask event's question is: the ask itself, on its issue. */
 const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
+test("events without a readable follower describe the change without an agent link", () => {
+  const base = {
+    actor: { id: "alice", kind: "user" } as const,
+    created_at: "2026-09-11T00:00:00Z",
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    seq: 1,
+  };
+  const event: DispatchEvent = {
+    ...base,
+    type: "ask.follower_added",
+    payload: { ask_id: "ask-1", by: base.actor },
+  };
+  expect(eventDescription(event)).toEqual(["Follower added to an ask"]);
+});
+
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
     actor: { id: "alice", kind: "user" },

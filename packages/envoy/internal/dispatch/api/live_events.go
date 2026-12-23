@@ -17,10 +17,10 @@ import (
 // Its live source is the process's event stream relay (event_stream_relay.go), which publishes
 // every committed event it reads back out of Postgres - this process's and the other
 // envoy-dispatch process's alike - up to the safe horizon (events.Horizon), in id order, each
-// encoded once for every subscriber. A subscription takes its relay subscription together with the
-// cursor the relay had published through when that feed began, which is what leaves no gap: every
-// event at or below that cursor is final and is replayed here from the log, and every event above
-// it reaches the relay subscription (feedEvents).
+// encoded once for subscribers who can see it as written. A subscription takes its relay
+// subscription together with the cursor the relay had published through when that feed began,
+// which is what leaves no gap: every event at or below that cursor is final and is replayed here
+// from the log, and every event above it reaches the relay subscription (feedEvents).
 //
 // That handover is also why a subscription that names no since starts where the relay stands
 // rather than at a head a page asked for first: a page that read the newest id through a separate
@@ -59,6 +59,14 @@ const (
 	// (resumeAfterOverflow).
 	liveEventsBuffer = 64
 )
+
+// liveFollowerReaderKey carries the subscriber's credential, not a snapshot of their grants.
+type liveFollowerReaderKey struct{}
+
+func (s *server) liveFollowerViewer(ctx context.Context) (model.Viewer, error) {
+	caller, _ := ctx.Value(liveFollowerReaderKey{}).(model.Actor)
+	return s.viewerOf(ctx, caller)
+}
 
 // startEventsView checks an events view and its resume, then starts the view's subscription. The
 // view names its kind alone, and the resume the decimal id of the last event the page applied.
@@ -208,6 +216,19 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			if open {
 				if event.Event.ID <= after {
 					continue
+				}
+				if s.deps.Envoy != nil && isFollowerEvent(event.Event.Type) {
+					// Both the event and its encoding are shared with other subscribers.
+					// Project a local copy and re-encode only when this reader loses fields.
+					projected := [1]model.Event{event.Event}
+					_, changed, err := s.projectFollowerEvents(ctx, projected[:], s.liveFollowerViewer)
+					if err == nil && changed {
+						event.Encoded, err = encodeLiveEvent(projected[0])
+					}
+					if err != nil {
+						endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not project a follower event", err: err})
+						return
+					}
 				}
 				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
 					return
@@ -399,11 +420,13 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	// The replay serves whoever subscribed, and this read resolves no credential of theirs, so it
-	// reads as one that proves no author: an ask reserved for its author carries no detail here
-	// (refs' visibility registry).
+	// The common log read proves no author (refs' visibility registry). Follower identities
+	// are projected separately for this subscriber, before the replay is encoded.
 	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
+		return eventReplay{lag: lag}, err
+	}
+	if _, _, err := s.projectFollowerEvents(ctx, missed, s.liveFollowerViewer); err != nil {
 		return eventReplay{lag: lag}, err
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
@@ -551,10 +574,8 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
 }
 
-// liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
-// which is what a page reads every event as. The relay encodes each live event once for every
-// subscriber and a replay encodes each missed event once, so a frame sent live and the same frame
-// replayed carry the same bytes.
+// liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for
+// byte. Live and replay both encode the same projection for a subscriber with the same access.
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,

@@ -284,7 +284,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/deploys", class: noVersion, handler: "(*server).listDeploysV2"},
 	{route: "GET /api/v2/design-gate-changes", class: noVersion, handler: "(*server).getDesignGateChanges"},
 	{route: "GET /api/v2/events", class: noVersion, handler: "(*server).listEventLogV2"},
-	// readIssueEventPagesV2 reads issues and events (seq, type, created_at, actor), no payload.
+	// readIssueEventPagesV2 reads metadata and the session_id scalar for follower receipts, no full payload.
 	{route: "GET /api/v2/events/pages", class: noVersion, handler: "(*server).listEventPagesV2"},
 	{route: "GET /api/v2/going-actions", class: noVersion, handler: "(*server).listGoingActionsV2"},
 	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},

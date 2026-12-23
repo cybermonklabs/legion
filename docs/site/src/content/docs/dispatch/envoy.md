@@ -298,10 +298,10 @@ read a thread with the token
 
 ## How Dispatch's events arrive
 
-Before the Dispatch outbox sends a direct copy to a session or role, it checks whether the event's writer can reach that destination.
-A previous follower or route write does not grant later writers access to the destination.
-For example, an answer on a public issue does not reach a follower from a private project the answerer cannot reach.
-The check may use a roster up to five seconds old, and it does not redact stored event payloads.
+Before Dispatch sends a direct event copy or mention, it checks whether the writer can reach the destination.
+A previous follower or route write does not grant later writers access. An answer or reply addressed to a project's controller still reaches it.
+Dispatch can save a follow while the registry is unavailable. Follower lists, reference reads and event reads do not reveal an unchecked follower, and the outbox retries a copy whose reach could not be checked.
+The check may use a roster up to five seconds old. Redaction in a read does not change stored event payloads.
 
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 

@@ -499,9 +499,8 @@ func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, err
 	return projects, nil
 }
 
-// ReadControllerProject resolves a controller role to the Dispatch project whose daemon reports
-// that name. If more than one daemon reports the same role, it returns the first project by key.
-func ReadControllerProject(ctx context.Context, db Queryer, role string) (string, error) {
+// ReadControllerRoles maps each configured controller role to every Dispatch project reporting it.
+func ReadControllerRoles(ctx context.Context, db Queryer) (map[string][]string, error) {
 	rows, err := db.Query(ctx, `
 		select s.project, st.value->>'project'
 		from legion_settings s
@@ -509,23 +508,25 @@ func ReadControllerProject(ctx context.Context, db Queryer, role string) (string
 		where jsonb_typeof(st.value->'project') = 'string'
 		order by s.project`, AdmissionKey, FieldSettings)
 	if err != nil {
-		return "", fmt.Errorf("read Legion controller projects: %w", err)
+		return nil, fmt.Errorf("read Legion controller projects: %w", err)
 	}
 	defer rows.Close()
+	roles := make(map[string][]string)
 	for rows.Next() {
 		var project, daemonName string
 		if err := rows.Scan(&project, &daemonName); err != nil {
-			return "", fmt.Errorf("scan a Legion controller project: %w", err)
+			return nil, fmt.Errorf("scan a Legion controller project: %w", err)
 		}
 		token, err := listenerwire.LegionProjectToken(daemonName)
-		if err == nil && contracts.ControllerRoleToken(token) == role {
-			return project, nil
+		if err == nil {
+			role := contracts.ControllerRoleToken(token)
+			roles[role] = append(roles[role], project)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read Legion controller projects: %w", err)
+		return nil, fmt.Errorf("read Legion controller projects: %w", err)
 	}
-	return "", nil
+	return roles, nil
 }
 
 // Current is what project's legion_current holds as of the newest good read and every batch of

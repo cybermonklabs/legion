@@ -48,9 +48,14 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 			return true, nil
 		}
 	}
-	// A project form or wildcard does not name one destination the writer can be judged against.
-	if id == "" || strings.ContainsAny(id, ".*>") || strings.ContainsFunc(id, unicode.IsSpace) {
+	if id == "" || strings.ContainsAny(id, "*>") || strings.ContainsFunc(id, unicode.IsSpace) {
 		return false, nil
+	}
+	if strings.Contains(id, ".") {
+		// Only role subjects can name a single destination with a project prefix.
+		if _, _, legacy := contracts.CanonicalRole(id); kind != "role" || legacy {
+			return false, nil
+		}
 	}
 	route := model.Route{Kind: kind, ID: id}
 	if verdict, ok := c.judged[route]; ok {

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow a comment thread. A session can follow itself; a credential with the person scope can add a session the person may reach. An inaccessible target answers 404 TARGET_NOT_FOUND. To follow an ask's thread, follow the ask instead (409 ASK_THREAD).",
+    "description": "Follow a comment thread. A session can follow itself; a credential with the person scope can add a session. To follow an ask's thread, follow the ask instead (409 ASK_THREAD).",
     "operationId": "putApiV1CommentsByIdFollowersBySessionId",
     "parameters": [
       {

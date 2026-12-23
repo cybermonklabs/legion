@@ -1007,6 +1007,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		WriterJudge:               s.writerJudge,
+		FollowerTopicVisible:      s.followerTopicVisible,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -1020,6 +1021,8 @@ type Background struct {
 	// WriterJudge authorizes direct copies using the event writer's access rather than the
 	// access of whoever attached the destination.
 	WriterJudge func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)
+	// FollowerTopicVisible checks the audience shared by owner topics, not the writer.
+	FollowerTopicVisible func(context.Context, string) (bool, error)
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.

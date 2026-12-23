@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -54,6 +55,8 @@ type ResolvedMention struct {
 	redirect         *handoffRedirect[ResolvedMention]
 	unanswered       bool
 	unheldRole       string
+	reachDenied      bool
+	reachErr         error
 }
 
 // mentionedSession is the session this mention delivers the comment to, as far as the comment's
@@ -110,6 +113,48 @@ func (s *server) resolveMentionTarget(
 		return ResolvedMention{Target: target, Delivery: delivery, unanswered: true}
 	}
 	return resolvedMention(target, delivery, found)
+}
+
+// resolveReachedDelivery checks the original address and any pinned recipient before the
+// delivery lookup. It checks a newly resolved holder before the attempt can name or reach it.
+func (s *server) resolveReachedDelivery(
+	ctx context.Context, judge func(model.Route) (bool, error), address, target, delivery string, timeout time.Duration,
+) ResolvedMention {
+	route, err := model.ParseRoute(target)
+	if err != nil {
+		return ResolvedMention{Target: target, Delivery: delivery, ResolveError: err.Error()}
+	}
+	var pinned string
+	if route.Kind == "session" {
+		pinned = route.ID
+	}
+	if allowed, err := s.deliveryReach(ctx, judge, address, pinned); err != nil || !allowed {
+		return blockedDelivery(address, target, delivery, pinned, err)
+	}
+	resolved := s.resolveMentionTarget(ctx, target, delivery, timeout)
+	if holder := resolved.attemptSessionID; holder != "" && holder != pinned {
+		if allowed, err := s.deliveryReach(ctx, judge, address, holder); err != nil || !allowed {
+			return blockedDelivery(address, target, delivery, pinned, err)
+		}
+	}
+	return resolved
+}
+
+func blockedDelivery(address, target, delivery, pinned string, err error) ResolvedMention {
+	resolved := ResolvedMention{Target: target, Delivery: delivery, reachErr: err}
+	if err == nil {
+		resolved.reachDenied = true
+		resolved.ResolveError = noLiveDeliveryTarget(address)
+		resolved.attemptSessionID = pinned
+	}
+	return resolved
+}
+
+func noLiveDeliveryTarget(target string) string {
+	if route, err := model.ParseRoute(target); err == nil && route.Kind == "session" {
+		return contracts.NoLiveSession + " " + route.ID
+	}
+	return contracts.NoLiveSession
 }
 
 // resolvedMention is the mention of target in delivery mode that found resolves to, with the
@@ -957,10 +1002,10 @@ func (s *server) supersedeCommentDelivery(
 // every other send uses, resolving it as a direct session target so no role lookup (and no
 // chance of re-picking a different holder) is involved.
 func (s *server) mentionResolutionFor(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery,
+	ctx context.Context, judge func(model.Route) (bool, error), target ResolvedMention, pending *model.CommentDelivery,
 ) (ResolvedMention, *string) {
 	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
-		resolved := s.resolveMentionTarget(ctx, target.Target, target.Delivery, 0)
+		resolved := s.resolveReachedDelivery(ctx, judge, target.Target, target.Target, target.Delivery, 0)
 		if resolved.ResolveError == "" {
 			return resolved, nil
 		}
@@ -971,12 +1016,8 @@ func (s *server) mentionResolutionFor(
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
-		recheck := s.resolveMentionTarget(ctx, "session:"+*pending.SessionID, pending.Delivery, 0)
-		resumed.SessionID = recheck.SessionID
-		resumed.ResolveError = recheck.ResolveError
-		resumed.attemptSessionID = recheck.attemptSessionID
-		resumed.title = recheck.title
-		resumed.redirect = recheck.redirect
+		resumed = s.resolveReachedDelivery(ctx, judge, target.Target, "session:"+*pending.SessionID, pending.Delivery, 0)
+		resumed.Target = target.Target
 	}
 	return resumed, pending.ResolveError
 }
@@ -985,13 +1026,82 @@ func (s *server) mentionResolutionFor(
 // resolution to an unheld Legion role of that issue is sent in the kept form instead, with no
 // resolve error on its attempt (keptForIssueRole).
 func (s *server) commentMentionResolution(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
+	ctx context.Context, comment model.Comment, target ResolvedMention, pending *model.CommentDelivery,
 ) (ResolvedMention, *string) {
-	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
-	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
+	judge := s.writerJudge(ctx, comment.Author, comment.IssueKey, comment.ArtifactID)
+	resolved, resolveError := s.mentionResolutionFor(ctx, judge, target, pending)
+	if kept, ok := keptForIssueRole(resolved, comment.IssueKey); ok {
 		return kept, nil
 	}
 	return resolved, resolveError
+}
+
+// deliveryReach shares the writer decision between messages, broadcasts, and mentions.
+// Only the original address controls the controller exception, never the holder of an
+// ordinary role. Check a pinned or newly resolved session independently of the address.
+func (s *server) deliveryReach(
+	ctx context.Context, judge func(model.Route) (bool, error), address string, session string,
+) (bool, error) {
+	route, err := model.ParseRoute(address)
+	if err != nil {
+		return false, err
+	}
+	if allowed, err := judge(route); err != nil {
+		return false, err
+	} else if !allowed {
+		if allowed, err := s.deliveryAddressesController(ctx, route, ""); err != nil || !allowed {
+			return false, err
+		}
+	}
+	if session == "" || (route.Kind == "session" && route.ID == session) {
+		return true, nil
+	}
+	if allowed, err := judge(model.Route{Kind: "session", ID: session}); err != nil || allowed {
+		return allowed, err
+	}
+	return s.deliveryAddressesController(ctx, route, session)
+}
+
+func (s *server) deliveryAddressesController(ctx context.Context, route model.Route, session string) (bool, error) {
+	if s.deps.Envoy == nil || (route.Kind == "role" && !isFollowerControllerRole(route.ID)) {
+		return false, nil
+	}
+	if route.Kind == "session" {
+		if session != "" && session != route.ID {
+			return false, nil
+		}
+		session = route.ID
+	}
+	controllers, err := legion.ReadControllerRoles(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return false, err
+	}
+	if route.Kind == "role" {
+		if _, configured := controllers[route.ID]; !configured || session == "" {
+			return configured, nil
+		}
+		return s.isDeliveryControllerHolder(ctx, route.ID, session)
+	}
+	var unread error
+	for controller := range controllers {
+		holds, err := s.isDeliveryControllerHolder(ctx, controller, session)
+		if holds {
+			return true, nil
+		}
+		if err != nil && unread == nil {
+			unread = err
+		}
+	}
+	return false, unread
+}
+
+func (s *server) isDeliveryControllerHolder(ctx context.Context, controller, session string) (bool, error) {
+	holder, err := s.deps.Envoy.Role(ctx, controller)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return false, nil
+	}
+	return err == nil && holder.SessionID == session &&
+		(holder.State == dispatchenvoy.StateLive || holder.State == dispatchenvoy.StateUnresponsive), err
 }
 
 // recordCommentDeliveryResolution writes onto the claimed attempt row, before a send, the
@@ -1109,6 +1219,9 @@ func (s *server) holdCommentDeliveryClaim(
 // the same key, until a try ends otherwise or the window closes; the attempt settles with the last
 // try's outcome.
 //
+// Before each send the stored author's reach is checked for the named role and resolved session.
+// Denial fails the attempt without sending; an unreadable verdict parks the attempt for retry.
+//
 // Before each try it asks whether the recipient the resolution names - a session, or a role no
 // live session holds that the delivery is published for (mentionCopyRecipientOf) - must take an
 // earlier event of the comment's owner first (mentionCopyHolder): an event the outbox still owes a
@@ -1162,7 +1275,7 @@ func (s *server) deliverResolvedCommentMention(
 	decided := claimed.pending != nil && claimed.pending.Attempt == 1 &&
 		(claimed.pending.SessionID != nil || claimed.pending.ResolveError != nil) && mentionsDecideRoutes(created)
 	mention := target
-	target, resolveError := s.commentMentionResolution(ctx, target, claimed.pending, stored.IssueKey)
+	target, resolveError := s.commentMentionResolution(ctx, stored, target, claimed.pending)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
 		return model.CommentDelivery{}, nil, err
@@ -1213,10 +1326,31 @@ func (s *server) deliverResolvedCommentMention(
 	// take-over's (retryableDeliveryFailure).
 	var heldBy *model.MentionCopyHolder
 	var orderErr error
+	var reachErr error
 	// claimErr is a re-check of the claim that failed. It ends the tries too, as a re-check that
 	// turned mine false does (mentionClaimGoneFailure).
 	var claimErr error
 	send := func() string {
+		reachErr = target.reachErr
+		if reachErr != nil {
+			return mentionWaitsFailure
+		}
+		if target.reachDenied {
+			outcome = sendOutcome{failure: target.ResolveError}
+			return ""
+		}
+		if recipient := mentionCopyRecipientOf(target); recipient != (mentionCopyRecipient{}) {
+			judge := s.writerJudge(ctx, stored.Author, stored.IssueKey, stored.ArtifactID)
+			allowed, err := s.deliveryReach(ctx, judge, target.Target, recipient.session)
+			if err != nil {
+				reachErr = err
+				return mentionWaitsFailure
+			}
+			if !allowed {
+				outcome = sendOutcome{failure: noLiveDeliveryTarget(target.Target)}
+				return ""
+			}
+		}
 		if heldBy, orderErr = s.mentionCopyHolder(ctx, created, target); heldBy != nil || orderErr != nil {
 			return mentionWaitsFailure
 		}
@@ -1253,7 +1387,7 @@ func (s *server) deliverResolvedCommentMention(
 			}
 			var renewed bool
 			var err error
-			target, resolveError = s.commentMentionResolution(ctx, target, pinned, stored.IssueKey)
+			target, resolveError = s.commentMentionResolution(ctx, stored, target, pinned)
 			recorded, held, renewed, err = s.recordCommentDeliveryResolution(ctx, stored, target, held, resolveError)
 			return renewed, err
 		})
@@ -1269,6 +1403,11 @@ func (s *server) deliverResolvedCommentMention(
 		// made on it: the settle reads the row as it stands, as the arm above does.
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
 		return settled, nil, err
+	}
+	if reachErr != nil {
+		slog.Error("dispatch: check whether the comment's author can reach the mention target; the send waits",
+			"comment", stored.ID, "target", target.Target, "attempt", recorded.Attempt, "error", reachErr)
+		return recorded, &mentionHeldForOrder{comment: stored, target: target, claim: held, unread: true, reachUnread: true}, nil
 	}
 	if orderErr != nil {
 		// Nothing was sent, and whether the recipient must take an earlier event first is not
@@ -1361,15 +1500,15 @@ const mentionClaimGoneFailure = "the mention's claim on its attempt is no longer
 // mention as last resolved, naming the recipient it waits to reach (mentionCopyRecipientOf), the
 // claim the call renewed on its attempt, which stays pending, and the earlier event it waits
 // behind. The caller hands it to the mention sender's lane for that mention (send), which writes
-// the claim again while the send waits and makes it again under it. unread is that the read of the
-// rule failed: the send waits all the same, behind no event, so it is no held copy
-// (mentionSend.held, park).
+// the claim again while the send waits. unread parks without an earlier event when a read fails.
+// reachUnread says to recheck authorization before reading the copy rule again.
 type mentionHeldForOrder struct {
-	comment model.Comment
-	target  ResolvedMention
-	claim   attemptClaim
-	by      model.MentionCopyHolder
-	unread  bool
+	comment     model.Comment
+	target      ResolvedMention
+	claim       attemptClaim
+	by          model.MentionCopyHolder
+	unread      bool
+	reachUnread bool
 }
 
 // send is the mention sender's send that takes the held attempt up again, for a caller that holds

@@ -63,7 +63,7 @@ var unnamedForwardBoundInterval = fmt.Sprintf("interval '%d seconds'", int64(unn
 
 // mentionAbandonedError is the error the outbox records on a mention attempt it settles failed
 // because its send was abandoned (mentionComment.settleAbandoned).
-const mentionAbandonedError = "the outbox published the comment's own copy instead; the send was abandoned"
+const mentionAbandonedError = "the mention send was abandoned before it was recorded as delivered"
 
 // mentionDeliveries is what a new comment's mentions did, read from comment_deliveries when the
 // event is published (loadMentionDeliveries). A mention resolved at write time names only a
@@ -942,13 +942,16 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 	}
 	state := holds.state(key)
 	waitUnnamed := unnamed && state > mentionSending && holds.liveUnnamed()
-	if (state == mentionAbandoned || state == mentionSending || state == mentionResending || waitUnnamed) &&
-		!d.allowsCopy(destination, "publish mention fallback to") {
-		return copyLeftToTheMention
-	}
+	// Settle an abandoned attempt even if this copy is not allowed. The settlement does not
+	// publish anything; the destination is judged again against the settled state.
 	if state == mentionAbandoned {
 		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
 		d.mentionPending = true
+		return copyLeftToTheMention
+	}
+	if (state == mentionSending || state == mentionResending || waitUnnamed) &&
+		!d.allowsCopy(destination, "publish mention fallback to") {
+		// Omit the copy without holding a fallback row or waiting on the mention.
 		return copyLeftToTheMention
 	}
 	if waitUnnamed {
@@ -1213,9 +1216,11 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
 // its artifact (envelope).
 type fallbackEvent struct {
-	event model.Event
-	slug  string
-	reach *copyReach
+	event      model.Event
+	slug       string
+	reach      *copyReach
+	controller *controllerCopies
+	addressed  string
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1641,10 +1646,15 @@ func decideFallbackCopy(
 			return 0, fallbackSend{}, err
 		}
 	}
-	switch state {
-	case mentionSent:
+	if state == mentionSent {
 		return fallbackSettles, fallbackSend{}, nil
-	case mentionResending, mentionSending:
+	}
+	if allowed, err := event.controller.allows(event.reach, held.destination, "publish mention fallback to", held.destination == event.addressed); err != nil {
+		return 0, fallbackSend{}, err
+	} else if !allowed {
+		return fallbackSettles, fallbackSend{}, nil
+	}
+	if state == mentionResending || state == mentionSending {
 		return fallbackWaits, fallbackSend{}, nil
 	}
 	if held.ofASessionsOwnTopic() && holds.liveUnnamed() {
@@ -1652,11 +1662,6 @@ func decideFallbackCopy(
 		// name no holder for, is live; nothing here says whose copy it delivers, and this is a
 		// session it may yet be pinned to. The row waits, bounded by that attempt's own lease.
 		return fallbackWaits, fallbackSend{}, nil
-	}
-	if allowed, err := event.reach.allows(held.destination, "publish mention fallback to"); err != nil {
-		return 0, fallbackSend{}, err
-	} else if !allowed {
-		return fallbackSettles, fallbackSend{}, nil
 	}
 	// A fallback copy is of a comment, which an issue or a document owns: never a record row.
 	item, err := envelope(event.event, event.slug, nil)
@@ -1674,6 +1679,13 @@ func decideFallbackCopy(
 	if forward != nil {
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
+			if forward.holder != "" {
+				if allowed, err := event.reach.allows(contracts.LegacyAgentSubject(forward.holder), "forward mention fallback to"); err != nil {
+					return 0, fallbackSend{}, err
+				} else if !allowed {
+					return fallbackSettles, fallbackSend{}, nil
+				}
+			}
 			if deliveries.liveFor(forward.holder) {
 				// The holder's own mention of this comment is still being sent, so the comment
 				// is already on its way to that session and this copy would be the duplicate:
@@ -1845,10 +1857,12 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 // fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is.
 const fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, '')
+		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''), coalesce(f.session_id, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
+		left join asks a on a.id = case when pg_input_is_valid(e.payload->>'ask_id', 'uuid') then (e.payload->>'ask_id')::uuid end
+		left join ask_followers f on f.ask_id = a.id and a.author->>'kind' = 'session' and f.session_id = a.author->>'id'
 		where e.id = any($1)
 	`
 
@@ -1866,9 +1880,10 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fallbackEvent, error) {
 		var item fallbackEvent
 		var actor, payload []byte
+		var askAuthor string
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &askAuthor,
 		); err != nil {
 			return fallbackEvent{}, err
 		}
@@ -1878,14 +1893,20 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			return fallbackEvent{}, fmt.Errorf("decode event %d payload: %w", item.event.ID, err)
 		}
+		item.addressed = addressedAskAuthorSubject(item.event, askAuthor)
 		return item, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	events := make(map[int64]fallbackEvent, len(read))
+	var controllers *controllerCopies
+	if deps.WriterJudge != nil {
+		controllers = &controllerCopies{ctx: ctx, deps: deps}
+	}
 	for _, item := range read {
 		item.reach = newCopyReach(ctx, deps, item.event, true)
+		item.controller = controllers
 		events[item.event.ID] = item
 	}
 	return events, nil

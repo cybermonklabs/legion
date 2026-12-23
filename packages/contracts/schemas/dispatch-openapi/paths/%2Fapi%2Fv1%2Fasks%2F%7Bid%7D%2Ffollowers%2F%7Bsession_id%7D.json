@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session the person may reach. An inaccessible target answers 404 TARGET_NOT_FOUND.",
+    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session.",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

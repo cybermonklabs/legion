@@ -56,7 +56,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	ctx := r.Context()
 	reached := true
 	var reachErr error
-	if s.checkFollowerReach(actor, sessionID) {
+	if !follow && s.checkFollowerReach(actor, sessionID) {
 		// A comment's owner is immutable; check the listener before taking that owner's lock.
 		comment, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
 		if err != nil {
@@ -103,15 +103,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		return
 	}
 	if reachErr != nil {
-		s.writeEnvoyError(w, r, reachErr)
+		s.writeHandlerError(w, r, reachErr)
 		return
 	}
 	if !reached {
-		if follow {
-			writeInaccessibleFollower(w, r, sessionID)
-		} else {
-			w.WriteHeader(http.StatusNoContent)
-		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)

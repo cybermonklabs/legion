@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch checks the writer's access before changing followers or sending direct event copies. Follower lists omit sessions the reader cannot see. The Envoy registry marks its existing 404 for a missing or hidden Legion agent; Dispatch also accepts the original response from older listeners.
+body: Dispatch checks follower and mention reach using the writer's project access, hides inaccessible follower identities in lists, references and event reads, and preserves addressed controller replies. Follower writes still succeed when the Envoy registry cannot answer; delivery retries without sending unchecked copies. The Envoy registry marks its existing missing-agent 404, while Dispatch accepts older listeners' original response.
 time: 2026-12-23T04:09:29Z
 custom:
   Issue: INFRA-3570

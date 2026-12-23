@@ -937,7 +937,8 @@ func (s *server) deliverMessageResuming(
 			if err != nil {
 				return ResolvedMention{}, err
 			}
-			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
+			judge := s.writerJudge(ctx, message.Author, message.IssueKey, nil)
+			return s.resolveReachedDelivery(ctx, judge, messageTarget(message.Target), route, delivery, 0), nil
 		},
 		func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
 			return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
@@ -966,12 +967,25 @@ func (s *server) deliverMessageResuming(
 	wanted := contracts.ExpectsReplyOptional
 	takeover := s.newTakeoverRetry()
 	var outcome sendOutcome
+	var reachErr error
+	var reachDenied bool
 	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
 	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is
 	// queued: the settle below reads what the row holds now.
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
+			reachErr, reachDenied = pending.resolved.reachErr, pending.resolved.reachDenied
+			route := messageTarget(message.Target)
+			if reachErr == nil && !reachDenied && pending.resolved.ResolveError == "" {
+				judge := s.writerJudge(ctx, message.Author, message.IssueKey, nil)
+				allowed, err := s.deliveryReach(ctx, judge, route, deref(pending.resolved.SessionID))
+				reachErr, reachDenied = err, !allowed && err == nil
+			}
+			if reachErr != nil || reachDenied {
+				outcome = sendOutcome{failure: noLiveDeliveryTarget(route)}
+				return "" // No listener retry or unknown-session fallback on an authorization failure.
+			}
 			outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
 				target: pending.resolved, route: messageTarget(message.Target),
 				post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
@@ -1015,9 +1029,19 @@ func (s *server) deliverMessageResuming(
 	if outcome.reached != "" {
 		pending.resolved.attemptSessionID, pending.resolved.title = outcome.reached, s.storedSessionTitle(ctx, outcome.reached)
 	}
-	// The listener's own answer is then the attempt's, so a session neither of the listener's
-	// stores holds is queued by Dispatch itself all the same.
-	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
+	// An ordinary listener absence may be queued, but a denied recipient must never reach
+	// that fallback. Check again after a listener call that could have outlasted the decision.
+	if held && reachErr == nil && !reachDenied && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
+		judge := s.writerJudge(ctx, message.Author, message.IssueKey, nil)
+		allowed, err := s.deliveryReach(ctx, judge, messageTarget(message.Target), pending.resolved.attemptSessionID)
+		if err != nil {
+			return s.leaveMessageDeliveryPending(ctx, message, actor, pending)
+		}
+		if !allowed {
+			return s.completeMessageDelivery(ctx, message, actor, pending, sendOutcome{
+				failure: noLiveDeliveryTarget(messageTarget(message.Target)),
+			})
+		}
 		// The last try was a listener call with nothing held, and a delete that committed during it
 		// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published
 		// now would store the deleted body for the session to read when it registers again. So the
@@ -1032,21 +1056,29 @@ func (s *server) deliverMessageResuming(
 			var cutoff error
 			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
 			if cutoff != nil {
-				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
-				if err != nil || released {
-					return waiting, err
-				}
-				// The row changed while the publish was in flight. Read it under the receipt's
-				// owner lock, without attempting to settle it using the publish result.
-				reported := model.MessageDelivery{
-					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
-				}
-				return s.settleMessageDelivery(ctx, message, actor, pending, reported, nil, nil)
+				return s.leaveMessageDeliveryPending(ctx, message, actor, pending)
 			}
 		}
 	}
+	if held && reachErr != nil {
+		return s.leaveMessageDeliveryPending(ctx, message, actor, pending)
+	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
+}
+
+func (s *server) leaveMessageDeliveryPending(
+	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
+) (model.MessageDelivery, error) {
+	waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
+	if err != nil || released {
+		return waiting, err
+	}
+	// The claim moved. Read what settled the row and append only a receipt this sender owes.
+	reported := model.MessageDelivery{
+		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
+		SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
+	}
+	return s.settleMessageDelivery(ctx, message, actor, pending, reported, nil, nil)
 }
 
 // storedSessionTitle is what Dispatch's own session-title read names sessionID by
@@ -1082,7 +1114,8 @@ func (s *server) renewMessageDeliveryClaim(
 	// Unbounded, as the message's own resolution above is: only a comment's creation bounds its
 	// lookups at mentionLookupTimeout, because it answers without them. A read cut short here
 	// would leave the attempt unanswered with no resolve error, and this sender settles it.
-	renewed.resolved = s.resolveMentionTarget(ctx, route, pending.resolved.Delivery, 0)
+	judge := s.writerJudge(ctx, message.Author, message.IssueKey, nil)
+	renewed.resolved = s.resolveReachedDelivery(ctx, judge, messageTarget(message.Target), route, pending.resolved.Delivery, 0)
 	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed)
 }
 

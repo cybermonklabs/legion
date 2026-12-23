@@ -197,15 +197,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	// Each selected session is judged against the session store by its own id, one read each.
-	// The listener's live list is one process's in-memory cache of the registry, so a session
-	// that is working while that cache refills is simply absent from it, and judging a whole
-	// selection against that one view excluded such a session with "no live session" - a
-	// message the human composed for it, dropped because Dispatch asked the wrong question.
-	// A per-session read asks the store the question the exclusion claims to answer, and the
-	// selection is the sender's, not a set the list has to be scanned for, so there is nothing
-	// a single list read buys that is worth that.
-	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	// Check reach before looking up each selected session. Resolve against the session store
+	// rather than inferring that an allowed session is absent from the listener's live list.
+	sessions, err := s.resolveBroadcastSessions(r.Context(), actor, requested)
 	if err != nil {
 		// Nothing is written when a read did not answer, or the budget ended before every
 		// selected session was read, not even the recipients whose reads answered:
@@ -214,7 +208,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		// turned into a recipient's absence would be frozen into that key forever - the sender's
 		// retry would be told the session was left out on purpose, and no retry of theirs could
 		// ever reach it.
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || errors.Is(err, dispatchenvoy.ErrRefilling) {
 			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
 			return
 		}
@@ -376,7 +370,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // reads it back through ctx.Deadline(): on a clocktest fake that context reports its parent's
 // deadline, never the fake's own, so a test's budget reaches no wall-clock deadline of net/http's.
 func (s *server) resolveBroadcastSessions(
-	ctx context.Context, requested []string,
+	ctx context.Context, actor model.Actor, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
@@ -391,14 +385,33 @@ func (s *server) resolveBroadcastSessions(
 			break
 		}
 		group.Go(func() error {
-			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
-			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+			readCtx, err := poolguard.ForConcurrentRead(groupCtx)
+			if err != nil {
 				return err
+			}
+			judge := s.writerJudge(readCtx, actor, nil, nil)
+			address := "session:" + sessionID
+			allowed, err := s.deliveryReach(readCtx, judge, address, "")
+			if err != nil {
+				return err
+			}
+			var session dispatchenvoy.Session
+			if allowed {
+				session, err = s.deps.Envoy.SessionIncludingStopped(readCtx, sessionID)
+				if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+					return err
+				}
+				if err == nil && session.SessionID != sessionID {
+					allowed, err = s.deliveryReach(readCtx, judge, address, session.SessionID)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			decided++
-			if err == nil {
+			if allowed && err == nil {
 				live[sessionID] = session
 			}
 			return nil

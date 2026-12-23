@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -23,6 +25,8 @@ const (
 	followerReader       = "follower-reader@example.com"
 	followerOwner        = "follower-owner@example.com"
 	privateFollower      = "priv-held-session"
+	daemonFollower       = "legion-daemon:TEST"
+	claimKeyFollower     = "priv-claim-key-session"
 	stoppedFollower      = "priv-stopped-session"
 	publicFollower       = "test-held-session"
 	unregisteredFollower = "never-registered-session"
@@ -30,15 +34,21 @@ const (
 )
 
 type followerReachFixture struct {
-	handler  http.Handler
-	database *store.Store
-	server   *server
-	askID    string
-	askV2ID  string
-	root     string
+	handler             http.Handler
+	database            *store.Store
+	server              *server
+	registryUnavailable *atomic.Bool
+	askID               string
+	askV2ID             string
+	root                string
 }
 
 func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReachFixture {
+	t.Helper()
+	return newFollowerReachFixtureWithRoles(t, rosterUnavailable, privateFollowerRole, "legion-test-test-1-reviewer")
+}
+
+func newFollowerReachFixtureWithRoles(t *testing.T, rosterUnavailable bool, privateRole, publicRole string) followerReachFixture {
 	t.Helper()
 	listener := newQueueingListener(t, map[string]fakeSession{
 		stoppedFollower: {stopped: true},
@@ -48,18 +58,21 @@ func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReach
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(behind)
+	registryUnavailable := new(atomic.Bool)
 	live := map[string]map[string]any{
-		privateFollower: liveRow(privateFollower, fakeSession{}),
-		publicFollower:  liveRow(publicFollower, fakeSession{}),
+		privateFollower:  liveRow(privateFollower, fakeSession{}),
+		publicFollower:   liveRow(publicFollower, fakeSession{}),
+		claimKeyFollower: liveRow(claimKeyFollower, fakeSession{}),
 	}
-	live[privateFollower]["roles"] = []string{privateFollowerRole}
-	live[publicFollower]["roles"] = []string{"legion-test-test-1-reviewer"}
+	live[privateFollower]["roles"] = []string{privateRole}
+	live[publicFollower]["roles"] = []string{publicRole}
+	live[claimKeyFollower]["roles"] = []string{"PRIV.lead-reviewer"}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
 			if rosterUnavailable {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			} else {
-				_ = json.NewEncoder(w).Encode([]map[string]any{live[privateFollower], live[publicFollower]})
+				_ = json.NewEncoder(w).Encode([]map[string]any{live[privateFollower], live[publicFollower], live[claimKeyFollower]})
 			}
 			return
 		}
@@ -68,8 +81,15 @@ func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReach
 			return
 		}
 		if session, ok := strings.CutPrefix(r.URL.Path, "/v1/legion/agents/sessions/"); ok && r.Method == http.MethodGet {
+			if registryUnavailable.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			if session == stoppedFollower {
+			if session == daemonFollower {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Error: "session_id is invalid"})
+			} else if session == stoppedFollower {
 				_ = json.NewEncoder(w).Encode(listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{RoleToken: privateFollowerRole}})
 			} else {
 				w.WriteHeader(http.StatusNotFound)
@@ -111,7 +131,7 @@ func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReach
 	if created.Code != http.StatusCreated {
 		t.Fatalf("post root comment: %d %s", created.Code, created.Body.String())
 	}
-	return followerReachFixture{handler: handler, database: database, server: served, askID: askID, askV2ID: askV2ID, root: decodeBody[model.Comment](t, created).ID}
+	return followerReachFixture{handler: handler, database: database, server: served, registryUnavailable: registryUnavailable, askID: askID, askV2ID: askV2ID, root: decodeBody[model.Comment](t, created).ID}
 }
 
 func TestFollowerControllerRoleUsesTheDaemonsProjectName(t *testing.T) {
@@ -125,14 +145,13 @@ func TestFollowerControllerRoleUsesTheDaemonsProjectName(t *testing.T) {
 	seedExec(t, f.database, "controller project names", `insert into legion_observations (project, issue_key, field, value)
 		values ($1, $2, $3, '{"project":"Another/Daemon"}'), ('TEST', $2, $3, '{"project":123}')`,
 		privateTestProject, legion.AdmissionKey, legion.FieldSettings)
-	for _, tc := range []struct{ role, project string }{
-		{"legion-anotherdaemon-controller", privateTestProject},
-		{"legion-priv-controller", ""},
-		{"legion-123-controller", ""},
-	} {
-		if got, err := f.server.followerRoleProject(t.Context(), tc.role); err != nil || got != tc.project {
-			t.Errorf("project for %q = (%q, %v), want (%q, nil)", tc.role, got, err, tc.project)
-		}
+	mapping, err := legion.ReadControllerRoles(t.Context(), f.database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mapping["legion-anotherdaemon-controller"], []string{privateTestProject}) ||
+		len(mapping["legion-priv-controller"]) != 0 || len(mapping["legion-123-controller"]) != 0 {
+		t.Errorf("controller mappings = %v, want only the daemon's recorded name", mapping)
 	}
 }
 
@@ -170,33 +189,75 @@ func (f followerReachFixture) state(t *testing.T, session string) (int, int, int
 	return asks, threads, adds, removes
 }
 
-func TestAFollowOfASessionItsWriterMayNotReachIsRefused(t *testing.T) {
+func TestAFollowStoresHiddenAndUnknownSessionsAlike(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t, false)
-	for _, session := range []string{privateFollower, stoppedFollower} {
-		for _, path := range f.writePaths() {
-			r := f.change(t, http.MethodPut, path, session, followerReader)
-			if r.Code != http.StatusNotFound || decodeBody[listenerwire.APIError](t, r).Code != "TARGET_NOT_FOUND" {
-				t.Errorf("restricted follow of %s on %s: %d %s; want the ordinary inaccessible-target result", session, path, r.Code, r.Body.String())
-			}
-		}
-		if a, th, adds, removes := f.state(t, session); a != 0 || th != 0 || adds != 0 || removes != 0 {
-			t.Errorf("restricted follows of %s changed ask=%d thread=%d adds=%d removes=%d; want none", session, a, th, adds, removes)
-		}
-		for _, path := range f.writePaths() {
-			f.mustFollow(t, path, session, followerOwner)
-		}
-		if a, th, adds, _ := f.state(t, session); a != 2 || th != 1 || adds != 3 {
-			t.Errorf("owner follows of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
-		}
-	}
-	for _, session := range []string{publicFollower, unregisteredFollower} {
+	for _, session := range []string{privateFollower, stoppedFollower, claimKeyFollower, publicFollower, unregisteredFollower} {
 		for _, path := range f.writePaths() {
 			f.mustFollow(t, path, session, followerReader)
 		}
 		if a, th, adds, _ := f.state(t, session); a != 2 || th != 1 || adds != 3 {
-			t.Errorf("reachable follows of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
+			t.Errorf("follow of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
 		}
+	}
+}
+
+func TestFollowerReaderStillSeesItsOwnSession(t *testing.T) {
+	t.Parallel()
+	for _, outage := range []bool{false, true} {
+		f := newFollowerReachFixture(t, outage)
+		hidden, err := f.server.hiddenSessionsOf(t.Context(), []string{privateFollower, stoppedFollower}, func(context.Context) (model.Viewer, error) {
+			return model.Viewer{Session: privateFollower, Sees: []string{"TEST"}}, nil
+		})
+		if err != nil || hidden[privateFollower] || !hidden[stoppedFollower] {
+			t.Errorf("hidden followers with roster outage=%t: (%v, %v), want only %s", outage, hidden, err, stoppedFollower)
+		}
+	}
+}
+
+func TestFollowerWritesContinueWhenTheRegistryCannotAnswer(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	f.registryUnavailable.Store(true)
+	for _, path := range f.writePaths() {
+		f.mustFollow(t, path, stoppedFollower, followerReader)
+		f.mustFollow(t, path, privateFollower, followerReader)
+	}
+	if a, th, adds, _ := f.state(t, stoppedFollower); a != 2 || th != 1 || adds != 3 {
+		t.Errorf("saved ask=%d thread=%d additions=%d during outage; want 2, 1, 3", a, th, adds)
+	}
+	if got := f.listed(t, f.writePaths()[0]+"/followers", followerReader); len(got) != 0 {
+		t.Errorf("restricted reader sees %v while registry cannot answer", got)
+	}
+	who := model.Actor{Kind: "user", ID: followerReader}
+	route := model.Route{Kind: "session", ID: stoppedFollower}
+	key := "TEST-1"
+	if allowed, err := f.server.writerJudge(t.Context(), who, &key, nil)(route); allowed || err == nil {
+		t.Errorf("delivery during outage = (%t, %v), want retry without delivery", allowed, err)
+	}
+	for _, path := range f.writePaths() {
+		r := f.change(t, http.MethodDelete, path, stoppedFollower, followerReader)
+		if r.Code != http.StatusNoContent {
+			t.Errorf("unfollow on %s during outage: %d %s", path, r.Code, r.Body.String())
+		}
+	}
+	if a, th, _, removes := f.state(t, stoppedFollower); a != 0 || th != 0 || removes != 3 {
+		t.Errorf("saved ask=%d thread=%d removals=%d during outage; want 0, 0, 3", a, th, removes)
+	}
+	f.registryUnavailable.Store(false)
+	for _, path := range f.writePaths() {
+		f.mustFollow(t, path, stoppedFollower, followerReader)
+		r := f.change(t, http.MethodDelete, path, stoppedFollower, followerReader)
+		want := http.StatusNotFound
+		if strings.Contains(path, "/comments/") {
+			want = http.StatusNoContent
+		}
+		if r.Code != want {
+			t.Errorf("hidden unfollow on %s with healthy registry: %d %s, want %d", path, r.Code, r.Body.String(), want)
+		}
+	}
+	if allowed, err := f.server.writerJudge(t.Context(), who, &key, nil)(route); allowed || err != nil {
+		t.Errorf("delivery with healthy registry = (%t, %v), want known denial", allowed, err)
 	}
 }
 
@@ -205,30 +266,30 @@ func TestFollowerWritesUseTheCredentialAndNotABodySuppliedIdentity(t *testing.T)
 	f := newFollowerReachFixture(t, false)
 	token := mintPersonalToken(t, f.handler, followerOwner, "person without private access", []string{model.ScopePerson}).Token
 	for _, path := range f.writePaths() {
+		for _, session := range []string{privateFollower, unregisteredFollower} {
+			f.mustFollow(t, path, session, followerOwner)
+		}
 		for _, target := range []string{privateFollower, unregisteredFollower} {
 			url := path + "/followers/" + target
-			legacy := sessionRequest(t, f.handler, http.MethodPut, url, map[string]model.Actor{
+			legacy := sessionRequest(t, f.handler, http.MethodDelete, url, map[string]model.Actor{
 				"actor": {Kind: "session", ID: target},
 			})
-			personal := agentRequest(t, f.handler, http.MethodPut, url, nil, token)
-			want := http.StatusNotFound
 			if target == unregisteredFollower {
+				f.mustFollow(t, path, target, followerOwner)
+			}
+			personal := agentRequest(t, f.handler, http.MethodDelete, url, nil, token)
+			want := http.StatusNotFound
+			if target == unregisteredFollower || strings.Contains(path, "/comments/") {
 				want = http.StatusNoContent
-				if strings.HasPrefix(path, "/api/v2/") {
-					want = http.StatusOK
-				}
 			}
 			if legacy.Code != want || personal.Code != want {
-				t.Errorf("follow %s: legacy %d %s; personal %d %s; want both %d",
+				t.Errorf("unfollow %s: legacy %d %s; personal %d %s; want both %d",
 					url, legacy.Code, legacy.Body.String(), personal.Code, personal.Body.String(), want)
 			}
 		}
 	}
-	if a, th, adds, _ := f.state(t, privateFollower); a != 0 || th != 0 || adds != 0 {
-		t.Errorf("credentials lacking reach saved %d ask rows, %d thread rows, and %d events", a, th, adds)
-	}
-	for _, path := range f.writePaths() {
-		f.mustFollow(t, path, privateFollower, followerOwner)
+	if a, th, _, removes := f.state(t, privateFollower); a != 2 || th != 1 || removes != 0 {
+		t.Errorf("credentials lacking reach left %d ask rows, %d thread rows, and %d removal events", a, th, removes)
 	}
 }
 
@@ -330,7 +391,7 @@ func (f followerReachFixture) listed(t *testing.T, path, actor string) []string 
 	var sessions []string
 	for _, follower := range followers {
 		switch follower.SessionID {
-		case privateFollower, stoppedFollower, publicFollower:
+		case privateFollower, stoppedFollower, publicFollower, claimKeyFollower:
 			sessions = append(sessions, follower.SessionID)
 		}
 	}
@@ -353,7 +414,7 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 			f := newFollowerReachFixture(t, row.outage)
 			// The legacy inbox admits full members only, who still cannot see an unlisted private project.
 			seedExec(t, f.database, "a full member who cannot see PRIV", `update people set member_kind = 'full' where email = $1`, followerReader)
-			for _, session := range []string{privateFollower, stoppedFollower, publicFollower} {
+			for _, session := range []string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower} {
 				f.mustFollow(t, f.writePaths()[0], session, followerOwner)
 				f.mustFollow(t, f.writePaths()[2], session, followerOwner)
 			}
@@ -365,7 +426,7 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 				"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone&issue=TEST-1",
 				"/api/v2/asks?include=thread",
 			} {
-				all := []string{privateFollower, stoppedFollower, publicFollower}
+				all := []string{claimKeyFollower, privateFollower, stoppedFollower, publicFollower}
 				if got := f.listed(t, path, followerOwner); !slices.Equal(got, all) {
 					t.Errorf("owner reads %s: %v, want %v", path, got, all)
 				}
@@ -380,15 +441,15 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := newFollowerReachFixture(t, false)
-	for _, id := range []string{privateFollower, stoppedFollower, publicFollower} {
+	for _, id := range []string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower, daemonFollower} {
 		f.mustFollow(t, f.writePaths()[0], id, followerOwner)
 	}
 	for _, row := range []struct {
 		writer string
 		want   []string
 	}{
-		{followerOwner, []string{privateFollower, stoppedFollower, publicFollower}},
-		{followerReader, []string{publicFollower}},
+		{followerOwner, []string{daemonFollower, claimKeyFollower, privateFollower, stoppedFollower, publicFollower}},
+		{followerReader, []string{daemonFollower, publicFollower}},
 	} {
 		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",
 			map[string]string{"ask_id": f.askID, "body": "Release it."}, row.writer)
@@ -409,7 +470,7 @@ func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
 		}
 		var got []string
 		for _, item := range selected[0].Items {
-			if item.Kind == "session" && slices.Contains([]string{privateFollower, stoppedFollower, publicFollower}, item.ID) {
+			if item.Kind == "session" && slices.Contains([]string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower, daemonFollower}, item.ID) {
 				got = append(got, item.ID)
 			}
 		}

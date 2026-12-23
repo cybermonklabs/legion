@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type commentInput struct {
@@ -686,6 +687,8 @@ type commentWrite struct {
 // open, so no listener call costs a pooled connection: each mention, and the owner's delivery route
 // when the comment mentions anyone. A route the comment already mentions is resolved by that
 // mention, so the ordinary mention comment makes no second listener call for it.
+// A denied or unread mention does not pin a session for the other routes to skip. Its sender
+// checks the stored author again before resolving and sending.
 //
 // The transaction decides from these which sessions the comment's other routes skip: the issue's
 // route when a mention resolved to its session (suppress_route), and every session route the
@@ -703,11 +706,9 @@ type commentWrite struct {
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
 // comment waits about one take-over window however many mentions it carries, up to
 // contracts.MaxCommentMentions.
-// The lookups share the request's tracking mark because they call only the listener and never
-// take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (poolguard.WithTransactionTracking in sendCommentMention).
+// Each mention lookup uses its own connection tracking mark for the writer's reach decision.
 func (s *server) resolveCommentDeliveries(
-	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
+	ctx context.Context, owner owner, actor model.Actor, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {
 	if len(targets) == 0 {
 		return commentResolution{}, nil
@@ -728,13 +729,26 @@ func (s *server) resolveCommentDeliveries(
 	var lookups sync.WaitGroup
 	for index, target := range targets {
 		lookups.Go(func() {
-			found, takeover := s.resolveThroughTakeover(ctx, target, delivery, wait)
+			lookupCtx, err := poolguard.ForConcurrentRead(ctx)
+			if err != nil {
+				resolved.mentions[index] = ResolvedMention{Target: target, Delivery: delivery, reachErr: err}
+				resolved.takeovers[index] = s.newTakeoverRetry()
+				return
+			}
+			found, takeover := s.resolveThroughTakeover(lookupCtx, wait, func() ResolvedMention {
+				judge := s.writerJudge(lookupCtx, actor, owner.IssueKey, owner.ArtifactID)
+				return s.resolveReachedDelivery(lookupCtx, judge, target, target, delivery, s.commentLookupBound(target))
+			})
 			found, _ = keptForIssueRole(found, owner.IssueKey)
 			resolved.mentions[index], resolved.takeovers[index] = found, takeover
 		})
 	}
 	if route.route != "" && mentioned < 0 {
-		lookups.Go(func() { routeResolution, _ = s.resolveThroughTakeover(ctx, route.route, "steer", wait) })
+		lookups.Go(func() {
+			routeResolution, _ = s.resolveThroughTakeover(ctx, wait, func() ResolvedMention {
+				return s.resolveMentionTarget(ctx, route.route, "steer", s.commentLookupBound(route.route))
+			})
+		})
 	}
 	lookups.Wait()
 	switch {
@@ -949,7 +963,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			return s.resolveCommentDeliveries(ctx, owner, actor, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)

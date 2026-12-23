@@ -27,10 +27,24 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 	}
 	// A write must not miss a live claim made after the roster was read.
 	entry, err := s.deps.Envoy.Session(ctx, sessionID)
+	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
+		return true, nil
+	}
 	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
 		return false, err
 	}
-	return s.followerSessionReached(ctx, judgeRole, sessionID, entry.Roles)
+	if reached, err := followerRolesReached(judgeRole, entry.Roles); err != nil || !reached {
+		return false, err
+	}
+	token, err := s.followerRegistryRole(ctx, sessionID)
+	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
+		// The write grants no access while the listener cannot answer.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return judgeRole(token)
 }
 
 func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
@@ -47,9 +61,6 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 				return true, nil
 			}
 		case "role":
-			if !isFollowerLegionRole(route.ID) {
-				return true, nil
-			}
 		default:
 			return true, nil
 		}
@@ -89,7 +100,9 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 	if err != nil || !roster.answered {
 		hidden := make(map[string]bool, len(sessions))
 		for _, id := range sessions {
-			hidden[id] = true
+			if id != viewer.Session {
+				hidden[id] = true
+			}
 		}
 		return hidden, nil
 	}
@@ -97,7 +110,7 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 	hidden := make(map[string]bool, len(sessions))
 	var pending []string
 	for _, id := range sessions {
-		if hidden[id] {
+		if id == viewer.Session || hidden[id] {
 			continue
 		}
 		hidden[id] = true
@@ -180,38 +193,44 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 			return "", nil
 		}
 	})
-	return func(token string) (bool, error) {
-		project, err := s.followerRoleProject(ctx, token)
-		if err != nil {
-			return false, err
+	controllers := sync.OnceValues(func() (map[string][]string, error) {
+		return legion.ReadControllerRoles(ctx, s.deps.Store.Pool)
+	})
+	checkProject := func(project string) (bool, error) {
+		if !slices.Contains(hidden, project) {
+			return true, nil
 		}
-		if slices.Contains(hidden, project) {
-			// The post's own project already authorized the write.
-			posted, err := postProject()
-			return err == nil && posted == project, err
+		// The post's own project already authorized the write.
+		posted, err := postProject()
+		return err == nil && posted == project, err
+	}
+	return func(token string) (bool, error) {
+		claim, err := contracts.RoleClaimOf(token)
+		if err != nil {
+			return false, nil
+		}
+		for _, project := range [...]string{claim.Project, claim.IssueProject} {
+			if allowed, err := checkProject(project); err != nil || !allowed {
+				return false, err
+			}
+		}
+		if isFollowerControllerRole(claim.Role) {
+			projects, err := controllers()
+			if err != nil {
+				return false, err
+			}
+			for _, project := range projects[claim.Role] {
+				if allowed, err := checkProject(project); err != nil || !allowed {
+					return false, err
+				}
+			}
 		}
 		return true, nil
 	}, nil
 }
 
-func (s *server) followerRoleProject(ctx context.Context, token string) (string, error) {
-	if _, issue, _, ok := legionclaim.CutClaimToken(token); ok {
-		project, _ := contracts.IssueProject(issue)
-		return project, nil
-	}
-	if !isFollowerControllerRole(token) {
-		return "", nil
-	}
-	return legion.ReadControllerProject(ctx, s.deps.Store.Pool, token)
-}
-
 func isFollowerControllerRole(token string) bool {
 	return len(token) > len("legion--controller") && strings.HasPrefix(token, "legion-") && strings.HasSuffix(token, "-controller")
-}
-
-func isFollowerLegionRole(token string) bool {
-	_, _, _, claim := legionclaim.CutClaimToken(token)
-	return claim || isFollowerControllerRole(token)
 }
 
 func followerRosterRoles(roster routeRoster, sessionID string) []string {

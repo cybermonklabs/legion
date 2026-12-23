@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -526,6 +527,8 @@ type RoleClaimName struct {
 	// names for a free-form role, and the role's own (RoleProject) for a Legion role and for the
 	// old form.
 	Project string
+	// IssueProject is the project of the issue encoded in a Legion claim, or empty.
+	IssueProject string
 	// Role is the role's own name, without a project.
 	Role string
 	// Key is the key of the claim's record in the envoy_roles bucket (RoleClaimKey of Project):
@@ -545,15 +548,19 @@ type RoleClaimName struct {
 // beside it is that role's own project and bare key, the claim such a name would reach.
 func RoleClaimOf(role string) (RoleClaimName, error) {
 	requested, name, legacy := CanonicalRole(role)
+	var issueProject string
+	if _, issue, _, ok := legionclaim.CutClaimToken(name); ok {
+		issueProject, _ = IssueProject(issue)
+	}
 	if legacy {
 		requested = ""
 	}
 	project, err := ClaimProject(name, requested)
 	if err != nil {
 		own := RoleProject(name)
-		return RoleClaimName{Project: own, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
+		return RoleClaimName{Project: own, IssueProject: issueProject, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
 	}
-	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
+	return RoleClaimName{Project: project, IssueProject: issueProject, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
 }
 
 // ParseRoleClaimKey reads a role claim's key back to the project and role it was written from

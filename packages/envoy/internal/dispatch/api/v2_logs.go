@@ -263,14 +263,15 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
+	who := s.requestReader(r)
+	events, err := s.readEventRows(r.Context(), who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
+	if _, ok := s.readEventResponse(w, r, who, events); !ok {
+		return
+	}
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -397,24 +398,30 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
 	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
+	if s.writeCachedIssueEventPage(w, r, kept) {
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	who := s.requestReader(r)
+	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	attachEventTrees(events.Items, reader)
-	reader.resolve()
+	followers, ok := s.readEventResponse(w, r, who, events.Items)
+	if !ok {
+		return
+	}
+	if !followers && answerNotModified(w, r, kept.etag) {
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if followers {
+		s.writeProjectedEventPage(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, true)
@@ -448,14 +455,15 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), owner, read)
+	who := s.requestReader(r)
+	events, err := s.readOwnerEventsV2(r.Context(), who, owner, read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events.Items, reader)
-	reader.resolve()
+	if _, ok := s.readEventResponse(w, r, who, events.Items); !ok {
+		return
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 

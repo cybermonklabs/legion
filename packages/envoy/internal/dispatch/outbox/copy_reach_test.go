@@ -40,3 +40,24 @@ func TestCopyJudgeRefusesSubjectsThatDoNotNameOneDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyJudgeUsesTheProjectQualifiedRoleClaim(t *testing.T) {
+	t.Parallel()
+	deps := Deps{WriterJudge: func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error) {
+		return func(route model.Route) (bool, error) {
+			return route == (model.Route{Kind: "role", ID: "TEST.lead-reviewer"}), nil
+		}
+	}}
+	reach := newCopyReach(t.Context(), deps, model.Event{}, true)
+	for _, tc := range []struct {
+		subject string
+		allowed bool
+	}{
+		{"notifications.role.TEST.lead-reviewer", true},
+		{"notifications.role.PRIV.lead-reviewer", false},
+	} {
+		if got, err := reach.allows(tc.subject, "publish copy to"); got != tc.allowed || err != nil {
+			t.Errorf("subject %q: allowed=%t, error=%v; want %t", tc.subject, got, err, tc.allowed)
+		}
+	}
+}

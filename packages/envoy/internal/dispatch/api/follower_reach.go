@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,10 +22,6 @@ func (s *server) followerReached(r *http.Request, own owner, sessionID string) (
 		return false, err
 	}
 	return s.followerSessionReachAtWrite(r.Context(), viewer, own, sessionID)
-}
-
-func writeInaccessibleFollower(w http.ResponseWriter, r *http.Request, sessionID string) {
-	writeError(w, r, apicode.TargetNotFound, contracts.NoLiveSession+" "+sessionID)
 }
 
 // Filter the rendered lists, not the stored rows: an authorized writer can still reach a

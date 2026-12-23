@@ -331,6 +331,7 @@ function describe(
         " from notifications",
       ];
     case "ask.follower_added":
+      if (event.payload.session_id === undefined) return "added a follower to an ask";
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"
         : [
@@ -339,6 +340,7 @@ function describe(
             " to an ask's followers",
           ];
     case "ask.follower_removed":
+      if (event.payload.session_id === undefined) return "removed a follower from an ask";
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "unfollowed an ask"
         : [
@@ -347,6 +349,7 @@ function describe(
             " from an ask's followers",
           ];
     case "thread.follower_added":
+      if (event.payload.session_id === undefined) return "added a follower to a thread";
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed a thread"
         : [
@@ -355,6 +358,7 @@ function describe(
             " to a thread's followers",
           ];
     case "thread.follower_removed":
+      if (event.payload.session_id === undefined) return "removed a follower from a thread";
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "left a thread"
         : [
