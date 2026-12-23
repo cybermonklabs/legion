@@ -194,14 +194,55 @@ describe("registrationRetry", () => {
 
     retry.refused(unreached());
     expect(live().map(({ delayMs }) => delayMs)).toEqual([1_000]);
+  });
 
-    // The heartbeat's extra call goes the same way.
-    retry.accepted();
+  test("an extra call owed outlasts a registration another path sends that fails as one that may have reached the listener, and its own registration spends it", () => {
+    const { retry, scheduled, live, runs } = trackerOnHand();
     retry.heartbeatFailed();
+
+    // A tool's registration times out, then one answers 503, while the call waits.
+    retry.sending();
+    retry.refused(timedOut());
+    retry.sending();
+    retry.refused(unavailable());
+    expect(scheduled[0]?.dropped).toBe(false);
     expect(retry.owed()).toEqual({ kind: "extra", delayMs: 40_000 });
-    retry.accepted();
-    expect(live()).toEqual([]);
+
+    // The call runs and sends its registration, which meets the same listener: nothing more.
+    live()[0]?.run();
+    expect(runs()).toBe(1);
+    retry.refused(timedOut());
     expect(retry.owed()).toBeUndefined();
+    expect(live()).toEqual([]);
+
+    // One that reached no listener owes the short retry in its place.
+    retry.heartbeatFailed();
+    retry.sending();
+    retry.refused(unreached());
+    expect(retry.owed()).toEqual({ kind: "unreached", delayMs: 1_000 });
+  });
+
+  test("a registration another path has accepted drops an extra call owed for a registration that failed, and not one owed for a later step of the heartbeat", () => {
+    const failedRegistration = trackerOnHand();
+    // The tick's registration timed out.
+    failedRegistration.retry.refused(timedOut());
+    failedRegistration.retry.heartbeatFailed();
+    failedRegistration.retry.sending();
+    failedRegistration.retry.accepted();
+    expect(failedRegistration.scheduled[0]?.dropped).toBe(true);
+    expect(failedRegistration.retry.owed()).toBeUndefined();
+
+    const failedStep = trackerOnHand();
+    // The tick's registration was accepted, and a step after it, such as its read of the
+    // session's interests, failed: no registration redoes that step.
+    failedStep.retry.accepted();
+    failedStep.retry.heartbeatFailed();
+    failedStep.retry.sending();
+    failedStep.retry.accepted();
+    expect(failedStep.retry.owed()).toEqual({ kind: "extra", delayMs: 40_000 });
+    failedStep.live()[0]?.run();
+    expect(failedStep.runs()).toBe(1);
+    expect(failedStep.retry.owed()).toBeUndefined();
   });
 
   test("a failed heartbeat owes one extra call 20 to 40 s out, unless a retry is owed already", () => {

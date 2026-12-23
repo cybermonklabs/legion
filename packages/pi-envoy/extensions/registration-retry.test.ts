@@ -244,6 +244,63 @@ describe("envoy OMP extension", () => {
       })
     );
 
+    test(
+      "a tool's registration that times out while the heartbeat's extra call is owed leaves that call owed",
+      inRow(async () => {
+        let timingOut = false;
+        let attempted = 0;
+        let accepted = 0;
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+            attempted += 1;
+            // The listener under load: the registration's deadline passes with no answer.
+            if (timingOut) throw new DOMException("The operation timed out.", "TimeoutError");
+            accepted += 1;
+          }
+          return responseWithRegistration(input, init, {});
+        });
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?extra-call-outlasts-tool"
+        );
+        const fixture = createPi();
+        const intervals: (() => void)[] = [];
+        const scheduled: (() => void)[] = [];
+        const context: SessionContext = {
+          ...sessionContext("ses_extra_call"),
+          setInterval: (run) => intervals.push(run),
+          setTimeout: (run) => {
+            scheduled.push(() => void run());
+          },
+        };
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+
+        timingOut = true;
+        intervals[0]?.();
+        await until(
+          "the extra call the failed tick owes",
+          rowProbe(() => scheduled.length === 1)
+        );
+        const beforeTool = attempted;
+        await fixture.tools
+          .find((tool) => tool.name === "envoy_subscribe")
+          ?.execute("", { topics: ["notifications.team.deploys"] });
+        await until(
+          "the tool's registration to time out",
+          rowProbe(() => attempted >= beforeTool + LISTENER_CALL_ATTEMPTS)
+        );
+        await settle();
+
+        timingOut = false;
+        const beforeCall = accepted;
+        scheduled[0]?.();
+        await until(
+          "the extra call's registration",
+          rowProbe(() => accepted > beforeCall)
+        );
+      })
+    );
+
     /**
      * One session that holds a role, whose heartbeat's pass registered and is parked in its read
      * of the role, when the listener's name stops resolving and a reconnect's registration

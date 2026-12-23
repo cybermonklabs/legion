@@ -33,18 +33,24 @@ export function owedRetryText(owed: OwedRetry): string {
 /** One session's retry tracker (`registrationRetry`). */
 export interface RegistrationRetry {
   /**
-   * A registration is being sent, from whichever path: it carries what the retry owed would, so
-   * that retry is spent, and the registration's own outcome decides what is owed next.
+   * A registration is being sent, from whichever path: it carries what a short retry owed would,
+   * so that retry is spent, and the registration's own outcome decides what is owed next. An
+   * extra call owed is spent only by its own registration.
    */
   sending(): void;
   /**
    * A registration failed with `error`. One that reached no listener (`EnvoyUnreachedError`)
-   * owes the short retry, unless one is owed already. One that may have reached the listener (a
-   * timeout, a 5xx) puts the extra call in place of a short retry owed or spent by it, and
-   * otherwise owes nothing: the heartbeat decides (`heartbeatFailed`).
+   * owes the short retry, in place of an extra call owed, unless a short retry is owed already.
+   * One that may have reached the listener (a timeout, a 5xx) puts the extra call in place of a
+   * short retry owed or spent by it, and otherwise owes nothing: the heartbeat decides
+   * (`heartbeatFailed`).
    */
   refused(error: unknown): void;
-  /** A registration was accepted: whatever is owed is dropped, and the short retries start over. */
+  /**
+   * A registration was accepted: what is owed is dropped, and the short retries start over. An
+   * extra call owed for a step of the heartbeat after its accepted registration stays owed: no
+   * registration redoes that step.
+   */
   accepted(): void;
   /** A heartbeat tick from the interval failed: it owes its one extra call, unless a retry is
    *  owed already. */
@@ -78,10 +84,11 @@ export interface RegistrationRetryOptions {
  * extra call, 20 to 40 s later (`heartbeatRetryDelayMs`), and that call takes the place of a short
  * retry, which would meet the listener again within seconds.
  *
- * One retry is owed at a time, and only a registration sent spends it, from whichever path: a
- * retry whose tick ends having sent none, because the host's own registration work was still
- * under way or the tick failed before it registered, stays owed and comes again on the same
- * wait. An accepted registration drops it.
+ * One retry is owed at a time. A short retry is spent by a registration sent from whichever
+ * path, and the extra call only by its own; a retry whose tick ends having sent none, because the
+ * host's own registration work was still under way or the tick failed before it registered, stays
+ * owed and comes again on the same wait. An accepted registration drops what is owed, except an
+ * extra call owed for a step of the heartbeat after its own accepted registration.
  */
 export function registrationRetry({ run, schedule }: RegistrationRetryOptions): RegistrationRetry {
   let owed: OwedRetry | undefined;
@@ -91,6 +98,11 @@ export function registrationRetry({ run, schedule }: RegistrationRetryOptions): 
   let dropTimer: (() => void) | undefined;
   // The kind of retry the registration under way spent (`sending`), until its outcome.
   let spent: OwedRetry["kind"] | undefined;
+  // Whether the extra call owed is for a step of the heartbeat after a registration that was
+  // accepted, such as its read of the session's interests: no registration redoes that step.
+  let extraForStep = false;
+  // Whether the last registration that ended was accepted.
+  let lastAccepted = false;
   // The short retries whose own registration was sent since the last accepted registration:
   // where the next one's wait starts.
   let retries = 0;
@@ -129,6 +141,10 @@ export function registrationRetry({ run, schedule }: RegistrationRetryOptions): 
   return {
     sending() {
       if (owed === undefined) return;
+      // An extra call not yet run is spent only by its own registration: one another path sends
+      // may meet the listener no better, and only its outcome can drop the call (`accepted`) or
+      // put the short retry in its place (`refused`).
+      if (owed.kind === "extra" && timer !== undefined) return;
       // A short retry whose timer already ran is the one this registration makes.
       if (owed.kind === "unreached" && timer === undefined) retries += 1;
       spent = owed.kind;
@@ -137,21 +153,26 @@ export function registrationRetry({ run, schedule }: RegistrationRetryOptions): 
     refused(error) {
       const spentKind = spent;
       spent = undefined;
+      lastAccepted = false;
       if (stopped) return;
       if (error instanceof EnvoyUnreachedError) {
         if (owed?.kind !== "unreached") owe(next("unreached"));
       } else if (spentKind === "unreached" || owed?.kind === "unreached") {
         owe(next("extra"));
+        extraForStep = false;
       }
     },
     accepted() {
       spent = undefined;
+      lastAccepted = true;
       retries = 0;
+      if (owed?.kind === "extra" && extraForStep) return;
       drop();
     },
     heartbeatFailed() {
       if (stopped || owed !== undefined) return;
       owe(next("extra"));
+      extraForStep = lastAccepted;
     },
     owed: () => owed,
     stop() {

@@ -11,9 +11,12 @@ body: |-
   timer. A registration that reached no listener is sent again after half to all of 1 s, and each
   retry that fails so waits up to twice as long, to 15 s (`unreachedRetryDelayMs`), until one is
   accepted. A failure that may have reached the listener keeps the heartbeat's one extra call, 20
-  to 40 s later, which takes the place of a short retry. A retry stays owed until a registration
-  is sent, from any path, so one whose run sends none comes again; an accepted registration and
-  the session's stop drop it. `owedRetryText` words when the session registers again.
+  to 40 s later, which takes the place of a short retry. A short retry stays owed until a
+  registration is sent, from any path, and the extra call until its own is, so one whose tick
+  sends none comes again; a registration another path sends that fails otherwise than by reaching
+  no listener leaves the extra call owed. An accepted registration drops what is owed, but an
+  extra call owed for a step of the heartbeat after its accepted registration, and the session's
+  stop drops it all. `owedRetryText` words when the session registers again.
   The outage report sorts a registration that reached no listener into a kind of its own,
   `unreached` (`InboundOutageKind`), whose notice says the session registers again within 15 s
   until one is accepted; a host that words its lines by kind words this one too.
