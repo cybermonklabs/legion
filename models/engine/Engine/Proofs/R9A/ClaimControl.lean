@@ -114,7 +114,7 @@ private theorem acceptedEdge (merge : OpaqueMerge.State) :
     .commitWork (world s) 4 decision _ row (put ((world s).dispatch.work 0) request (some decision.work)) rfl rfl rfl rfl
       ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
   have actual : TimedFleet.Step s.fleet .dispatch answerLabel t.fleet :=
-    .base _ _ _ _ (.work _ _ _ _ (.execute _ 6 duty _ rfl rfl core) trivial) trivial trivial
+    .base s.fleet _ _ _ (.work s.fleet.fleet _ _ _ (.execute s.fleet.fleet.work 6 duty (world t) rfl rfl core) trivial) trivial trivial
   apply capturedBase actual rfl rfl ⟨trivial, trivial⟩
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ captured
@@ -165,7 +165,7 @@ private theorem freeArchitectEdge (merge : OpaqueMerge.State) :
   let f := { s.fleet with fleet := replaceWorld s.fleet.fleet after, starts := put s.fleet.starts 5 (some clock) }
   have unclaimed : w.workerIdUnclaimed 5 := by
     intro i req work known
-    change (if i = 0 then put (fun _ => none) request (some decision.work) req else none) = some work at known
+    change (if i = 0 then put (fun _ => none) request (some decision.work) else fun _ => none) req = some work at known
     by_cases here : i = 0
     · by_cases same : req = request
       · have eq : decision.work = work := Option.some.inj (by simpa [here, put, same] using known)
@@ -196,10 +196,16 @@ private theorem freeArchitectEdge (merge : OpaqueMerge.State) :
         (f.starts id).any (fun t => decide (t.key = key)) then _ else none) = some stamp at queued
       split at queued
       · rename_i yes
-        have eq : 5 = id ∧ 0 = i := by
-          have both := Bool.and_eq_true.mp yes
-          exact ⟨(of_decide_eq_true both.1).1, (of_decide_eq_true both.1).2.1⟩
-        obtain ⟨rfl, rfl⟩ := eq
+        have exactId : 5 = id := by
+          by_cases same : 5 = id
+          · exact same
+          · simp [same] at yes
+        subst id
+        have exactIssue : 0 = i := by
+          by_cases same : 0 = i
+          · exact same
+          · simp [same] at yes
+        subst i
         cases Option.some.inj queued
         exact ⟨rfl, rfl, row, rfl, (by intro no; cases no), rfl, rfl, rfl, rfl⟩
       · cases queued
@@ -291,9 +297,11 @@ theorem competingWorkerClaimIsRefusedAndFirstReplays (merge : OpaqueMerge.State)
                            replies := put both.fleet.workReplies 6 (some .committed) })
   have firstStep : TimedFleet.Step both .dispatch answerLabel first := by
     have core : Move authored .dispatch (.workCommitted 4 decision) committed :=
-      .commitWork _ 4 decision _ _ _ rfl rfl rfl rfl
+      .commitWork authored 4 decision _ ({ row with closeBasis := {
+        row.closeBasis with results := put row.closeBasis.results subject (some .holds) } })
+        (put (authored.dispatch.work 0) request (some decision.work)) rfl rfl rfl rfl
         ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
-    exact .base _ _ _ _ (.work _ _ _ _ (.execute _ 6 duty _ rfl rfl core) trivial) trivial trivial
+    exact .base both _ _ _ (.work both.fleet _ _ _ (.execute both.fleet.work 6 duty committed rfl rfl core) trivial) trivial trivial
   let refused := first.afterBase (.work (.answer 9)) (first.fleet.applyWork (first.fleet.work.refuse 9 otherDuty))
   have rejected := collidingWorkIsRefused first.fleet.work 9 8 otherDecision rfl rfl rfl rfl rfl (by
     intro claim
