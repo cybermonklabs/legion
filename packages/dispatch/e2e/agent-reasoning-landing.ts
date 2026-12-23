@@ -1,6 +1,14 @@
 import type { AgentStreamFrame, AgentStreamPart } from "@legion/contracts";
 
 import type { FakeSession } from "./agents";
+import {
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  createProjectDocument,
+  dashboardOrigin,
+} from "./api";
 import { expectSettledNear, settledNear } from "./held-turns";
 import { frontLiveView } from "./live-views";
 import { expect, type Page } from "./test";
@@ -8,7 +16,8 @@ import { expect, type Page } from "./test";
 /**
  * What `agent-reasoning-open.e2e.ts` and `agent-held-turns.e2e.ts` publish to the agent live view
  * and read of it: a session and its turns' frames, answers with reasoning in the runtimes' form,
- * and each landing of a page of earlier turns as the page records it, frame by frame.
+ * answers dense with references to records made through Dispatch's own routes, and each landing
+ * of a page of earlier turns as the page records it, frame by frame.
  */
 
 export type MessageFrame = Extract<AgentStreamFrame, { kind: "message" }>;
@@ -76,6 +85,100 @@ export function landingAnswers(
   });
 }
 
+/** The records a page of turns dense with references names, made through Dispatch's own routes so
+ *  the live view's reads of them answer: issues, a comment on each, issues' documents and a
+ *  project document, each by its address, and the origin a Dispatch-origin link is written at. */
+export interface DenseTargets {
+  readonly origin: string;
+  readonly issues: readonly string[];
+  readonly comments: readonly string[];
+  readonly documents: readonly string[];
+  readonly projectDocument: { readonly address: string; readonly name: string };
+}
+
+/** Eight issues of project CORE, a comment of two paragraphs (two blocks) on each, a document on
+ *  every other one, and a project document: what `denseAnswers` writes references to. */
+export async function seedDenseTargets(): Promise<DenseTargets> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issues: string[] = [];
+  const comments: string[] = [];
+  const documents: string[] = [];
+  for (let index = 1; index <= 8; index++) {
+    const { key } = await createIssue({ project: "CORE", title: `Land the dense page, ${index}` });
+    issues.push(key);
+    const comment = await createComment(key, {
+      body: `Batch ${index} goes first.\n\nThe limit is ${index * 64}.`,
+    });
+    comments.push(`dispatch://${key}/comment/${comment.id}`);
+    if (index % 2 === 1) {
+      const { artifact } = await createIssueArtifact(key, {
+        content: `# Notes ${index}\n`,
+        name: `notes-${index}.md`,
+      });
+      documents.push(`dispatch://${key}/artifact/${artifact.slug}`);
+    }
+  }
+  const name = "Landing notes";
+  const { artifact } = await createProjectDocument("CORE", { content: `# ${name}\n`, name });
+  return {
+    comments,
+    documents,
+    issues,
+    origin: dashboardOrigin,
+    projectDocument: { address: `dispatch://CORE/artifact/${artifact.slug}`, name },
+  };
+}
+
+/** `count` answers from the `from`th on, dense with references as a Legion session writes them:
+ *  reasoning just under the parse worker's threshold holding the part's own word, an issue, its
+ *  spec, a comment, a block of it, an issue's document and the project document; and an answer
+ *  with a Dispatch-origin link, a dashboard address and more addresses. `refs` lists each
+ *  reference as written, so a check can set apart the words a name stands in place of. */
+export function denseAnswers(
+  from: number,
+  count: number,
+  { comments, documents, issues, origin, projectDocument }: DenseTargets
+): { answer: string; reasoning: string; refs: string[]; turn: string }[] {
+  return Array.from({ length: count }, (_, offset) => {
+    const index = from + offset;
+    const pick = (list: readonly string[], step: number) => list[(index + step) % list.length];
+    const issue = pick(issues, 0);
+    const comment = pick(comments, 3);
+    const linked = pick(issues, 5);
+    const refs = [
+      `dispatch://${issue}`,
+      `dispatch://${issue}/spec`,
+      comment,
+      `${comment}#b-b2`,
+      pick(documents, 1),
+      projectDocument.address,
+      `[${linked}](${origin}/issues/${linked})`,
+      `${origin}/issues/${pick(issues, 2)}/conversation`,
+      pick(comments, 6),
+    ];
+    const lines = [
+      `Turn ${index}: the **${partWord(index)}** step grew, so I read ${refs[0]} and its spec ${refs[1]} first.`,
+      "",
+      `- the comment ${refs[2]} asks for a smaller batch;`,
+      `- its second block ${refs[3]} names the limit;`,
+      `- the notes in ${refs[4]} and ${refs[5]} agree.`,
+      "",
+    ];
+    for (let paragraph = 0; lines.join("\n").length < 1_700; paragraph++) {
+      lines.push(
+        `Run ${index + paragraph} spent ${200 + paragraph * 13} ms in the upload, and the retry counter rose by ${paragraph * 7 + 3}; nothing else changed between the runs.`,
+        ""
+      );
+    }
+    return {
+      answer: `Turn ${index}: raise the client timeout, as ${refs[6]} and ${refs[5]} say. Follow-ups: ${refs[7]} and ${refs[8]}.`,
+      reasoning: lines.join("\n"),
+      refs,
+      turn: `a-dense-${index}`,
+    };
+  });
+}
+
 /** What the page records of a page of earlier turns as it lands. */
 interface Landing {
   /** The turn at the top of the thread's screen before the press, and its offset from the
@@ -112,16 +215,17 @@ export type Landed = Landing & { readonly farthest: number; readonly landedIn: n
 
 /**
  * Loads the live view of session `id` afresh on its replay, takes the reader up to "Load earlier
- * turns" once the turns near them are drawn in full, presses it, and reads the page of `earlier`
- * turns, before `cursor`, landing: each frame until the turns near the reader are drawn in full.
- * `newest` is the replay's newest turn, which the view draws first.
+ * turns" once the turns near them are drawn in full and `ready` answers, presses it, and reads the
+ * page of `earlier` turns, before `cursor`, landing: each frame until the turns near the reader
+ * are drawn in full. `newest` is the replay's newest turn, which the view draws first.
  */
 export async function landEarlierPage(
   page: Page,
   id: string,
   cursor: string,
   earlier: readonly { turn: string }[],
-  newest: string
+  newest: string,
+  ready: () => Promise<void> = async () => {}
 ): Promise<Landed> {
   await page.goto(`/agents/${id}/live`);
   const view = frontLiveView(page);
@@ -133,6 +237,7 @@ export async function landEarlierPage(
   const load = view.getByRole("button", { exact: true, name: "Load earlier turns" });
   await expect(load).toBeVisible();
   await expectSettledNear(thread);
+  await ready();
   await thread.evaluate(
     (scroller, ids) => {
       // The page's own reads before the press would leave no room for the history read's entry.

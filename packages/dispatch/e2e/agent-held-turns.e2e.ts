@@ -6,6 +6,7 @@
 import { AGENT_STREAM_TRANSCRIPT_SEQ } from "@legion/contracts";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import {
+  denseAnswers,
   type Landed,
   LOADS,
   landEarlierPage,
@@ -13,6 +14,7 @@ import {
   type MessageFrame,
   messageFrame,
   partWord,
+  seedDenseTargets,
   sessionOf,
 } from "./agent-reasoning-landing";
 import { setLiveSessions } from "./agents";
@@ -130,6 +132,121 @@ test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten 
     await heldTurn.ariaSnapshot(),
     "the accessibility tree holds the word of a turn still held"
   ).toContain(partWord(1));
+});
+
+// SLOW(>=2s): eight issues with their comments and documents made, a replay of 200 messages dense
+// with references and a page of 200 more, the page loaded and landed ten times once the turns near
+// the reader have read the records it names, each landing read frame by frame until its near turns
+// are drawn in full.
+test("200 earlier turns dense with references land in one frame, named from what the turns near the reader read, the ninth smallest of ten loads within 200 ms of its read in Chromium, each turn holding all its words and the turn at the top of the screen keeping its place within a line @webkit", async ({
+  browserName,
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const id = "01a0e0c1-0000-7000-8000-0000000d0e5e";
+  const at = Date.parse("2026-12-22T12:00:00Z");
+  const targets = await seedDenseTargets();
+  const earlier = denseAnswers(1, 200, targets);
+  const replayed = denseAnswers(201, 200, targets);
+  for (const { reasoning } of [...earlier, ...replayed]) {
+    expect(reasoning.length).toBeLessThan(markdownWorkerThreshold);
+  }
+  const frameOf = ({ answer, reasoning, turn }: (typeof earlier)[number], index: number) =>
+    messageFrame(index + 1, "assistant", turn, at + index * 20_000, [
+      { text: reasoning, type: "reasoning" },
+      { text: answer, type: "text" },
+    ]);
+  const cursor = `before ${replayed[0].turn}`;
+  await setLiveSessions([sessionOf("Oh My Pi", id)]);
+  await publishAgentStreamHistory(
+    id,
+    cursor,
+    earlier.map((answer, index) => ({
+      ...frameOf(answer, index),
+      seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+    }))
+  );
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: cursor,
+      frames: replayed.map((answer, index) => frameOf(answer, 200 + index)),
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+  const view = frontLiveView(page);
+  // The turns near the reader, drawn in full, read the issues and the project document the page
+  // names; their answers are what the held page is named from.
+  const named = async () => {
+    await expect(view.locator('[data-message-id] a[aria-label^="CORE-"]').first()).toBeVisible();
+    await expect(
+      view.getByRole("link", { exact: true, name: targets.projectDocument.name }).first()
+    ).toBeVisible();
+  };
+  const readings: Landed[] = [];
+  for (let load = 0; load < LOADS; load++) {
+    const landed = await landEarlierPage(page, id, cursor, earlier, replayed[199].turn, named);
+    console.log(
+      `c-reasoning-kept (6) dense load ${load + 1}: ${JSON.stringify({ ...landed, texts: undefined, moves: undefined })}`
+    );
+    readings.push(landed);
+  }
+  const times = readings.map(({ landedIn }) => landedIn);
+  const sorted = [...times].sort((left, right) => left - right);
+  const warm = times.slice(1).sort((left, right) => left - right);
+  const figures = {
+    cold: times[0],
+    ninthSmallest: sorted[8],
+    times,
+    warmMedian: warm[Math.floor(warm.length / 2)],
+    warmNinthSmallest: warm[7],
+  };
+  console.log(`c-reasoning-kept (6) dense: ${JSON.stringify(figures)}`);
+  await test.info().attach("c-reasoning-kept (6) dense", {
+    body: JSON.stringify(figures, null, 2),
+    contentType: "application/json",
+  });
+
+  const words = (text: string) => [...new Set(text.split(/[^A-Za-z0-9]+/))].filter(Boolean);
+  for (const [load, reading] of readings.entries()) {
+    expect(reading.allAtOnce, `load ${load + 1}: every turn of the page lands in one change`).toBe(
+      true
+    );
+    const missing = earlier.flatMap(({ answer, reasoning, refs, turn }, index) => {
+      const text = reading.texts?.[index] ?? "";
+      const prose = [...refs]
+        .sort((left, right) => right.length - left.length)
+        .reduce((written, ref) => written.replaceAll(ref, " "), `${reasoning}\n${answer}`);
+      const lost = words(prose).filter((word) => !text.includes(word));
+      return lost.length === 0 ? [] : [{ lost: lost.slice(0, 5), turn }];
+    });
+    expect(missing, `load ${load + 1}: each turn of the page holds all its words`).toEqual([]);
+    const unnamed = earlier
+      .filter((_, index) => {
+        const text = reading.texts?.[index] ?? "";
+        const { address, name } = targets.projectDocument;
+        return !text.includes(name) || text.includes(address);
+      })
+      .map(({ turn }) => turn);
+    expect(
+      unnamed,
+      `load ${load + 1}: each held turn names the project document from the page's cache`
+    ).toEqual([]);
+    expect(
+      reading.farthest,
+      `load ${load + 1}: px the top turn moved, against one line`
+    ).toBeLessThanOrEqual(reading.line);
+  }
+  if (browserName === "chromium") {
+    expect
+      .soft(
+        figures.ninthSmallest,
+        "the ninth smallest of the loads' ms from the history read's responseEnd to the page's frame"
+      )
+      .toBeLessThanOrEqual(200);
+  }
 });
 
 /** `count` short answers after `at`, enough that what comes before them is held far from the
