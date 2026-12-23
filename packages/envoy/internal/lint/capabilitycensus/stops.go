@@ -468,10 +468,10 @@ type ResolutionWrite struct {
 // Trigger is an entry of Census.Triggers: Reason, what the trigger, the rule or the child table
 // does where a write of the entry's table runs it, read against its SQL, and why a caller's
 // resolution may do that; Code, the hash of what the reason reads: the statements that make it,
-// a trigger's or a rule's enabled mode where an alter of its table left it in another than a
-// create gives, each definition of a trigger's function the migrations leave, and the table and
-// columns of each entry of Census.Resolution of each table it runs on, so a change to any fails
-// the entry until it is read again.
+// a trigger's or a rule's enabled mode, and that of a trigger's copy on each partition of its
+// table, where an alter left it in another than a create gives, each definition of a trigger's
+// function the migrations leave, and the table and columns of each entry of Census.Resolution of
+// each table it runs on, so a change to any fails the entry until it is read again.
 type Trigger struct {
 	Reason, Code string
 }
