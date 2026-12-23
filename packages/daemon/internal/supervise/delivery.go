@@ -678,7 +678,12 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	// A taken-back task can predate the session that receives it. Do not describe it as
 	// that session's interruption unless a record of the session's own process says so.
-	oldTurn := abandoned && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
+	end := c.EndedWork
+	// A controller's abandoned session is for logs. A record told by this
+	// task after the replacement still identifies the task's own turn.
+	toldInReplacement := c.Role == claim.RoleController && end.ToldBy != "" &&
+		end.ToldBy == d.ID && end.At.After(c.Abandoned.At)
+	oldTurn := abandoned && !(end.TaskTurn && (end.Tells() || toldInReplacement))
 	switch {
 	case relaunch:
 		// Its text is the record's sentence already.
