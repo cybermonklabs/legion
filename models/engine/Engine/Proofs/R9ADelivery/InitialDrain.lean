@@ -61,7 +61,7 @@ private theorem attachedActiveEntersDrain {s t : RuleRunner.State} {p e limits}
           NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl,
           NativeDrain.State.ledger, mirror, configured, put] using draining
       cases move <;> try cases mirror <;> try solve | cases newMode | cases beforeMode.symm.trans newMode
-      case fence =>
+      all_goals
         expose_names
         have sameOwner := OpaqueModeDrain.Phase.active.inj (active_1.symm.trans beforeMode)
         have sameDrain := OpaqueModeDrain.Phase.draining.inj newMode

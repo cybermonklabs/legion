@@ -706,7 +706,7 @@ theorem freshDeliveryOrSettledExecutionAtFence (r : Runner Original) (input : In
       ⟨id, .executionGrant, .a2, epoch⟩ written fence later
     have epochEq : epoch = old := by
       exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (persistent.symm.trans exactEffect))
-    subst epoch
+    rw [epochEq] at written
     exact Or.inr (Or.inr ⟨old, fence, closeExecution later fenced next written fresh⟩)
 
 #print axioms freshDeliveryOrSettledExecutionAtFence
