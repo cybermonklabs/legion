@@ -63,6 +63,41 @@ theorem receiptReadsQueuedEpoch (r : Runner Original) (boot : Boots r) (limits :
             exact (Option.some.inj receipt).symm
         · exact prior receipt
 
+theorem nativeReceiptPersists (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (config : (r.state 0).native.limits = some limits) (n issue : Nat) (addr : NativeDrain.Addr) (stamp : Nat)
+    (saved : ((r.state n).native.drain.rows issue).receipts addr = some stamp) :
+    ∀ m ≥ n, ((r.state m).native.drain.rows issue).receipts addr = some stamp := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact saved
+  | succ k ih =>
+    let j := n+k
+    change ((r.state (j+1)).native.drain.rows issue).receipts addr = some stamp
+    cases sender : r.senderEvent j with
+    | some a => rw [((r.senderMoveAt j a).mp sender).2.1]; exact ih
+    | none =>
+      have valid := r.valid j
+      rw [sender] at valid
+      have step : RuleRunner.Step Original (r.state j) (r.owner j) (r.event j) (r.state (j+1)) :=
+        by simpa only [Runner.policy, ite_self] using valid.1
+      cases captured : (r.event j).capturedFleet with
+      | none => rwa [uncapturedKeepsReceipts step captured issue]
+      | some e =>
+        have enabled : (r.state j).native.limits.isSome = true := by rw [r.configurationIsImmutable, config]; rfl
+        rw [(step.captureEdge enabled captured).2.1]
+        change (if NativeDrain.captureCommit (timed (r.state j)) (timed (r.state (j+1))) e issue addr then
+          (((r.state j).native.drain.rows issue).effects addr).map OpaqueModeDrain.Effect.epoch
+          else ((r.state j).native.drain.rows issue).receipts addr) = some stamp
+        split
+        · obtain ⟨effect, known, _⟩ := effectAtNextWithReceipt boot j issue addr stamp ih
+          have exactStamp := receiptReadsQueuedEpoch r boot limits config j issue addr effect stamp known ih
+          rw [known, exactStamp]
+          rfl
+        · exact ih
+
+#print axioms nativeReceiptPersists
 #print axioms receiptReadsQueuedEpoch
 
 end Engine.V7.Contracts.Proofs.Outbox

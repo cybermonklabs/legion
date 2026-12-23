@@ -86,7 +86,9 @@ theorem unavailableGrantStaysDraining (r : Runner Original) (boot : Boots r) (se
   cases phase : ((r.state begin).native.drain.ledger (timed (r.state begin)) res.key.issue).phase with
   | active mode => exact (activeIsImpossible begin starts quiet ⟨mode, phase⟩ live).elim
   | draining old target =>
-    refine ⟨begin, Nat.le_trans start starts, old, target, _, (fun m past => noExit m (Nat.le_trans starts past)), ?_, ?_⟩
+    refine ⟨begin, Nat.le_trans start starts, old, target,
+      ((r.state begin).native.drain.ledger (timed (r.state begin)) res.key.issue).epoch,
+      (fun m past => noExit m (Nat.le_trans starts past)), ?_, ?_⟩
     · intro m past
       exact successfulQuietTailKeepsTodoSlot r boot limits configured n id tail res sent route
         (fun j after => unanswered j (Nat.le_trans start after)) commits m

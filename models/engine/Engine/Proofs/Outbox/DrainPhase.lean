@@ -204,6 +204,96 @@ theorem keepsDrainingUntilConclusion (r : Runner Original) (limits : Limits)
   fun n later => keepsDrainingThrough r limits configured k i epoch old target phase stamp n later
     (fun j lower _ => noExit j lower)
 
+def DrainingAt (s : NativeDrain.State) (f : TimedFleet.State) (i epoch : Nat) : Prop :=
+  (∃ old target, (s.ledger f i).phase = .draining old target) ∧ (s.ledger f i).epoch = epoch
+
+private theorem matchingControlBack {s t : NativeDrain.State} {f g : TimedFleet.State} {i epoch : Nat}
+    (same : t.control i = s.control i) (post : DrainingAt t g i epoch) : DrainingAt s f i epoch := by
+  obtain ⟨⟨old, target, draining⟩, stamp⟩ := post
+  obtain ⟨c, stored⟩ := controlExistsDuringDrain draining
+  have prior := same.symm.trans stored
+  exact ⟨⟨old, target, by simpa [NativeDrain.State.ledger, stored, prior] using draining⟩,
+    by simpa [NativeDrain.State.ledger, stored, prior] using stamp⟩
+
+private theorem nativeDrainBack {s t : NativeDrain.State} {f g p event owner i ep}
+    (step : NativeDrain.Step s f p event t g) (scope : event.cutoverIssue = some owner)
+    (post : DrainingAt t g i ep) :
+    DrainingAt s f i ep ∨ ∃ row, (NativeDrain.world g).dispatch.issues i = some row ∧ row.modeEpoch = ep := by
+  by_cases same : i = owner
+  · subst owner
+    cases step <;> try exact Or.inl (matchingControlBack rfl post)
+    case fence =>
+      cases scope
+      expose_names
+      have exactEpoch := post.2
+      simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put] at exactEpoch
+      exact Or.inr ⟨{ x with stepless := decide (old = .a2), modeEpoch := x.modeEpoch+1 },
+        by simp [NativeDrain.reflect, NativeDrain.world, put], exactEpoch⟩
+    case finishSwitch =>
+      cases scope
+      obtain ⟨⟨_, _, clash⟩, _⟩ := post
+      simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put] at clash
+    case abortSwitch =>
+      cases scope
+      obtain ⟨⟨_, _, clash⟩, _⟩ := post
+      simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put] at clash
+    case crash =>
+      cases scope
+      have frame := processOnlyKeepsPhase _ _ _ .crashed
+      obtain ⟨⟨old, target, draining⟩, stamp⟩ := post
+      exact Or.inl ⟨⟨old, target, frame.1.symm.trans draining⟩, frame.2.symm.trans stamp⟩
+    case boot =>
+      cases scope
+      have frame := processOnlyKeepsPhase _ _ _ .recovered
+      obtain ⟨⟨old, target, draining⟩, stamp⟩ := post
+      exact Or.inl ⟨⟨old, target, frame.1.symm.trans draining⟩, frame.2.symm.trans stamp⟩
+  · have frame := (R9.nativeCutoverFramesOtherIssue step scope same).1
+    obtain ⟨⟨old, target, phase⟩, stamp⟩ := post
+    rw [frame] at phase stamp
+    exact Or.inl ⟨⟨old, target, phase⟩, stamp⟩
+
+private theorem attachedDrainBack (s : RuleRunner.State) (owner i ep : Nat)
+    (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) (config : s.native.limits = some limits)
+    (observes : RuleRunner.observeMode s.fleet owner s.mode)
+    (post : DrainingAt (s.native.afterAttachedMode s.fleet owner next event).drain (RuleRunner.reflectMode s.fleet owner next) i ep) :
+    DrainingAt s.native.drain s.fleet i ep ∨
+      ∃ row, (NativeDrain.world (RuleRunner.reflectMode s.fleet owner next)).dispatch.issues i = some row ∧ row.modeEpoch = ep := by
+  by_cases scoped : i = owner
+  · subst i
+    cases mirrors : NativeDrain.mirrorsControl event
+    · exact Or.inl (matchingControlBack (attachedUnmirroredControl _ _ _ _ _ _ mirrors) post)
+    · obtain ⟨row, found, _, _⟩ := observes
+      have stamp := post.2
+      have exactEpoch : next.epoch = ep := by
+        simpa [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, mirrors, config,
+          NativeDrain.State.ledger, NativeDrain.State.setControl, put] using stamp
+      refine Or.inr ⟨{ row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next }, ?_, exactEpoch⟩
+      change put (NativeDrain.world s.fleet).dispatch.issues owner
+        ((NativeDrain.world s.fleet).dispatch.issues owner |>.map _) owner = _
+      change (NativeDrain.world s.fleet).dispatch.issues owner = some row at found
+      simp [put, found]
+  · exact Or.inl (matchingControlBack (attachedOtherControl _ _ _ _ _ _ scoped) post)
+
+theorem drainingHasEarlierLedgerOrAlignedRow {s t : RuleRunner.State} {p event i ep limits}
+    (step : RuleRunner.Step Original s p event t) (config : s.native.limits = some limits)
+    (post : DrainingAt t.native.drain t.fleet i ep) :
+    DrainingAt s.native.drain s.fleet i ep ∨ ∃ row, (world t).dispatch.issues i = some row ∧ row.modeEpoch = ep := by
+  cases captured : event.capturedFleet with
+  | some label =>
+    have frame := (step.captureEdge (by rw [config]; rfl) captured).2.1
+    exact Or.inl (matchingControlBack (by rw [frame]; rfl) post)
+  | none =>
+    cases step <;> try exact Or.inl (matchingControlBack rfl post)
+    case fleet | admission | parent | acceptReady | recoverReady | eligibility =>
+      cases (show some _ = (none : Option TimedFleet.Event) from captured)
+    case mode => exact attachedDrainBack _ _ _ _ _ _ config (by assumption) post
+    case drain => exact nativeDrainBack (by assumption) (by assumption) post
+    case gap => exact Or.inl (matchingControlBack (congrFun (quietGapControl _ _ _ _ captured) i) post)
+    case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl (matchingControlBack rfl post)
+    case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at post ⊢; split at post <;>
+      exact Or.inl (matchingControlBack rfl post)
+
+#print axioms drainingHasEarlierLedgerOrAlignedRow
 #print axioms keepsDrainingThrough
 #print axioms stepKeepsDrainingPhase
 #print axioms keepsDrainingUntilConclusion

@@ -8,20 +8,55 @@ open OpaqueModeDrain (Mode)
 def FenceLabel (s : RuleRunner.State) (event : RuleRunner.Event) (issue : IssueId) (target : Mode) : Prop :=
   event = .drain (.fence issue target) ∨ (s.modeIssue = some issue ∧ event = .mode (.fence target))
 
+private theorem nativeFenceWasActive {s t : NativeDrain.State} {f g p issue target}
+    (step : NativeDrain.Step s f p (.fence issue target) t g) :
+    ∃ old, (s.ledger f issue).phase = .active old := by
+  cases step
+  exact ⟨_, by assumption⟩
+
+private theorem attachedFenceWasActive {rules s t p issue target limits}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
+    (configured : s.native.limits = some limits) (attached : s.modeIssue = some issue) :
+    ∃ old, (s.native.drain.ledger s.fleet issue).phase = .active old := by
+  cases step
+  expose_names
+  have exactIssue := Option.some.inj (bound.symm.trans attached)
+  subst issue
+  rw [RuleRunner.Rules.permitsAttachedMode, configured] at drain
+  exact drain.1
+
 theorem fenceRequiresActive (r : Runner Original) (j issue : Nat) (target : Mode)
     (configured : (r.state j).native.limits = some limits) (label : FenceLabel (r.state j) (r.event j) issue target) :
     ∃ old, ((r.state j).native.drain.ledger (timed (r.state j)) issue).phase = .active old := by
   rcases label with native | ⟨attached, taken⟩
-  · have step := (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect
-    cases step
-    exact ⟨_, by assumption⟩
-  · have step := r.nativeStepAt j _ taken (by intro _ bad; cases bad)
-    cases step
-    expose_names
-    have exactIssue : issue_1 = issue := Option.some.inj (bound.symm.trans attached)
-    subst issue_1
-    rw [RuleRunner.Rules.permitsAttachedMode, configured] at drain
-    exact drain.1
+  · exact nativeFenceWasActive (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect
+  · exact attachedFenceWasActive (r.nativeStepAt j _ taken (by intro _ bad; cases bad)) configured attached
+
+private theorem nativeFenceEpoch {s t : NativeDrain.State} {f g p issue target}
+    (step : NativeDrain.Step s f p (.fence issue target) t g)
+    (row : Issue) (seen : (NativeDrain.world f).dispatch.issues issue = some row) :
+    (t.ledger g issue).epoch = row.modeEpoch + 1 := by
+  cases step
+  expose_names
+  have same := Option.some.inj (found.symm.trans seen)
+  subst row
+  simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+
+private theorem attachedFenceEpoch {rules s t p issue target limits}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
+    (configured : s.native.limits = some limits) (attached : s.modeIssue = some issue)
+    (row : Issue) (found : (world s).dispatch.issues issue = some row) :
+    (t.native.drain.ledger t.fleet issue).epoch = row.modeEpoch + 1 := by
+  cases step
+  expose_names
+  have exactIssue := Option.some.inj (bound.symm.trans attached)
+  subst issue
+  obtain ⟨before, saved, epoch, _⟩ := observes
+  have equal := Option.some.inj (saved.symm.trans found)
+  subst before
+  cases move
+  simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
+    NativeDrain.State.setControl, NativeDrain.State.ledger, OpaqueModeDrain.State.fence, configured, put, epoch]
 
 theorem fenceAdvancesExactEpoch (r : Runner Original) (j issue : Nat) (target : Mode)
     (configured : (r.state j).native.limits = some limits)
@@ -29,23 +64,8 @@ theorem fenceAdvancesExactEpoch (r : Runner Original) (j issue : Nat) (target : 
     (row : Issue) (found : (world (r.state j)).dispatch.issues issue = some row) :
     ((r.state (j+1)).native.drain.ledger (timed (r.state (j+1))) issue).epoch = row.modeEpoch + 1 := by
   rcases label with native | ⟨attached, taken⟩
-  · have step := (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect
-    cases step
-    expose_names
-    have same := Option.some.inj (‹(NativeDrain.world _).dispatch.issues issue = some _›.symm.trans found)
-    subst row
-    simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
-  · have step := r.nativeStepAt j _ taken (by intro _ bad; cases bad)
-    cases step
-    expose_names
-    have exactIssue := Option.some.inj (bound.symm.trans attached)
-    subst issue_1
-    obtain ⟨before, saved, epoch, _⟩ := observes
-    have equal := Option.some.inj (saved.symm.trans found)
-    subst before
-    cases move
-    simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
-      NativeDrain.State.setControl, NativeDrain.State.ledger, OpaqueModeDrain.State.fence, configured, put, epoch]
+  · exact nativeFenceEpoch (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect row found
+  · exact attachedFenceEpoch (r.nativeStepAt j _ taken (by intro _ bad; cases bad)) configured attached row found
 
 #print axioms fenceRequiresActive
 #print axioms fenceAdvancesExactEpoch
@@ -62,7 +82,8 @@ private theorem enteredDrainIsFence (r : Runner Original) (limits : Limits)
   have config : (r.state j).native.limits = some limits := (r.configurationIsImmutable j).trans configured
   rcases Ownership.runPhaseMove r j issue config with ordinary | ⟨old, target, fence, phase, next⟩ | ⟨generation, concluded⟩
   · obtain ⟨old, opens⟩ := before
-    obtain ⟨row, found, epoch, _⟩ := ordinary.1 issue old opens
+    obtain ⟨row, found, _⟩ := R9.issueModeEpochNeverBackwards r limits configured j issue old opens (j+1) (Nat.le_succ _)
+    have epoch := (ordinary.1 old row opens found).1.symm
     obtain ⟨mode, wasActive⟩ := active
     have kept := R9.composedWindow configured (.start, 0) mode (by intro _ bad; cases bad) wasActive opens found epoch
     obtain ⟨_, _, nowDraining⟩ := draining
@@ -92,8 +113,8 @@ theorem drainingIssueStampStaysAligned (r : Runner Original) (limits : Limits)
     have cfg : (r.state j).native.limits = some limits := (r.configurationIsImmutable j).trans configured
     obtain ⟨before, known, earlierStamp⟩ := ih
     rcases Ownership.runPhaseMove r j i cfg with unchanged | ⟨_, destination, fence, _, _⟩ | ⟨_, ended⟩
-    · obtain ⟨fresh, found, same, _⟩ := unchanged.1 i before known
-      exact ⟨fresh, found, same.trans earlierStamp⟩
+    · obtain ⟨fresh, found, _⟩ := R9.issueModeEpochNeverBackwards r limits configured j i before known (j+1) (Nat.le_succ _)
+      exact ⟨fresh, found, (unchanged.1 before fresh known found).1.symm.trans earlierStamp⟩
     · obtain ⟨_, impossible⟩ := fenceRequiresActive r j i destination cfg fence
       have still := keepsDrainingUntilConclusion r limits configured start i epoch old target phase stamp noExit j after
       rw [still.1] at impossible

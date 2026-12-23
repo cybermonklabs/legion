@@ -10,16 +10,24 @@ structure QueueStamp (addr : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
   notMerge : addr.1 ≠ .mergeAuthorization
   grantEpoch : ∀ generation, addr.1 = .admissionGrant generation → effect.epoch = generation
 
-private theorem grantAuthorReads {f g : TimedFleet.State} {label : TimedFleet.Event} {issue id generation : Nat}
-    (author : NativeDrain.authors f g label issue (.admissionGrant generation, id) = true) :
+theorem capturedGrantWasFresh {d : NativeDrain.State} {f g : TimedFleet.State} {label : TimedFleet.Event}
+    {issue generation id effect} (saved : NativeDrain.captureQueue d f g label issue (.admissionGrant generation, id) = some effect) :
     f.fleet.grants id = none ∧ (g.fleet.grants id).isSome = true ∧
       ∀ row, (NativeDrain.world f).dispatch.issues issue = some row → row.modeEpoch = generation := by
-  cases label <;> try (solve | cases author)
+  cases label <;> try (solve | cases saved)
   case base edge =>
-    cases edge <;> try (solve | cases author)
+    cases edge <;> try (solve | cases saved)
     case admission edge =>
-      cases edge <;> try (solve | cases author)
-      case reserve =>
+      cases edge <;> try (solve | cases saved)
+      case reserve rid =>
+        change (if decide (rid = id ∧ f.fleet.grants id = none) &&
+          (g.fleet.grants id).any (fun res => decide (res.key.issue = issue)) &&
+          ((NativeDrain.world f).dispatch.issues issue).any (fun x => decide (x.modeEpoch = generation))
+          then _ else none) = some effect at saved
+        split at saved
+        swap
+        · cases saved
+        rename_i author
         obtain ⟨reserved, generationMatches⟩ := Bool.and_eq_true_iff.mp author
         obtain ⟨fresh, existsGrant⟩ := Bool.and_eq_true_iff.mp reserved
         refine ⟨(of_decide_eq_true fresh).2, ?_, fun row known => ?_⟩
@@ -29,12 +37,12 @@ private theorem grantAuthorReads {f g : TimedFleet.State} {label : TimedFleet.Ev
         · rw [known] at generationMatches
           exact of_decide_eq_true generationMatches
     case engine edge =>
-      cases edge <;> try (solve | cases author)
-      all_goals cases ‹Engine.V6.Event› <;> cases author
-    case terminal edge => cases edge <;> cases author
+      cases edge <;> try (solve | cases saved)
+      all_goals cases ‹Engine.V6.Event› <;> cases saved
+    case terminal edge => cases edge <;> cases saved
 
-private theorem mergeNeverAuthored (f g : TimedFleet.State) (label : TimedFleet.Event) (issue id : Nat) :
-    NativeDrain.authors f g label issue (.mergeAuthorization, id) = false := by
+private theorem mergeNeverQueued (d : NativeDrain.State) (f g : TimedFleet.State)
+    (label : TimedFleet.Event) (issue id : Nat) : NativeDrain.captureQueue d f g label issue (.mergeAuthorization, id) = none := by
   cases label <;> try rfl
   case base edge =>
     cases edge <;> try rfl
@@ -43,14 +51,6 @@ private theorem mergeNeverAuthored (f g : TimedFleet.State) (label : TimedFleet.
     case engine edge =>
       cases edge <;> try rfl
       all_goals cases ‹Engine.V6.Event› <;> rfl
-
-theorem capturedGrantWasFresh {d : NativeDrain.State} {f g : TimedFleet.State} {label : TimedFleet.Event}
-    {issue generation id effect} (saved : NativeDrain.captureQueue d f g label issue (.admissionGrant generation, id) = some effect) :
-    f.fleet.grants id = none ∧ (g.fleet.grants id).isSome = true ∧
-      ∀ row, (NativeDrain.world f).dispatch.issues issue = some row → row.modeEpoch = generation := by
-  apply grantAuthorReads (label := label) (issue := issue) (generation := generation)
-  cases label <;> simp only [NativeDrain.captureQueue] at saved <;>
-    split at saved <;> first | assumption | cases saved
 
 #print axioms capturedGrantWasFresh
 
@@ -63,17 +63,12 @@ private theorem captureStamp {d : NativeDrain.State} {f g : TimedFleet.State} {l
   · intro impossible
     change kind = .mergeAuthorization at impossible
     subst kind
-    have never : NativeDrain.captureQueue d f g label issue (.mergeAuthorization, id) = none := by
-      cases label <;> simp only [NativeDrain.captureQueue, mergeNeverAuthored, Bool.false_eq_true, ↓reduceIte]
-    rw [never] at saved
+    rw [mergeNeverQueued] at saved
     cases saved
   · intro generation same
     change kind = .admissionGrant generation at same
     subst kind
-    have author : NativeDrain.authors f g label issue (.admissionGrant generation, id) = true := by
-      cases label <;> simp only [NativeDrain.captureQueue] at saved <;>
-        split at saved <;> first | assumption | cases saved
-    exact exactEpoch.symm.trans ((grantAuthorReads author).2.2 row known)
+    exact exactEpoch.symm.trans ((capturedGrantWasFresh saved).2.2 row known)
 
 private def QueueEpochAt (s : RuleRunner.State) (issue : IssueId) : Prop :=
   ∀ addr effect, (s.native.drain.rows issue).effects addr = some effect →
@@ -91,7 +86,10 @@ theorem handoverRead {s : NativeDrain.State} {f : TimedFleet.State} {issue gener
       Option.some.inj (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, installs] using seen)
     rcases installs with ⟨rfl, eligible⟩
     subst effect
-    exact Or.inr ⟨⟨rfl, by intro no; cases no, fun g same => OpaqueModeDrain.Kind.admissionGrant.inj same⟩, rfl, eligible⟩
+    have distinct : OpaqueModeDrain.Kind.admissionGrant generation ≠ .mergeAuthorization := by
+      intro impossible
+      cases impossible
+    exact Or.inr ⟨⟨rfl, distinct, fun _ same => OpaqueModeDrain.Kind.admissionGrant.inj same⟩, rfl, eligible⟩
   · exact Or.inl (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, installs] using seen)
 
 private theorem queuedOnCapture (r : Runner Original) (n issue : Nat) (limits : Limits)

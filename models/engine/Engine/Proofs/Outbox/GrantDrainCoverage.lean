@@ -32,19 +32,16 @@ private theorem addressAtFenceEventuallyCovered (r : Runner Original) (boot : Bo
     (saved : ((r.state fence).native.drain.rows res.key.issue).effects a = some effect) :
     ∃ n ≥ fence+1, ∀ m ≥ n, ReadyForHandover r m res.key.issue (epoch+1) a := by
   obtain ⟨row, _, read, fenceEpoch, _⟩ := drain.stampAtFence
-  obtain ⟨stamp, rowActual, rowRead, bounded⟩ := nativeQueueEpochBound r boot limits (config 0) fence res.key.issue a effect saved
+  obtain ⟨_, rowActual, rowRead, bounded⟩ := nativeQueueEpochBound r boot limits (config 0) fence res.key.issue a effect saved
   have same := Option.some.inj (rowRead.symm.trans read)
   subst rowActual
   have oldStamp : effect.epoch < epoch := by omega
-  have notMerge : effect.kind ≠ .mergeAuthorization := by
-    intro same
-    exact stamp.notMerge ((congrArg Prod.fst stamp.address).symm.trans same)
   have ordinary (noStart : a.1 ≠ .start)
       (noGrant : ∀ m ≥ fence+1, ∀ g, a.1 = .admissionGrant g → ¬ NativeDrain.HeldPendingGrant (timed (r.state m)) res.key.issue a.2) :
       ∃ n ≥ fence+1, ∀ m ≥ n, ReadyForHandover r m res.key.issue (epoch+1) a := by
     obtain ⟨n, later, wrote⟩ := ordinaryDrainEventuallyDisposes r boot dispatch limits config (fence+1) res.key.issue epoch
-      old target a effect stamp.address notMerge oldStamp drain.phase drain.epochAt
-      (fun m past => (congrFun (permanentDrainHasFrozenQueue r limits config res drain m past) a).trans saved)
+      old target a effect oldStamp (fun m past => ⟨drain.phase m past, drain.epochAt m past⟩)
+      ((congrFun (permanentDrainHasFrozenQueue r limits config res drain (fence+1) (Nat.le_refl _)) a).trans saved)
       (fun _ _ tag _ _ => (noStart tag).elim) noGrant mode
     exact ⟨n, later, fun m after => Or.inl (wrote m after)⟩
   obtain ⟨kind, number⟩ := a

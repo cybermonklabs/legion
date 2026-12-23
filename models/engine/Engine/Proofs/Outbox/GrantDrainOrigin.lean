@@ -25,6 +25,7 @@ structure PermanentGrantDrain (r : Runner Original) (res : Admission.Reservation
   historicalAtFence : ∀ gen e, gen + 1 ≠ epoch →
     ((r.state fence).native.drain.rows res.key.issue).effects (.admissionGrant gen, id) = some e →
     ∃ d, ((r.state fence).native.drain.rows res.key.issue).dispositions (.admissionGrant gen, id) = some d
+  keepsMode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m))
 
 /-- Permanent starvation is possible only in one actual, later fence of the
 same still-todo issue. In particular, the typed drain's snapshot was taken
@@ -59,11 +60,13 @@ theorem grantStarvationTracesToTodoFence (r : Runner Original) (boot : Boots r) 
     (fun m after => (todoSlots m (by omega)).1), (fun m after => (todoSlots m (by omega)).2),
     (fun m after => (aligned m after).1), (fun m after => (aligned m after).2.1),
     (fun m after => (aligned m after).2.2), (todoSlots fence afterReserve).1,
-    ⟨row, effect, visible, nextEpoch.symm.trans epoch, installed⟩, ?_⟩
-  intro gen e earlier saved
-  exact otherGrantGenerationSettled r boot limits (configured 0) fence id res source (by omega) original label fresh allocated
-    found (fun j lower _ => (todoSlots j lower).1) active row visible gen
-    (fun same => earlier (by rw [same]; exact nextEpoch.symm.trans epoch)) saved
+    ⟨row, effect, visible, nextEpoch.symm.trans epoch, installed⟩, ?_, ?_⟩
+  · intro gen e earlier saved
+    exact otherGrantGenerationSettled r boot limits (configured 0) fence id res source (by omega) original label fresh allocated
+      found (fun j lower _ => (todoSlots j lower).1) active row visible gen
+      (fun same => earlier (by rw [same]; exact nextEpoch.symm.trans epoch)) saved
+  · intro m past
+    exact R9.modeFramePersists r (source+1) (R9.bootedOutboxMode r boot (.grant id res) (source+1) allocated) m (by omega)
 
 #print axioms grantStarvationTracesToTodoFence
 
