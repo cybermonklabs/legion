@@ -120,7 +120,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read embedded migrations: %w", err)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: checkBegin})
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the release readiness check: %w", err)
 	}
