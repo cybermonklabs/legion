@@ -19,7 +19,7 @@ import (
 const watchedRunsPage = 30
 
 // GitHub can report the cancellation before its run list shows the replacement.
-const watchedRunRecheckDelay = 3 * time.Second
+const watchedRunRecheckDelay = 8 * time.Second
 
 // watchedRunReplaced answers intake's ConsumerSpec.WatchedRunReplaced: whether a run of run's
 // workflow on run's branch with a larger id than run's, of an event its entry names, started
@@ -44,7 +44,7 @@ func (w *workflowRuntime) watchedRunReplaced(ctx context.Context, run intake.Wat
 				clock = legionclock.Real()
 			}
 			if err := clock.Sleep(ctx, watchedRunRecheckDelay); err != nil {
-				return false, err
+				return false, fmt.Errorf("wait to read the runs of %s/%s on %s again: %w", repository, run.Workflow.File, run.Branch, err)
 			}
 		}
 		var page struct {

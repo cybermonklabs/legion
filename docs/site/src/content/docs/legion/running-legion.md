@@ -1203,8 +1203,9 @@ What each part is for:
   The daemon decides whether to alert on the newer run when that run ends.
   The daemon reads the workflow's newest runs from GitHub as the implement App.
   GitHub can list the newer run after it reports the cancellation.
-  If the first read succeeds but finds no replacement, the daemon waits briefly and reads the list once more.
-  If a read fails, the daemon still alerts and includes the reason.
+  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
+  Both reads and the wait share a 20-second limit.
+  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
