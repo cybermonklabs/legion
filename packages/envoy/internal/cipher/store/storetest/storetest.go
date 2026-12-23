@@ -61,6 +61,34 @@ func adminPool(t testing.TB) *testdb.AdminPool {
 	return pool
 }
 
+// RunWithDeferredDrops keeps a separate database for each test, but drops all
+// of them after the test cases have closed their connections.
+func RunWithDeferredDrops(m *testing.M) int {
+	if os.Getenv(DatabaseURLEnv) == "" {
+		return testwait.Run(m)
+	}
+	pool, err := openAdminPool()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open the broker test admin pool: %v\n", err)
+		return 1
+	}
+	pool.DeferDrops()
+	code := testwait.Run(m)
+	end, bounded := testwait.MainDeadline()
+	if !bounded {
+		end = time.Now().Add(testdb.NoDeadlineConnectTimeout)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	if err := pool.DropDeferred(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "drop the broker test databases: %v\n", err)
+		if code == 0 {
+			return 1
+		}
+	}
+	return code
+}
+
 // testSchema is the schema the template's tables are migrated into, and every clone's connection
 // string names as its search_path.
 const testSchema = "broker_test"

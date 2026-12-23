@@ -27,7 +27,9 @@ It is the login's because Postgres copies a database only for its owner, a super
 another login's template would refuse the copy, or hand it a schema and tables that login owns.
 It differs from Dispatch's in two ways.
 Nothing drops it, where a process that builds Dispatch's Open template drops each other `dispatch_shared_v1_` template of its login that no running process holds, and never a `broker_template_` one (below).
-A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
+A test normally drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`).
+The broker's requests package instead uses `storetest.RunWithDeferredDrops` in `TestMain`:
+each test still closes its own connections, and the runner drops every clone within the existing binary deadline and fails the run if a drop fails.
 The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
 Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
 CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.

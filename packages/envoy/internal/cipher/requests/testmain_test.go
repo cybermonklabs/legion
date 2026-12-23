@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // requestsTestParallelism is how many of this package's tests run at once when the command line
@@ -23,5 +23,5 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(requestsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(testwait.Run(m))
+	os.Exit(storetest.RunWithDeferredDrops(m))
 }

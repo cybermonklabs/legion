@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	return databaseOn(t, nil, adminURL, template, prefix, set...)
 }
 
-func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix string, set ...string) string {
+func databaseOn(t testing.TB, admin *AdminPool, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
 	server, err := url.Parse(adminURL)
@@ -50,18 +51,28 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if template != "" {
 		from = " template " + pgx.Identifier{template}.Sanitize()
 	}
+	var pool *pgxpool.Pool
+	if admin != nil {
+		pool = admin.pool
+	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
 	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
-	t.Cleanup(func() {
-		ctx, cancel := DropContext(t)
-		defer cancel()
-		conn := acquireAdmin(t, pool, adminURL, server.Host, name)
-		defer conn.release()
-		if err := Drop(ctx, conn.Conn, name); err != nil {
-			t.Fatalf("drop the test database on %s: %v", server.Host, err)
-		}
-	})
+	if admin != nil && admin.deferDrops {
+		admin.mu.Lock()
+		admin.pendingDrops = append(admin.pendingDrops, name)
+		admin.mu.Unlock()
+	} else {
+		t.Cleanup(func() {
+			ctx, cancel := DropContext(t)
+			defer cancel()
+			conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+			defer conn.release()
+			if err := Drop(ctx, conn.Conn, name); err != nil {
+				t.Fatalf("drop the test database on %s: %v", server.Host, err)
+			}
+		})
+	}
 	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
 	return DatabaseURL(*server, name, set...)
 }
@@ -239,13 +250,43 @@ func TimeoutUntil(end time.Time) time.Duration {
 }
 
 type AdminPool struct {
-	url  string
-	pool *pgxpool.Pool
+	url          string
+	pool         *pgxpool.Pool
+	deferDrops   bool
+	mu           sync.Mutex
+	pendingDrops []string
 }
 
 func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...string) string {
 	t.Helper()
-	return databaseOn(t, p.pool, p.url, template, prefix, set...)
+	return databaseOn(t, p, p.url, template, prefix, set...)
+}
+
+// DeferDrops moves database drops out of test cleanup. Call it before starting
+// any tests, then call DropDeferred after they have closed their pools.
+func (p *AdminPool) DeferDrops() { p.deferDrops = true }
+
+func (p *AdminPool) DropDeferred(ctx context.Context) error {
+	if len(p.pendingDrops) == 0 {
+		return nil
+	}
+	if end, bounded := ctx.Deadline(); bounded {
+		ctx = context.WithValue(ctx, adminConnectEndKey{}, end)
+	}
+	var result error
+	for i, name := range p.pendingDrops {
+		conn, err := p.pool.Acquire(ctx)
+		if err != nil {
+			return errors.Join(result, fmt.Errorf("acquire an admin connection to drop %s (%d databases left): %w",
+				name, len(p.pendingDrops)-i, pgdsn.ConnectError("admin URL", p.url, err)))
+		}
+		err = Drop(ctx, conn.Conn(), name)
+		conn.Release()
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("drop %s: %w", name, err))
+		}
+	}
+	return result
 }
 
 func (p *AdminPool) Close() { p.pool.Close() }
