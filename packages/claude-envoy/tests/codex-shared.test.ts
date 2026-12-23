@@ -59,10 +59,6 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
-  // The preload's mark at the row body's end forgets the row's guard, and the command's guard is
-  // shorter than this hook's own bound (`setDefaultTimeout` above), so the hook sets that bound
-  // again: a stop that waits through the shared wait (`waitFor`) then ends within the hook's
-  // bound, naming what it waited for, before Bun's own timeout would end the hook unnamed.
   useRowGuard(ROW_TIMEOUT_MS)
   for (const stop of stops.splice(0).reverse()) await stop()
 })
@@ -690,7 +686,6 @@ describe("Codex delivery transcript synchronization", () => {
 })
 
 describe("under Codex's shared app server", () => {
-  // If this test fails because it is brittle, delete it.
   test("the owner registers each recorded thread as its own session, titled by its directory and short id, before any tool call", async () => {
     const run = await startSharedAppServer(1)
     await until(run, () => run.serversInOrder().length === 1, "the server's entry")
@@ -722,7 +717,6 @@ describe("under Codex's shared app server", () => {
     )
   })
 
-  // If this test fails because it is brittle, delete it.
   test("a message to each thread goes into that thread alone, through codex queue for its id", async () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
@@ -977,7 +971,6 @@ describe("under Codex's shared app server", () => {
     expect(run.deregistrations.filter((each) => each.session === B)).toEqual([])
   })
 
-  // If this test fails because it is brittle, delete it.
   test("an Envoy tool call another server sends to the owner acts as the thread it names", async () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
@@ -1352,7 +1345,6 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     expect(readdirSync(join(state, "codex-sessions"))).toEqual([pid])
   })
 
-  // If this test fails because it is brittle, delete it.
   test("a blocked SessionStart reports its gate deadline, exits normally, and never records the timed-out thread", async () => {
     const root = makeDirectory()
     const state = join(root, "state")
@@ -1583,7 +1575,6 @@ describe("shared-record reclamation after runtime shutdown", () => {
     }
   })
 
-  // If this test fails because it is brittle, delete it.
   test("a runtime held in its DELETE keeps its record and markers without blocking other loads", async () => {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()

@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Tests for module-proxy.sh's check of a tree's module files around the download, with a stand-in
-# go: in workspace mode a download that changes a go.mod, go.work or go.sum is refused, and in
-# released mode it is only reported; a download that changes nothing keeps its pinned zip. Released
-# mode downloads only the modules go.work uses, and workspace mode every module of its tree. Run by
-# //bazel/go:module_proxy_test from the harness's copy of the runfiles' main tree.
 set -uo pipefail
 
 script=$PWD/bazel/go/module-proxy.sh
@@ -12,12 +7,6 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 failures=0
 
-# The stand-in go: `go mod download` writes example.com/m v1.0.0 into the module cache, as a real
-# download would, then runs $MODULE_PROXY_TEST_EDIT in the directory it was called in, where a case
-# changes a module file. module-proxy.sh calls it at the tree's root (go.work) and in each module's
-# directory. Like a real go 1.24 with GOTOOLCHAIN=local, it refuses a go.mod whose go line is
-# 1.99, a newer go than its own. `go list -m -f {{.Dir}}` prints the directory of each `use` line
-# of the go.work there, as go prints a workspace's modules.
 mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
@@ -42,11 +31,6 @@ fi
 GO
 chmod +x "$work/sdk/bin/go"
 
-# run <name> <mode> <want exit> <want text or ""> <edit> [<unused module>]: a fresh tree of go.work,
-# go.work.sum, mod/go.mod and mod/go.sum, whose sums pin example.com/m v1.0.0, downloaded with
-# <edit>. With <unused module>, the tree also holds that directory's go.mod, which go.work does not
-# use and whose go line is 1.99, as a release's packages/envoy/infra/frontdoor-tailscale/servetest
-# is.
 run() {
   local name=$1 mode=$2 want=$3 text=$4 unused=${6:-} status=0 out case_dir
   case_dir=$(mktemp -d "$work/case.XXXXXX")

@@ -11,7 +11,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// fakeKeyManagement fails every call but Close, each of which it signals on closed.
 type fakeKeyManagement struct{ closed chan<- struct{} }
 
 func (fakeKeyManagement) AsymmetricSign(context.Context, *kmspb.AsymmetricSignRequest, ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
@@ -35,8 +34,6 @@ func (f fakeKeyManagement) Close() error {
 	return nil
 }
 
-// FakeClientForTest makes every Cloud KMS client c makes a fake that signs nothing, and, with
-// stall, makes each make wait until release is called. closed receives once per made client closed.
 func FakeClientForTest(c *Client, stall bool) (closed <-chan struct{}, release func()) {
 	closes := make(chan struct{}, 8)
 	released := make(chan struct{})

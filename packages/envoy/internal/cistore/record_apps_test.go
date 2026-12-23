@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The fold needs one working run map per name. Cloning each input's by-App map
-// and folding the result for both inputs of that name exceeds this allowance.
 func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 	const names = 64
 	st := State{Checks: make(map[string]Check, names), ChecksByApp: make(map[string]map[string]AppRun, names)}
@@ -33,26 +31,18 @@ func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
 	}
 }
 
-// appsCIOK is the check the rules here pin to an App. appsActions is GitHub Actions' App id, the
-// App a base branch's rules name for ci-ok, and appsOther another App that posts a run of the same
-// name.
 const (
 	appsCIOK    = "ci-ok"
 	appsActions = "15368"
 	appsOther   = "5341240"
 )
 
-// appsRun is a run of ci-ok on recordRunsHead posted by app. Its times fall after
-// contracts.CIOKEvidenceEnd, so no run here is one of ci-ok's from before that end
-// (Check.BeforeCIOKEnd).
 func appsRun(id uint64, app, status, conclusion, observedAt string) contracts.CIObservation {
 	run := recordRunsCheck(appsCIOK, id, status, conclusion, observedAt)
 	run.AppID = app
 	return run
 }
 
-// settledRunsByApp is the check_runs_by_app of st's settlement (SummaryOf) as its payload carries
-// it, nil where the payload leaves the field out.
 func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 	t.Helper()
 	raw, err := json.Marshal(SummaryOf(st))
@@ -68,16 +58,6 @@ func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 	return payload.RunsByApp
 }
 
-// A newer run of a check's name from another App does not hide the run of the App that a base
-// branch's rules name for the check (Verification v83, c-ready). GitHub's ruleset takes ci-ok from
-// GitHub Actions alone; another App posts a newer run of ci-ok, which fails. Whichever run arrives
-// first, and also where Actions' older run completes only after the other App's newer run, the
-// record keeps the newest run of ci-ok of each App: the settlement's check_runs names ci-ok once,
-// by its newest run, as it always has, and check_runs_by_app names Actions' run that passed beside
-// the other App's that failed. The arrival that changes what check_runs_by_app names is a change
-// like any other: it moves the snapshot, re-arms the settled head, clears its settled hash and
-// restarts its quiet period. A run of Actions older than the one the record keeps of it, and that
-// run delivered again, change nothing.
 func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	actionsPassed := appsRun(100, appsActions, "completed", "success", at+"4:00Z")
@@ -129,12 +109,6 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 	}
 }
 
-// A record of this release keeps the runs of other Apps in a field that the listener and the
-// Dispatch of the release before do not know. That release reads the record's checks as written,
-// each name once, and its write drops the field, which leaves a record of the earlier form: this
-// release reads it by its checks alone, its settlement naming each check once in check_runs and
-// leaving check_runs_by_app out, and its next write of the named App's run, as the reconcile's
-// read of GitHub writes it again, fills check_runs_by_app.
 func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	conn, cleanup := connectNATS(t)
@@ -157,7 +131,6 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 		t.Fatalf("the release before reads the record's checks as %+v, want ci-ok once, by run 200", before.Checks)
 	}
 
-	// The release before writes the record again: every field it knows, and none it does not.
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
 		t.Fatalf("decode the record: %v", err)
@@ -194,12 +167,6 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	}
 }
 
-// The merge window's and the merge bot's own checks keep no run of another App beside the name's
-// own run: no reader takes either by App, and a run the store marks as the window's or the bot's
-// changes the record by its mark alone. The window's or the bot's run 300 still runs when another
-// App posts a newer run of the same name, 400, which takes its place as any newer run does; run
-// 300 then completes. As in the release before, an older run of a name changes nothing where the
-// name's own run concluded: the record is not written again and the settled head stays settled.
 func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
@@ -275,12 +242,6 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 	}
 }
 
-// Records of one commit fold into the same runs by App in any order (MergeStates). One record
-// keeps App 5341240's run 200 of ci-ok as its own and Actions' run 100 beside it; another, last
-// written by a writer that dropped the run's App, holds run 100 as its own with no App; a third
-// holds Actions' newer run 150 as its own. A run that names no App can stand for no App's run, so
-// the fold keeps Actions' run 150 beside run 200, and nothing for run 100 without its App, in
-// every order.
 func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 	head := func() State {
 		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}

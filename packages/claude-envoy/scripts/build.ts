@@ -463,8 +463,6 @@ export interface BuildReads {
   readonly legion: readonly string[]
 }
 
-// A build that fails leaves no record at `reads`; a run refused before this (the pinned Bun, the
-// arguments, `outRefusal`) leaves the record an earlier run wrote there.
 async function buildOut(out: string, reads: string | undefined): Promise<void> {
   if (reads !== undefined) await rm(reads, { force: true })
   await mkdir(out, { recursive: true })

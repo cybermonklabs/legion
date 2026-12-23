@@ -25,7 +25,6 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# //bazel/go:vet_suite_test compares the compiled analyzers against the Go SDK's cmd/vet.
 VET_ANALYZERS = [
     "appends",
     "asmdecl",
@@ -72,7 +71,6 @@ def vet_module(package):
             return module
     return None
 
-# What a twin keeps of its test: what decides which files compile and against what.
 _TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
 
 def vet_twin(name, attrs):
@@ -90,14 +88,10 @@ _PLATFORMS = "//command_line_option:platforms"
 _TAGS = "@rules_go//go/config:tags"
 _RACE = "@rules_go//go/config:race"
 
-# The platforms a variant may name beside "host", the leg's own: rules_go's, which have no cgo, as
-# GOOS=darwin go vet on Linux compiles none.
 _PLATFORM_LABELS = {
     "darwin_arm64": Label("@rules_go//go/toolchain:darwin_arm64"),
 }
 
-# No variant is a race build, whatever the command's --config: a platform without cgo cannot build
-# one, and a race build leaves out the //go:build !race files a race test's twin is there to vet.
 def _variants_impl(settings, attr):
     configurations = {}
     for platform, tag_sets in attr.variants.items():
@@ -147,7 +141,6 @@ def _vet_targets_impl(name, visibility, children):
         visibility = visibility,
     )
 
-# Use Bazel's package tree rather than a generated list that can miss new packages.
 vet_targets = macro(
     implementation = _vet_targets_impl,
     attrs = {"children": attr.label_list()},
@@ -166,8 +159,6 @@ def _go_vet_test_impl(ctx):
         if not findings.to_list():
             fail("%s: %s has no nogo findings directories" % (ctx.label, variant))
 
-        # Bazel does not put empty tree artifacts in runfiles. Expand the declared trees
-        # at build time, and give the test a regular file even for a clean variant.
         report = ctx.actions.declare_file("%s.variant-%d.log" % (ctx.label.name, index))
         logs = ctx.actions.args()
         logs.add_all(findings, map_each = _nogo_log)
@@ -212,8 +203,6 @@ go_vet_test = rule(
             doc = "Each platform (host, or a key of _PLATFORM_LABELS) and the build-tag sets, each comma-joined, to vet it under.",
         ),
         "input_labels": attr.string_list(mandatory = True),
-        # An implicit edge lets the test consume diagnostic outputs without scheduling the
-        # validation actions that would fail the build before the test can read those outputs.
         "_variant_inputs": attr.label_list(default = _variant_input_labels, cfg = _variants),
         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
     },
@@ -238,7 +227,6 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     if variants.get("darwin_arm64"):
         derived.append(("darwin", "arm64", variants["darwin_arm64"]))
     if derived_host:
-        # vet-tag-sets.sh reads "host" as the architecture of the go it runs, the leg's own.
         derived.append(("linux", "host", variants["host"]))
     if not derived:
         return
@@ -311,11 +299,6 @@ go_vet_suite_test = rule(
     doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
 )
 
-# Where the code rules of packages/envoy (//packages/envoy/internal/lint:analyzers.bzl) report: in
-# that module's own files, so a rule judges no other module. They run beside each compile nogo
-# vets, as go vet's analyzers do, and on the packages of other modules a rule finds nothing it
-# reads; packages/envoy/infra, a Go module of its own whose import paths start with
-# packages/envoy's, is the one other module whose packages they read as their own.
 _ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
 _ENVOY_OTHER_MODULES = {"^packages/envoy/infra/": "packages/envoy/infra, a Go module of its own"}
 
@@ -345,11 +328,8 @@ def _nogo_findings_impl(ctx):
     findings = go.archive(go, new_go_info(go, ctx.attr)).data._nogo_diagnostics
     if not findings:
         fail("%s: no nogo ran on the package" % ctx.label)
-    return [DefaultInfo(files = depset([findings]))]
+    return [DefaultInfo(files = depset([findings]), runfiles = ctx.runfiles(files = [findings]))]
 
-# The nogo findings of a package compiled from srcs, as a directory: nogo.log holds them where there
-# are any. It is the directory a go_library's nogo validation reads, without the validation, so a
-# finding fails no build and a test can read it.
 nogo_findings = go_rule(
     _nogo_findings_impl,
     attrs = {
