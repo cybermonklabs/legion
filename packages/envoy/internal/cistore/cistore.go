@@ -2469,7 +2469,8 @@ func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
 	if !next.Verification && (next.Status != "completed" || (len(s.verificationApps) != 0 && !alreadyTracked)) {
 		return 0
 	}
-	if previous.VerificationUpdatedAt != 0 && !verificationResultChanged(next, previous) {
+	// An exact replay of an unstamped legacy run must not re-arm its settled CI.
+	if !verificationResultChanged(next, previous) {
 		return previous.VerificationUpdatedAt
 	}
 	return max(s.clock.Now().UnixMicro(), previous.VerificationUpdatedAt+1)
@@ -2911,11 +2912,17 @@ func verificationResultTime(observed string) time.Time {
 	return at
 }
 
+// A successful run and a no-result run both satisfy the window's review-mode rule.
+func verificationMayPass(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
+}
+
 func verificationTimeRank(at time.Time, conclusion string) int {
 	if !at.IsZero() {
 		return 1
 	}
-	if conclusion == "success" {
+	if verificationMayPass(conclusion) {
 		return 0
 	}
 	return 2
@@ -2930,7 +2937,7 @@ func compareVerificationResults(observed string, updated int64, conclusion strin
 		cmp.Compare(verificationTimeRank(at, conclusion), verificationTimeRank(heldAt, heldConclusion)),
 		at.Compare(heldAt),
 		cmp.Compare(updated, heldUpdated),
-		boolOrder(conclusion != "success", heldConclusion != "success"),
+		boolOrder(!verificationMayPass(conclusion), !verificationMayPass(heldConclusion)),
 		strings.Compare(conclusion, heldConclusion),
 		strings.Compare(observed, heldObserved))
 }

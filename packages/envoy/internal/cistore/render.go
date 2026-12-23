@@ -177,10 +177,10 @@ func (u VerificationUpdate) Dated() bool {
 	return !verificationResultTime(u.ObservedAt).IsZero()
 }
 
-// ReadConclusion leaves ordinary CI alone. A marked result without a date cannot prove a pass,
+// ReadConclusion leaves ordinary CI alone. An undated marked copy cannot satisfy a check,
 // and when no dated copy exists the pinned read has no usable conclusion.
 func (u VerificationUpdate) ReadConclusion(conclusion string, hasDatedCopy bool) string {
-	if !u.Unmarked && !u.Dated() && (conclusion == "success" || !hasDatedCopy) {
+	if !u.Unmarked && !u.Dated() && (verificationMayPass(conclusion) || !hasDatedCopy) {
 		return ""
 	}
 	return conclusion

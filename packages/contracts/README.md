@@ -296,8 +296,10 @@ The same metadata carries `unmarked: true` for a completed copy recorded with th
 For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
 The window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes.
 Recorder time breaks ties, followed by a preference for a non-pass.
+For this ordering, `success`, `neutral` and `skipped` all count as passes because the window's review-mode rule accepts each of them.
 A marked run with only undated copies has no usable conclusion for this read.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
+Replaying an unchanged older unmarked result without an update stamp does not add a stamp or restart settlement.
 None of these fields changes the CI snapshot or groups.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
