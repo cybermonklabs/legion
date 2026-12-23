@@ -29,11 +29,14 @@ theorem dueNudgeOffered (s : RuleRunner.State) (id : Nat) (owed : OwedRecord) (a
       (.nudgeArchitect _ id s.fleet.now owed attempt stored pending due notNudged reader.1.2) rfl) trivial trivial)
       trivial trivial
   have regular : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
+  have written : (NativeDrain.world t).daemon.nudged id = some s.fleet.now := by
+    change put w.daemon.nudged id (some s.fleet.now) id = some s.fleet.now
+    simp [put]
   have permitted : Original.permitsNativeFleet s event t := by
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨regular, ⟨owed, attempt, stored, pending, current, reader.1, reader.2⟩, trivial⟩
+    · exact ⟨regular, ⟨owed, attempt, stored, pending, current, reader.1, reader.2⟩, written, trivial⟩
   have drain : Original.permitsDrainFleet s event t := by
     unfold RuleRunner.Rules.permitsDrainFleet
     split
