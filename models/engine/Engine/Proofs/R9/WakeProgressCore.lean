@@ -42,6 +42,7 @@ theorem jointlyAvailableWakeEndsRegistration (r : Runner Original) (input : Inpu
     have reservation (m : Nat) (later : n ≤ m) : res ∈ (fleet (r.state m)).occupied ∧
         (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state m)).grantReplies res.id = some (.committed grant)) := by
       obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+      clear later
       induction k with
       | zero => exact ⟨inSlots, admitted⟩
       | succ k ih =>

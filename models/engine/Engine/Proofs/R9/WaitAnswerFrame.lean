@@ -176,6 +176,7 @@ theorem configuredAnswerPersists (r : Runner Original) (n ask : Nat) (limits : L
     ∀ m ≥ n, (world (r.state m)).dispatch.personAnswers ask = some () := by
   intro m later
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact present
   | succ k ih =>
@@ -183,8 +184,10 @@ theorem configuredAnswerPersists (r : Runner Original) (n ask : Nat) (limits : L
     | none =>
       have valid := r.valid (n + k)
       rw [tag] at valid
-      have pinned : r.policy (n + k) = Original := by simp [Runner.policy]
-      exact (nativeAnswerFrame (pinned ▸ valid.1) limits (configured (n + k)) ask).2 ih
+      have step : RuleRunner.Step Original (r.state (n + k)) (r.owner (n + k)) (r.event (n + k))
+          (r.state (n + k + 1)) := by
+        simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy (n + k)) _ _ _ _)
+      exact (nativeAnswerFrame step limits (configured (n + k)) ask).2 ih
     | some action =>
       change (world (r.state (n + k + 1))).dispatch.personAnswers ask = some ()
       rw [((r.senderMoveAt (n + k) action).mp tag).2.1]

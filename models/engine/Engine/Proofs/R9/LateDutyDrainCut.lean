@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.DrainOwedCut
+import Engine.Proofs.FairContinuation.Prefix
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -13,7 +14,7 @@ private def boundBasis : CloseBasis := { oldRow.closeBasis with issueRevision :=
 private def readyRow : Issue := { oldRow with closeBasis := boundBasis }
 private abbrev basisLabel : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
 
-private def growing : Rules := { growsDutyCut := true }
+def growing : Rules := { growsDutyCut := true }
 
 private def markGrowing (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := { s.native with dutyDrain := { s.native.dutyDrain with
@@ -42,7 +43,7 @@ private theorem growingFence (merge : OpaqueMerge.State) :
 private theorem growingCompletesGrant (merge : OpaqueMerge.State) :
     RuleRunner.Step growing (markGrowing (firstDrainCut merge)) .dispatch
       (.drain (.complete 0 (.admissionGrant 0, 3))) (markGrowing (readyDrainCut merge)) :=
-  .drain _ rfl (.complete _ _ 0 (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ 0
+  .drain (markGrowing (firstDrainCut merge)) rfl (.complete _ _ 0 (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ 0
     ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
     ⟨rfl, rfl, rfl, (by intro impossible; cases impossible)⟩ rfl (show 0 < 1 from by decide))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
@@ -476,6 +477,120 @@ theorem recurringLateDutyRounds (merge : OpaqueMerge.State) :
     · exact notCoveredWithFreshLate p.grows ((advance p).noSnapshot (n + 1)) ((advance p).noInherited (n + 1))
         (checkedEligible p) ((advance p).freshProposal (n + 1) (Nat.le_refl _))
         ((advance p).noDisposition (n + 1))
+
+private def growingPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 5 then RuleRunner.grantLaunchState merge n else
+  match n with
+  | 5 => markGrowing (firstDrainCut merge)
+  | 6 => markGrowing (readyDrainCut merge)
+  | 7 => rebasedCheckBasis merge
+  | _ => lateChecked merge
+
+private def growingPrefixOwner (n : Nat) : Part :=
+  if n < 4 then RuleRunner.grantLaunchOwner n else .dispatch
+
+private def growingPrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 4 then RuleRunner.grantLaunchEvent n else
+  match n with
+  | 4 => .drain (.fence 0 .a1)
+  | 5 => .drain (.complete 0 (.admissionGrant 0, 3))
+  | 6 => .fleet basisLabel
+  | _ => .duties (.check lateKey (lateSubject 0) (some .holds) 0)
+
+/-- The growing marker is written by the real fence, not injected at the
+start of the recurrent tail. -/
+def growingLatePrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix growing 8 where
+  state := growingPrefixState merge
+  owner := growingPrefixOwner
+  event := growingPrefixEvent
+  sender _ := {}
+  senderEvent _ := none
+  valid n prior := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | extra
+    · exact ⟨launchFleetUsesGrowth (RuleRunner.grantLaunchStep merge 0 (by decide)), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchEligibilityUsesGrowth (RuleRunner.grantLaunchStep merge 1 (by decide)), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchFleetUsesGrowth (RuleRunner.grantLaunchStep merge 2 (by decide)), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨launchFleetUsesGrowth (RuleRunner.grantLaunchStep merge 3 (by decide)), rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨growingFence merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨growingCompletesGrant merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨basisEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨lateCheckEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+    · omega
+
+private def lateTailState (merge : OpaqueMerge.State) (sample : Nat) : RuleRunner.State :=
+  let p := stage merge (sample / 3)
+  match sample % 3 with
+  | 0 => p.state
+  | 1 => checked p
+  | _ => carried p
+
+private def lateTailOwner (sample : Nat) : Part :=
+  if sample % 3 = 2 then .daemon else .dispatch
+
+private def lateTailEvent (merge : OpaqueMerge.State) (sample : Nat) : RuleRunner.Event :=
+  let round := sample / 3
+  match sample % 3 with
+  | 0 => .duties (.check lateKey (lateSubject (round + 1)) (some .holds) (round + 1))
+  | 1 => .dutyDrain 0 0 (.work round) ⟨(stage merge round).debt, .carry⟩
+  | _ => .fleet .tick
+
+private theorem lateTailValid (merge : OpaqueMerge.State) (sample : Nat) :
+    RuleRunner.Step growing (lateTailState merge sample) (lateTailOwner sample)
+      (lateTailEvent merge sample) (lateTailState merge (sample + 1)) := by
+  have bound : sample % 3 < 3 := Nat.mod_lt _ (by decide)
+  rcases rem : sample % 3 with _ | _ | _ | tooLate
+  · have div : (sample + 1) / 3 = sample / 3 := by omega
+    have next : (sample + 1) % 3 = 1 := by omega
+    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next] using checkedIsActual (stage merge (sample / 3))
+  · have div : (sample + 1) / 3 = sample / 3 := by omega
+    have next : (sample + 1) % 3 = 2 := by omega
+    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next] using carriedIsActual (stage merge (sample / 3))
+  · have div : (sample + 1) / 3 = sample / 3 + 1 := by omega
+    have next : (sample + 1) % 3 = 0 := by omega
+    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next, stage] using advanceIsActual (stage merge (sample / 3))
+  · omega
+
+private theorem lateTailQuiet (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).native.pendingInput = none := by
+  unfold lateTailState
+  split <;> exact (stage merge (sample / 3)).quiet
+
+private theorem lateTailClock (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).fleet.now = sample / 3 := by
+  have rounds (n : Nat) : (stage merge n).state.fleet.now = n := by
+    induction n with
+    | zero => rfl
+    | succ k ih =>
+      change (stage merge k).state.fleet.now + 1 = k + 1
+      rw [ih]
+  unfold lateTailState
+  split <;> exact rounds (sample / 3)
+
+/-- The mutation has an actual continuing tape with an unbounded clock.
+The fixed sender state is supplied by the prefix after the grant reply has
+arrived. The remaining `Temporal` obligations concern handler selection. -/
+def growingLateTail (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) : Runner growing where
+  state := lateTailState merge
+  owner := lateTailOwner
+  event := lateTailEvent merge
+  sender _ := sender
+  senderEvent _ := none
+  valid n := by
+    refine ⟨lateTailValid merge n, rfl, Or.inr (Or.inl ?_)⟩
+    exact (by simp [RuleRunner.Rules.allowsNormal, lateTailQuiet merge n])
+
+theorem growingLateTailClockRuns (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    ClockRuns (growingLateTail merge sender) := by
+  intro n deadline
+  refine ⟨max n (3 * deadline), Nat.le_max_left .., ?_⟩
+  change deadline ≤ (lateTailState merge (max n (3 * deadline))).fleet.now
+  rw [lateTailClock]
+  have bound := Nat.le_max_right n (3 * deadline)
+  omega
+
+#print axioms growingLatePrefix
+#print axioms growingLateTail
+#print axioms growingLateTailClockRuns
 
 #print axioms recurringLateDutyRounds
 

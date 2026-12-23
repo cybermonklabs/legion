@@ -47,6 +47,7 @@ private theorem retainedForever (r : Runner Original) (n id deadline : Nat) (rec
     ∀ m ≥ n, (r.state m).native.workers.retained (id, deadline) = some record := by
   intro m later
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact seen
   | succ k ih =>
@@ -54,8 +55,10 @@ private theorem retainedForever (r : Runner Original) (n id deadline : Nat) (rec
     | none =>
       have actual := r.valid (n + k)
       rw [sender] at actual
-      have original : r.policy (n + k) = Original := by simp [Runner.policy]
-      exact retainedStepFrame (original ▸ actual.1) id deadline record ih
+      have step : RuleRunner.Step Original (r.state (n + k)) (r.owner (n + k)) (r.event (n + k))
+          (r.state (n + k + 1)) := by
+        simpa only [Runner.policy, ite_self] using (actual.1 : RuleRunner.Step (r.policy (n + k)) _ _ _ _)
+      exact retainedStepFrame step id deadline record ih
     | some action =>
       change (r.state (n + k + 1)).native.workers.retained (id, deadline) = some record
       rw [((r.senderMoveAt (n + k) action).mp sender).2.1]
@@ -90,6 +93,9 @@ theorem retentionAt {r : Runner Original} {input : InputTrace} {n id : Nat} {rec
       subst kept
       have actual := r.nativeStepAt n _ label (by intro a h; cases h)
       generalize next : r.state (n + 1) = t at actual ⊢
+      have policy : r.policy n = Original := by simp [Runner.policy]
+      rw [policy] at actual
+      generalize owner : r.owner n = p at actual
       cases actual with
       | workerClock limits configured move keeps enabled =>
         obtain ⟨_, rfl, owed, nudge, seq, found, debtOpen, architect, deadline, reason, nudged, live, source,

@@ -4,17 +4,24 @@ namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 
-private def RetainsRegistration (s t : World) (issue ask : Nat) : Prop :=
-  s.daemon.personWaits issue = some ask → s.dispatch.personAnswers ask = none →
-    t.daemon.personWaits issue = some ask
+private abbrev wakeLabel (issue : IssueId) : TimedFleet.Event :=
+  .base (.engine (.engine (.wakePersonWait issue)))
 
-private theorem unchangedRegistration {s t : World} {issue ask : Nat}
-    (same : t.daemon.personWaits issue = s.daemon.personWaits issue) : RetainsRegistration s t issue ask :=
+private def RetainsRegistration (s t : World) (issue ask : Nat) (wakes : Prop) : Prop :=
+  s.daemon.personWaits issue = some ask →
+    (s.dispatch.personAnswers ask = none ∨ ¬ wakes) → t.daemon.personWaits issue = some ask
+
+private theorem unchangedRegistration {s t : World} {issue ask : Nat} {wakes : Prop}
+    (same : t.daemon.personWaits issue = s.daemon.personWaits issue) : RetainsRegistration s t issue ask wakes :=
   fun registered _ => same.trans registered
 
+private theorem routesRegistration {s t : World} {issue ask : Nat} {a b : Prop}
+    (route : a → b) (frame : RetainsRegistration s t issue ask a) : RetainsRegistration s t issue ask b :=
+  fun waiting stable => frame waiting (stable.imp id (fun excluded possible => excluded (route possible)))
+
 private theorem moveRetainsRegistration {s t : World} {p e} (step : Move s p e t) (issue ask : Nat) :
-    RetainsRegistration s t issue ask := by
-  intro registered unanswered
+    RetainsRegistration s t issue ask (e = .wakePersonWait issue) := by
+  intro registered stable
   cases step <;> try exact registered
   case acceptPersonWait i id sent unregistered =>
     by_cases same : issue = i
@@ -27,24 +34,33 @@ private theorem moveRetainsRegistration {s t : World} {p e} (step : Move s p e t
     · subst i
       have exactAsk := Option.some.inj (waiting.symm.trans registered)
       subst ask
-      rw [unanswered] at answered
-      cases answered
+      rcases stable with unanswered | notWake
+      · rw [unanswered] at answered
+        cases answered
+      · exact (notWake rfl).elim
     · simpa only [put, ite_eq_right same] using registered
 
+private theorem worldWakeProjects {e : V7.Action} {issue : Nat}
+    (wake : e.worldEvent = .wakePersonWait issue) : e = .engine (.wakePersonWait issue) := by
+  cases e <;> cases wake <;> rfl
+
 private theorem fleetRetainsRegistration {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) (issue ask : Nat) :
-    RetainsRegistration s.engine.world t.engine.world issue ask := by
+    RetainsRegistration s.engine.world t.engine.world issue ask (e = .engine (.engine (.wakePersonWait issue))) := by
   cases step <;> try exact unchangedRegistration rfl
-  case engine => exact moveRetainsRegistration (V7.projectsWorldStep (by assumption)) issue ask
+  case engine =>
+    exact routesRegistration (fun wake => congrArg Fleet.Action.engine (worldWakeProjects wake))
+      (moveRetainsRegistration (V7.projectsWorldStep (by assumption)) issue ask)
   case work =>
     cases ‹WorkStep _ _ _ _› <;> first
       | exact unchangedRegistration rfl
       | contradiction
-      | exact moveRetainsRegistration (by assumption) issue ask
+      | exact routesRegistration (by intro impossible; cases impossible) (moveRetainsRegistration (by assumption) issue ask)
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> first
       | exact unchangedRegistration rfl
       | contradiction
-      | exact moveRetainsRegistration (TerminalCommit.worldMove (by assumption)) issue ask
+      | exact routesRegistration (by intro impossible; cases impossible)
+          (moveRetainsRegistration (TerminalCommit.worldMove (by assumption)) issue ask)
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> first | exact unchangedRegistration rfl | contradiction | skip
     case answer =>
@@ -55,24 +71,27 @@ private theorem fleetRetainsRegistration {s t : Fleet.State} {p e} (step : Fleet
       split <;> exact unchangedRegistration rfl
 
 private theorem timedRetainsRegistration {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t)
-    (issue ask : Nat) : RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask :=
-  fleetRetainsRegistration (TimedFleet.projectsFleet step) issue ask
+    (issue ask : Nat) : RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask
+      (e = wakeLabel issue) := by
+  apply routesRegistration (frame := fleetRetainsRegistration (TimedFleet.projectsFleet step) issue ask)
+  intro wake
+  cases e <;> cases wake <;> rfl
 
-private theorem observedRetainsRegistration {s t : TimedFleet.State} {e}
+private theorem observedRetainsRegistration {s t : TimedFleet.State} {e wakes}
     (step : AdmissionControls.DispatchObservation s e t) (issue ask : Nat) :
-    RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask := by
+    RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask wakes := by
   cases step <;> exact unchangedRegistration rfl
 
-private theorem finalizedRetainsRegistration {rules} {s t : NativeFinalization.State} {f next p e}
+private theorem finalizedRetainsRegistration {rules} {s t : NativeFinalization.State} {f next p e wakes}
     (step : NativeFinalization.StepWith rules s f p e t next) (issue ask : Nat) :
-    RetainsRegistration (NativeDuties.world f) (NativeDuties.world next) issue ask := by
+    RetainsRegistration (NativeDuties.world f) (NativeDuties.world next) issue ask wakes := by
   cases step <;> try exact unchangedRegistration rfl
   case observeOpen => unfold NativeFinalization.observeOpenFleet; split <;> exact unchangedRegistration rfl
   case record => unfold NativeFinalization.recordFleet; split <;> exact unchangedRegistration rfl
 
-private theorem dutyRetainsRegistration {s t : NativeDuties.State} {f next zi zt p e}
+private theorem dutyRetainsRegistration {s t : NativeDuties.State} {f next zi zt p e wakes}
     (move : NativeDuties.Step s f zi p e t next zt) (issue ask : Nat) :
-    RetainsRegistration (NativeDuties.world f) (NativeDuties.world next) issue ask := by
+    RetainsRegistration (NativeDuties.world f) (NativeDuties.world next) issue ask wakes := by
   cases move <;> try exact unchangedRegistration rfl
   case delivery => expose_names; cases duty <;> exact unchangedRegistration rfl
   case finalized =>
@@ -81,20 +100,25 @@ private theorem dutyRetainsRegistration {s t : NativeDuties.State} {f next zi zt
     exact frame
 
 private theorem nativeRetainsRegistration {s t : RuleRunner.State} {p e}
-    (step : RuleRunner.Step Original s p e t) (issue ask : Nat) : RetainsRegistration (world s) (world t) issue ask := by
+    (step : RuleRunner.Step Original s p e t) (issue ask : Nat) :
+    RetainsRegistration (world s) (world t) issue ask (timedEvent e = some (wakeLabel issue)) := by
   cases step <;> try exact unchangedRegistration rfl
-  case fleet => exact timedRetainsRegistration (Audit.originalStep (by assumption)) issue ask
+  case fleet =>
+    exact routesRegistration (fun wake => by rw [wake]; rfl)
+      (timedRetainsRegistration (Audit.originalStep (by assumption)) issue ask)
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-      | exact timedRetainsRegistration (by assumption) issue ask
+      | exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration (by assumption) issue ask)
       | exact observedRetainsRegistration (by assumption) issue ask
       | (expose_names; cases mutant)
   case gap =>
     expose_names
-    cases move <;> first | exact unchangedRegistration rfl | exact timedRetainsRegistration (by assumption) issue ask
+    cases move <;> first
+      | exact unchangedRegistration rfl
+      | exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration (by assumption) issue ask)
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
-    · exact timedRetainsRegistration actual issue ask
+    · exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration actual issue ask)
     · exact observedRetainsRegistration observed issue ask
   case workerClock => expose_names; cases move <;> exact unchangedRegistration rfl
   case workerDueSource => expose_names; cases move <;> exact unchangedRegistration rfl
@@ -117,9 +141,26 @@ private theorem nativeRetainsRegistration {s t : RuleRunner.State} {p e}
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact timedRetainsRegistration (Audit.originalStep publish) issue ask
+    · exact routesRegistration (by intro impossible; cases impossible) (timedRetainsRegistration (Audit.originalStep publish) issue ask)
     · exact unchangedRegistration rfl
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+
+/-- Only the actual wake of this issue can clear its accepted registration;
+preparing another ask neither clears nor replaces it. -/
+theorem registrationStaysWithoutWake (r : Runner Original) (n issue ask : Nat)
+    (registered : (world (r.state n)).daemon.personWaits issue = some ask)
+    (noWake : ¬ Seen r n (wakeLabel issue)) :
+    (world (r.state (n + 1))).daemon.personWaits issue = some ask := by
+  cases sender : r.senderEvent n with
+  | none =>
+    have valid := r.valid n
+    rw [sender] at valid
+    have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+      simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+    exact nativeRetainsRegistration step issue ask registered (Or.inr noWake)
+  | some action =>
+    rw [((r.senderMoveAt n action).mp sender).2.1]
+    exact registered
 
 /-- The exact recorded registration survives a step while unanswered.
 A mode fence, daemon reboot, or architect departure does not clear it. -/
@@ -133,11 +174,12 @@ theorem unansweredRegistrationStays (r : Runner Original) (n issue ask : Nat)
     rw [sender] at valid
     have move : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
       simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
-    exact nativeRetainsRegistration move issue ask registered unanswered
+    exact nativeRetainsRegistration move issue ask registered (Or.inl unanswered)
   | some action =>
     rw [((r.senderMoveAt n action).mp sender).2.1]
     exact registered
 
 #print axioms unansweredRegistrationStays
+#print axioms registrationStaysWithoutWake
 
 end Engine.V7.Contracts.Proofs.R9

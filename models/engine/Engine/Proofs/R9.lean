@@ -43,3 +43,7 @@ import Engine.Proofs.R9.WakeSelected
 import Engine.Proofs.R9.WorkerRetentionFrame
 import Engine.Proofs.R9.LateDutyDrainCut
 import Engine.Proofs.R9.WakeProgressCore
+import Engine.Proofs.R9.WorkerNudgeFrame
+import Engine.Proofs.R9.WakeLedgerFrame
+import Engine.Proofs.R9.WakeAnswerSource
+import Engine.Proofs.R9.LateDrainGrantPrefix
