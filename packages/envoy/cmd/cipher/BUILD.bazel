@@ -637,7 +637,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 60,
-    tags = ["cpu:16"],
+    tags = ["cpu:2"],
 )
 
 # If this test fails because it is brittle, delete it.

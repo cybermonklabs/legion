@@ -107,7 +107,5 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = [
-        "cpu:16",
-    ],
+    tags = ["cpu:4"],
 )

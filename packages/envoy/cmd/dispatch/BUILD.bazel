@@ -834,7 +834,7 @@ go_tagged_test(
     deadline = 300,
     shard_count = 4,
     tag = "memory",
-    tags = ["cpu:16"],
+    tags = ["cpu:36"],
 )
 
 # keep
@@ -847,6 +847,11 @@ go_tagged_test(
             anchored(cases),
         ],
         deadline = 120,
+        tags = ["cpu:" + {
+            "dispatch_memory_decode_cap_test": "4",
+            "dispatch_memory_history_test": "12",
+            "dispatch_memory_write_limits_test": "28",
+        }.get(name, "36")],
     )
     for name, cases in [
         (

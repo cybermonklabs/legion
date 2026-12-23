@@ -162,4 +162,5 @@ go_test_part(
         anchored(_DRIFT_CASES),
     ],
     shared = True,
+    tags = ["cpu:10"],
 )
