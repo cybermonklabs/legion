@@ -15,22 +15,21 @@ const (
 	natsMonitorPort = 8222
 )
 
-// tailnetLocalAddrPort is where the sidecar's containerboot serves its health check.
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
 // NatsContainers holds what a NatsService task's two containers take from the component's inputs
 // and children.
 type NatsContainers struct {
 	NatsImage        string
-	Launch           Launch // NatsLaunch's
+	Launch           Launch
 	TailscaleImage   string
 	TailnetHostname  string
 	TailnetTags      []string
 	TailnetEphemeral bool
-	TailnetSecretArn string // the sidecar's OAuth client secret, injected as TS_OAUTH_SECRET
+	TailnetSecretArn string
 	LogGroup         string
 	Region           string
-	EcsExec          bool // the service's ECS Exec setting, which EcsExecLabels labels the NATS container with
+	EcsExec          bool
 }
 
 // NatsContainerDefinitions returns a NatsService task's container definitions, the NATS container
@@ -54,8 +53,6 @@ func NatsContainerDefinitions(c NatsContainers) string {
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
 
-	// The sidecar serves the task's NATS client port on the tailnet. Its auth key is the OAuth
-	// client secret with the key's attributes appended, which containerboot reads from TS_AUTHKEY.
 	script := strings.Join([]string{
 		"set -eu;",
 		"mkdir -p /tmp/ts;",
@@ -91,16 +88,10 @@ func NatsContainerDefinitions(c NatsContainers) string {
 // Launch is how the NATS container starts: its launch fields, and the host its health check reads
 // monitoring on, which the start script decides.
 type Launch struct {
-	fields []core.Field
-	// monitorOnLoopback is set where the start script binds monitoring to core.PrivateMonitorHost.
+	fields            []core.Field
 	monitorOnLoopback bool
 }
 
-// monitorHost is the host the container's health check reads /healthz on: localhost, as before
-// private projects, or core.PrivateMonitorHost where the start script binds monitoring there. On
-// the hub's image (nats:2.15.4-alpine) busybox wget takes ::1 for localhost whenever the
-// container's loopback has IPv6, the Linux and Docker default, and nothing listens on [::1] then,
-// so the check names the address the server binds (core/nats_monitor_healthcheck_live_test.go).
 func (l Launch) monitorHost() string {
 	if l.monitorOnLoopback {
 		return core.PrivateMonitorHost

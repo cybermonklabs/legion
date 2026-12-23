@@ -1,14 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the blank-upload
-// glue through which dispatch-blocks.go refuses an upload with no content as Dispatch's upload
-// route refuses it, the form for a commit whose api package declares neither
-// createRoleNameRefusal nor blankWriteToADocumentThatExists: such a commit's upload route refuses
-// an inline upload with no content in its handler (uploadArtifactFor, 400 ARTIFACT_INPUT), before
-// it mints a slug or finds an artifact, and makes neither refusal. dispatch-blocks-glue.ts
-// blankUploadGlue selects this form from those declarations, and dispatch-blocks.ts
-// buildDispatchBlocks adds it to the api package (`go build -overlay`);
-// dispatch-blocks-api-with-blank-refusals.go is the other form. It leaves out the steps such a
-// commit does not take, and calls nothing.
-
 package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"

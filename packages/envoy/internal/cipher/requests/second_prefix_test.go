@@ -59,14 +59,13 @@ const (
 //
 // The named reverts: count with the setting empty, and its rows count; have readSource answer
 // the frozen source, and the read rows read the second prefix.
+// If this test fails because it is brittle, delete it.
 func TestSourceCountsThroughTheSecondPrefix(t *testing.T) {
 	t.Parallel()
 	moved := gcpRule(t, movedConfigured, movedSecond)
 	unset := gcpRule(t, movedConfigured, "")
 	app := func(store string) string { return policy.TypeSource(policy.TypeGitHubApp, store) }
 	installations := func(store string) string { return policy.TypeSource(policy.TypeGitHubInstallations, store) }
-	// A real policy on Secret Manager resource names: a stored secret, and a github-app secret
-	// served through a profile of another name, whose source is its source secret's.
 	stored := policytest.Secret("DEEL_API_KEY", policy.OwnerShared, policy.TierAgent, "deel-value")
 	stored.Name = movedConfigured + "deel-api-key"
 	appKey := policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))

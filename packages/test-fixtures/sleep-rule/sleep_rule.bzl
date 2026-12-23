@@ -14,11 +14,8 @@ package and the test of each package whose keys changed. The list's own policy i
 
 load("//bazel/bun:defs.bzl", "bun_script_test")
 
-# The TypeScript test files the rule reads, at any depth of a package.
 SUFFIXES = ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"]
 
-# The directories, from the repository's root, whose test files the rule leaves out (as
-# list.ts's LEFT_OUT).
 LEFT_OUT = ["packages/dispatch/e2e", "packages/dispatch/web/src"]
 
 _RULE = "//packages/test-fixtures/sleep-rule:"
@@ -28,8 +25,6 @@ def _paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted([file.short_path for file in ctx.files.srcs])]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# The paths of srcs from the repository's root, one a line, sorted: their names, and no byte of
-# them.
 _paths = rule(
     implementation = _paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
@@ -52,8 +47,6 @@ def _listed_impl(ctx):
     )
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# The keys of the Bun list under of_package and under none of its subpackages, one a line, sorted
-# (listed.ts).
 _listed = rule(
     implementation = _listed_impl,
     attrs = {
