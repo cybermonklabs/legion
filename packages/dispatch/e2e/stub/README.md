@@ -7,7 +7,8 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real
 browser against the answers `bun run e2e:stub:record` recorded under `e2e/__recordings__/`, with
 no Go server, Postgres or fake in the run. Each such file declares its `test` with
-`stubbed(seed)` (`e2e/stub/stub-test.ts`).
+`stubbed(seed)` (`e2e/stub/stub-test.ts`). Its projects launch Chromium, WebKit and Firefox, so
+both commands need all three engines installed: `bun run e2e:install`.
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
@@ -29,9 +30,11 @@ stand before the tag:
 ```
 
 The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time
-(`e2e/README.md`, "The Playwright configuration"), and declares `@stack stub`; every other spec
-file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
+projects, and in their twins in WebKit and Firefox (`stub-webkit`, `stub-webkit-iphone`,
+`stub-firefox`) for the rows those select, or in `stub-layout` for `layout-rule.stub.e2e.ts`,
+whose layout rows run one at a time (`e2e/README.md`, "The Playwright configuration"), and
+declares `@stack stub`; every other spec file, each `*.multiprocess.e2e.ts` file among them,
+declares `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does
@@ -72,6 +75,7 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
-(`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
-every recording no row writes any more.
+The nightly job re-records `stub`, `stub-phone` and `stub-layout`. Replace only those project
+directories with the matching directories from its `dispatch-browser-recordings-<attempt>`
+artifact. Do not copy over them: a copy keeps recordings that no row writes. Keep the Firefox and
+WebKit directories in place; use `bun run e2e:stub:record` to refresh their recordings.

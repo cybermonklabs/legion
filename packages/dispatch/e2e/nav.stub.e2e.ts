@@ -5,7 +5,8 @@
  *
  *  Every row reads only what the page draws over fixed answers, so each runs against a
  *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer"). The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only`
+ *  layer"). The phone row runs under `stub-phone`, which emulates the phone, and under
+ *  `stub-webkit-iphone`, its twin in WebKit, from that project's own recording; its ` @phone-only`
  *  tag is what keeps it out of `stub`, which runs at a desktop width. The sidebar row of
  *  `nav.e2e.ts` stayed there: its badges are counts the server computes over the twenty issues
  *  and three asks it seeds, and it asserts the exact set of requests the page makes of that
@@ -15,6 +16,8 @@ import { expect, type Page } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createAsk, createIssue, createProject } from "./api";
+import { stubProjects } from "./configurations";
+import { engineOf } from "./stub/engine";
 import { stubbed } from "./stub/stub-test";
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
@@ -57,10 +60,13 @@ function reads(page: Page, path: string): { asked: () => number; refused: () => 
 test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes", async ({
   page,
   scene,
-}) => {
+}, testInfo) => {
   await page.clock.install();
   await page.goto(`/issues/${scene.issueKey}`);
   await expect(page).toHaveTitle(`${scene.issueKey} · ${scene.issueTitle} · Dispatch`);
+  expect(await engineOf(page), "the engine the page runs in").toBe(
+    stubProjects[testInfo.project.name]?.engine
+  );
   await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
 
   await page.getByRole("tab", { name: "Children" }).click();
