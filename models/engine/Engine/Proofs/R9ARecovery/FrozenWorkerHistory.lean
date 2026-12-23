@@ -21,8 +21,8 @@ private theorem unchangedLedger {s t : RuleRunner.State} {event : RuleRunner.Eve
     (committed : t.native.drain.committedWorkers = s.native.drain.committedWorkers := by rfl)
     (cancelled : t.native.drain.workerCancellations = s.native.drain.workerCancellations := by rfl) :
     WorkerLedgerFrame s t event :=
-  ⟨fun source present => committed.symm ▸ present,
-    fun attempt record before after => (before ((congrFun cancelled attempt).symm.trans after)).elim⟩
+  ⟨fun _ present => committed.symm ▸ present,
+    fun attempt _ before after => (before ((congrFun cancelled attempt).symm.trans after)).elim⟩
 
 private theorem afterFleetAddsCommitted (d : NativeDrain.State) (f g : TimedFleet.State) (e : TimedFleet.Event)
     (worker : NativeDrain.CommittedWorker) (present : worker ∈ d.committedWorkers) :
@@ -75,14 +75,21 @@ private theorem followAttachedKeepsWorkers (s : NativeDrain.State) (f : TimedFle
       cases mode.phase <;> exact ⟨rfl, rfl⟩
   split <;> exact same
 
+private theorem afterAttachedKeepsWorkers (s : RuleRunner.NativeState) (f : TimedFleet.State)
+    (issue : Nat) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
+    (s.afterAttachedMode f issue mode event).drain.committedWorkers = s.drain.committedWorkers ∧
+    (s.afterAttachedMode f issue mode event).drain.workerCancellations = s.drain.workerCancellations := by
+  unfold RuleRunner.NativeState.afterAttachedMode
+  split
+  · exact followAttachedKeepsWorkers s.drain f issue mode event
+  · exact ⟨rfl, rfl⟩
+
 private theorem attachedLedgerFrame {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p (.mode event) t) : WorkerLedgerFrame s t (.mode event) := by
   cases move
   expose_names
-  unfold RuleRunner.NativeState.afterAttachedMode
-  split
-  · exact unchangedLedger (followAttachedKeepsWorkers _ _ _ _ _).1 (followAttachedKeepsWorkers _ _ _ _ _).2
-  · exact unchangedLedger
+  have retained := afterAttachedKeepsWorkers s.native s.fleet issue t event
+  exact unchangedLedger retained.1 retained.2
 
 private theorem runnerWorkerLedgerFrame {s t : RuleRunner.State} {p e limits}
     (move : RuleRunner.Step Original s p e t) (configured : s.native.limits = some limits) : WorkerLedgerFrame s t e := by

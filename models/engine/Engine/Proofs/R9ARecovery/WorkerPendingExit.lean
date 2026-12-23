@@ -1,4 +1,5 @@
 import Engine.Proofs.R9A.SentExitSettlement
+import Engine.Proofs.R9A.SubmittedSettlement
 import Engine.Proofs.R9ARecovery.FirstFence
 import Engine.Proofs.R9ARecovery.WorkerOutcome
 import Engine.Proofs.R9ARecovery.WorkerTurnHistory

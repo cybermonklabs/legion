@@ -19,9 +19,9 @@ def StartsExactFence {rules : Rules} (r : Runner rules) (n issue epoch : Nat) (o
   ∃ row, (world (r.state (n+1))).dispatch.issues issue = some row ∧ row.modeEpoch = epoch+1
 
 private theorem opaqueFenceAdvances {v s t p target} (step : OpaqueModeDrain.Step v s p (.fence target) t) :
-    ∃ old, s.phase = .active old ∧ t.phase = .draining old target ∧ t.epoch = s.epoch+1 := by
+    ∃ old, s.phase = .active old ∧ t.phase = .draining old target ∧ t.epoch = s.epoch+1 ∧ target ≠ old := by
   cases step
-  exact ⟨_, by assumption, rfl, rfl⟩
+  exact ⟨_, by assumption, rfl, rfl, by assumption⟩
 
 private theorem attachedFenceCoordinates {s t : RuleRunner.State} {p target issue limits} {mode : Mode} {epoch : Nat}
     (step : RuleRunner.Step Original s p (.mode (.fence target)) t) (configured : s.native.limits = some limits)
@@ -33,10 +33,10 @@ private theorem attachedFenceCoordinates {s t : RuleRunner.State} {p target issu
   have before := step.attachedControlAgreesAtPhaseEdge configured bound rfl
   have after := step.attachedControlAgreesAfterPhaseEdge configured bound rfl
   have exactFence : ∃ old, s.mode.phase = .active old ∧ t.mode.phase = .draining old target ∧
-      t.mode.epoch = s.mode.epoch+1 := by
+      t.mode.epoch = s.mode.epoch+1 ∧ target ≠ old := by
     cases step
     exact opaqueFenceAdvances (by assumption)
-  obtain ⟨old, was, now, grew⟩ := exactFence
+  obtain ⟨old, was, now, grew, _⟩ := exactFence
   have same : old = mode := OpaqueModeDrain.Phase.active.inj (was.symm.trans (before.1.symm.trans active))
   subst old
   exact ⟨after.1.trans now, after.2.1.trans (grew.trans (congrArg (·+1) (before.2.1.symm.trans stamp)))⟩
@@ -70,29 +70,39 @@ private theorem actualFenceAdvances (r : Runner Original) (n issue epoch : Nat) 
 
 private theorem nativeFencePriorPhase {d next : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
     (move : NativeDrain.Step d f p (.fence issue target) next g) :
-    ∃ old, (d.ledger f issue).phase = .active old := by
+    ∃ old, (d.ledger f issue).phase = .active old ∧ target ≠ old := by
   cases move
-  exact ⟨_, by assumption⟩
+  exact ⟨_, by assumption, by assumption⟩
 
 private theorem attachedFencePriorPhase {rules : Rules} {s t : RuleRunner.State} {p target}
     (move : RuleRunner.Step rules s p (.mode (.fence target)) t) :
-    ∃ old, s.mode.phase = .active old := by
+    ∃ old, s.mode.phase = .active old ∧ target ≠ old := by
   cases move
-  obtain ⟨old, prior, _⟩ := opaqueFenceAdvances (by assumption : OpaqueModeDrain.Step _ _ _ _ _)
-  exact ⟨old, prior⟩
+  obtain ⟨old, prior, _, _, distinct⟩ := opaqueFenceAdvances (by assumption : OpaqueModeDrain.Step _ _ _ _ _)
+  exact ⟨old, prior, distinct⟩
 
-/-- A second fence cannot overtake a drain on the same issue. -/
+/-- A selected fence starts in an active phase and targets the other mode. -/
+theorem selectedFenceRequiresDifferentActive (r : Runner Original) (n issue : Nat) (target : Mode) {limits : Limits}
+    (configured : (r.state n).native.limits = some limits)
+    (label : r.event n = .drain (.fence issue target) ∨
+      ((r.state n).modeIssue = some issue ∧ r.event n = .mode (.fence target))) :
+    ∃ old, ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active old ∧ target ≠ old := by
+  rcases label with native | ⟨bound, attached⟩
+  · exact nativeFencePriorPhase (r.nativeStepAt n _ native (by intro _ impossible; cases impossible)).drainEffect
+  · have edge := r.nativeStepAt n _ attached (by intro _ impossible; cases impossible)
+    have agreement := (edge.attachedControlAgreesAtPhaseEdge configured bound rfl).1
+    obtain ⟨old, active, distinct⟩ := attachedFencePriorPhase edge
+    exact ⟨old, agreement.trans active, distinct⟩
+
+#print axioms selectedFenceRequiresDifferentActive
+
 theorem selectedFenceRequiresActive (r : Runner Original) (n issue : Nat) (target : Mode) {limits : Limits}
     (configured : (r.state n).native.limits = some limits)
     (label : r.event n = .drain (.fence issue target) ∨
       ((r.state n).modeIssue = some issue ∧ r.event n = .mode (.fence target))) :
     ∃ old, ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .active old := by
-  rcases label with native | ⟨bound, attached⟩
-  · exact nativeFencePriorPhase (r.nativeStepAt n _ native (by intro _ impossible; cases impossible)).drainEffect
-  · have edge := r.nativeStepAt n _ attached (by intro _ impossible; cases impossible)
-    have agreement := (edge.attachedControlAgreesAtPhaseEdge configured bound rfl).1
-    obtain ⟨old, active⟩ := attachedFencePriorPhase edge
-    exact ⟨old, agreement.trans active⟩
+  obtain ⟨old, active, _⟩ := selectedFenceRequiresDifferentActive r n issue target configured label
+  exact ⟨old, active⟩
 
 #print axioms selectedFenceRequiresActive
 

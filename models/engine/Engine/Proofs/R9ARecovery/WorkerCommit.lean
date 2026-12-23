@@ -114,10 +114,10 @@ private theorem ruleFirstDecision {s t : RuleRunner.State} {p event id d}
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact (noDecisionFromSameRows first rfl).elim
   case drain =>
     have identified := ‹NativeDrain.Event.cutoverIssue _ = _›
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
-    | exact (noDecisionFromSameRows first rfl).elim
-    | (exfalso; cases identified)
-    | (cases ‹Option Nat› <;> exact (noDecisionFromSameRows first rfl).elim)
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact (noDecisionFromSameRows first rfl).elim
+    case fleet => cases identified
+    case cancelWorkerReservation =>
+      cases ‹Option Nat› <;> exact (noDecisionFromSameRows first rfl).elim
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact (noDecisionFromSameRows first rfl).elim
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -239,7 +239,7 @@ theorem workerIntentOpensExactOwedRun (r : Runner Original) (input : InputTrace)
     n id d signed pending committed owed debt
   have exactIssue : d.key.issue = issue := congrArg EscalationKey.issue sameKey
   rw [exactIssue] at captured stamp receipt
-  obtain ⟨origin, before, _, writer, _, _, _, atWriter, authority⟩ := storedDecisionHasExactAuthoredDebt r boot n id d signed
+  obtain ⟨origin, before, _, writer, _, _, _, _, atWriter, authority⟩ := storedDecisionHasExactAuthoredDebt r boot n id d signed
   obtain ⟨wasCurrent, wasAdmitted⟩ := authorHasCurrentAdmittedRun r boot origin d.architectAttempt d.key writer
     atWriter authority.1.symm authority.2.2.2.2
   have active := writtenWorkerRequestStartsCurrent r input n issue request intent

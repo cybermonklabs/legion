@@ -99,7 +99,7 @@ theorem recoveryAuthoredDecisionRecordsOutcome (r : Runner Original) (boot : Boo
   | none => exact (authored selected).elim
   | some d =>
     have exactKey : d.key = key := (authoredDecisionUsesObservedDebt r boot n sample id owed d later known selected).1.symm.trans scope
-    subst key
+    rw [← exactKey]
     by_cases replaced : ∃ m ≥ n, IssueReplaced r m d.key
     · obtain ⟨m, later, actual⟩ := replaced
       exact ⟨m, later, Or.inr (Or.inl actual)⟩
@@ -108,7 +108,8 @@ theorem recoveryAuthoredDecisionRecordsOutcome (r : Runner Original) (boot : Boo
     obtain ⟨initial, initialSlot⟩ := authorHasCurrentAdmittedRun r boot origin d.architectAttempt d.key writer
       atSource authority.1.symm authority.2.2.2.2
     have current := noLateReplacementKeepsSourceRun r origin n d.key initial (fun j after bad => replaced ⟨j, after, bad⟩)
-    have survives (k : Nat) (since : origin ≤ k) :=
+    have survives (k : Nat) (since : origin ≤ k) :
+        (timed (r.state k)).current d.key ∧ (fleet (r.state k)).hasAdmittedSlot d.key :=
       ⟨current k since, survivingRunRetainsAdmittedSlot r boot origin k d.key since initialSlot (fun j after _ => current j after)⟩
     let stamp : OpaqueModeDrain.Effect := ⟨id, .workDecision, .a2, d.modeEpoch⟩
     have active : ActiveStampWindow (r.state (origin+1)) d.key.issue d.modeEpoch .a2 :=
