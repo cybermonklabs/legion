@@ -27,8 +27,7 @@ private theorem afterFleetControl (s : RuleRunner.NativeState) (f t : TimedFleet
 private theorem afterGapControl (s : RuleRunner.NativeState) (f t : TimedFleet.State)
     (event : GapControls.Event) : (s.captureGap f event t).drain.control = s.drain.control := by
   cases config : s.limits <;> simp only [RuleRunner.NativeState.captureGap, config]
-  · rfl
-  · cases event <;> first | rfl | exact afterFleetControl _ _ _ _
+  cases event <;> first | rfl | exact afterFleetControl _ _ _ _
 
 private theorem drainKeepsControl {s t : NativeDrain.State} {f g p e}
     (move : NativeDrain.Step s f p e t g) : PreservesAbsenceBack s t := by
@@ -65,7 +64,10 @@ theorem noControlEarlier (r : Runner Original) (i n : Nat)
     (uncontrolled : (r.state n).native.drain.control i = none) :
     ∀ m ≤ n, (r.state m).native.drain.control i = none := by
   induction n with
-  | zero => intro m h; have same : m = 0 := by omega; simpa [same] using uncontrolled
+  | zero =>
+    intro m h
+    have same : m = 0 := by omega
+    simpa [same] using uncontrolled
   | succ k earlier =>
     intro m h
     by_cases equal : m = k+1

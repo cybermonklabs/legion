@@ -40,12 +40,12 @@ private theorem capturedAskStep {s t : RuleRunner.State} {p e id}
     (move : RuleRunner.Step Original s p e t) (label : e.capturedFleet = some (askCommit id)) :
     TimedFleet.Step s.fleet p (askCommit id) t.fleet := by
   have tag : e = .fleet (askCommit id) ∨ e = .gap (.fleet (askCommit id)) := by
-    cases e <;> try cases label
+    cases e <;> try (solve | cases label)
     case fleet => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj label))
     case gap =>
-      cases ‹GapControls.Event› <;> try cases label
+      cases ‹GapControls.Event› <;> try (solve | cases label)
       exact Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj label))
-    case eligibility => cases ‹RuleRunner.EligibilityVerdict›; cases label
+    all_goals cases ‹RuleRunner.EligibilityVerdict› <;> cases label
   rcases tag with rfl | rfl
   · exact fleetAskStep move
   · cases move
