@@ -174,6 +174,9 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
 	edited, release := files[0].edited, files[0].release
+	// These boots must be serial on one database. Reuse their slot instead of queueing again
+	// between binaries while other tests start.
+	dispatchSlots.reserve(t, 1)
 	// recorded reads what version 1's row records: the identity N's runner records of its file, and
 	// the text applied, which the lane's database records as a text N's file accepts, or as none
 	// where this tree filled the row the previous build's runner wrote with no name.
