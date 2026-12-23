@@ -28,3 +28,5 @@ import Engine.Proofs.Outbox.WorkProgress
 import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.Outbox.GrantDispositionFrame
 import Engine.Proofs.R9.ParentOutbox
+import Engine.Proofs.Outbox.StartAuthorizationWindow
+import Engine.Proofs.Outbox.OrdinaryDrainProgress
