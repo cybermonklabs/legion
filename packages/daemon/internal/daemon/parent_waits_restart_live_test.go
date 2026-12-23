@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeUnderTestingEcho(t, true)
 	r.restart(func() {
 		r.publishIssue(r.child, "testing", r.key, true)
@@ -53,8 +53,8 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	r.heldOn(r.child, "the person's reopen after the restart holds the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeUnderTestingEcho(t, true)
 	echo := r.seq + 1
 	r.undisturbed(before, mark, "testing", echo)
@@ -106,8 +106,8 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	r.heldOn(r.child, "the person's reopen after the caught-up restart holds the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeUnderTestingEcho(t, true)
 	echo, moved := r.seq+1, r.seq+2
 	r.undisturbed(before, mark, "testing", echo)
@@ -133,8 +133,8 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	r.heldOn(r.child, "the person's in_progress the caught-up listing applied holds the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeUnderTestingEcho(t, true)
 	r.publishIssue(r.child, "testing", r.key, true)
 	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-dispatch")

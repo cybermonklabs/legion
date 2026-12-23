@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark, marked := closedAfterRealNextChange(t)
 	r.board.retainIssueUpdate(r.child, marked.seq+2, "todo", r.key, false)
 	v := marked.seq + 2
@@ -63,8 +63,8 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.assertAppliedTodoHolds(back.seq)
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T) {
+	t.Parallel()
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdDone.Store(true)
@@ -83,8 +83,8 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 	r.assertAppliedTodoHolds(reopen.seq)
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testing.T) {
+	t.Parallel()
 	r, _, _, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
 	r.holdChangeWrites.Store(false)

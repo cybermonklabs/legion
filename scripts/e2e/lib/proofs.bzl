@@ -118,7 +118,6 @@ DAEMON_PROOFS = {
     "held-merge-close.sh": "medium",
     "left-issue-reads.sh": "large",
     "merge-wait-readable.sh": "medium",
-    "parent-waits.sh": "large",
     "phase-entry-converge.sh": "medium",
     "production-check-look-id.sh": "large",
     "retro-after-close.sh": "large",
@@ -157,6 +156,23 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    tool_harness_test(
+        name = "parent_waits_test",
+        size = "large",
+        src = "e2e/parent-waits.sh",
+        data = [
+            _DRIVER,
+            "//:go.work",
+            "//scripts/e2e/lib:reads_live_daemon_proof",
+        ],
+        deadline = _DEADLINES["large"],
+        env = {
+            "LEGION_E2E_DRIVER": _runfile(_DRIVER),
+            "LEGION_TEST_BUILD_BAZEL": "1",
+        },
+        services = ["postgres"],
+        tools = ["gh", "git", "jj", "tmux"],
+    )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",

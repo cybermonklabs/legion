@@ -10,14 +10,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.parentKeeps(before, mark, "the child's pending testing echo interrupted its parent after the close")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.publishIssue(r.child, "testing", r.key, true)
 	testwait.Eventually(t, "the late testing echo to reach the child's record", func() bool {

@@ -40,8 +40,8 @@ type parentWaitsCloseLive struct {
 	ticks            int
 }
 
-//nolint:paralleltest // the script gives this test its own broker and daemon log, separate from TestParentWaitsLive, and no other live proof may create or write that broker's stream.
 func TestParentWaitsCloseEchoLive(t *testing.T) {
+	t.Parallel()
 	r := newParentWaitsCloseLive(t)
 	r.step("close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task", r.mergedChildReturnsTheParent)
 	r.step("step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo", r.closeKeepsTheParent)
@@ -51,7 +51,7 @@ func TestParentWaitsCloseEchoLive(t *testing.T) {
 
 func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
-	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
+	p := &parentWaitsLive{liveIssueProof: newParentWaitsIssueProof(t, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
 	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
 	p.seed()

@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *testing.T) {
+	t.Parallel()
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdReads.Store(false)
@@ -55,8 +55,8 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 	}
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *testing.T) {
+	t.Parallel()
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
@@ -94,7 +94,7 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 
 func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
-	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent of a closed child that ran as a tree of its own")}
+	p := &parentWaitsLive{liveIssueProof: newParentWaitsIssueProof(t, "the parent of a closed child that ran as a tree of its own")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
 	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	p.seed()
@@ -123,8 +123,8 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	return r
 }
 
-//nolint:paralleltest // this proof owns the stream and daemon log supplied by its runner.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
+	t.Parallel()
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()

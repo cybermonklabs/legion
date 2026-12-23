@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -39,8 +42,8 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestParentWaitsLive(t *testing.T) {
+	t.Parallel()
 	r := newParentWaitsLive(t)
 	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
@@ -50,7 +53,7 @@ func TestParentWaitsLive(t *testing.T) {
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
-	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
+	r := &parentWaitsLive{liveIssueProof: newParentWaitsIssueProof(t, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
@@ -58,6 +61,23 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
+}
+
+func newParentWaitsIssueProof(t *testing.T, title string) liveIssueProof {
+	t.Helper()
+	var directory string
+	if root := os.Getenv("PARENT_WAITS_EVIDENCE_DIR"); root != "" {
+		directory = filepath.Join(root, t.Name())
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatalf("prepare parent waits evidence: %v", err)
+		}
+	} else {
+		directory = t.TempDir()
+	}
+	_, url := testnats.StartInProcess(t)
+	proof := newLiveProofOn(t, url)
+	proof.logPath = filepath.Join(directory, "daemon.log")
+	return newLiveIssueProofFrom(t, proof, parentWaitsBase, title)
 }
 
 func (r *parentWaitsLive) seed() {

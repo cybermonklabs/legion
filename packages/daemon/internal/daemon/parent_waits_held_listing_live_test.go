@@ -23,8 +23,8 @@ const heldListingLine = "admission reconcile: the stream may still hold or redel
 
 const retryCommittedLine = "workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again"
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark, _ := closeWithVerifyingListingHeld(t, false, false)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
@@ -42,8 +42,8 @@ func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testi
 	r.parentKeeps(before, mark, "the done echo after the held boot listing interrupted the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark, historyReads := closeWithVerifyingListingHeld(t, true, false)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
@@ -64,8 +64,8 @@ func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.
 	r.parentKeeps(before, mark, "the done echo after the held retry listing interrupted the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *testing.T) {
+	t.Parallel()
 	r, _, _, _ := closeWithVerifyingListingHeld(t, false, true)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != "testing" || child.Generation != 1 ||
@@ -76,8 +76,8 @@ func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *test
 	r.heldOn(r.child, "the person's move from the original held listing holds the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testing.T) {
+	t.Parallel()
 	r, _, _ := closeBeforeTheFirstRetry(t, true)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Status != "testing" || child.Generation != 1 || child.DispatchStatus != "testing" || child.LastDispatchSeq != 4 {
@@ -87,8 +87,8 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 	r.heldOn(r.child, "the person's move the retry applied after the checks close holds the parent")
 }
 
-//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
+	t.Parallel()
 	r, before, mark := closeBeforeTheFirstRetry(t, false)
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
@@ -152,7 +152,7 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	testwait.Receive(t, "the unrelated event's preparation to hold delivery outside the fact transaction", deliveryBlocked)
 	held := []string{"issue=" + r.child, "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
 	testwait.Eventually(t, "admission to retain the original prepared listing behind the consumer", func() bool {
-		logged := daemonLogged(t)
+		logged := r.daemonLogged()
 		if retry && historyReads.Load() > 0 && matchingLogLine(logged, retryCommittedLine) == "" {
 			return false
 		}
@@ -245,11 +245,11 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	r.restart(func() { r.listVerifyingChild(personRoundTrip, server.URL) })
 	t.Cleanup(r.releaseClose)
 	testwait.Eventually(t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
-		return logLineWithFields(daemonLogged(t), serverErrorLine, "issue="+r.child) != ""
+		return logLineWithFields(r.daemonLogged(), serverErrorLine, "issue="+r.child) != ""
 	})
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the real checks close to commit before the first retry pass", r.closeBlocked)
-	if line := matchingLogLine(daemonLogged(t), retryCommittedLine); line != "" {
+	if line := matchingLogLine(r.daemonLogged(), retryCommittedLine); line != "" {
 		t.Fatalf("the first retry pass committed before the real checks close: %s", line)
 	}
 	child, _ := r.childAndMirror(r.child)
@@ -262,20 +262,16 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 		r.child, child.Generation)
 	refusing.Store(false)
 	testwait.Eventually(t, "the first retry pass after the checks close to commit", func() bool {
-		return matchingLogLine(daemonLogged(t), retryCommittedLine) != ""
+		return matchingLogLine(r.daemonLogged(), retryCommittedLine) != ""
 	})
 	return r, before, mark
 }
 
-func daemonLogged(t *testing.T) string {
-	t.Helper()
-	path := os.Getenv(liveDaemonLogEnv)
-	if path == "" {
-		t.Fatal("the held-listing proof needs its runner's daemon log")
-	}
-	logged, err := os.ReadFile(path)
+func (r *parentWaitsCloseLive) daemonLogged() string {
+	r.t.Helper()
+	logged, err := os.ReadFile(r.logPath)
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	return string(logged)
 }

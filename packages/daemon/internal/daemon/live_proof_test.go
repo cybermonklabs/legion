@@ -50,6 +50,7 @@ type liveProof struct {
 	st      *store.Store
 	records record.Store
 	project string
+	logPath string
 }
 
 func newLiveProof(t *testing.T, script string) liveProof {
@@ -107,7 +108,10 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 
 func (p *liveProof) log() *slog.Logger {
 	p.t.Helper()
-	path := os.Getenv(liveDaemonLogEnv)
+	path := p.logPath
+	if path == "" {
+		path = os.Getenv(liveDaemonLogEnv)
+	}
 	if path == "" {
 		return quietLogger()
 	}

@@ -44,7 +44,11 @@ type liveIssueProof struct {
 
 func newLiveIssueProof(t *testing.T, script, base, title string) liveIssueProof {
 	t.Helper()
-	proof := newLiveProof(t, script)
+	return newLiveIssueProofFrom(t, newLiveProof(t, script), base, title)
+}
+
+func newLiveIssueProofFrom(t *testing.T, proof liveProof, base, title string) liveIssueProof {
+	t.Helper()
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
