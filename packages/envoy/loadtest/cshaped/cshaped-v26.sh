@@ -72,9 +72,10 @@ esac
 # head_b on P2 against the base over base_a on P1), and BB slot bb (the base over base_a on P1, in
 # the plan's head side, against the base over live_b on P2). After the warm-ups both Postgres
 # servers log every statement on the four databases (log_min_duration_statement = 0), the time
-# loadgen cshaped-attribution judges. Each pair boundary checkpoints both instances and waits until
-# neither has run an autovacuum worker for 10 s in a row; a pair that waits more than 1,800 s starts
-# anyway and is lost (its BOUNDARY line says quiet=no, and the judge drops its block in every set).
+# loadgen cshaped-attribution judges. Each pair boundary checkpoints both instances and waits for a
+# 10 s window in which neither runs an autovacuum worker at any check and no table's autovacuum or
+# autoanalyze count moves; a pair that waits more than 1,800 s starts anyway and is lost (its
+# BOUNDARY line says quiet=no, and the judge drops its block in every set).
 ATTRIBUTION_BLOCKS=${ATTRIBUTION_BLOCKS:-0}
 [[ $ATTRIBUTION_BLOCKS =~ ^[0-9]+$ ]] || fail "ATTRIBUTION_BLOCKS $ATTRIBUTION_BLOCKS is no whole number"
 if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
@@ -82,6 +83,29 @@ if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
     fail "the attribution Job is ROLE=rerun with LIVE_KINDS=minute and no ALTERNATE_SLOTS"
   ALTERNATE_SLOTS=1
 fi
+# live_small_evidence: the attribution Job's small archive, uploaded on its own before the evidence
+# archive, which holds both statement logs (about 11 GB for the full Job): the judge's per-read table
+# (attribution-reads.tsv), its output (attribution.out), the plan printout (plan-printout.txt) and the
+# pg_stat_statements snapshots (trace-*.txt), those of them the Job has written. Its line names the
+# object, its generation and its sha256, as the evidence archive's does.
+live_small_evidence() {
+  local archive=/work/attribution-small.tar.gz object=$SHAPED_OUTPUT/attribution-small.tar.gz answer f
+  local -a files=()
+  for f in /work/attribution-reads.tsv /work/attribution.out /work/plan-printout.txt /work/trace-*.txt; do
+    [ ! -f "$f" ] || files+=("${f#/work/}")
+  done
+  tar -czf "$archive" -C /work/ "${files[@]}" || { say "EVIDENCE-SMALL FAILED archive"; return 0; }
+  answer=$(gcs_curl -X POST -H 'Content-Type: application/octet-stream' -T "$archive" \
+    "https://storage.googleapis.com/upload/storage/v1/b/$COPY_BUCKET/o?uploadType=media&name=$(jq -rn --arg s "$object" '$s | @uri')") ||
+    { say "EVIDENCE-SMALL FAILED upload"; return 0; }
+  say "EVIDENCE-SMALL gs://$COPY_BUCKET/$object generation=$(jq -r .generation <<< "$answer") sha256=$(sha256sum "$archive" | cut -d' ' -f1) bytes=$(stat -c %s "$archive") files=${files[*]}"
+}
+# live_attribution_evidence_trap: on any exit, the small archive first, then the evidence archive
+# (evidence.sh's preserve_shaped_evidence, which reads the script's exit status).
+live_attribution_evidence_trap() {
+  trap 'small_status=$?; live_small_evidence; (exit "$small_status"); preserve_shaped_evidence' EXIT
+}
+[ "$ATTRIBUTION_BLOCKS" = 0 ] || live_attribution_evidence_trap
 # HEAD_SIDE_BASE=1 in a BB pair: the base runs the plan's head side, over P1's base database.
 HEAD_SIDE_BASE=0
 ALT_HEAD_DB=head_b
@@ -327,7 +351,7 @@ if [ "$ROLE" = control ]; then
   printf '%s\n' "$CONTROL_DELAYS" > /work/control-delays.json
   plan_args+=(-delays /work/control-delays.json)
 fi
-/work/loadgen cshaped-plan "${plan_args[@]}" | sed "s/^/$P-/"
+/work/loadgen cshaped-plan "${plan_args[@]}" | tee /work/plan-printout.txt | sed "s/^/$P-/"
 [ "${PIPESTATUS[0]}" = 0 ] || fail "the plan"
 say "PLAN sha256=$(sha256sum /work/plan.json | cut -d' ' -f1) commented=$COMMENTED"
 IFS=$'\t' read -r SZ_WARMUP_START SZ_COMMENT SZ_BASE_FIRST SZ_WARM_UPS SZ_WARM SZ_MINUTE_READS SZ_MINUTE_SECONDS < <(jq -r '.sizes |
@@ -453,36 +477,76 @@ live_av_workers() {
   echo $p1 $p2
 }
 
+# live_av_counts: every table's autovacuum and autoanalyze counts on both instances, in every
+# database that takes connections, one line a table that has either ("P1:<database>:<table>
+# <autovacuums> <autoanalyzes>"), sorted. A worker that starts and ends between two worker checks
+# moves one.
+live_av_counts() {
+  local inst admin port dbs db out=''
+  for inst in P1 P2; do
+    admin=postgres
+    [ "$inst" = P1 ] || admin=admin_b
+    port=$(pg_port "$admin")
+    dbs=$(psql -X -q -tA -h 127.0.0.1 -p "$port" -U postgres -d "$admin" -c 'select datname from pg_catalog.pg_database where datallowconn order by datname') || return 1
+    for db in $dbs; do
+      out+=$(psql -X -q -tA -h 127.0.0.1 -p "$port" -U postgres -d "$db" -c "select '$inst:$db:' || schemaname || '.' || relname || ' ' || autovacuum_count || ' ' || autoanalyze_count
+        from pg_catalog.pg_stat_all_tables where autovacuum_count + autoanalyze_count > 0") || return 1
+      out+=$'\n'
+    done
+  done
+  sed '/^$/d' <<< "$out" | sort
+}
+
+# live_av_moved <before> <after>: the tables whose counts moved from one live_av_counts to the
+# other, each <instance>:<database>:<table>:vacuum=<n>-><m>,analyze=<n>-><m>.
+live_av_moved() {
+  awk 'NR == FNR { v[$1] = $2; a[$1] = $3; next }
+    $1 != "" && ($2 != v[$1] + 0 || $3 != a[$1] + 0) { printf "%s%s:vacuum=%d->%d,analyze=%d->%d", sep, $1, v[$1], $2, a[$1], $3; sep = " " }' \
+    <(printf '%s\n' "$1") <(printf '%s\n' "$2")
+}
+
 # live_boundary <pair>: the attribution Job's boundary before a pair, after its reset. Both instances
-# take a CHECKPOINT; the pair's servers then start once neither instance has run an autovacuum
-# worker for 10 s in a row, or after more than 1,800 s of waiting, which loses the pair: its BOUNDARY
-# line, which /work/attribution-boundaries.log keeps for the judge, says quiet=no. Where a worker
-# ran, both take one more CHECKPOINT, so that worker's writes are flushed before the pair too.
+# take a CHECKPOINT; the pair's servers then start after a quiet 10 s window: from a snapshot of
+# every table's autovacuum counts, no autovacuum worker on either instance at any check, a second
+# apart, and no count moved by the window's end. A worker seen starts a new window; a count moved
+# starts one from that snapshot. After more than 1,800 s of waiting the pair starts anyway and is
+# lost: its BOUNDARY line, which /work/attribution-boundaries.log keeps for the judge, says quiet=no.
+# The line names the workers seen and the counts that moved over the wait. Where a worker ran, both
+# take one more CHECKPOINT, so that worker's writes are flushed before the pair too.
 live_boundary() {
-  local seen='' workers t0 quiet_since='' quiet=yes line
+  local seen='' workers t0 from first counts0 counts moved quiet=yes line
   q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the checkpoint before pair $1"
+  first=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
   now_ms
-  t0=$NOW_MS
+  t0=$NOW_MS from=$NOW_MS counts0=$first
   while :; do
     workers=$(live_av_workers) || fail "read the autovacuum workers before pair $1: $workers"
     now_ms
     if [ -n "$workers" ]; then
       seen="$seen $workers"
-      quiet_since=''
-    else
-      [ -n "$quiet_since" ] || quiet_since=$NOW_MS
-      [ $((NOW_MS - quiet_since)) -lt 10000 ] || break
+      from=''
+    elif [ -z "$from" ]; then
+      counts0=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+      now_ms
+      from=$NOW_MS
+    elif [ $((NOW_MS - from)) -ge 10000 ]; then
+      counts=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+      now_ms
+      [ "$counts" != "$counts0" ] || break
+      counts0=$counts from=$NOW_MS
     fi
     if [ $((NOW_MS - t0)) -gt 1800000 ]; then
       quiet=no
+      counts0=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
       break
     fi
     sleep 1
   done
-  if [ -n "$seen" ]; then
+  moved=$(live_av_moved "$first" "$counts0")
+  if [ -n "$seen$moved" ]; then
     q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the second checkpoint before pair $1"
   fi
-  line="BOUNDARY pair=$1 checkpoint=P1,P2 autovacuum_workers_seen=[$(tr ' ' '\n' <<< "$seen" | sed '/^$/d' | sort -u | paste -sd' ')] waited=$(((NOW_MS - t0) / 1000))s quiet=$quiet"
+  line="BOUNDARY pair=$1 checkpoint=P1,P2 autovacuum_workers_seen=[$(tr ' ' '\n' <<< "$seen" | sed '/^$/d' | sort -u | paste -sd' ')] autovacuum_counts_moved=[$moved] waited=$(((NOW_MS - t0) / 1000))s quiet=$quiet"
   printf '%s\n' "$line" >> /work/attribution-boundaries.log
   say "$line"
 }
@@ -886,7 +950,7 @@ if [ "$ATTRIBUTION_BLOCKS" = 0 ]; then
 else
   /work/loadgen cshaped-attribution -plan /work/plan.json -reads /work/live-reads.jsonl -statements "$CSHAPED_DIR/attribution-statements.txt" \
     -pg-log /work/pg.log -pg-log /work/pg-b.log -p1-head live -p1-base "$ALT_BASE_DB" -p2-head "$ALT_HEAD_DB" -p2-base live_b \
-    -boundaries /work/attribution-boundaries.log -out /work/attribution.json | sed "s/^/$P-/"
+    -boundaries /work/attribution-boundaries.log -out /work/attribution.json -reads-table /work/attribution-reads.tsv | tee /work/attribution.out | sed "s/^/$P-/"
   [ "${PIPESTATUS[0]}" = 0 ] || fail "the attribution judgement"
   say "ATTRIBUTION-LOGS pg.log bytes=$(stat -c %s /work/pg.log) pg-b.log bytes=$(stat -c %s /work/pg-b.log) (both in the evidence)"
 fi
