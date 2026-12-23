@@ -208,7 +208,7 @@ private def queued (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 def afterReboot (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := queued merge
-  reportCapture s rebootLabel s.fleet
+  reportCapture s rebootLabel (s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet)
 
 private def rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
 
@@ -260,9 +260,9 @@ private theorem queuesReport (merge : OpaqueMerge.State) (faulty : Bool) :
 
 private theorem rebootsWithReport (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Step (rules faulty) (queued merge) .daemon (.fleet rebootLabel) (afterReboot merge) := by
-  have actual : TimedFleet.Step (queued merge).fleet .daemon rebootLabel (queued merge).fleet :=
+  have actual : TimedFleet.Step (queued merge).fleet .daemon rebootLabel (afterReboot merge).fleet :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-  have drain : Original.permitsDrainFleet (queued merge) rebootLabel (queued merge).fleet := by
+  have drain : Original.permitsDrainFleet (queued merge) rebootLabel (afterReboot merge).fleet := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
