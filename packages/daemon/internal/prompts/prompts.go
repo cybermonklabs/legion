@@ -34,7 +34,6 @@ const partsDir = "roles"
 const (
 	// commonPart is every role's.
 	commonPart = "core/common.md"
-	// podPart stays separate because it describes the legacy phase protocol.
 	podPart      = "pod.md"
 	podA2Part    = "pod-a2.md"
 	workerA2Part = "worker-a2.md"

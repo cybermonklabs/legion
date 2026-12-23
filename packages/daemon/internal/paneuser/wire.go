@@ -80,7 +80,6 @@ type RunRequest struct {
 	Argv []string          `json:"argv"`
 	Dir  string            `json:"dir"`
 	Env  map[string]string `json:"env,omitempty"`
-	// CleanEnv runs with only the variables the caller supplied.
 	CleanEnv bool `json:"clean_env,omitempty"`
 }
 

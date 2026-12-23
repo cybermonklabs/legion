@@ -28,7 +28,6 @@ func New(base, tokenFile string) *Resolver {
 		client: http.Client{
 			Transport: credential.Transport(tokenFile),
 			Timeout:   20 * time.Second,
-			// A handle must never cause the credential to leave its Dispatch origin.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
