@@ -15,7 +15,15 @@ import (
 )
 
 // The entries of the W-to-B list for main's tip ccd91893fa34555c182f7d76a900ce083359971d (B'), WB-54
-// to WB-65. Each cite "at B ccd91893" is a line of that commit.
+// to WB-66. Each cite "at B ccd91893" is a line of that commit.
+
+// wtobFxPersonLogin is the person each stack signs in and mints its personal tokens for, and
+// wtobFxBrokerSession the session the harness's broker person token proves (idRefPersonEmail and
+// idRefBrokerSession of the e2e build), which a builder compiled without it names.
+const (
+	wtobFxPersonLogin   = "ada@example.test"
+	wtobFxBrokerSession = "0195d1a0-3242-7000-8000-00000000e2e2"
+)
 
 // wtobFxRowPaths adds a path rule of entry for each form B's rows of table take: before and after
 // images of a request-effect delta's rows, and the columns of an R4 snapshot's rows.
@@ -54,7 +62,7 @@ func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
 	}
 	tokens := c.B.RequestEffects.Tokens
 	i := slices.IndexFunc(tokens, func(t identifierWindowToken) bool {
-		return t.Owner == idRefPersonEmail && t.Name == name && t.ReadOnly == readOnly
+		return t.Owner == wtobFxPersonLogin && t.Name == name && t.ReadOnly == readOnly
 	})
 	if i < 0 {
 		return identifierWindowToken{}, false
@@ -337,7 +345,7 @@ func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTim
 	if rows := wTables["session_owners"]; len(rows) > 0 {
 		return nil, fmt.Errorf("W's window changed session_owners row %s, which nothing at W writes", rows[0].Key)
 	}
-	login := model.CanonicalLogin(idRefPersonEmail)
+	login := model.CanonicalLogin(wtobFxPersonLogin)
 	pairs := map[string]bool{}
 	var keys []string
 	for _, row := range bTables["session_owners"] {
@@ -971,7 +979,7 @@ func wtobWB65Actor(a, b, author any) (bool, error) {
 	if w == nil || r == nil || jsonEqualExact(a, b) || w["kind"] != "session" {
 		return false, nil
 	}
-	session, person := wtobFxText(w["id"]), model.CanonicalLogin(idRefPersonEmail)
+	session, person := wtobFxText(w["id"]), model.CanonicalLogin(wtobFxPersonLogin)
 	act, _ := r["act"].(map[string]any)
 	asker, _ := author.(map[string]any)
 	switch {
@@ -1218,3 +1226,57 @@ func wtobWB65AsW(lText, rText []byte) ([]byte, error) {
 }
 
 func wtobWB65Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-66: B's access line names the caller of a request for an ask its handler refuses ----
+
+// wtobWB66Prefixes are the routes whose path {id} is an ask's, each with the routes below it: B's
+// seen-target layer holds them (seenTargetOf, api/seen_target.go:149-157 at B ccd91893) and runs
+// optionalActor, which notes the caller on the access line, before any other layer (withinSeenTarget,
+// :41-72, the call at :48; its place outside every other layer, api/server.go:1550).
+var wtobWB66Prefixes = []string{"/api/v1/asks/{id}", "/api/v2/asks/{id}"}
+
+// wtobWB66Callers is, by credential, the caller_kind and caller an access line names for a request
+// that credential sent once its caller is noted (accesslog.Note): the person cookie's user and its
+// login.
+var wtobWB66Callers = map[identifierCredentialKind][2]string{credPersonCookie: {"user", wtobFxPersonLogin}}
+
+func wtobWB66Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB66Observation permits, on the access line of a request to a route whose path id is an ask,
+// which both builds refuse with the same 4xx, W's anonymous caller where B names the caller the
+// request's own credential names: W notes no caller before its handler refuses the id
+// (changeAskFollower, api/ask_followers.go:103-121 at W), and B's seen-target layer notes it first.
+// Any other caller on either side, another status or a status pair that differs fails by name.
+func wtobWB66Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		name, isAccess := strings.CutPrefix(stream, "access|")
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		if !isAccess || len(w) != 1 || len(b) != 1 || w[0].Attrs["caller_kind"] == b[0].Attrs["caller_kind"] && w[0].Attrs["caller"] == b[0].Attrs["caller"] {
+			continue
+		}
+		request := c.Requests[name]
+		wa, wHas := c.W.Answers[name]
+		ba, bHas := c.B.Answers[name]
+		if ba.Sent != nil && request.Pattern == "" {
+			request.Pattern, request.Credential = ba.Sent.Pattern, ba.Sent.Credential
+		}
+		if !slices.ContainsFunc(wtobWB66Prefixes, func(p string) bool { return request.Pattern == p || strings.HasPrefix(request.Pattern, p+"/") }) {
+			continue
+		}
+		want, stated := wtobWB66Callers[request.Credential]
+		switch {
+		case !wHas || !bHas || wa.Status != ba.Status || wa.Status < 400 || wa.Status > 499:
+			return fmt.Errorf("WB-66: log:%s: the request is answered %d on W and %d on B, where the entry takes the caller of one 4xx refusal on both", stream, wa.Status, ba.Status)
+		case w[0].Attrs["caller_kind"] != "anonymous" || w[0].Attrs["caller"] != "":
+			return fmt.Errorf("WB-66: log:%s: W's line names caller_kind %v caller %v, where W's handler refuses before it notes a caller", stream, w[0].Attrs["caller_kind"], w[0].Attrs["caller"])
+		case !stated:
+			return fmt.Errorf("WB-66: log:%s: B's line names a caller for a %s credential, which the entry states no caller for", stream, request.Credential)
+		case b[0].Attrs["caller_kind"] != want[0] || b[0].Attrs["caller"] != want[1]:
+			return fmt.Errorf("WB-66: log:%s: B's line names caller_kind %v caller %v, not the request's own credential's %s %s", stream, b[0].Attrs["caller_kind"], b[0].Attrs["caller"], want[0], want[1])
+		}
+		for _, attr := range []string{"caller_kind", "caller"} {
+			out.Paths = append(out.Paths, wtobFxPath("WB-66", "log:"+stream+"[*]."+attr, func(any, any) (any, any, bool, error) { return nil, nil, true, nil }))
+		}
+	}
+	return nil
+}

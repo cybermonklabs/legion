@@ -82,6 +82,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-63", wtobV3TestWB63)
 	t.Run("WB-64", wtobV3TestWB64)
 	t.Run("WB-65", wtobV3TestWB65)
+	t.Run("WB-66", wtobV3TestWB66)
 }
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
@@ -3003,7 +3004,7 @@ func wtobV3TestWB50(t *testing.T) {
 	build := func(query string, wStatus int, wBody string, wHeader http.Header, w *identifierRequestEffectDelta, bStatus int, bBody string, bHeader http.Header, b *identifierRequestEffectDelta) identifierWToBCase {
 		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson}
 		return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r02-put-api-v1-asks-id-agreement-q-session-broker-own-session/crlf", Answer: "answer",
-			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson, ProvedSession: idRefBrokerSession},
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson, ProvedSession: wtobFxBrokerSession},
 			W:       wtobFxAnswer(http.MethodPut, wStatus, wBody, wHeader, w, sent),
 			B:       wtobFxAnswer(http.MethodPut, bStatus, bBody, bHeader, b, sent)}
 	}
@@ -3013,10 +3014,10 @@ func wtobV3TestWB50(t *testing.T) {
 			`"write_recipients":{"known":true,"items":[],"event_ids":[]}` + extra + `}` + "\n"
 	}
 	mismatch := `{"code":"ACTOR_SESSION_MISMATCH","error":"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session"}` + "\n"
-	const own, other = "session=" + idRefBrokerSession, "session=ses-other"
+	const own, other = "session=" + wtobFxBrokerSession, "session=ses-other"
 	vary := bHeader("Accept-Encoding", "Dispatch-Trees")
 	marks := []r4TableRow{mark(ask, 37)}
-	mine := agreed(idRefBrokerSession, inWindow, "")
+	mine := agreed(wtobFxBrokerSession, inWindow, "")
 	recorded := build(own, http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusOK, mine, vary, bDelta(marks, nil))
 	wtobFxExpect(t, "W's router 404 beside B's agreement", true, wtobFxAnswers(compareWToB, recorded, wtobWB50Answer))
 	wtobFxExpect(t, "W's router 404 beside B's session refusal", true,
@@ -3046,9 +3047,9 @@ func wtobV3TestWB50(t *testing.T) {
 		"a call on W": {bSide(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, map[string][]map[string]any{"broker-introspection": {introspection}})),
 			"W's router 404 made 1 broker-introspection calls"},
 		"B's 500":                         {wSide(own, http.StatusInternalServerError, `{"code":"INTERNAL"}`+"\n", vary, bDelta(marks, nil)), "where its agreement answers 200"},
-		"another member on B":             {wSide(own, http.StatusOK, agreed(idRefBrokerSession, inWindow, `,"extra":1`), vary, bDelta(marks, nil)), "WB-50 requires B's answer to be"},
+		"another member on B":             {wSide(own, http.StatusOK, agreed(wtobFxBrokerSession, inWindow, `,"extra":1`), vary, bDelta(marks, nil)), "WB-50 requires B's answer to be"},
 		"another maker":                   {wSide(own, http.StatusOK, agreed("ses-other", inWindow, ""), vary, bDelta(marks, nil)), "WB-50 requires B's answer to be"},
-		"an agreed_at outside B's window": {wSide(own, http.StatusOK, agreed(idRefBrokerSession, wtobFxStart.Format(time.RFC3339Nano), ""), vary, bDelta(marks, nil)), "agreed_at inside B's window"},
+		"an agreed_at outside B's window": {wSide(own, http.StatusOK, agreed(wtobFxBrokerSession, wtobFxStart.Format(time.RFC3339Nano), ""), vary, bDelta(marks, nil)), "agreed_at inside B's window"},
 		"a second mark":                   {wSide(own, http.StatusOK, mine, vary, bDelta(append(slices.Clone(marks), mark(ask, 38)), nil)), "changed 2 answer_agreements rows"},
 		"a mark of another ask":           {wSide(own, http.StatusOK, mine, vary, bDelta([]r4TableRow{mark("a-2", 37)}, nil)), "not the ask and answer the request names"},
 		"a refusal with a mark":           {wSide(other, http.StatusForbidden, mismatch, vary, bDelta(marks, nil)), "B's refusal changed answer_agreements row"},

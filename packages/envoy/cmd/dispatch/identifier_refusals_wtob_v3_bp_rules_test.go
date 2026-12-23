@@ -22,7 +22,7 @@ func wtobV3JSONHeader() http.Header {
 // the expires_at of B's row of that token, where W's answer has none.
 func wtobV3TestWB54(t *testing.T) {
 	const expires = "2027-03-17T12:00:00.123456Z"
-	token := identifierWindowToken{ID: "t-1", Owner: idRefPersonEmail, Name: "idref-person", Scopes: []string{"person"}, ExpiresAt: "2027-03-17T12:00:00.123456+00:00"}
+	token := identifierWindowToken{ID: "t-1", Owner: wtobFxPersonLogin, Name: "idref-person", Scopes: []string{"person"}, ExpiresAt: "2027-03-17T12:00:00.123456+00:00"}
 	build := func(cred identifierCredentialKind, w, b []string, tokens []identifierWindowToken) identifierWToBCase {
 		sent := &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred}
 		header := func(values []string) http.Header {
@@ -105,7 +105,7 @@ func wtobV3TestWB55(t *testing.T) {
 
 	t.Run("rows", func(t *testing.T) {
 		image := func(used any, expiry string) map[string]any {
-			row := map[string]any{"id": "t-1", "owner": idRefPersonEmail, "name": "idref-person", "created_at": "2026-12-17T12:01:00.5+00:00", "last_used_at": used}
+			row := map[string]any{"id": "t-1", "owner": wtobFxPersonLogin, "name": "idref-person", "created_at": "2026-12-17T12:01:00.5+00:00", "last_used_at": used}
 			if expiry != "" {
 				row["expires_at"] = expiry
 			}
@@ -164,18 +164,18 @@ func wtobV3TestWB56(t *testing.T) {
 // wtobV3TestWB57 holds B's tie of a broker token's session to its person to the one session_owners
 // row of the session the token proved and the token's person.
 func wtobV3TestWB57(t *testing.T) {
-	person := model.CanonicalLogin(idRefPersonEmail)
+	person := model.CanonicalLogin(wtobFxPersonLogin)
 	inWindow := wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
 	tie := func(key, session, login, at string) r4TableRow {
 		return wtobFxRow(key, "added", nil, map[string]any{"session_id": session, "login": login, "first_at": at})
 	}
 	build := func(cred identifierCredentialKind, w []r4TableRow, b ...r4TableRow) identifierWToBCase {
 		return identifierWToBCase{Mode: compareWToB,
-			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, ProvedSession: idRefBrokerSession},
+			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, ProvedSession: wtobFxBrokerSession},
 			W:       wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"session_owners": w}, nil, nil), nil),
 			B:       wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"session_owners": b}, nil, nil), nil)}
 	}
-	own := tie("ctid=(0,1)", idRefBrokerSession, person, inWindow)
+	own := tie("ctid=(0,1)", wtobFxBrokerSession, person, inWindow)
 	recorded := build(credBrokerPerson, nil, own)
 	wtobFxExpect(t, "the tie of the token's session", true, wtobFxEffects(compareWToB, recorded, wtobWB57Answer))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB57Answer))
@@ -184,19 +184,19 @@ func wtobV3TestWB57(t *testing.T) {
 		c    identifierWToBCase
 		want string
 	}{
-		"a second row of the pair": {build(credBrokerPerson, nil, own, tie("ctid=(0,2)", idRefBrokerSession, person, inWindow)), "a second session_owners row"},
+		"a second row of the pair": {build(credBrokerPerson, nil, own, tie("ctid=(0,2)", wtobFxBrokerSession, person, inWindow)), "a second session_owners row"},
 		"another session":          {build(credBrokerPerson, nil, tie("ctid=(0,1)", "ses-other", person, inWindow)), "which no broker token"},
-		"another person":           {build(credBrokerPerson, nil, tie("ctid=(0,1)", idRefBrokerSession, "bob@example.test", inWindow)), "not the broker token's person"},
+		"another person":           {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, "bob@example.test", inWindow)), "not the broker token's person"},
 		"no broker token":          {build(credPersonalPerson, nil, own), "which no broker token"},
 		"a row on W":               {build(credBrokerPerson, []r4TableRow{own}, own), "W's window changed session_owners row"},
-		"a tie outside the window": {build(credBrokerPerson, nil, tie("ctid=(0,1)", idRefBrokerSession, person, wtobFxStart.Format(time.RFC3339Nano))), "outside B's window"},
+		"a tie outside the window": {build(credBrokerPerson, nil, tie("ctid=(0,1)", wtobFxBrokerSession, person, wtobFxStart.Format(time.RFC3339Nano))), "outside B's window"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB57Answer))
 	}
 	observation := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/refusal/broker-session",
 		W:        r4Observation{Tables: map[string][]r4TableRow{"session_owners": nil}, Window: wtobFxLWin},
 		B:        r4Observation{Tables: map[string][]r4TableRow{"session_owners": {own}}, Window: wtobFxRWin},
-		Requests: map[string]identifierWToBRequest{"read": {Credential: credBrokerPerson, ProvedSession: idRefBrokerSession}}}
+		Requests: map[string]identifierWToBRequest{"read": {Credential: credBrokerPerson, ProvedSession: wtobFxBrokerSession}}}
 	wtobFxExpect(t, "an R4 window's tie", true, wtobFxR4(compareWToB, observation, wtobWB57Observation))
 	unproved := observation
 	unproved.Requests = map[string]identifierWToBRequest{"read": {Credential: credSharedAgent}}
@@ -569,7 +569,7 @@ func wtobV3TestWB64(t *testing.T) {
 // session.
 func wtobV3TestWB65(t *testing.T) {
 	const ask = "a3c1e5f8-1b2c-4d3e-8f40-5a6b7c8d9e0f"
-	person := model.CanonicalLogin(idRefPersonEmail)
+	person := model.CanonicalLogin(wtobFxPersonLogin)
 	session := map[string]any{"kind": "session", "id": "ses-a"}
 	closer := func(id, actSession string) map[string]any {
 		return map[string]any{"kind": "user", "id": id, "proven": true, "act": map[string]any{"session": actSession, "token_id": "t-1", "token_name": "idref-person", "scopes": []any{"person"}}}
@@ -709,4 +709,45 @@ func wtobV3TestWB65(t *testing.T) {
 			wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, effects(tc.edit), wtobWB65Answer))
 		}
 	})
+}
+
+// wtobV3TestWB66 holds the access line of a request for an ask both builds refuse alike, as census
+// 22's r01-other-3 shard recorded r4/outputs/successor-link/lone-cr/ask-id-refusal (PUT
+// /api/v1/asks/not-an-ask/followers/{session_id}, 400 ASK_ID_INPUT on both): W's anonymous caller
+// beside B's caller of the request's own person cookie.
+func wtobV3TestWB66(t *testing.T) {
+	const stream, follow = "access|foll", "/api/v1/asks/{id}/followers/{session_id}"
+	line := func(kind, caller string) r4LogEntry {
+		return r4LogEntry{Attrs: map[string]any{"level": "INFO", "msg": "access", "method": http.MethodPut, "path": "/api/v1/asks/not-an-ask/followers/ses-a",
+			"status": "400", "caller_kind": kind, "caller": caller}}
+	}
+	obs := func(pattern string, cred identifierCredentialKind, wStatus, bStatus int, w, b r4LogEntry) identifierWToBObservationCase {
+		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: pattern, Path: "/api/v1/asks/not-an-ask/followers/ses-a", Credential: cred}
+		side := func(status int, entry r4LogEntry) r4Observation {
+			return r4Observation{Answers: map[string]identifierObservedAnswer{"foll": {Method: http.MethodPut, Status: status, Sent: sent}}, Logs: map[string][]r4LogEntry{stream: {entry}}}
+		}
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/successor-link/lone-cr/ask-id-refusal", W: side(wStatus, w), B: side(bStatus, b),
+			Requests: map[string]identifierWToBRequest{"foll": {Method: http.MethodPut, Pattern: pattern, Credential: cred}}}
+	}
+	anonymous, person := line("anonymous", ""), line("user", wtobFxPersonLogin)
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	recorded := obs(follow, credPersonCookie, http.StatusBadRequest, http.StatusBadRequest, anonymous, person)
+	wtobFxExpect(t, "the recorded refusal's caller", true, wtobFxR4(compareWToB, recorded, wtobWB66Observation))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB66Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobFxExpect(t, "a route whose id is no ask", false, wtobFxR4(compareWToB,
+		obs("/api/v1/issues/{key}/followers/{session_id}", credPersonCookie, http.StatusBadRequest, http.StatusBadRequest, anonymous, person), wtobWB66Observation))
+	for name, tc := range map[string]struct {
+		c    identifierWToBObservationCase
+		want string
+	}{
+		"W naming a caller":           {obs(follow, credPersonCookie, http.StatusBadRequest, http.StatusBadRequest, line("user", "bob@example.test"), person), "W's line names"},
+		"B naming another caller":     {obs(follow, credPersonCookie, http.StatusBadRequest, http.StatusBadRequest, anonymous, line("user", "bob@example.test")), "not the request's own credential's"},
+		"B naming another kind":       {obs(follow, credPersonCookie, http.StatusBadRequest, http.StatusBadRequest, anonymous, line("session", wtobFxPersonLogin)), "not the request's own credential's"},
+		"a credential with no caller": {obs(follow, credBrokerPerson, http.StatusBadRequest, http.StatusBadRequest, anonymous, person), "states no caller for"},
+		"a 2xx answer":                {obs(follow, credPersonCookie, http.StatusOK, http.StatusOK, anonymous, person), "answered 200 on W and 200 on B"},
+		"two statuses":                {obs(follow, credPersonCookie, http.StatusBadRequest, http.StatusNotFound, anonymous, person), "answered 400 on W and 404 on B"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB66Observation))
+	}
 }
