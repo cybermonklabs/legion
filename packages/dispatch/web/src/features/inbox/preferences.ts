@@ -3,7 +3,8 @@
  * the list they linked. The page and the drawer read the same values, so the two agree, and a
  * reload keeps them. Everything the address can carry - the filters, the sort, the grouping and
  * the switch between the Inbox and what the reader has dismissed out of it - stays in the
- * address on the page and in `useState` in the drawer. A band an address opens is no choice of
+ * address on the page and in `useState` in the drawer; the browser also remembers the view the
+ * reader last set and fills it into a plain address (`remembered-view.ts`). A band an address opens is no choice of
  * the reader's either: it stays open for that view alone, beside the folds they keep
  * (`useFoldedGroups`).
  *

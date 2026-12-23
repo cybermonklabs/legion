@@ -55,6 +55,7 @@ import {
   loadWholePage,
   useAddressNavigate,
   useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -229,6 +230,7 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { useRememberedView, withRemembered } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -1511,10 +1513,19 @@ function InboxBody({
   readonly onCompose: () => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
+  const { pathname } = usePageAddress();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
-  const filter = filterOverride ?? addressRoute;
+  // The view the reader last set, filled into an address that names none
+  // (`remembered-view.ts`). A host that owns the route fills its own, as the drawer does. Only at
+  // `/` itself: the fill writes `/`, which would pull a reader off any other address this list
+  // is drawn at (`/credentials/<id>` opens one request over it).
+  const [rememberedView, rememberView] = useRememberedView();
+  const filter =
+    filterOverride ??
+    (pathname === "/" ? withRemembered(addressRoute, rememberedView) : addressRoute);
+  const restored = filterOverride === undefined && filter !== addressRoute;
   // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
   // Below that width the page draws the same short rows, and a row the reader opens is read in
   // place of the list; the drawer is the list of cards at every width.
@@ -1623,8 +1634,8 @@ function InboxBody({
   const credentials = useCredentialRequests();
   const viewer = whoAmI.data?.login;
   // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
+  // nothing. A plain address takes the reader's remembered choice first, and then the address
+  // carries it (`remembered-view.ts`), so it is still a filter the reader can link.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
@@ -1670,6 +1681,21 @@ function InboxBody({
         ? { ...filter, answeredBy: undefined, item: undefined, show: undefined }
         : { ...filter, item: undefined, section: undefined, show: "done" }
     );
+  /** A change of the view the reader sets - a filter field, who the list is for, one of their
+   *  chips, **Clear filters**, the sort or the grouping - which the browser remembers as well
+   *  (`remembered-view.ts`). The section switch, the agent's chip, **Done**, the search text and
+   *  the selection move the list without changing the view kept: what the switch takes off is
+   *  for its own list, and **All** puts the kept filters back (`remembered-view.ts`). */
+  const changeView = (next: InboxRoute) => {
+    rememberView(next);
+    changeFilter(next);
+  };
+  // A plain address the remembered view filled: write the view into the address too, so the
+  // address says what the list shows and a link copied from it carries the view.
+  const restoredPath = restored ? buildInboxPath(filter) : undefined;
+  useEffect(() => {
+    if (restoredPath !== undefined) navigate(restoredPath, { state: entryState });
+  }, [entryState, navigate, restoredPath]);
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
@@ -4023,10 +4049,10 @@ function InboxBody({
     const next: InboxFilters = { ...filters };
     if (chosen.length === 0) delete next[field];
     else next[field] = chosen;
-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
+    changeView({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
   };
   const chooseAssignees = (next: readonly string[] | undefined) =>
-    changeFilter({ ...filter, assignees: next });
+    changeView({ ...filter, assignees: next });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
@@ -4234,7 +4260,7 @@ function InboxBody({
     chips.length === 0
       ? undefined
       : () =>
-          changeFilter({
+          changeView({
             ...filter,
             agent: undefined,
             answeredBy: undefined,
@@ -4273,7 +4299,16 @@ function InboxBody({
                     q: undefined,
                     section: "needs-you",
                   }
-                : { ...filter, section: undefined }
+                : // All gives back the filters and the assignee the reader keeps
+                  // (`remembered-view.ts`), which Blocked on you took off for its own list,
+                  // where the list names none of its own. Nothing is written: the view kept
+                  // is the one it was.
+                  {
+                    ...filter,
+                    assignees: filter.assignees ?? rememberedView.assignees,
+                    filters: filter.filters ?? rememberedView.filters,
+                    section: undefined,
+                  }
             );
           },
           parts: [
@@ -4323,7 +4358,7 @@ function InboxBody({
         label: "Sort by",
         onChange: (next) => {
           const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
+          if (picked !== undefined) changeView({ ...filter, sort: picked });
         },
         options: menuOptions(INBOX_SORTS, SORT_LABELS),
         value: sort,
@@ -4333,7 +4368,7 @@ function InboxBody({
         label: "Group by",
         onChange: (next) => {
           const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
+          if (picked !== undefined) changeView({ ...filter, group: picked });
         },
         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
         value: groupBy,
