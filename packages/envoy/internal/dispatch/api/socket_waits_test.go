@@ -4,10 +4,12 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // driveHeartbeats moves fake through n of the server's credential checks from first, each one
@@ -65,4 +67,54 @@ func checksReturn(t *testing.T, served *server, what string, checked int64, sock
 		answered := served.roomReadsAnswered.Load()
 		return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
 	})
+}
+
+// socketChecksResolve moves fake, the server's clock, through each check of the one socket open on
+// served from first up to next, not including next, one at a time, and then waits for the check at
+// next to be armed. At each check it waits for the socket to arm it, moves fake there, and waits
+// until the check, and every project read started by then, has returned (checksReturn), and, where
+// reads is not nil, until the check has read reads, the clock it reads first while the entry it
+// resolves from stands: a check that skipped a beat, or one on a clock of its own, never makes the
+// read. Each check has returned before the row moves on, so none reads a later moment than its
+// own: a personal token's check reads the clock again once it has found its entry
+// (identity.Cache.Reached), and that read made at next would be held there (socketClosesAtNext)
+// and keep the check at next from starting.
+//
+// open says whether the socket is still open, nil where the row holds no socket, and the row fails
+// as soon as it is not, naming the check not yet taken. The socket takes a check only once the one
+// before has answered without closing it, so each check taken says the one before found the
+// caller still resolving. Neither the arm of the check after nor a check's own count says it of
+// that check, since a socket arms its next check before it asks the one due, and counts a check
+// before a refusal closes it (whileCallerResolves): a row that needs a check's own answer passes
+// next one check past the check after it.
+func socketChecksResolve(t *testing.T, served *server, fake *clocktest.Fake, reads *verifierClock, first, next time.Time, check time.Duration, open func() bool, what string) {
+	t.Helper()
+	closed := func() bool { return open != nil && !open() }
+	for at := first; ; at = at.Add(check) {
+		armed := testwait.Until(t, what+": its check armed for "+at.Format(time.RFC3339Nano)+", or its end (the deadlines armed)", func() ([]time.Time, bool) {
+			armed := fake.Armed()
+			return armed, closed() || slices.ContainsFunc(armed, at.Equal)
+		})
+		if closed() {
+			t.Fatalf("%s ended with its check at %s not yet taken (deadlines armed: %v), want it open: an earlier check refused its caller", what, at.Format(time.RFC3339Nano), armed)
+		}
+		if !at.Before(next) {
+			return
+		}
+		checked := served.heartbeatChecks.Load()
+		var before int64
+		if reads != nil {
+			before = reads.reads.Load()
+		}
+		fake.Set(at)
+		checksReturn(t, served, fmt.Sprintf("%s: its check at %s, and the project reads it started, to return, or its end", what, at.Format(time.RFC3339Nano)), checked, 1, closed)
+		if served.heartbeatChecks.Load() == checked {
+			t.Fatalf("%s ended with its check at %s not yet taken, want it open: an earlier check refused its caller", what, at.Format(time.RFC3339Nano))
+		}
+		if reads != nil {
+			waitUntil(t, fmt.Sprintf("%s: its check at %s to read its caller's entry, or its end", what, at.Format(time.RFC3339Nano)), func() bool {
+				return closed() || reads.reads.Load() > before
+			})
+		}
+	}
 }
