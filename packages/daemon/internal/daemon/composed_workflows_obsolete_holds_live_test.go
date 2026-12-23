@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,7 +82,7 @@ func composedObsoleteHolds(t *testing.T) {
 				"LEGION_E2E_COMPOSED_FORMS=" + form,
 				"LEGION_E2E_COMPOSED_TRANSFER_DAEMON=" + proof.cfg.PostgresDSN,
 				"LEGION_E2E_COMPOSED_TRANSFER_DISPATCH=" + dispatchDSN,
-			}, form+"-writer-test.log")
+			}, form+"-writer-test.log", nil)
 			fixtureFile := filepath.Join(dir, form+"-operations.json")
 			if os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL") == "missing-holds-fixture" && form == "failed" {
 				if err := os.Remove(fixtureFile); err != nil {
@@ -743,18 +744,48 @@ func obsoleteHoldsDelivery(t *testing.T, pool *store.Pool, token claim.Token) ob
 	})
 }
 
-func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, log string) {
+// runObsoleteHoldsPredecessor runs test in role's archived daemon driver, with env after this
+// process's environment, and keeps the driver's output as log. refused, when set, is asked each
+// second while the driver runs; its first nonempty answer, a refusal a server of this process gave
+// the driver's daemon, ends the driver and fails the test with that answer.
+func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, log string, refused func() string) {
 	t.Helper()
 	prefix := "LEGION_E2E_COMPOSED_" + role
 	driver, root := os.Getenv(prefix+"_DRIVER"), os.Getenv(prefix+"_ROOT")
 	if !filepath.IsAbs(driver) || !filepath.IsAbs(root) {
 		t.Fatalf("obsolete-holds lacks the archived %s daemon driver and source", role)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), driver, "-test.run", "^"+test+"$", "-test.count=1", "-test.v")
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	// The watch has ended (watched) before refusal is read or refused's server is touched again.
+	var refusal string
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		if refused == nil {
+			return
+		}
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if refusal = refused(); refusal != "" {
+				cancel()
+				return
+			}
+		}
+	}()
+	cmd := exec.CommandContext(ctx, driver, "-test.run", "^"+test+"$", "-test.count=1", "-test.v")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), testbuild.RootEnv+"="+root, testbuild.PrebuiltEnv+"="+filepath.Join(filepath.Dir(driver), "bin"))
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
+	cancel()
+	<-watched
 	var redact []string
 	for _, v := range env {
 		key, value, _ := strings.Cut(v, "=")
@@ -766,6 +797,9 @@ func runObsoleteHoldsPredecessor(t *testing.T, role, test string, env []string, 
 		}
 	}
 	composedCapture(t, log, string(out), redact...)
+	if refusal != "" {
+		t.Fatalf("obsolete-holds %s driver of %s was ended on the refusal its daemon got: %s; see %s", role, test, refusal, log)
+	}
 	if err != nil || !strings.Contains(string(out), "--- PASS: "+test+" (") {
 		t.Fatalf("obsolete-holds %s driver did not pass %s: %v; see %s", role, test, err, log)
 	}

@@ -443,8 +443,9 @@ func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 		t.Fatal("obsolete-holds way back must boot the exact integrated predecessor, not the historical writer")
 	}
 	dsn, board, bearer := os.Getenv("LEGION_E2E_COMPOSED_TRANSFER_DAEMON"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_DISPATCH"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_BEARER")
-	if dsn == "" || board == "" || bearer == "" {
-		t.Fatal("obsolete-holds way back needs the isolated database and Dispatch")
+	broker, machineToken := os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_BROKER"), os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_MACHINE_TOKEN_FILE")
+	if dsn == "" || board == "" || bearer == "" || broker == "" || machineToken == "" {
+		t.Fatal("obsolete-holds way back needs the isolated database, Dispatch and the candidate's broker")
 	}
 	var f obsoleteHoldsFixture
 	data, err := os.ReadFile(os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE"))
@@ -465,6 +466,10 @@ func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 	o.githubAPI = newStepRecordsGitHub(t).url
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
+	// The candidate's Dispatch reads the daemon's token back at the candidate's broker, not at this
+	// process's own (sharedScratchBroker, which bootEnviron gives a daemon that names no
+	// AGENT_SECRETS_URL), so the daemon trades its machine identity there.
+	o.environ = (&scratchBroker{url: broker, machineTokenFile: machineToken}).withDaemonIdentity(tmuxBootEnviron(cfg.StateDir))
 	d := startDaemon(t, cfg, o)
 	visible := d.state()
 	d.stop()

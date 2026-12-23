@@ -65,13 +65,27 @@ func stageObsoleteHoldsWayBack(t *testing.T, pins obsoleteHoldsPins, proof liveP
 	board.binary = filepath.Join(filepath.Dir(driver), "bin", "dispatch")
 	board.dir, board.webDist = filepath.Join(root, "packages", "envoy"), filepath.Join(root, "packages", "dispatch", "web", "dist")
 	board.start()
+	// The board reads broker tokens back at this process's broker (its env, the broker's
+	// dispatchEnv), so the predecessor's daemon trades its machine identity here. A token the board
+	// does not take is a 401 to the daemon's GET /api/v1/whoami, which the daemon's boot waits out
+	// without end: the board's first such line ends the driver and fails the test.
+	broker := sharedScratchBroker()
 	runObsoleteHoldsPredecessor(t, "PREDECESSOR", "TestComposedWorkflowsObsoleteHoldsWayBackBoot", []string{
 		"LEGION_E2E_COMPOSED_WAY_BACK_REVISION=" + pins.Predecessor,
 		"LEGION_E2E_COMPOSED_WAY_BACK_DISPATCH=" + board.base,
 		"LEGION_E2E_COMPOSED_WAY_BACK_BEARER=" + board.token,
+		"LEGION_E2E_COMPOSED_WAY_BACK_BROKER=" + broker.url,
+		"LEGION_E2E_COMPOSED_WAY_BACK_MACHINE_TOKEN_FILE=" + broker.machineTokenFile,
 		"LEGION_E2E_COMPOSED_WAY_BACK_FIXTURE=" + filepath.Join(composedEvidence(t), f.Form+"-operations.json"),
 		"LEGION_E2E_COMPOSED_TRANSFER_DAEMON=" + proof.cfg.PostgresDSN,
-	}, "obsolete-holds-way-back-test.log")
+	}, "obsolete-holds-way-back-test.log", func() string {
+		for line := range strings.Lines(board.output.String()) {
+			if strings.Contains(line, " route=/api/v1/whoami ") && strings.Contains(line, " status=401 ") {
+				return strings.TrimSpace(line)
+			}
+		}
+		return ""
+	})
 	board.stop()
 	board.binary, board.dir, board.webDist = currentBinary, currentDir, currentDist
 	var receipt struct {
