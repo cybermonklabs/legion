@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -116,8 +118,9 @@ func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawS
 //     key's subject, which Write answers as *Refused naming that violation, and ses_b's key keeps
 //     the entry the admin wrote;
 //   - that Write under a context with no deadline, which nothing else would end since the server
-//     answers a refused publish with nothing, ends at nats.go's JetStream default timeout, the
-//     bound ReadSession takes too, as the same *Refused;
+//     answers a refused publish with nothing, has armed its own bound, nats.go's JetStream default
+//     timeout, the bound ReadSession takes too, on the clock it runs on (WriteOn) by the time the
+//     server's violation arrives, and ends when that clock passes it, as the same *Refused;
 //   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
 //     $JS.API.STREAM.INFO.KV_envoy_presence, is refused, so a write through a handle could not run
 //     there.
@@ -169,21 +172,28 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		require.Equal(t, v.Value, string(message.Data))
 	})
 
-	t.Run("the refused write under a context with no deadline ends", func(t *testing.T) {
+	t.Run("the refused write under a context with no deadline ends at its own bound", func(t *testing.T) {
 		v := sessionVectors(t, "ses_b")[0]
 		record := v.record(t)
+		js, err := jetstream.New(s.session)
+		require.NoError(t, err)
+		bound := js.Options().DefaultTimeout
+		start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+		fake := clocktest.New(start)
 		returned := make(chan error, 1)
 		go func() {
-			_, err := presence.Write(context.Background(), s.session, "ses_b", record)
+			_, err := presence.WriteOn(context.Background(), fake, s.session, "ses_b", record)
 			returned <- err
 		}()
-		err := testwait.Receive(t, "the refused write under a context with no deadline to return", returned)
+		violation := testwait.Receive(t, "the server's permissions violation of the refused write", s.errs)
+		require.Contains(t, violation.Error(), `Publish to "$KV.`+native.PresenceBucket+"."+v.Key+`"`)
+		require.Equal(t, []time.Time{start.Add(bound)}, fake.Armed(), "the bound the write armed on its clock before it sent the put")
+		fake.Advance(bound)
+		err = testwait.Receive(t, "the refused write to return once its clock passed its bound", returned)
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
 		require.ErrorIs(t, err, context.DeadlineExceeded, "the write ended at a bound of its own")
-		violation := testwait.Receive(t, "the server's permissions violation of the refused write", s.errs)
-		require.Contains(t, violation.Error(), `Publish to "$KV.`+native.PresenceBucket+"."+v.Key+`"`)
 	})
 
 	t.Run("a bucket handle cannot open in the session account", func(t *testing.T) {

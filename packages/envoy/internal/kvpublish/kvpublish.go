@@ -13,7 +13,8 @@
 // A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
 // asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
 // a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds. A write whose
-// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout).
+// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout):
+// on the clock Put's caller passes, and on the wall clock for Update and Delete.
 package kvpublish
 
 import (
@@ -28,6 +29,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // operationHeader is the header that marks a KV delete or purge marker, and deleteOperation the
@@ -44,9 +47,10 @@ const (
 const defaultTimeout = 5 * time.Second
 
 // Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
-// whatever the key holds, and returns the revision the bucket's stream stored it at.
-func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value})
+// whatever the key holds, and returns the revision the bucket's stream stored it at. The bound of a
+// ctx with no deadline is armed on clk.
+func Put(ctx context.Context, clk clock.Timeouts, conn *nats.Conn, subject string, value []byte) (uint64, error) {
+	return publish(ctx, clk, conn, &nats.Msg{Subject: subject, Data: value})
 }
 
 // Update publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
@@ -55,7 +59,7 @@ func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (ui
 // Nats-Expected-Last-Subject-Sequence, which the stream compares with the last sequence of the
 // key's subject.
 func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64) (uint64, error) {
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
+	return publish(ctx, clock.Real(), conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
 // Delete publishes a delete marker of the key whose subject is subject, $KV.<bucket>.<key>, a
@@ -68,7 +72,7 @@ func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint6
 	}
 	header := expectedAt(revision)
 	header.Set(operationHeader, deleteOperation)
-	_, err := publish(ctx, conn, &nats.Msg{Subject: subject, Header: header})
+	_, err := publish(ctx, clock.Real(), conn, &nats.Msg{Subject: subject, Header: header})
 	return err
 }
 
@@ -78,17 +82,17 @@ func expectedAt(revision uint64) nats.Header {
 	return nats.Header{jetstream.ExpectedLastSubjSeqHeader: []string{strconv.FormatUint(revision, 10)}}
 }
 
-// publish sends msg on conn as a request under ctx, or within defaultTimeout where ctx carries no
-// deadline, and reads its reply as a publish acknowledgement (acknowledged). A publish conn's grant
-// does not cover draws no reply: the server drops it and tells conn alone, by a permissions
-// violation naming the subject, so the request ends only as its bound does, and the violation conn
-// received meanwhile makes that end a refusal (GrantRefusal). Otherwise a request that ends
-// unanswered - no responders, the end of its bound, the connection closed - is an outage, and a
-// message the client itself refuses to send is a refusal.
-func publish(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
+// publish sends msg on conn as a request under ctx, or within defaultTimeout on clk where ctx
+// carries no deadline, and reads its reply as a publish acknowledgement (acknowledged). A publish
+// conn's grant does not cover draws no reply: the server drops it and tells conn alone, by a
+// permissions violation naming the subject, so the request ends only as its bound does, and the
+// violation conn received meanwhile makes that end a refusal (GrantRefusal). Otherwise a request
+// that ends unanswered - no responders, the end of its bound, the connection closed - is an
+// outage, and a message the client itself refuses to send is a refusal.
+func publish(ctx context.Context, clk clock.Timeouts, conn *nats.Conn, msg *nats.Msg) (uint64, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
+		ctx, cancel = clk.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
 	before := conn.LastError()

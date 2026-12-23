@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -36,6 +37,7 @@ go_test(
     ],
     deps = [
         ":presence",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

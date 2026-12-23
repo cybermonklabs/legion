@@ -106,6 +106,8 @@ body: |-
   role mailbox through the ordered role read on the context's connection,
   giving the host none of a page's items until its answer has placed the
   page's gap evidence among them in stored order.
+  `presence.WriteOn` is `presence.Write` with the clock on which a write whose
+  context carries no deadline arms nats.go's JetStream default timeout.
   The ordered role read goes in pages on the role service's subject, each request carrying `RoleBuffer`'s frame bound and a byte bound within the role mailbox's live buffer less a reserve for live frames: the next page asks from where the mailbox's stored order is passed, a live frame that finds the reserve full is discarded and read past without restarting the read, a page that would ask from where the last one started waits `Periods.Retry`, and `NewMachine` refuses a buffer smaller than its page bounds plus its reserve or a byte bound below the largest role service frame.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost

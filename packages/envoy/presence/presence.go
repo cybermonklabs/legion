@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -23,10 +24,18 @@ import (
 // account without JetStream that imports the bucket's key subjects as a service, a native
 // session's, as it runs on one of the account that holds the bucket. A put conn's grant does not
 // cover draws no reply: the server drops it and tells conn alone, by a permissions violation, so
-// Write ends as ctx does, or at nats.go's JetStream default timeout where ctx carries no deadline,
-// and answers *Refused naming that violation. A put no stream answered, or no answer before that
-// end with no such violation, is an *Outage.
+// Write ends as ctx does, or at nats.go's JetStream default timeout on the wall clock where ctx
+// carries no deadline, and answers *Refused naming that violation. A put no stream answered, or no
+// answer before that end with no such violation, is an *Outage.
 func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
+	return WriteOn(ctx, clock.Real(), conn, sid, record)
+}
+
+// WriteOn is Write whose bound of a ctx that carries no deadline, nats.go's JetStream default
+// timeout, is armed on clk. The clock is there for a test that asserts that bound: it passes a
+// clocktest.Fake and moves it past the bound, rather than waiting the bound out on the wall clock.
+// Production calls Write.
+func WriteOn(ctx context.Context, clk clock.Timeouts, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
 	op := "write the presence of " + sid
 	if record.SessionID != sid {
 		return 0, &Refused{Op: op, Err: fmt.Errorf("the record is the presence of session %q", record.SessionID)}
@@ -39,7 +48,7 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	revision, err := kvpublish.Put(ctx, conn, subject, value)
+	revision, err := kvpublish.Put(ctx, clk, conn, subject, value)
 	if err != nil {
 		return 0, writeFailure(op, err)
 	}
