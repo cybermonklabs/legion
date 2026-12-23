@@ -26,77 +26,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// gitBackfillSince is the creation time from which a repository's first run reads every pull
-// request.
 var gitBackfillSince = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-// pairLimit is the most open pull requests of one tree root and repository whose heads a run
-// pairs; a larger tree gets one row that says so, with pr_a = pr_b = 0.
 const pairLimit = 60
 
-// fetchBatch is how many refspecs one git fetch names.
 const fetchBatch = 200
 
-// errorLimit is the most bytes of a failed repository's error that its events.git_runs row keeps.
 const errorLimit = 2000
 
-// gitFactsJob records, for each listed repository, what only git answers about its default branch
-// and its pull requests: the base's new first-parent commits, the merge commits on each pull
-// request's head, whether each open pull request and each pair of them under one tree root would
-// conflict, the lines each fix after a requested change touched, and each approval.
 type gitFactsJob struct {
-	store   gitStore
-	github  githubClient
-	gitBase string
-	git     string
-	// gitEnv is the environment of each git the job runs that does not reach GitHub; a fetch gets
-	// gitEnvironment(home, the token now) instead (fetchOutput).
-	gitEnv []string
-	home   string
-	// workDir holds a bare clone of each repository that the runs keep and fetch into.
-	workDir string
-	// backfillPRs are the pull requests of each repository, by listed or former name, that its
-	// first run reads besides those it reads from GitHub's list.
+	store       gitStore
+	github      githubClient
+	gitBase     string
+	git         string
+	gitEnv      []string
+	home        string
+	workDir     string
 	backfillPRs map[string][]uint64
 	now         func() time.Time
+	pairLimit   int
 }
 
-// gitStore is what the git-facts job reads from and writes to the store.
 type gitStore interface {
-	// columns answers the columns of each table or view of tables that the store's login may use.
 	columns(ctx context.Context, tables []string) (map[string][]string, error)
-	// readMergeQuorum reads how many replicas Keeper registers for events.git_merges, live or not:
-	// the insert_quorum of the run's merge rows.
 	readMergeQuorum(ctx context.Context) error
-	// listedRepositories answers the rows of the repository list's highest version.
 	listedRepositories(ctx context.Context) ([]listedRepository, error)
-	// reviewApps answers the logins events.review_app_list names legion-reviewer, by repository.
 	reviewApps(ctx context.Context) ([]reviewApp, error)
-	// lastRun answers the repository's newest ok events.git_runs row; a zero lastGitRun where it
-	// has none.
 	lastRun(ctx context.Context, repository string) (lastGitRun, error)
-	// pullItems answers the newest stored pr item of each pull request of the repository.
 	pullItems(ctx context.Context, repository string) ([]pullItem, error)
-	// reviewItems answers the newest stored review item of each review and action.
 	reviewItems(ctx context.Context, repository string) ([]reviewItem, error)
-	// firstItem answers when the store received the repository's oldest pr or review item, in Unix
-	// milliseconds; 0 where it holds none.
 	firstItem(ctx context.Context, repository string) (int64, error)
-	// prRuns answers each pull request's newest events.git_pr_runs row.
 	prRuns(ctx context.Context, repository string) ([]prRun, error)
-	// conflictStates answers whether each pull request's newest events.git_conflicts row says
-	// conflicted.
 	conflictStates(ctx context.Context, repository string) ([]conflictState, error)
-	// storedMerges answers the conflict facts of each merge commit events.git_merges holds.
 	storedMerges(ctx context.Context, repository string) ([]storedMerge, error)
-	// returnFixReviews answers the review each events.git_return_fixes row measured from.
 	returnFixReviews(ctx context.Context, repository string) ([]storedReturnFix, error)
-	// approvals answers each events.git_approvals row.
 	approvals(ctx context.Context, repository string) ([]storedApproval, error)
-	// pullRoots answers the tree root of each credited pull request of project's issues at at;
-	// available is false where the store has no tree yet.
 	pullRoots(ctx context.Context, project, at string) (roots []pullRoot, available bool, err error)
-	// insert sends one insert. An error is an insert the store did not confirm.
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -128,7 +93,6 @@ type lastGitRun struct {
 	BackfillMillis int64  `json:"backfill_ms"`
 }
 
-// pullItem is a pull request's newest stored pr item.
 type pullItem struct {
 	Number         uint64 `json:"number"`
 	State          string `json:"state"`
@@ -136,7 +100,6 @@ type pullItem struct {
 	ReceivedMillis int64  `json:"received_ms"`
 }
 
-// found is the state the item says the pull request is in.
 func (p pullItem) found() string {
 	if p.Merged {
 		return "merged"
@@ -144,7 +107,6 @@ func (p pullItem) found() string {
 	return strings.ToLower(p.State)
 }
 
-// reviewItem is a stored review item: one review, as one action of GitHub's left it.
 type reviewItem struct {
 	Number          uint64 `json:"number"`
 	ReviewID        uint64 `json:"review_id"`
@@ -243,8 +205,6 @@ func runGitFacts(ctx context.Context) error {
 	return job.run(ctx)
 }
 
-// parseBackfillPRs reads EVENT_JOBS_GIT_BACKFILL_PRS: entries owner/name#number, separated by
-// commas or white space.
 func parseBackfillPRs(value string) (map[string][]uint64, error) {
 	prs := map[string][]uint64{}
 	for entry := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
@@ -261,24 +221,16 @@ func parseBackfillPRs(value string) (map[string][]uint64, error) {
 	return prs, nil
 }
 
-// gitRun is what one run shares across its repositories.
 type gitRun struct {
-	at       time.Time
-	stamp    string
-	projects []string
-	// reviewers are the logins events.review_app_list names legion-reviewer, by repository.
-	reviewers map[string][]string
-	// roots are the tree roots of the credited pull requests, by repository and number, read once
-	// per run; rootsAvailable is false where the store has no tree yet.
+	at             time.Time
+	stamp          string
+	projects       []string
+	reviewers      map[string][]string
 	roots          map[string]map[uint64]string
 	rootsRead      bool
 	rootsAvailable bool
 }
 
-// run reads each listed repository in turn. A repository that fails on its own, at its fetch, a
-// git command or a read from GitHub or the store, gets an events.git_runs row with ok = 0 and its
-// error, and the next one runs; run then fails naming it. An insert the store did not confirm
-// stops run at once, as code survival's does: the run sends no insert after it.
 func (j *gitFactsJob) run(ctx context.Context) error {
 	if err := j.checkStore(ctx); err != nil {
 		return err
@@ -343,8 +295,6 @@ func (j *gitFactsJob) insert(ctx context.Context, table string, body []byte) err
 	return nil
 }
 
-// checkStore refuses a store that lacks an object or column the job uses, as code survival's
-// does. events.git_pull_roots is left out: the job writes no pair rows until the store has it.
 func (j *gitFactsJob) checkStore(ctx context.Context) error {
 	tables := slices.Concat(gitReadTables, slices.Collect(maps.Keys(gitWrittenRows)))
 	slices.Sort(tables)
@@ -356,14 +306,12 @@ func (j *gitFactsJob) checkStore(ctx context.Context) error {
 	return missingColumns(found, tables, gitWrittenRows, gitReadOnlyColumns)
 }
 
-// pullState is a pull request a run reads and the state it found it in.
 type pullState struct {
 	number  uint64
 	state   string
 	created time.Time
 }
 
-// repoRead is what a run read of one repository and the rows it writes.
 type repoRead struct {
 	repo  codeRepository
 	dir   string
@@ -398,8 +346,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 		if list, backfillFrom, err = j.backfillList(ctx, repo); err != nil {
 			return err
 		}
-		// Reviews from before the store's first item come from GitHub; a pull request created
-		// after it has every review stored.
 		for _, p := range list {
 			if first != 0 && !p.created.Before(time.UnixMilli(first)) {
 				continue
@@ -468,11 +414,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	}
 	approvalRows := j.approvalRows(repo, reviews, githubReviews, approvals)
 
-	// A pull request's git_pr_runs row marks its read complete, so it goes after every fact of the
-	// read: a run that stops before it leaves the pull request on the next run's list, which reads
-	// it again. The merge rows go first, with insert_quorum of every replica, so a pull request's
-	// newest git_pr_runs row is a run whose merge rows every replica holds. The git_runs row goes
-	// last; an insert the store did not confirm stops the run.
 	for _, insert := range []struct {
 		table string
 		body  []byte
@@ -499,8 +440,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	return nil
 }
 
-// rowsBody answers rows as JSONEachRow lines; nothing for no rows. The row types hold strings,
-// integers and string slices alone, which always encode.
 func rowsBody[T any](rows []T) []byte {
 	var body bytes.Buffer
 	encoder := json.NewEncoder(&body)
@@ -510,10 +449,6 @@ func rowsBody[T any](rows []T) []byte {
 	return body.Bytes()
 }
 
-// runList answers the pull requests a run after the backfill reads, with the state it finds each
-// in: those whose newest record, their newest stored pr item or their newest events.git_pr_runs
-// row, says open, and those a stored pr item closed after their newest git_pr_runs row. A run that
-// stopped before a pull request's git_pr_runs row does not count: only a completed read writes one.
 func runList(items []pullItem, runs []prRun) []pullState {
 	newest := make(map[uint64]prRun, len(runs))
 	for _, run := range runs {
@@ -541,10 +476,6 @@ func runList(items []pullItem, runs []prRun) []pullState {
 	return list
 }
 
-// backfillList reads, from GitHub, the pull requests a repository's first run reads: each created
-// on or after gitBackfillSince, each open now, and each EVENT_JOBS_GIT_BACKFILL_PRS names. It
-// answers them with the state GitHub gives, and backfill_from: gitBackfillSince, or the creation of
-// the oldest named pull request where that is earlier.
 func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]pullState, time.Time, error) {
 	recent, err := j.github.pullsCreatedSince(ctx, repo.name, gitBackfillSince)
 	if err != nil {
@@ -579,8 +510,6 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]
 	return list, from, nil
 }
 
-// fetch brings the repository's kept bare clone up to the default branch and the head of each
-// pull request of list, and reads the base's first-parent chain.
 func (j *gitFactsJob) fetch(ctx context.Context, repo codeRepository, list []pullState) (*repoRead, error) {
 	dir := filepath.Join(j.workDir, "git-facts", filepath.FromSlash(repo.name)+".git")
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
@@ -643,9 +572,6 @@ func (j *gitFactsJob) gitOutput(ctx context.Context, dir string, args ...string)
 	return commandOutput(j.gitCommand(ctx, dir, args...), args[0])
 }
 
-// fetchOutput runs git fetch with args, with the GitHub token as it is right before the fetch:
-// the token file's minter replaces an installation token before it expires, and a run, a
-// backfill's above all, can outlast one.
 func (j *gitFactsJob) fetchOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	token, err := j.github.token.get()
 	if err != nil {
@@ -676,7 +602,6 @@ func (j *gitFactsJob) firstParentChain(ctx context.Context, dir, tip string) ([]
 	return parseFirstParentChain(out)
 }
 
-// isAncestor reports whether a is an ancestor of b, or b itself.
 func (j *gitFactsJob) isAncestor(ctx context.Context, dir, a, b string) (bool, error) {
 	var stderr bytes.Buffer
 	cmd := j.gitCommand(ctx, dir, "merge-base", "--is-ancestor", a, b)
@@ -692,8 +617,6 @@ func (j *gitFactsJob) isAncestor(ctx context.Context, dir, a, b string) (bool, e
 	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", a, b, err, bytes.TrimSpace(stderr.Bytes()))
 }
 
-// mergeTree answers whether a merge of a and b conflicts, and the files that conflict, from git
-// merge-tree --write-tree --name-only.
 func (j *gitFactsJob) mergeTree(ctx context.Context, dir, a, b string) (bool, []string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := j.gitCommand(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", a, b)
@@ -713,8 +636,6 @@ func (j *gitFactsJob) mergeTree(ctx context.Context, dir, a, b string) (bool, []
 	return conflicted, files, nil
 }
 
-// pullRequestInSubject reads the pull request a base commit's subject names, as a squash merge's
-// "Title (#N)" or a merge commit's "Merge pull request #N from …"; 0 where it names none.
 var (
 	mergeSubject  = regexp.MustCompile(`^Merge pull request #(\d+)\b`)
 	squashSubject = regexp.MustCompile(`\(#(\d+)\)`)
@@ -732,9 +653,6 @@ func pullRequestInSubject(subject string) uint64 {
 	return 0
 }
 
-// baseCommits answers a row for each new first-parent commit of the base: each after the last ok
-// run's tip where the chain still holds it, else each the chain holds with a committer time at or
-// after backfillFrom.
 func (j *gitFactsJob) baseCommits(ctx context.Context, r *gitRun, read *repoRead, last lastGitRun, backfillFrom time.Time) ([]gitBaseCommitRow, error) {
 	from := len(read.chain)
 	want := map[string]bool{}
@@ -785,16 +703,11 @@ func (j *gitFactsJob) baseCommits(ctx context.Context, r *gitRun, read *repoRead
 	return rows, nil
 }
 
-// landedBase answers the commit a pull request head's merge base is taken against: the base's tip,
-// or, for a head the base already holds, the first parent of the oldest first-parent commit of
-// the base that holds it, the commit that landed it, so a pull request that landed by its own
-// merge commit or by another's keeps its forward merges. "" where the base's root holds the head.
 func (j *gitFactsJob) landedBase(ctx context.Context, read *repoRead, head string) (string, error) {
 	onBase, err := j.isAncestor(ctx, read.dir, head, read.tip)
 	if err != nil || !onBase {
 		return read.tip, err
 	}
-	// The first-parent chain holds the head from one commit on: each holds the one before it.
 	lo, hi := -1, len(read.chain)-1
 	for hi-lo > 1 {
 		mid := (lo + hi) / 2
@@ -814,9 +727,6 @@ func (j *gitFactsJob) landedBase(ctx context.Context, read *repoRead, head strin
 	return read.chain[hi-1].SHA, nil
 }
 
-// merges answers a row for each merge commit on the head's first-parent chain down to its merge
-// base with landedBase. A merge already stored keeps its conflict facts: they depend on its
-// parents alone.
 func (j *gitFactsJob) merges(ctx context.Context, r *gitRun, read *repoRead, number uint64, head string, known map[string]storedMerge) ([]gitMergeRow, error) {
 	if head == "" {
 		return nil, fmt.Errorf("the fetch left no head")
@@ -882,11 +792,6 @@ func nonNil(files []string) []string {
 	return files
 }
 
-// conflicts answers a row for each open pull request of list: its head against the base's tip.
-// Where its newest stored row said it did not conflict and it now does, onset_sha is the first
-// base commit since the last run's tip that conflicts with the head, found by bisecting the
-// first-parent commits between the two tips; "" where the head conflicts with the last run's tip
-// too, or the chain no longer holds that tip.
 func (j *gitFactsJob) conflicts(ctx context.Context, r *gitRun, read *repoRead, list []pullState, last lastGitRun) ([]gitConflictRow, error) {
 	states, err := j.store.conflictStates(ctx, read.repo.name)
 	if err != nil {
@@ -918,10 +823,6 @@ func (j *gitFactsJob) conflicts(ctx context.Context, r *gitRun, read *repoRead, 
 	return rows, nil
 }
 
-// onset answers the first of the first-parent commits after lastTip up to the tip that conflicts
-// with head. It reads them in order rather than bisecting: whether a commit conflicts with head
-// can change back and forth along the chain, as when a later commit reverts the one that brought
-// the conflict.
 func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip string) (string, error) {
 	lo, ok := read.index[lastTip]
 	if !ok || lastTip == "" {
@@ -939,9 +840,6 @@ func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip s
 	return "", nil
 }
 
-// pairConflicts answers, for each tree root with at most pairLimit open pull requests of list,
-// a row for each pair of their heads; a larger tree gets one row with pr_a = pr_b = 0. A store
-// with no tree yet gets no row.
 func (j *gitFactsJob) pairConflicts(ctx context.Context, r *gitRun, read *repoRead, list []pullState) ([]gitPairConflictRow, error) {
 	if err := j.readRoots(ctx, r); err != nil {
 		return nil, err
@@ -959,7 +857,11 @@ func (j *gitFactsJob) pairConflicts(ctx context.Context, r *gitRun, read *repoRe
 	var rows []gitPairConflictRow
 	for _, root := range slices.Sorted(maps.Keys(byRoot)) {
 		open := byRoot[root]
-		if len(open) > pairLimit {
+		limit := j.pairLimit
+		if limit == 0 {
+			limit = pairLimit
+		}
+		if len(open) > limit {
 			rows = append(rows, gitPairConflictRow{Repo: read.repo.name, Root: root, RunAt: r.stamp, Files: []string{}, OpenPRs: uint32(len(open))})
 			continue
 		}
@@ -977,8 +879,6 @@ func (j *gitFactsJob) pairConflicts(ctx context.Context, r *gitRun, read *repoRe
 	return rows, nil
 }
 
-// readRoots reads, once per run, the tree root of each credited pull request of each listed
-// project's issues.
 func (j *gitFactsJob) readRoots(ctx context.Context, r *gitRun) error {
 	if r.rootsRead {
 		return nil
@@ -1005,23 +905,14 @@ func (j *gitFactsJob) readRoots(ctx context.Context, r *gitRun) error {
 	return nil
 }
 
-// review is one review by a reviewer login, from a stored review item, GitHub's reviews in the
-// backfill, or an earlier run's events.git_return_fixes row.
 type review struct {
 	id        uint64
 	login     string
-	state     string // "approved" or "changes_requested"
+	state     string
 	commit    string
 	submitted int64
 }
 
-// returnFixes answers, for each changes-requested review of a reviewer login on a pull request of
-// list, the lines changed from the review's commit H to N, the commit of that login's next
-// approving or changes-requested review of the pull request, else its head. A login's reviews come
-// from the stored review items, from GitHub's reviews in the backfill, and, for the reviews GitHub
-// alone gave, from what the backfill stored of them: its events.git_return_fixes rows (changes
-// requested) and its events.git_approvals rows (approved, with their login). So a later run reads
-// the same sequence of reviews as the backfill, and keeps each endpoint a later review gave.
 func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead, list []pullState, items []reviewItem,
 	githubReviews map[uint64][]githubReview, approvals []storedApproval) ([]gitReturnFixRow, error) {
 	logins := r.reviewers[read.repo.name]
@@ -1100,17 +991,10 @@ var (
 	testPath     = regexp.MustCompile(`(^|/)tests?/|testdata/|_test\.|(^|/)test_|\.test\.|\.e2e\.`)
 )
 
-// commentOpeners open a line the classes count as a comment, after its indentation.
 var commentOpeners = []string{"//", "/*", "*", "#", "--", "(*", `"""`}
 
-// commentOpenerMax is the length of the longest of commentOpeners: how many of a changed line's
-// first non-blank bytes decide its class.
 const commentOpenerMax = 3
 
-// lineOpening collects a changed line's first non-blank bytes, as strings.TrimSpace leaves them,
-// from the chunks git's patch is read in. It holds commentOpenerMax bytes of the opening, or one
-// multi-byte rune if the opening starts with one, and, while still in the indentation, the start
-// of one rune a chunk's end split: a few bytes, whatever the line's length.
 type lineOpening struct {
 	opening []byte
 	carry   []byte
@@ -1118,11 +1002,8 @@ type lineOpening struct {
 
 func (o *lineOpening) reset() { o.opening, o.carry = o.opening[:0], o.carry[:0] }
 
-// known reports whether the opening holds as many bytes as decide the line's class.
 func (o *lineOpening) known() bool { return len(o.opening) >= commentOpenerMax }
 
-// add reads the line's next chunk: it skips each leading rune unicode.IsSpace names, a rune split
-// across chunks included, then keeps bytes up to commentOpenerMax.
 func (o *lineOpening) add(chunk []byte) {
 	i := 0
 	for len(o.opening) == 0 && i < len(chunk) {
@@ -1155,12 +1036,8 @@ func (o *lineOpening) add(chunk []byte) {
 	}
 }
 
-// text answers the opening once the line has ended or the opening is known; a rune the line's
-// end left split counts as its bytes.
 func (o *lineOpening) text() string { return string(o.opening) + string(o.carry) }
 
-// classify adds one changed line of path to counts: documents by path, then comments by the
-// line's opening, then tests by path, then production.
 func (c *lineCounts) classify(path, text string) {
 	trimmed := strings.TrimSpace(text)
 	switch {
@@ -1175,17 +1052,10 @@ func (c *lineCounts) classify(path, text string) {
 	}
 }
 
-// remoteLacks reports whether a fetch of one commit failed because the remote does not have it:
-// git's upload-pack refuses the want as "not our ref", or as an unadvertised object. Any other
-// failure, of the network, of the credential or of git, is not an answer about the commit.
 func remoteLacks(err error) bool {
 	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object")
 }
 
-// fixLines counts each line added or removed by `git show -U0 -w` of each commit of
-// `git rev-list --first-parent --no-merges from..to`, by class. It fetches either commit the clone
-// lacks; ok is false where the remote answers that it does not have it, and any other failed fetch
-// is an error.
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (lineCounts, bool, error) {
 	for _, sha := range []string{from, to} {
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
@@ -1215,11 +1085,6 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	if err := cmd.Start(); err != nil {
 		return counts, false, err
 	}
-	// A changed line's class needs only its path and its first non-blank bytes, as many as the
-	// longest comment opener, so git's patch is read in chunks and no line is held whole: a
-	// generated one-line file, or a comment behind more indentation than a chunk, can be longer
-	// than any buffer the job would hold. The opening of the line being read carries from one chunk
-	// to the next, and the line is counted once, when its opening is known or the line ends.
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	var path, oldPath string
 	inHunk, lineStart, changed := false, true, false
@@ -1268,7 +1133,6 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	return counts, true, nil
 }
 
-// diffPath reads a ---/+++ header's path without its a/ or b/ prefix; "" for /dev/null.
 func diffPath(name, prefix string) string {
 	if strings.HasPrefix(name, `"`) {
 		if unquoted, err := strconv.Unquote(name); err == nil {
@@ -1281,11 +1145,6 @@ func diffPath(name, prefix string) string {
 	return strings.TrimPrefix(name, prefix)
 }
 
-// approvalRows answers the events.git_approvals rows the store lacks: one for each approving
-// review, with its login, from GitHub's reviews in the backfill (GitHub reports a dismissed
-// approval as DISMISSED, so it is not written) and from the stored review items in state approved,
-// and a row with dismissed = 1 for each approval a stored item with action dismissed names. It
-// never asks GitHub. stored is what events.git_approvals holds.
 func (j *gitFactsJob) approvalRows(repo codeRepository, items []reviewItem, githubReviews map[uint64][]githubReview, stored []storedApproval) []gitApprovalRow {
 	have := make(map[uint64]storedApproval, len(stored))
 	for _, a := range stored {

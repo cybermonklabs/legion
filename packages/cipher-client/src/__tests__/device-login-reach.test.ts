@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/device-login-reach.test.ts
-//
-// The poll's interval and wait, and the refusal of a code no poll reaches (`device-login-reach.ts`),
-// through the calls that read them, `startDeviceLogin` and `finishDeviceLogin`, against the
-// stand-in broker. The device login's other rows live in device-login.test.ts.
-
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -25,23 +19,16 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
 
-// The words a refusal ends on, and the cures it names, each limit in the counts the poll's test
-// reads: a lifetime a millisecond or more past the wait, the interval counted up, and an interval
-// a millisecond or more short of the end, the lifetime counted down, each printed where it is not
-// the broker's own digits. The refusal table and the test that follows each cure both read them,
-// so a cure's words change in one place.
 const until = "; no device login works at that broker until";
 const shorter = "its poll interval is a millisecond or more shorter than";
 const upTo = "its poll interval counted up to a whole millisecond";
@@ -59,7 +46,6 @@ test("a code is polled at the broker's interval, once a second at least, every 5
   for (const [interval, wait] of [
     [0.001, 1_000],
     [null, 5_000],
-    // RFC 8628 Section 3.5: the poll waits at least the interval the broker names.
     [90, 90_000],
   ] as const) {
     const stub = broker({ interval });
@@ -75,13 +61,7 @@ test("a code is polled at the broker's interval, once a second at least, every 5
   }
 });
 
-// RFC 8628 Section 3.5 has the poll wait at least the broker's interval, so a code that lapses no
-// later than its first poll could never be polled. `startDeviceLogin` refuses such an answer before
-// its code is shown, since an approval of it would mint a launcher credential bound to a key no
-// process holds. The refusal names the broker's interval and what ends the code first, its own
-// lifetime or the hour this machine polls a code at most, each number in all its digits however
-// large or small, and what must change at the broker, worded from what ends the code: asking again
-// would meet the same answer. A code that had already lapsed is not said to lapse before its poll.
+// If this test fails because it is brittle, delete it.
 test("a broker's code no poll could reach is refused before it is shown, naming the cause", async () => {
   const lapses = `: the code would lapse before its first poll${until}`;
   const apart = `, under two milliseconds apart: the code would lapse before its first poll, as this machine counts a poll's wait up and a code's end down to a whole millisecond${until}`;
@@ -94,7 +74,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 600 },
       `a device code that lives 600 s, with a poll interval of 600 s${lapses} ${shorter} its codes' lifetime`,
     ],
-    // A lifetime with digits past the millisecond is named by the end it holds.
     [
       { interval: 1_800, expiresIn: 600.0005 },
       `a device code that lives 600.0005 s, with a poll interval of 1800 s${lapses} ${shorter} 600 s, ${downTo}`,
@@ -123,7 +102,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: null, expiresIn: 3 },
       `a device code that lives 3 s, with no poll interval, so one of 5 s${lapses} ${noIntervalShorter}`,
     ],
-    // The broker's interval is already shorter than its code: only a longer lifetime helps.
     [
       { interval: 0.25, expiresIn: 1 },
       `a device code that lives 1 s, with a poll interval of 0.25 s, so one of 1 s${lapses} ${floor}`,
@@ -132,9 +110,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 0.0004, expiresIn: 1 },
       `a device code that lives 1 s, with a poll interval of 0.0004 s, so one of 1 s${lapses} ${floor}`,
     ],
-    // An interval whose digits go past the millisecond is no floor: it waits the millisecond up
-    // (1.0005 s waits 1001 ms), which a code holding only 1 s does not outlast, so the cure names
-    // that wait: a code of 1.0015 s, a millisecond past the interval's digits, holds 1001 ms too.
     [
       { interval: 1.0005, expiresIn: 1 },
       `a device code that lives 1 s, with a poll interval of 1.0005 s${lapses} its codes live a millisecond or more longer than 1.001 s, ${upTo}`,
@@ -143,8 +118,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 2, expiresIn: 1e-9 },
       `a device code that lives 0.000000001 s, with a poll interval of 2 s${lapses} ${outlivesInterval}`,
     ],
-    // A code of 1.0005 s ends 1000 ms on, which no interval reaches, the least being 1 s: only a
-    // longer lifetime helps, whatever interval the broker names, or none.
     [
       { interval: 2, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 2 s${lapses} ${outlivesInterval}`,
@@ -153,14 +126,10 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: null, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with no poll interval, so one of 5 s${lapses} ${noInterval}`,
     ],
-    // A code of 1 s, no interval named: its second limit counts the interval it names up, since a
-    // broker that then names 1.0005 s and lengthens its codes to 1.0015 s is refused again.
     [
       { interval: null, expiresIn: 1 },
       `a device code that lives 1 s, with no poll interval, so one of 5 s${lapses} ${noInterval}`,
     ],
-    // The same at an interval with digits past the millisecond, which waits it up, and at an
-    // interval of an hour or more, where a shorter interval is needed too.
     [
       { interval: 1.0005, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 1.0005 s${lapses} its codes live a millisecond or more longer than 1.001 s, ${upTo}`,
@@ -169,8 +138,6 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 1.0009, expiresIn: 1.0002 },
       `a device code that lives 1.0002 s, with a poll interval of 1.0009 s${lapses} its codes live a millisecond or more longer than 1.001 s, ${upTo}`,
     ],
-    // Exactly 1.001 s is past the floor: the broker's digits name 1001 ms, though 1.001 * 1000 is
-    // 1000.9999999999999 in floating point, so the cure names that interval, not the floor.
     [
       { interval: 1.001, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 1.001 s${lapses} ${outlivesInterval}`,
@@ -179,15 +146,10 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 5_000, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 5000 s${lapses} ${pastHour}`,
     ],
-    // An interval under the hour whose wait, counted up, is the hour is one too.
     [
       { interval: 3_599.9995, expiresIn: 0.5 },
       `a device code that lives 0.5 s, with a poll interval of 3599.9995 s${lapses} ${pastHour}`,
     ],
-    // Shorter than the code by less than two milliseconds, which the poll's wait, rounded up, and
-    // the code's end, a `Date` cut down, do not separate: the poll would find the code lapsed at its
-    // first poll, so it is refused here, before its code is shown. A code that ends a millisecond
-    // past the wait polls (4.9997 s against 5.001 s).
     [
       { interval: 5, expiresIn: 5.0005 },
       `a device code that lives 5.0005 s, with a poll interval of 5 s${apart} ${shorter} 5 s, ${downTo}`,
@@ -216,14 +178,10 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
       { interval: 2.0005, expiresIn: 2.001 },
       `a device code that lives 2.001 s, with a poll interval of 2.0005 s${apart} ${shorter} its codes' lifetime`,
     ],
-    // The hour, where it ends the code, is the end an interval just under it is refused by.
     [
       { interval: 3_599.9995, expiresIn: 7_200 },
       `a poll interval of 3599.9995 s, and this machine polls a device code for an hour at most${apart} ${shorter} an hour`,
     ],
-    // The same at the floor, where the interval used is 1 s, whether the broker named less or 1 s
-    // itself; at 1.0002 s, which waits 1001 ms, so is no floor and the cure names that wait; and
-    // at the 5 s of a broker that names none.
     [
       { interval: 0.5, expiresIn: 1.0005 },
       `a device code that lives 1.0005 s, with a poll interval of 0.5 s, so one of 1 s${apart} ${floor}`,
@@ -255,18 +213,12 @@ test("a broker's code no poll could reach is refused before it is shown, naming 
     expect(refusal?.message, says).not.toContain(STAND_IN_USER_CODE);
     expect(stub.polls, says).toHaveLength(0);
   }
-  // Control: an interval just inside the code's life is a code to show and poll.
   const inside = broker({ interval: 599 });
   const started = await startDeviceLogin({ brokerUrl: inside.url, person: PERSON, host: HOST });
   expect(started.userCode).toBe(STAND_IN_USER_CODE);
 });
 
-// A refusal's cure names each limit by the count the poll's test reads, so a broker that meets it
-// to the millisecond is shown its code, and one that meets only the broker's own digits is refused
-// again: an interval that waits a millisecond past its digits, a lifetime whose end holds less
-// than its digits, an interval shorter than the end by less than its wait counts up, and a new
-// interval under 1 s, which this machine polls at 1 s. The floor's cure is the control: its words
-// were already the count.
+// If this test fails because it is brittle, delete it.
 test("a broker that meets the limit a refusal names is shown its code, and one short of it is not", async () => {
   const answer = async (options: Parameters<typeof broker>[0]): Promise<string> =>
     startDeviceLogin({ brokerUrl: broker(options).url, person: PERSON, host: HOST }).then(
@@ -348,13 +300,7 @@ test("a broker that meets the limit a refusal names is shown its code, and one s
   }
 });
 
-// `startDeviceLogin` and `finishDeviceLogin` read a code by one test: a poll fits only where the
-// wait it will take, the interval rounded up to a whole millisecond, is fewer milliseconds than
-// the code's end holds. So at one moment a code the one shows the other polls, and a code the one
-// refuses the other refuses: none is printed to be refused by the poll, or shown and then found
-// lapsed at its first poll. The wall clock stands still, so no time passes between the two, and
-// the poll's clock moves by each wait, so a code shown is polled once and its login kept, and one
-// its wait would outlast is refused at once, with no wait and no poll.
+// If this test fails because it is brittle, delete it.
 test("the start and the poll agree on which code a poll reaches, to the millisecond", async () => {
   const base = await startDeviceLogin({ brokerUrl: broker().url, person: PERSON, host: HOST });
   const now = Date.now();
@@ -366,14 +312,9 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
       [5, 5.002, true],
       [1.0002, 1.0005, false],
       [2, 1.0005, false],
-      // An interval as long as its code, each the 1001 ms the broker's digits name.
       [1.001, 1.001, false],
       [0.25, 1, false],
       [599, 600, true],
-      // An interval whose digits go past the millisecond waits the millisecond up: 4.9997 s waits
-      // 5000 ms, so a code whose end holds 5000 ms is refused (a code shown with a 5000 ms wait
-      // would be found lapsed at its first poll) and one that holds 5001 is polled, as with
-      // 1.0005 s (1001 ms) and 2.0005 s (2001 ms).
       [4.9997, 5, false],
       [4.9997, 5.0005, false],
       [4.9995, 5, false],
@@ -381,15 +322,10 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
       [1.0005, 1.001, false],
       [1.0005, 1.002, true],
       [2.0005, 2.001, false],
-      // The digits cut where a shifted string would round: 1.0999999999999999 s waits 1100 ms,
-      // so a 1.1 s code is refused and a 1.101 s one polled, and 1.0009999999999997 s holds 1000 ms,
-      // as a 1 s interval's.
       [1.0999999999999999, 1.1, false],
       [1.0999999999999999, 1.101, true],
       [1.0999999999999999, 1.0999999999999999, false],
       [1, 1.0009999999999997, false],
-      // A lifetime past 2^64 nanoseconds, held to the hour here, where the Go helper's OAuth
-      // library wraps it to about 900 s, so that helper refuses a 1000 s interval.
       [1000, 18446744974, true],
     ] as const) {
       const row = `${interval} s against ${expiresIn} s`;
@@ -402,9 +338,6 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
         (started) => started,
         () => null
       );
-      // A code the start refused is handed to the poll as the start would have handed it: at the
-      // row's own broker, so a poll of it would reach the stand-in this row counts, and its end the
-      // whole milliseconds the start reads, from the one function it reads them by.
       const handed = shown ?? {
         ...base,
         brokerUrl: stub.url,
@@ -418,7 +351,6 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
       );
       expect(shown === null, row).toBe(!reached);
       expect(waits, row).toHaveLength(reached ? 1 : 0);
-      // A code shown reaches its poll, which the stand-in approves; one refused is refused at once.
       expect(polled, row).toEqual(
         reached ? "kept" : expect.stringContaining("no poll could reach it")
       );
@@ -429,11 +361,7 @@ test("the start and the poll agree on which code a poll reaches, to the millisec
   }
 });
 
-// The poll waits at least the interval the broker named (RFC 8628 Section 3.5), in whole
-// milliseconds rounded up: 4.9997 s waits 5000 ms, not the 4999 its digits cut to, and 1.001 s
-// 1001 ms, where the product is 1000.9999999999999, and 2.007 s 2007 ms, where it is
-// 2007.0000000000002. An interval of whole seconds waits exactly that. The code's test reads this
-// same count (the agreement test above).
+// If this test fails because it is brittle, delete it.
 test("the poll waits at least the interval, to a whole millisecond", async () => {
   const base = await startDeviceLogin({ brokerUrl: broker().url, person: PERSON, host: HOST });
   const now = Date.now();

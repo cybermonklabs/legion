@@ -4,8 +4,24 @@ package agentloop
 
 import (
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
+
+const (
+	liveBaseURLEnv = "AGENTLOOP_LIVE_BASE_URL"
+	liveKeyFileEnv = "AGENTLOOP_LIVE_KEY_FILE"
+	liveModelEnv   = "AGENTLOOP_LIVE_MODEL"
+)
+
+func liveBaseURL(base string, kind Kind) string {
+	root := strings.TrimSuffix(strings.TrimRight(base, "/"), "/v1")
+	if kind == AnthropicMessages {
+		return root
+	}
+	return root + "/v1"
+}
 
 // A live anthropic-messages Call returns the tool call unrun, and a second Call that carries the
 // tool's result, which the caller ran, answers with the object it is asked for.
@@ -42,6 +58,6 @@ func liveCallRequest(t *testing.T, kind Kind) CallRequest {
 			Endpoint: Endpoint{Kind: kind, BaseURL: liveBaseURL(os.Getenv(liveBaseURLEnv), kind), Token: fileToken(os.Getenv(liveKeyFileEnv))},
 			ID:       os.Getenv(liveModelEnv), Price: livePrice,
 		},
-		OutputTokens: 2000, Time: liveTime(t),
+		OutputTokens: 2000, Time: min(runnerTime(t), 2*time.Minute),
 	}
 }

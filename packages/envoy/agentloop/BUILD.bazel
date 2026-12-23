@@ -47,7 +47,6 @@ go_test(
         "decide_test.go",
         "gateway_test.go",
         "kinds_test.go",
-        "live_test.go",
         "partial_test.go",
         "requestprefix_test.go",
         "run_test.go",
@@ -57,7 +56,11 @@ go_test(
         "toolchange_test.go",
         "transport_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = [
+        "testdata/gateway-claude-opus-5-5-messages.sse",
+        "testdata/gateway-claude-sonnet-5-5-tool-calls.sse",
+        "testdata/gateway-gpt-6-1-sol-tool-call.sse",
+    ],
     deadline = 45,  # keep
     embed = [":agentloop"],
     deps = [
