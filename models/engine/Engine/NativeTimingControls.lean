@@ -402,7 +402,7 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
   let retired := NativeTiming.retireOlder fleet 5 attempt
   have retiredExact := NativeTiming.retireOlderExactly fleet 5 attempt
   have endOld : Step {} (wrap merge fleet) .daemon (.retireOlder 5) (wrap merge retired) :=
-    .retireOlder _ _ attempt row older rowAt (by rw [epoch]; decide) (by decide)
+    .retireOlder _ _ attempt row older rowAt (Or.inl (by rw [epoch]; decide)) (by decide)
   have clear : ({} : Rules).permitsEpoch retired ⟨0, 1⟩ := by
     refine Or.inl ?_
     intro id a known _ _
