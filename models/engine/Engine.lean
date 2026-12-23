@@ -13,3 +13,4 @@ import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
 import Engine.SentStartDrainControl
+import Engine.Proofs.R9.PendingDrainStamp
