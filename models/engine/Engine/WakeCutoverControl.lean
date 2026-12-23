@@ -537,5 +537,572 @@ theorem answeredWaitCutoverControl (merge : OpaqueMerge.State) :
 
 #print axioms answeredWaitCutoverControl
 
+private def returnedIssue : Issue := {root with modeEpoch := 2}
+private def nextAttempt : Attempt := ⟨key, .architect, .pending⟩
+private def retryTicket : StartClock := ⟨key, .architect, 1⟩
+
+private def wakeCaptured (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := f, native := s.native.captureFleet s.fleet e f }
+
+private def pendingOnAnswer (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := switchWake merge true
+  let w := world s
+  wakeCaptured s (.start key 4) { s.fleet with
+    starts := put s.fleet.starts 4 (some retryTicket)
+    fleet := { fleet s with engine := { (fleet s).engine with world := { w with
+      daemon := { w.daemon with attempts := put w.daemon.attempts 4 (some nextAttempt) } } } } }
+
+private theorem noAttemptBeforePending (merge : OpaqueMerge.State) :
+    ¬ LiveOrReplacing (world (switchWake merge true)) key := by
+  rintro ⟨id, attempt, found, _, _, phase⟩
+  by_cases same : id = 3
+  · subst id
+    have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = attempt := Option.some.inj found
+    subst attempt
+    rcases phase with h | h <;> cases h
+  · change put (put (put (fun _ => none) 3 (some ⟨key, .architect, .pending⟩)) 3
+      (some ⟨key, .architect, .running⟩)) 3 (some ⟨key, .architect, .ended⟩) id = some attempt at found
+    simp [put, same] at found
+
+private theorem queuePendingOnAnswer (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (switchWake merge true) .daemon (.fleet (.start key 4)) (pendingOnAnswer merge) := by
+  let s := switchWake merge true
+  let t := pendingOnAnswer merge
+  have admitted : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have notUnanswered : ¬ (world s).openPersonWait key := by
+    rintro ⟨id, _, register, _, _, missing⟩
+    have idEq : 5 = id := Option.some.inj register
+    subst id
+    cases missing
+  have actual : TimedFleet.Step s.fleet .daemon (.start key 4) t.fleet :=
+    .start _ _ _ (fleet t) (.engine _ _ _ _ (.retryArchitect _ key 4 returnedIssue 0 rfl rfl
+      (Or.inl rfl) (List.mem_cons_self ..) rfl notUnanswered (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, admitted⟩)
+      (Nat.le_refl 0) (noAttemptBeforePending merge) rfl rfl
+  refine .fleet s (.native actual) (by intro i missing; cases missing) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
+      Or.inl ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ ?_
+  refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (4 = id ∧ key.issue = i ∧ s.fleet.starts id = none) &&
+      (t.fleet.starts id).any (fun ticket => decide (ticket.key = key)) then
+      (world s).dispatch.issues i |>.map (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
+    by_cases same : id = 4
+    · subst id
+      by_cases scope : i = 0
+      · subst i
+        have found : (⟨4, .start, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, returnedIssue, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · simp [key, Ne.symm scope] at captured
+    · simp [Ne.symm same] at captured
+  · rintro _ ⟨kind, _⟩ written
+    cases kind <;> cases written
+
+private def clearAnswered (s : RuleRunner.State) : RuleRunner.State :=
+  let w := world s
+  update s (.wakePersonWait 0) { w with daemon := { w.daemon with
+    personWaits := put w.daemon.personWaits 0 none } }
+
+private theorem nativeClearAnswer (s : RuleRunner.State)
+    (cfg : s.native.limits = some {}) (quiet : s.native.pendingInput = none)
+    (noGap : s.gap = none) (unattached : s.modeIssue = none)
+    (registered : (world s).daemon.personWaits 0 = some 5)
+    (answer : (world s).dispatch.personAnswers 5 = some ())
+    (payload : (world s).dispatch.personAsks 5 = some asked)
+    (issue : (world s).dispatch.issues 0 = some returnedIssue)
+    (held : (fleet s).hasAdmittedSlot key) (nativeOwner : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
+    RuleRunner.Step Original s .daemon (.fleet (label (.wakePersonWait 0))) (clearAnswered s) := by
+  refine lift (.wakePersonWait _ 0 5 registered answer) rfl trivial
+    ⟨5, asked, returnedIssue, registered, answer, payload, issue, rfl, Or.inl rfl⟩
+    trivial trivial noGap unattached ?_ ?_
+  · unfold RuleRunner.Rules.permitsNativeFleet
+    rw [cfg]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], 5, asked, registered, payload, answer, rfl, held,
+      Or.inl nativeOwner⟩
+  · exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+private theorem wakeUnsent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (pendingOnAnswer merge) .daemon (.fleet (label (.wakePersonWait 0)))
+      (clearAnswered (pendingOnAnswer merge)) :=
+  nativeClearAnswer _ rfl rfl rfl rfl rfl rfl rfl rfl
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩ ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩
+
+private def fencePendingWake (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := clearAnswered (pendingOnAnswer merge)
+  let f := NativeDrain.reflect s.fleet 0 returnedIssue .a2 3
+  { s with fleet := f, native := { s.native with
+    drain := s.native.drain.setControl 0 {phase := .draining .a2 .a1, epoch := 3}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem fencePendingWakeStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (clearAnswered (pendingOnAnswer merge)) .dispatch
+      (.drain (.fence 0 .a1)) (fencePendingWake merge) :=
+  .drain _ rfl (.fence _ _ 0 returnedIssue .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private abbrev retryAddr : NativeDrain.Addr := (.start, 4)
+private def retryStamp : OpaqueModeDrain.Effect := ⟨4, .start, .a2, 2⟩
+
+private def priorAuthorized (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := fencePendingWake merge
+  let rows := s.native.drain.rows 0
+  let nextRows := { rows with startCancellation := put rows.startCancellation 4 (some 3) }
+  { s with native := { s.native with drain := s.native.drain.setRows 0 nextRows } }
+
+private theorem authorizeAfterWake (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (fencePendingWake merge) .dispatch (.drain (.authorizeStartCancellation 0 4))
+      (priorAuthorized merge) := by
+  let s := fencePendingWake merge
+  have available : (s.native.drain.ledger s.fleet 0).process ≠ .crashed := by
+    change OpaqueModeDrain.Process.running ≠ .crashed
+    decide
+  exact .drain s rfl (.authorizeStartCancellation _ _ 0 4 retryStamp retryTicket
+    ⟨available, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, (by intro h; cases h)⟩, rfl⟩
+    ⟨rfl, rfl, rfl⟩ rfl rfl rfl) (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
+
+private def priorCancelled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := priorAuthorized merge
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose retryAddr .cancelled)
+  { s with fleet := NativeDrain.retireStart s.fleet 4 retryTicket, native := { s.native with drain } }
+
+private theorem cancelAfterWake (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (priorAuthorized merge) .daemon (.drain (.cancelStart 0 4))
+      (priorCancelled merge) := by
+  let s := priorAuthorized merge
+  have available : (s.native.drain.ledger s.fleet 0).process ≠ .crashed := by
+    change OpaqueModeDrain.Process.running ≠ .crashed
+    decide
+  exact .drain s rfl (.cancelStart _ _ 0 4 retryStamp retryTicket
+    ⟨available, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, (by intro h; cases h)⟩, rfl⟩
+    rfl ⟨rfl, rfl, rfl⟩ rfl rfl) (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
+
+/-- A wake can leave a real unsent replacement. A later fence and authorized
+cancellation settle that ticket while preserving the exact open answer
+duty at its original clock, on the same run and slot. -/
+theorem cancelPendingStartAfterWakeControl (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (switchWake merge true) .daemon (.fleet (.start key 4)) (pendingOnAnswer merge) ∧
+    RuleRunner.Step Original (pendingOnAnswer merge) .daemon (.fleet (label (.wakePersonWait 0)))
+      (clearAnswered (pendingOnAnswer merge)) ∧
+    (clearAnswered (pendingOnAnswer merge)).fleet.pending 4 retryTicket ∧
+    RuleRunner.Step Original (clearAnswered (pendingOnAnswer merge)) .dispatch
+      (.drain (.fence 0 .a1)) (fencePendingWake merge) ∧
+    RuleRunner.Step Original (fencePendingWake merge) .dispatch (.drain (.authorizeStartCancellation 0 4))
+      (priorAuthorized merge) ∧
+    RuleRunner.Step Original (priorAuthorized merge) .daemon (.drain (.cancelStart 0 4))
+      (priorCancelled merge) ∧
+    (priorCancelled merge).fleet.results 4 = some (.obsolete ((priorAuthorized merge).fleet.now)) ∧
+    NativeDutyDrain.source (priorCancelled merge).fleet (.work 7) = some answerDebt ∧
+    DutyOpen (priorCancelled merge) key (.work 7) ∧
+    ((priorCancelled merge).native.drain.ledger (priorCancelled merge).fleet 0).phase = .draining .a2 .a1 ∧
+    (fleet (priorCancelled merge)).occupied = (fleet (fencedWait merge)).occupied := by
+  exact ⟨queuePendingOnAnswer merge, wakeUnsent merge, ⟨rfl, rfl, rfl⟩, fencePendingWakeStep merge,
+    authorizeAfterWake merge, cancelAfterWake merge, rfl, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, rfl⟩
+
+#print axioms cancelPendingStartAfterWakeControl
+
+private def beforeSend (merge : OpaqueMerge.State) (awake : Bool) : RuleRunner.State :=
+  if awake then clearAnswered (pendingOnAnswer merge) else pendingOnAnswer merge
+
+private def sentOnAnswer (merge : OpaqueMerge.State) (awake : Bool) : RuleRunner.State :=
+  let s := beforeSend merge awake
+  let w := world s
+  wakeCaptured s (.send 4) { s.fleet with
+    sent := put s.fleet.sent 4 (some ())
+    fleet := { fleet s with engine := { (fleet s).engine with world := { w with
+      daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 4 (some key) } } } } }
+
+private theorem sendsPendingAnswer (merge : OpaqueMerge.State) (awake : Bool) :
+    RuleRunner.Step Original (beforeSend merge awake) .daemon (.fleet (.send 4)) (sentOnAnswer merge awake) := by
+  let s := beforeSend merge awake
+  let t := sentOnAnswer merge awake
+  have layout : s.modeIssue = none := by cases awake <;> rfl
+  have gap : s.gap = none := by cases awake <;> rfl
+  have stamp : (s.native.drain.rows 0).effects (.start, 4) = some retryStamp := by cases awake <;> rfl
+  have attempt : (world s).daemon.attempts 4 = some nextAttempt := by cases awake <;> rfl
+  have issue : (world s).dispatch.issues 0 = some returnedIssue := by cases awake <;> rfl
+  have pending : s.fleet.pending 4 retryTicket := by cases awake <;> exact ⟨rfl, rfl, rfl⟩
+  have quiet : s.native.pendingInput = none := by cases awake <;> rfl
+  have configured : s.native.limits = some {} := by cases awake <;> rfl
+  have actual : TimedFleet.Step s.fleet .daemon (.send 4) t.fleet :=
+    .send _ _ retryTicket _ pending (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 4 nextAttempt returnedIssue attempt rfl issue rfl) rfl) trivial ⟨0, by cases awake <;> rfl⟩)
+  have permit : Original.permitsNativeFleet s (.send 4) t.fleet := by
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [configured]
+    refine ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial, fun row known => ?_⟩
+    have same := Option.some.inj (attempt.symm.trans known)
+    subst row
+    exact ⟨Or.inl ⟨returnedIssue, issue, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩
+  refine .fleet s (.native actual) (by intro i h; rw [layout] at h; cases h)
+    gap (Or.inl rfl) (Or.inl rfl) permit ?_
+  unfold RuleRunner.Rules.permitsDrainFleet
+  rw [configured]
+  refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if id = 4 then
+      match (world s).daemon.attempts 4, (s.native.drain.rows i).effects (.start, 4) with
+      | some row, some effect =>
+        if row.key.issue = i ∧ t.fleet.sent 4 = some () then some {effect with kind := .executionGrant} else none
+      | _, _ => none
+      else none) = some effect at queued
+    by_cases exactId : id = 4
+    · subst id
+      rw [ite_eq_left rfl, attempt] at queued
+      by_cases exactIssue : i = 0
+      · subst i
+        rw [stamp] at queued
+        have same : (⟨4, .executionGrant, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, (by cases awake <;> rfl), returnedIssue, issue,
+          by cases awake <;> exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · cases old : (s.native.drain.rows i).effects (.start, 4)
+        · rw [old] at queued
+          cases queued
+        · rw [old] at queued
+          simp [nextAttempt, key, Ne.symm exactIssue] at queued
+    · rw [ite_eq_right exactId] at queued
+      cases queued
+  · rintro i ⟨kind, id⟩ written
+    cases kind <;> try cases written
+    by_cases exactId : id = 4
+    · subst id
+      change (decide (4 = 4 ∧ t.fleet.sent 4 = some ()) &&
+        ((world s).daemon.attempts 4).any (fun a => decide
+          (a.key.issue = i ∧ (world t).daemon.runtimeOutbox 4 = some a.key))) = true at written
+      rw [attempt] at written
+      have exactIssue : i = 0 :=
+        (of_decide_eq_true (Bool.and_eq_true_iff.mp written).2).1.symm
+      subst i
+      refine ⟨?_, fun absent => by rw [stamp] at absent; cases absent⟩
+      intro effect found
+      have same := Option.some.inj (stamp.symm.trans found)
+      subst effect
+      exact ⟨returnedIssue, issue, Or.inl (by cases awake <;> exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩),
+        by cases awake <;> rfl, by cases awake <;> rfl, rfl⟩
+    · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
+
+private theorem wakeAlreadySent (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (sentOnAnswer merge false) .daemon (.fleet (label (.wakePersonWait 0)))
+      (clearAnswered (sentOnAnswer merge false)) :=
+  nativeClearAnswer _ rfl rfl rfl rfl rfl rfl rfl rfl
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩ ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩
+
+private def readyAfterWake (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := clearAnswered (sentOnAnswer merge false)
+  { s with native := s.native.ingest s.fleet.now (.ready 4) }
+
+private def connectedAfterWake (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := readyAfterWake merge
+  let w := world s
+  let next := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 4 (some {nextAttempt with phase := .running})
+    architectAuthority := put w.daemon.architectAuthority key (some 4) } }
+  let f := NativeTiming.acceptReady s.fleet 4 retryTicket next
+  { s with fleet := f, native := { s.native.captureFleet s.fleet (.connected 4) f with pendingInput := none } }
+
+private theorem connectsAfterWake (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (readyAfterWake merge) .daemon (.acceptReady 4) (connectedAfterWake merge) := by
+  let s := readyAfterWake merge
+  let f := (connectedAfterWake merge).fleet
+  have guard : Original.permitsDrainFleet s (.connected 4) f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro i ⟨kind, id⟩ written
+      cases kind <;> try cases written
+      by_cases exactId : id = 4
+      · subst id
+        have flag := (Bool.and_eq_true_iff.mp written).1
+        change decide (0 = i) = true at flag
+        have exactIssue := (of_decide_eq_true flag).symm
+        subst i
+        refine ⟨?_, fun absent => by cases absent⟩
+        intro effect stored
+        have exactStamp : (⟨4, .executionGrant, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj stored
+        subst effect
+        exact ⟨returnedIssue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
+  exact .acceptReady s 4 retryTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨returnedIssue, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
+    (by change 0 < 1; decide) (.receiveRunning _ 4 nextAttempt returnedIssue rfl rfl rfl rfl rfl)
+    (by intro i h; cases h) guard
+
+private def elapsedAfterWake (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := sentOnAnswer merge true
+  wakeCaptured s .tick { s.fleet with now := s.fleet.now + 1 }
+
+private theorem advancesAfterWake (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (sentOnAnswer merge true) .daemon (.fleet .tick) (elapsedAfterWake merge) := by
+  have drain : Original.permitsDrainFleet (sentOnAnswer merge true) .tick (elapsedAfterWake merge).fleet :=
+    blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+      (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+  exact .fleet _ (.native (.tick _)) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private def timedOutAfterWake (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := elapsedAfterWake merge
+  wakeCaptured s (.timeout 4) { s.fleet with
+    fleet := s.fleet.afterFailure 4 retryTicket .firstTurnTimedOut
+    results := put s.fleet.results 4 (some (.timedOut s.fleet.now)) }
+
+private theorem timesOutAfterWake (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (elapsedAfterWake merge) .daemon (.fleet (.timeout 4)) (timedOutAfterWake merge) := by
+  have drain : Original.permitsDrainFleet (elapsedAfterWake merge) (.timeout 4) (timedOutAfterWake merge).fleet :=
+    blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+      (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+  have noSaved : ¬ (elapsedAfterWake merge).protectedReady 4 := by
+    rintro ⟨_, impossible, _⟩
+    cases impossible
+  exact .fleet _ (.native (.timeout _ 4 retryTicket ⟨rfl, rfl, rfl⟩ (by change 1 ≤ 1; decide)))
+    (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, rfl, noSaved⟩ drain
+
+/-- Both send orderings take real wake, launch and settlement events.
+The sent ticket stays unresolved through wake and connects; the unsent one
+can wake first, send, and make an ordinary first-turn timeout without
+removing the answer duty or changing its original clock. -/
+theorem wakeTicketSettlementControls (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (pendingOnAnswer merge) .daemon (.fleet (.send 4)) (sentOnAnswer merge false) ∧
+    RuleRunner.Step Original (sentOnAnswer merge false) .daemon (.fleet (label (.wakePersonWait 0)))
+      (clearAnswered (sentOnAnswer merge false)) ∧
+    (clearAnswered (sentOnAnswer merge false)).fleet.sent 4 = some () ∧
+    (clearAnswered (sentOnAnswer merge false)).fleet.pending 4 retryTicket ∧
+    RuleRunner.Step Original (clearAnswered (sentOnAnswer merge false)) .daemon
+      (.ingress (.ready 4)) (readyAfterWake merge) ∧
+    RuleRunner.Step Original (readyAfterWake merge) .daemon (.acceptReady 4) (connectedAfterWake merge) ∧
+    (world (connectedAfterWake merge)).currentArchitect key 4 ∧
+    RuleRunner.Step Original (pendingOnAnswer merge) .daemon (.fleet (label (.wakePersonWait 0)))
+      (clearAnswered (pendingOnAnswer merge)) ∧
+    (clearAnswered (pendingOnAnswer merge)).fleet.sent 4 = none ∧
+    (clearAnswered (pendingOnAnswer merge)).fleet.pending 4 retryTicket ∧
+    RuleRunner.Step Original (clearAnswered (pendingOnAnswer merge)) .daemon (.fleet (.send 4)) (sentOnAnswer merge true) ∧
+    RuleRunner.Step Original (sentOnAnswer merge true) .daemon (.fleet .tick) (elapsedAfterWake merge) ∧
+    RuleRunner.Step Original (elapsedAfterWake merge) .daemon (.fleet (.timeout 4)) (timedOutAfterWake merge) ∧
+    (fleet (timedOutAfterWake merge)).engine.failures 4 = some .firstTurnTimedOut ∧
+    NativeDutyDrain.source (timedOutAfterWake merge).fleet (.work 7) = some answerDebt := by
+  exact ⟨sendsPendingAnswer merge false, wakeAlreadySent merge, rfl, ⟨rfl, rfl, rfl⟩, .ingress _ _ rfl,
+    connectsAfterWake merge, ⟨rfl, rfl⟩, wakeUnsent merge, rfl, ⟨rfl, rfl, rfl⟩,
+    sendsPendingAnswer merge true, advancesAfterWake merge, timesOutAfterWake merge, rfl, rfl⟩
+
+#print axioms wakeTicketSettlementControls
+
+private def liveFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := committed merge
+  let f := NativeDrain.reflect s.fleet 0 root .a2 1
+  { s with fleet := f, native := { s.native with
+    drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem liveFences (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (committed merge) .dispatch (.drain (.fence 0 .a1)) (liveFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def liveSettled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  markComplete (markComplete (markComplete (markComplete (liveFenced merge) aGrant) aStart) aExecution) aAsk
+
+private theorem blankNativeDrainFrame (d : NativeDrain.State) (f t : TimedFleet.State)
+    (e : TimedFleet.Event) (queues : ∀ i addr, NativeDrain.captureQueue d f t e i addr = none)
+    (commits : ∀ i addr, NativeDrain.captureCommit f t e i addr = false) :
+    d.afterFleet f e t = d := by
+  have rowsSame : (d.afterFleet f e t).rows = d.rows := by
+    funext i
+    have sameEffects : (fun a => (NativeDrain.captureQueue d f t e i a).orElse (fun _ => (d.rows i).effects a)) =
+        (d.rows i).effects := by
+      funext a
+      simp [queues]
+    have sameReceipts : (fun a => if NativeDrain.captureCommit f t e i a then
+        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
+        (d.rows i).receipts := by
+      funext a
+      simp [commits]
+    change { d.rows i with
+      effects := fun a => (NativeDrain.captureQueue d f t e i a).orElse (fun _ => (d.rows i).effects a)
+      receipts := fun a => if NativeDrain.captureCommit f t e i a then
+        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a } = d.rows i
+    rw [sameEffects, sameReceipts]
+  cases d
+  exact congrArg (NativeDrain.State.mk _) rowsSame
+
+private theorem ordinaryUpdateKeepsDrain (s : RuleRunner.State) (e : V6.Event) (w : World)
+    (config : s.native.limits = some {}) (queues : ∀ i addr,
+      NativeDrain.captureQueue s.native.drain s.fleet (update s e w).fleet (label e) i addr = none)
+    (commits : ∀ i addr, NativeDrain.captureCommit s.fleet (update s e w).fleet (label e) i addr = false) :
+    (update s e w).native.drain = s.native.drain := by
+  change (if s.native.limits.isSome then s.native.drain.afterFleet s.fleet (label e) (update s e w).fleet
+    else s.native.drain) = s.native.drain
+  rw [config]
+  exact blankNativeDrainFrame _ _ _ _ queues commits
+
+private theorem declaredDrainStable (merge : OpaqueMerge.State) :
+    (declared merge).native.drain = (committed merge).native.drain :=
+  ordinaryUpdateKeepsDrain _ _ _ rfl
+    (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+
+private theorem acceptedDrainStable (merge : OpaqueMerge.State) :
+    (accepted merge).native.drain = (declared merge).native.drain :=
+  ordinaryUpdateKeepsDrain _ _ _ rfl
+    (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+
+private theorem departedDrainStable (merge : OpaqueMerge.State) :
+    (departedWait merge).native.drain = (accepted merge).native.drain :=
+  ordinaryUpdateKeepsDrain _ _ _ rfl
+    (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+
+private theorem twoFencesSameDrain (merge : OpaqueMerge.State) :
+    (liveFenced merge).native.drain = (fencedWait merge).native.drain := by
+  have same : (departedWait merge).native.drain = (committed merge).native.drain :=
+    (departedDrainStable merge).trans ((acceptedDrainStable merge).trans (declaredDrainStable merge))
+  exact congrArg (fun d => d.setControl 0 {phase := .draining .a2 .a1, epoch := 1}) same.symm
+
+private def completeRow (d : NativeDrain.State) (addr : NativeDrain.Addr) : NativeDrain.State :=
+  d.setRows 0 ((d.rows 0).dispose addr .completed)
+
+private theorem completionProjection (s : RuleRunner.State) (addr : NativeDrain.Addr) :
+    (markComplete s addr).native.drain = completeRow s.native.drain addr := rfl
+
+private theorem sameLedgerOldLive (merge : OpaqueMerge.State) :
+    (liveSettled merge).native.drain = (settled merge).native.drain := by
+  simp only [liveSettled, settled, completionProjection, twoFencesSameDrain]
+
+private theorem settlesLive (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (liveFenced merge) (liveSettled merge) := by
+  have a := comp (liveFenced merge) aGrant ⟨3, .admissionGrant 0, .a2, 0⟩
+    rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have b := comp (markComplete (liveFenced merge) aGrant) aStart ⟨3, .start, .a2, 0⟩
+    rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have c := comp (markComplete (markComplete (liveFenced merge) aGrant) aStart) aExecution ⟨3, .executionGrant, .a2, 0⟩
+    rfl rfl rfl (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have d := comp (markComplete (markComplete (markComplete (liveFenced merge) aGrant) aStart) aExecution)
+    aAsk ⟨5, .personAsk, .a2, 0⟩ rfl rfl rfl (by intro h; cases h)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  exact .next (.next (.next (.next .initial a) b) c) d
+
+private theorem coveredLiveEffects (merge : OpaqueMerge.State) :
+    ((liveSettled merge).native.drain.ledger (liveSettled merge).fleet 0).covered := by
+  have preserved : (liveSettled merge).native.drain.rows 0 = (withCarry merge).native.drain.rows 0 := by
+    rw [sameLedgerOldLive]
+    rfl
+  change ∀ a e, ((liveSettled merge).native.drain.rows 0).effects a = some e →
+    ∃ d, ((liveSettled merge).native.drain.rows 0).dispositions a = some d
+  rw [preserved]
+  exact ordinaryWakeCoverage merge
+
+private theorem coveredLiveWaits (merge : OpaqueMerge.State) :
+    (liveSettled merge).native.dutyDrain.covered (liveSettled merge).fleet 0 .a2 0 := by
+  constructor
+  · intro duty _ found
+    rw [NativeDutyDrain.State.frozenCut rfl] at found
+    cases duty <;> cases found
+  · intro _ _ found
+    cases found
+
+private theorem liveNoGrant (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (liveSettled merge).fleet 0 id := by
+  rintro ⟨res, held, exactId, _, _, _, pending, _⟩
+  change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+  have same : res = ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ := by simpa using held
+  subst res
+  change 3 = id at exactId
+  subst id
+  cases pending
+
+private def oldA1Row : Issue := {root with modeEpoch := 1, stepless := false}
+
+private def liveLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := liveSettled merge
+  let reflected := NativeDrain.reflect s.fleet 0 {root with modeEpoch := 1} .a1 1
+  let drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0
+    {phase := .active .a1, epoch := 1}
+  { s with
+    fleet := reflected
+    native := { s.native with drain, dutyDrain :=
+      Original.afterNativeDutyDrain s 0 reflected (.finishSwitch 0 1 .a1) } }
+
+private theorem liveSwitch (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (liveSettled merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (liveLegacy merge) := by
+  let s := liveSettled merge
+  have exactCoverage := NativeDrain.State.coveredAtSwitchOfNoneHeld s.native.drain s.fleet 0 1
+    (coveredLiveEffects merge) (liveNoGrant merge)
+  exact .drain _ rfl (.finishSwitch _ _ 0 {root with modeEpoch := 1} .a2 .a1 1 rfl (by intro h; cases h)
+    rfl rfl rfl exactCoverage) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (coveredLiveWaits merge)))
+
+private def legacyAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := liveLegacy merge
+  let w := world s
+  update s (.authorAsk 6 3) { w with agents := { w.agents with
+    personAskIntents := put w.agents.personAskIntents 6 (some asked) } }
+
+private theorem legacyAuthors (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) := by
+  let s := liveLegacy merge
+  let t := legacyAuthored merge
+  have held : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  refine lift (.authorAsk _ 6 0 3 asked oldA1Row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
+    rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, asked, rfl, ⟨oldA1Row, rfl, rfl, Or.inl rfl⟩, held, ⟨rfl, rfl⟩⟩ ?_
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (6 = id ∧ (world s).agents.personAskIntents id = none) &&
+      ((world t).agents.personAskIntents id).any (fun a => decide (a.key.issue = i)) then
+      (world s).dispatch.issues i |>.map (fun x => ⟨id, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
+    by_cases exactId : id = 6
+    · subst id
+      by_cases exactIssue : i = 0
+      · subst i
+        have stamp : (⟨6, .personAsk, .a1, 1⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, oldA1Row, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+      · have stored : (world t).agents.personAskIntents 6 = some asked := rfl
+        rw [stored] at captured
+        simp [asked, key, Ne.symm exactIssue] at captured
+    · simp [Ne.symm exactId] at captured
+  · rintro _ ⟨kind, _⟩ written
+    cases kind <;> cases written
+
+private def legacyDeclared (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := liveLegacy merge
+  let w := world s
+  update s (.declarePersonWait 0 5 3) { w with agents := { w.agents with
+    personWaitIntents := put w.agents.personWaitIntents 0 (some 5) } }
+
+private theorem legacyDeclares (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
+      (legacyDeclared merge) := by
+  refine lift (.declarePersonWait _ 5 0 3 asked oldA1Row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
+    rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, asked, rfl, rfl, ⟨oldA1Row, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩⟩ ?_
+  exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+/-- The previous authoring gate still treats the original A2 attempt as
+current by run key after an actual switch to A1. It can author a new ask
+and, independently, declare a wait on the earlier committed ask. The
+numeric attempt retains the old generation's actual start stamp. -/
+theorem preGuardStaleArchitectWaitWrites (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (liveLegacy merge) ∧
+    (world (liveLegacy merge)).currentArchitect key 3 ∧
+    (((liveLegacy merge).native.drain.rows 0).effects (.start, 3)) = some ⟨3, .start, .a2, 0⟩ ∧
+    ((liveLegacy merge).native.drain.ledger (liveLegacy merge).fleet 0).phase = .active .a1 ∧
+    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) ∧
+    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
+      (legacyDeclared merge) := by
+  have boot := ((runningFromBoot merge).next (authoredStep merge)).next (committedStep merge)
+  have common := boot.next (liveFences merge)
+  have extend {s t} (p : RuleRunner.Path Original s t)
+      (lead : RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) s) :
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) t := by
+    induction p with
+    | initial => exact lead
+    | next _ step prev => exact .next prev step
+  exact ⟨(extend (settlesLive merge) common).next (liveSwitch merge), ⟨rfl, rfl⟩, rfl, rfl,
+    legacyAuthors merge, legacyDeclares merge⟩
+
+#print axioms preGuardStaleArchitectWaitWrites
+
 end
 end Engine.V7.Contracts.Proofs.R9
