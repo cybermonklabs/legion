@@ -477,10 +477,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "captured artifact reads and approvals parse"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },
@@ -515,10 +512,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "captured artifact reads and approvals parse"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },

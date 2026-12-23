@@ -1766,5 +1766,4 @@ describe("issue component arguments", () => {
       expect(description).toContain(rule);
     }
   );
-
 });

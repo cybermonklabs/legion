@@ -7,8 +7,7 @@
  *  the spec's decision block (`awaitDecisionBlock`) and the Inbox rows the seed declares
  *  (`awaitSeededInbox`), each a read repeated until a deadline (`awaitFact`), and the live view's
  *  first frame (`agentViewRefusal`). Nothing here runs on import, and of the other e2e modules
- *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing, so
- *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
+ *  only e2e/pg-url.ts is imported, which imports nothing and opens nothing. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";

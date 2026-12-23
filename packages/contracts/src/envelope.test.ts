@@ -401,7 +401,6 @@ describe("githubJobSubject", () => {
       "notifications.github.sjawhar.legion.job.38230245571.completed"
     );
   });
-
 });
 
 // `TestDedupeKeyNamesTheUpstreamEvent` in packages/envoy/internal/contracts reads the same rows:

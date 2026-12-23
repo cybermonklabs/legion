@@ -10,7 +10,12 @@ function captured(name: string): Record<string, Json> {
   ) as Record<string, Json>;
 }
 
-const REVIEW_EVENTS = ["own_approved", "carried_approved", "plan_review_approved", "changes_requested"];
+const REVIEW_EVENTS = [
+  "own_approved",
+  "carried_approved",
+  "plan_review_approved",
+  "changes_requested",
+];
 const events = captured("events.json");
 
 function payloadOf(scenario: string): Json {
@@ -23,7 +28,10 @@ test("captured artifact reads and approvals parse", () => {
   const artifacts = captured("v1-artifact.json");
   for (const [scenario, artifact] of Object.entries(artifacts)) {
     expect<unknown>(contract.ArtifactSchema.parse(artifact), scenario).toEqual(artifact);
-    expect<unknown>(contract.ArtifactRemovedEventPayloadSchema.parse({ artifact }), scenario).toEqual({
+    expect<unknown>(
+      contract.ArtifactRemovedEventPayloadSchema.parse({ artifact }),
+      scenario
+    ).toEqual({
       artifact,
     });
     const renamed = { artifact, previous_name: "x.md" };
@@ -57,13 +65,17 @@ test("the artifact approval reader refuses an undeclared member", () => {
 
 test("captured artifact creation and version payloads parse", () => {
   const created = payloadOf("draft_created");
-  expect<unknown>(contract.WrittenArtifactCreatedEventPayloadSchema.parse(created)).toEqual(created);
+  expect<unknown>(contract.WrittenArtifactCreatedEventPayloadSchema.parse(created)).toEqual(
+    created
+  );
   expect(contract.ArtifactCreatedEventPayloadSchema.parse(created)).toEqual({
     artifact: { id: "00000000-0000-4000-8000-000000000012", slug: "draft-md", name: "draft.md" },
   });
 
   const version = payloadOf("carried_version");
-  expect<unknown>(contract.WrittenArtifactVersionEventPayloadSchema.parse(version)).toEqual(version);
+  expect<unknown>(contract.WrittenArtifactVersionEventPayloadSchema.parse(version)).toEqual(
+    version
+  );
   expect(contract.ArtifactVersionEventPayloadSchema.parse(version)).toEqual({
     artifact_id: "00000000-0000-4000-8000-000000000004",
     name: "notes.md",
@@ -74,9 +86,10 @@ test("captured artifact creation and version payloads parse", () => {
 test("written review payloads match the producer", () => {
   for (const scenario of REVIEW_EVENTS) {
     const payload = payloadOf(scenario);
-    expect<unknown>(contract.WrittenArtifactReviewEventPayloadSchema.parse(payload), scenario).toEqual(
-      payload
-    );
+    expect<unknown>(
+      contract.WrittenArtifactReviewEventPayloadSchema.parse(payload),
+      scenario
+    ).toEqual(payload);
   }
 });
 

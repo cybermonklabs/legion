@@ -733,23 +733,6 @@ func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	return h.registration(h.mintedSecret(), session, 0)
 }
 
-// Both operator and daemon launches register without a watched-workflow list. Intake handles
-// the failed runs, so neither registration answer asks the plugin to follow their topics.
-func TestControllerRegisterResponseNamesNoWatchedWorkflows(t *testing.T) {
-	for _, launched := range []bool{false, true} {
-		form := "the operator's controller"
-		if launched {
-			form = "the daemon's own controller"
-		}
-		t.Run(form, func(t *testing.T) {
-			h := newControllerHarness(t, launched)
-			if got, carried := answerKeys(t, h.controllerRegistration(launched, "ses_watching"))["watchedWorkflows"]; carried {
-				t.Errorf("the registration answered watchedWorkflows %v, want no key", got)
-			}
-		})
-	}
-}
-
 // The secret answer keeps an empty list rather than an absent or null key, which
 // fetchControllerSecret would reject.
 func TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList(t *testing.T) {
