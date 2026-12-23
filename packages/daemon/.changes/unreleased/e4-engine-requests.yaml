@@ -1,0 +1,5 @@
+kind: Added
+body: A2 session requests can resume a conversation by agent key. Cancellation waits for the reason's delivery receipt or a short grace period. A typed wait can wake on a person's answer or a named child issue's status change.
+time: 2026-12-23T13:24:42Z
+custom:
+    Issue: INFRA-3570

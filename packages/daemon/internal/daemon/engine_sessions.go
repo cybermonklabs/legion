@@ -89,6 +89,17 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			replacing, replacementRevision = true, issue.Revision
 			return nil
 		}
+		if c.SessionLost != "" && attempt.State == record.SessionStarting && attempt.RequestID != "" &&
+			attempt.AgentKey != "" && attempt.Cause != record.SessionKeyLost {
+			attempt, found, err = record.ReplaceLostEngineSession(ctx, tx, attempt.ID, c.Generation, uuid.NewString())
+			if err != nil {
+				return err
+			}
+			if !found {
+				return supervise.ErrStartLeft
+			}
+			return nil
+		}
 		session := attempt.SessionID
 		if session == "" {
 			session = uuid.NewString()
@@ -119,7 +130,11 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		}
 		return w.prepareEngineLaunch(ctx, c)
 	}
-	if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting"); err != nil {
+	cause := "starting"
+	if attempt.Cause == record.SessionKeyLost {
+		cause = record.SessionKeyLost
+	}
+	if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, cause); err != nil {
 		return start, err
 	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
@@ -137,7 +152,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	}); err != nil || !found || attempt.State != record.SessionStarting {
 		return err
 	}
-	if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
+	if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation || attempt.CancelDueAt != nil {
 		return claim.SameAgentRefusal
 	}
 	if attempt.AgentKey == "" {
@@ -147,7 +162,10 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
+		_, accepted, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
+		if err == nil && !accepted {
+			return supervise.ErrStartLeft
+		}
 		return err
 	}); err != nil {
 		return err
@@ -194,10 +212,14 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {
 		return err
 	}
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, w.clockNow())
 		return err
 	})
+	if err == nil && attempt.RequestID != "" {
+		w.signalEngineWait()
+	}
+	return err
 }
 
 func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
@@ -207,6 +229,9 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
 	for _, key := range eventKey {
 		identity += ":" + key
+	}
+	if state == record.SessionStarting && cause == record.SessionKeyLost {
+		identity += ":" + cause
 	}
 	request := engineevent.EngineSessionFactRequest{
 		// Session facts are fenced by epoch, not issue revision. The ledger hashes the whole body.

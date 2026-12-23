@@ -1075,6 +1075,12 @@ type RequestExit struct {
 	Reason     string
 }
 
+type EngineWorkDone struct {
+	Claim      claim.Token
+	Generation uint64
+	Session    string
+}
+
 // RequestTurnOutcome is the outcome of one turn, reported by the producer that ended it: the
 // pi-legion agent_end hook for an Oh My Pi session, the Claude bridge for a Claude Code one, each
 // over the claim's own HTTP route. Sequence is that producer's own count of the turns it has
@@ -1156,6 +1162,7 @@ func (RequestAskedRetry) isEvent()     {}
 func (RequestForgetSession) isEvent()  {}
 func (RequestDeliver) isEvent()        {}
 func (RequestExit) isEvent()           {}
+func (EngineWorkDone) isEvent()        {}
 func (RequestTurnOutcome) isEvent()    {}
 func (RequestCompact) isEvent()        {}
 func (CompactEnded) isEvent()          {}
@@ -1219,6 +1226,7 @@ const (
 	onForgetSession eventKind = "request_forget_session"
 	onDeliver       eventKind = "request_deliver"
 	onExit          eventKind = "request_exit"
+	onEngineDone    eventKind = "engine_work_done"
 	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
 
@@ -1322,6 +1330,8 @@ func kindOf(ev Event) eventKind {
 		return onDeliver
 	case RequestExit:
 		return onExit
+	case EngineWorkDone:
+		return onEngineDone
 	case RequestTurnOutcome:
 		return onTurnOutcome
 	case RequestCompact:
@@ -1808,6 +1818,12 @@ func fillTable(t *builder) {
 
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
+
+	t.row(onEngineDone, "release a reported session after its turn", completeEngineSession,
+		[]ClaimState{StateRetired}, StateReady, StateIdle)
+	t.ignore(onEngineDone, "the reported session is still turning, not ready, or has left",
+		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
+		StateWorking, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
 	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
@@ -3190,6 +3206,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
+	if m.deps.EngineTurnSettled != nil {
+		m.deps.EngineTurnSettled()
+	}
 	if err := m.settle(ctx); err != nil {
 		return err
 	}
@@ -3282,6 +3301,9 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // daemon never read, is a send that has not reached the agent — one waiting for the shim's hello,
 // one lost on the way — and this end is the first word that the agent can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	if m.deps.EngineTurnSettled != nil {
+		m.deps.EngineTurnSettled()
+	}
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
@@ -4555,6 +4577,28 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.revive(ctx, "deliver", d.ID == "", true, nil, StartWork{}, "", nil)
+}
+
+func completeEngineSession(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(EngineWorkDone)
+	if request.Generation != m.claim.Generation || request.Session != m.claim.Session {
+		return nil
+	}
+	conn, connected := m.deps.Conns.Conn(m.claim.Token)
+	if !connected {
+		return fmt.Errorf("cannot complete %s without its worker connection", m.claim.Token)
+	}
+	streaming, answered := m.streaming(ctx, conn)
+	if !answered {
+		return fmt.Errorf("cannot verify that %s finished its turn", m.claim.Token)
+	}
+	if streaming {
+		return nil
+	}
+	if err := m.release(ctx); err != nil {
+		return err
+	}
+	return m.retireWithEngineCause(ctx, noEnd, releaseMade, "voluntary")
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is

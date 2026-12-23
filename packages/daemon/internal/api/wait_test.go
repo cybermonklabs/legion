@@ -626,6 +626,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		{"missing wait ID", "", req.EndsOn},
 		{"missing predicates", req.WaitID, nil},
 		{"unsupported predicate", req.WaitID, []record.WaitPredicate{{Type: "issue.closed"}}},
+		{"answer without ask ID", req.WaitID, []record.WaitPredicate{{Type: "ask.answered"}}},
+		{"status without issue key", req.WaitID, []record.WaitPredicate{{Type: "issue.status_changed"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := req

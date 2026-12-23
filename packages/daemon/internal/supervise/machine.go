@@ -1616,6 +1616,7 @@ type Deps struct {
 	RecordEngineEnd     func(context.Context, Claim, string, string) error
 	RecordEngineReceipt func(context.Context, Claim) error
 	EngineOwnsIssue     func(context.Context, string) (bool, error)
+	EngineTurnSettled   func()
 	RecordClaimEnd      func(context.Context, Claim, ClaimEndKind) error
 
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
@@ -7435,6 +7436,14 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+	engineCause := "cancelled"
+	if !released {
+		engineCause = "voluntary"
+	}
+	return m.retireWithEngineCause(ctx, cause, released, engineCause)
+}
+
+func (m *Machine) retireWithEngineCause(ctx context.Context, cause string, released bool, engineCause string) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -7459,7 +7468,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 		return err
 	}
 	var eventErr error
-	if m.deps.RecordClaimEnd != nil {
+	if m.deps.RecordEngineEnd != nil {
+		eventErr = m.deps.RecordEngineEnd(ctx, m.current(), "ended", engineCause)
+	} else if m.deps.RecordClaimEnd != nil {
 		kind := ClaimEndExited
 		if released {
 			kind = ClaimEndStopped
@@ -8959,6 +8970,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestDeliver:
 		return ev.Claim
 	case RequestExit:
+		return ev.Claim
+	case EngineWorkDone:
 		return ev.Claim
 	case RequestTurnOutcome:
 		return ev.Claim

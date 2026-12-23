@@ -404,6 +404,7 @@ var openTables = map[string]string{
 	"engine_watermarks":           "the last committed Dispatch journal page applied by each project reader",
 	"session_attempts":            "engine-owned session intents; the attempt row fences the launch and its receipt",
 	"declared_waits":              "engine-owned waits serialized by the session attempt row",
+	"engine_wait_signals":         "typed Dispatch wait signals, ordered by project event sequence",
 	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",
 	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
 	"state_publication":           "the project's last published state event, one row a project",

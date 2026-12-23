@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,20 +27,26 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return
 	}
-	if !s.waitFields(w, r, held.Token, field{"waitId", req.WaitID}) {
-		return
-	}
-	if len(req.EndsOn) == 0 {
-		s.refuseBadBody(w, r, errors.New("endsOn must contain at least one predicate"))
+	id := req.WaitID
+	if req.EndsOn == nil && id == "" {
+		id = uuid.NewString()
+	} else if req.EndsOn == nil || strings.TrimSpace(id) == "" {
+		s.refuseBadBody(w, r, errors.New("waitId and endsOn must be supplied together"))
 		return
 	}
 	for _, predicate := range req.EndsOn {
-		if predicate.Type != "work.obligation_opened" {
-			s.refuseBadBody(w, r, errors.New("endsOn must name work.obligation_opened predicates"))
-			return
+		switch predicate.Type {
+		case "work.obligation_opened":
+			continue
+		case "ask.answered", "issue.status_changed":
+			if strings.TrimSpace(predicate.ID) != "" {
+				continue
+			}
 		}
+		s.refuseBadBody(w, r, errors.New("endsOn must name a work obligation, an ask ID, or a child issue key"))
+		return
 	}
-	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
+	declared := record.EngineWait{ID: id, Issue: held.Issue, SessionID: held.Session,
 		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
 	var stored record.EngineWait
 	var accepted bool

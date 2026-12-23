@@ -9,6 +9,7 @@ import {
   type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
+  typedWaitParameters,
 } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
@@ -28,7 +29,7 @@ export const LEGION_TOOL_NAME = "legion"
 /** The tool as `tools/list` declares it: one object schema, `op` choosing one of the phase ops
  * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets, `report_defect` and
  * `submit_review` among them. */
-export function legionToolDefinition() {
+export function legionToolDefinition(mode?: string) {
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
@@ -40,7 +41,13 @@ export function legionToolDefinition() {
         PHASE_OP_SENTENCES.submitReview +
         PHASE_OP_SENTENCES.readBuild,
     }),
-    inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),
+    inputSchema: z.toJSONSchema(
+      z.object({
+        op: z.enum(PHASE_OPS),
+        ...phaseOpParameters(z),
+        ...(mode === "a2" ? typedWaitParameters(z) : {}),
+      }),
+    ),
   }
 }
 

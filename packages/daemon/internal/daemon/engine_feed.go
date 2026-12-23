@@ -120,8 +120,13 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		return err
 	}
 	switch fact := event.Value.(type) {
-	case *engineevent.WorkObligationOpenedEngine:
+	case *engineevent.WorkObligationOpenedEngine, *engineevent.AskAnsweredEngine,
+		*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine:
 		w.signalEngineWait()
+	case *engineevent.WorkReportRecordedEngine:
+		if !fact.Payload.Late && fact.Payload.SessionAttempt != nil {
+			w.signalEngineWait()
+		}
 	case *engineevent.WorkSessionRequestedEngine:
 		return w.applyA2SessionRequest(ctx, fact)
 	}
@@ -169,7 +174,9 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 	case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine,
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
-		*engineevent.WorkObligationCancelledEngine:
+		*engineevent.WorkObligationCancelledEngine, *engineevent.AskAnsweredEngine,
+		*engineevent.WorkSessionCancelledEngine, *engineevent.WorkSessionCancelDeliveredEngine,
+		*engineevent.WorkReportRecordedEngine:
 	default:
 		return event, nil
 	}
@@ -188,8 +195,27 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	switch fact := event.Value.(type) {
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
-		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)
-		return err
+		changed, err := record.ApplyEngineIssueStatus(ctx, tx, issue)
+		if err != nil || !changed {
+			return err
+		}
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, "")
+	case *engineevent.AskAnsweredEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.AskID)
+	case *engineevent.WorkSessionCancelledEngine:
+		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, engineCancelGrace)
+	case *engineevent.WorkSessionCancelDeliveredEngine:
+		return scheduleEngineCancellation(ctx, tx, event, fact.Payload.RequestID, fact.CommittedAt, 0)
+	case *engineevent.WorkReportRecordedEngine:
+		if event.Mode != "a2" || fact.Payload.Late || fact.Payload.SessionAttempt == nil {
+			return nil
+		}
+		at, err := time.Parse(time.RFC3339Nano, fact.CommittedAt)
+		if err != nil {
+			return fmt.Errorf("decode report committed_at: %w", err)
+		}
+		return record.MarkEngineReportCompleted(ctx, tx, event.IssueKey, fact.Payload.RequestID,
+			*fact.Payload.SessionAttempt, event.RunEpoch, event.ModeEpoch, at)
 	case *engineevent.IssueLabelsChangedEngine:
 		issue.Legion = fact.Payload.Legion
 		_, err := record.ApplyEngineIssueLabels(ctx, tx, issue)

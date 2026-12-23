@@ -83,9 +83,15 @@ func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeli
 			delete(retries, key)
 		}
 	}
+	cancelDeadline, cancellations := w.settleEngineCancellations(ctx)
+	completions := w.settleEngineCompletions(ctx)
+	starts := w.settleEngineStarts(ctx)
 	firstTurns := w.deliverEngineFirstTurns(ctx, retries)
 	deadline, err := w.settleEngineWaits(ctx, retries)
-	return retries.next(deadline), errors.Join(firstTurns, err)
+	if cancelDeadline != nil && (deadline == nil || cancelDeadline.Before(*deadline)) {
+		deadline = cancelDeadline
+	}
+	return retries.next(deadline), errors.Join(cancellations, completions, starts, firstTurns, err)
 }
 
 func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {
@@ -139,7 +145,8 @@ func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.Eng
 	}); err != nil {
 		return err
 	}
-	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID {
+	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID ||
+		attempt.CancelDueAt != nil || attempt.CompletedAt != nil {
 		return nil
 	}
 	if err := w.sendEngineTurn(ctx, wait.SessionID, "engine-wait:"+wait.AttemptID+":"+wait.ID,

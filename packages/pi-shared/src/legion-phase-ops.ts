@@ -301,8 +301,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
-      endsOn: LegionEngineWaitRequest.shape.endsOn.optional(),
-      waitId: LegionEngineWaitRequest.shape.waitId.optional(),
+      ends_on: LegionEngineWaitRequest.shape.endsOn.optional(),
+      wait_id: LegionEngineWaitRequest.shape.waitId.optional(),
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -434,7 +434,7 @@ type KeysOf<T> = T extends unknown ? keyof T : never;
 /** The fields the phase ops take, every op's but `op` itself. */
 export type PhaseOpField = Exclude<
   KeysOf<z.input<typeof PhaseOpArguments>>,
-  "op" | "endsOn" | "waitId"
+  "op" | "ends_on" | "wait_id"
 >;
 
 /**
@@ -449,7 +449,7 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   const fields: Record<string, z.ZodType> = {};
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
-      if (name === "op" || name === "endsOn" || name === "waitId") continue;
+      if (name === "op" || name === "ends_on" || name === "wait_id") continue;
       fields[name] = hostField(api, name, declared).optional();
     }
   }
@@ -458,17 +458,11 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   return byField;
 }
 
-const engineWaitFields = {
-  endsOn: LegionEngineWaitRequest.shape.endsOn,
-  waitId: LegionEngineWaitRequest.shape.waitId,
-};
-const EngineWaitArguments = z.object(engineWaitFields);
-
 export function typedWaitParameters(host: unknown) {
   const api = zodSchemaApi(host);
   return {
-    endsOn: hostField(api, "endsOn", engineWaitFields.endsOn).optional(),
-    waitId: hostField(api, "waitId", engineWaitFields.waitId).optional(),
+    ends_on: hostField(api, "ends_on", LegionEngineWaitRequest.shape.endsOn).optional(),
+    wait_id: hostField(api, "wait_id", LegionEngineWaitRequest.shape.waitId).optional(),
   };
 }
 
@@ -1092,15 +1086,21 @@ export async function executePhaseOp(
     case "read_release_records":
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
+      const typed = runtime.engineWait || (runtime.env ?? process.env).LEGION_ISSUE_MODE === "a2";
+      if (args.wait_id !== undefined && args.ends_on === undefined) {
+        throw new Error("wait_id requires ends_on");
+      }
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(runtime.engineWait ? EngineWaitArguments.parse(args) : {}),
+        ...(args.ends_on === undefined
+          ? {}
+          : { waitId: args.wait_id ?? crypto.randomUUID(), endsOn: args.ends_on }),
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      if (!typed && args.ends_on === undefined) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
     }
     case "handoff_complete": {

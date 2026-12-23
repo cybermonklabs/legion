@@ -11,13 +11,30 @@ import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 /** The pane's session id, as its Dispatch state directory is named. */
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
+
+test("Claude advertises typed wait fields only for A2 sessions", () => {
+  const legacy = legionToolDefinition("a1").inputSchema
+  const engine = legionToolDefinition("a2").inputSchema
+  expect(legacy.properties).not.toHaveProperty("ends_on")
+  expect(engine.properties).toHaveProperty("wait_id")
+  expect(engine.properties).toMatchObject({
+    ends_on: {
+      type: "array",
+      items: {
+        properties: {
+          type: { enum: expect.arrayContaining(["ask.answered", "issue.status_changed"]) },
+        },
+      },
+    },
+  })
+})
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 async function daemonFixture(name: string): Promise<unknown> {
