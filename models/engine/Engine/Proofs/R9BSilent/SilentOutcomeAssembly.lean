@@ -6,10 +6,20 @@ import Engine.Proofs.R9BSilent.RetainedSilence
 import Engine.Proofs.R9BSilent.SilenceAlternatives
 import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9BSilent.Continuation
+import Engine.Proofs.R9BDrain.TerminalClassify
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
 open Engine.V6 TimedFleet
+
+private theorem selectedTerminalLossWritesReplacement (r : Runner Original) (m : Nat) (key : EscalationKey)
+    (current : (timed (r.state m)).current key)
+    (lost : ¬ (timed (r.state (m+1))).current key) : IssueReplaced r (m+1) key := by
+  obtain ⟨_, _, _, stopped | ⟨_, _, _, _, _, _, _, _, closed⟩⟩ := R9BDrain.terminalOfCurrentLoss r m key current lost
+  · obtain ⟨row, actor, _, _, found⟩ := stopped
+    exact ⟨_, found, Or.inr (Or.inl ⟨_, rfl, rfl⟩)⟩
+  · obtain ⟨row, _, _, _, found⟩ := closed
+    exact ⟨_, found, Or.inl rfl⟩
 
 /-- Normalized silence cases: durability, real first reader loss, the
 original nudge and its actual replacement. The two continuation arguments
@@ -89,7 +99,10 @@ theorem silentReplacementFromExactContinuations (r : Runner Original) (input : I
       have switched := cutovers m id owed _ target fence (currentAt m after) held (known m after)
         (fun k lower => ⟨sameRun k (Nat.le_trans after lower), noDecision k (Nat.le_trans after lower), notWaiting k (Nat.le_trans after lower)⟩)
       exact noOutcome (Or.inr ⟨m, after, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl switched))))⟩)
-    · exact sameRun (m+1) (Nat.le_trans after (Nat.le_succ _)) replaced
+    · have lost : ¬ (timed (r.state (m+1))).current owed.key := fun still =>
+        currentIssueCannotAlreadyBeReplaced r boot (m+1) owed.key still replaced
+      exact sameRun (m+1) (Nat.le_trans after (Nat.le_succ _))
+        (selectedTerminalLossWritesReplacement r m owed.key (currentAt m after) lost)
     · obtain ⟨departed, ended, kept, openNext, sameNudge, owedNext⟩ := actualOrdinaryEndKeepsSilentDebt r input boot causal temporal.1
         limits m (config m) id owed reader ordinary reading (known m after) (noDecision m after)
       exact depart (Or.inl ordinary) departed ended kept openNext sameNudge owedNext
