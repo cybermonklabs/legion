@@ -618,6 +618,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindControllerNotice: "",
 		OutboxKindDispatchStatus:   "",
 		OutboxKindDispatchMessage:  "",
+		OutboxKindEngineRequest:    "",
+		OutboxKindEngineRunStop:    "",
 		OutboxKindGateSeed:         "",
 		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
 		// does, and starts no turn (dispatch://INFRA-3320).

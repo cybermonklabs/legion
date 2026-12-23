@@ -32,6 +32,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/listenfd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -2982,6 +2983,13 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
+	case r.URL.Path == "/api/v2/engine/snapshot" && r.URL.Query().Get("project") == project:
+		body = engineevent.EngineSnapshot{
+			Project: project, Rank: engineevent.EngineSnapshotRank{OrderedKeys: []string{}},
+			Issues: []engineevent.EngineSnapshotIssue{}, Obligations: []engineevent.EngineSnapshotObligation{},
+			SessionRequests: []engineevent.EngineSnapshotSessionRequest{}, Plans: []engineevent.EngineSnapshotPlan{},
+			ArchitectAuthority: []engineevent.EngineSnapshotAuthority{},
+		}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&

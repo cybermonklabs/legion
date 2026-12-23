@@ -5,17 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Each kind of status row makes its write through one client call, and only the todo that starts a
@@ -48,6 +52,124 @@ func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 			if got := (calls{len(client.markedWrites), len(client.statuses), len(client.handOvers)}); got != want {
 				t.Fatalf("the write of a %q row made %d marked writes, %d PATCH writes and %d hand-overs, want %d, %d and %d",
 					kind, got.marked, got.patched, got.handedOver, want.marked, want.patched, want.handedOver)
+			}
+		})
+	}
+}
+
+func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
+	for _, writer := range []string{"close-on-checks", "close-on-checks after gap", "person", "unmatched daemon"} {
+		t.Run(writer, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			const issue = "LEGION-208"
+			now := time.Now().UTC()
+			transact := func(apply func(context.Context, pgx.Tx) error) {
+				t.Helper()
+				if err := store.Transact(ctx, pool, apply); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transact(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+					Status: "testing", Revision: 4, RunEpoch: 1, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 1})
+				return err
+			})
+			localStatus, localPhase := "testing", phase.Verifying
+			if writer != "person" {
+				localStatus, localPhase = "done", phase.Done
+			}
+			putOutboxIssue(t, pool, records, record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: issue,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: localPhase,
+				Generation: 1, Status: localStatus, LingerUntil: &now})
+			root := mustClaimToken(t, issue, claim.RoleArchitect)
+			worker := mustClaimToken(t, issue, claim.RoleImplementer)
+			for _, token := range []claim.Token{root, worker} {
+				seedSessionClaim(t, pool, string(token), "legion", issue, issue, "session-"+string(token))
+			}
+			if _, err := pool.Exec(ctx, `update claims set run_epoch = 1 where issue = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update claims set role = 'implementer' where token = $1`, worker); err != nil {
+				t.Fatal(err)
+			}
+			client := &outboxDispatch{issue: dispatch.Issue{Key: issue, Status: "testing", LastSeq: 4}, markedAnswers: []markedAnswer{{landed: true}}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now}
+			var event engineevent.IssueStatusChangedEngine
+			event.Type, event.Project, event.IssueKey, event.EventSeq = "issue.status_changed", "LEGION", issue, 2
+			event.Revision, event.RunEpoch, event.Mode, event.ModeEpoch = 5, 2, "a1", 1
+			event.CommittedAt = now.Format(time.RFC3339Nano)
+			event.Payload.OldStatus, event.Payload.NewStatus = "testing", "done"
+			event.Payload.PreviousRunEpoch, event.Payload.Reason = 1, "close"
+			event.Payload.WriterKind = "person"
+			if writer != "person" {
+				payload := record.CloseStatusWrite("done", "testing", "", 1)
+				row := mustOutboxRow(t, issue, payload, now)
+				row.Payload = []byte(`{"kind":"close","status":"done","observedStatus":"testing","closeGeneration":1,"closedOnChecks":true}`)
+				row = leasedOutboxRow(t, pool, records, row)
+				if err := runner.execute(ctx, row); err != nil {
+					t.Fatalf("write checked close: %v", err)
+				}
+				if len(client.markedWrites) != 1 {
+					t.Fatalf("checked close sent %d marked writes; want exactly one", len(client.markedWrites))
+				}
+				marker := client.markedWrites[0].writeID
+				if writer == "unmatched daemon" {
+					marker = uuid.NewString()
+				}
+				event.Payload.WriterKind, event.Payload.RequestID = "daemon", &marker
+			}
+			wire, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION"}
+			if writer == "close-on-checks after gap" {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case "/api/v2/engine/snapshot":
+						fmt.Fprintf(w, `{"project":"LEGION","watermark":2,"issues":[{"issue_key":%q,"status":"done","revision":5,"run_epoch":2,"mode":"a1","mode_epoch":1,"legion":true,"created_at":%q}],"rank":{"ordered_keys":[]},"obligations":[],"session_requests":[],"plans":[],"architect_authority":[]}`,
+							issue, now.Format(time.RFC3339Nano))
+					case "/api/v2/engine/events":
+						fmt.Fprintf(w, `{"events":[%s],"next_after":2}`, wire)
+					default:
+						t.Errorf("unexpected Dispatch read %s", r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				w.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+				if _, err := w.loadEngineSnapshot(ctx, 2); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				watermark := int64(1)
+				if err := w.consumeEngineDelivery(ctx, &watermark, "dispatch.engine.issue.status_changed", wire); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stops []string
+			if err := pool.QueryRow(ctx, `select coalesce(array_agg(payload->>'claim' order by payload->>'claim'), '{}')
+				from outbox where issue = $1 and kind = 'engine_run_stop'`, issue).Scan(&stops); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{string(root), string(worker)}
+			ownClose := strings.HasPrefix(writer, "close-on-checks")
+			if ownClose {
+				want = []string{string(worker)}
+			}
+			if !slices.Equal(stops, want) {
+				t.Fatalf("done by %s stopped %v, want %v", writer, stops, want)
+			}
+			claim := supervise.Claim{Issue: issue, Token: root}
+			if err := w.checkEngineLaunch(ctx, claim); (err == nil) != ownClose {
+				t.Fatalf("linger claim after %s: %v; want allowed = %t", writer, err, ownClose)
+			}
+			claim.Pending = &supervise.Delivery{Phase: phase.Implementing, Generation: 1}
+			if err := w.checkEngineLaunch(ctx, claim); err == nil {
+				t.Fatalf("done by %s accepted an old phase delivery", writer)
 			}
 		})
 	}
