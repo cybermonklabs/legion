@@ -45,3 +45,6 @@ import Engine.Proofs.R9BSilent.DispositionWriter
 import Engine.Proofs.R9BSilent.RestoredDrainOutcome
 import Engine.Proofs.R9BSilent.AdmittedTypedCoverage
 import Engine.Proofs.R9BSilent.AdmittedConclusion
+import Engine.Proofs.R9BSilent.FirstNudgeInstall
+import Engine.Proofs.R9BSilent.NudgeInstallHistory
+import Engine.Proofs.R9BSilent.ReaderEndEvent

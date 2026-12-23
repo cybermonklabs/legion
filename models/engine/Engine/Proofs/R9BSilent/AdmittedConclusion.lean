@@ -9,7 +9,7 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
-private theorem firstWitness (predicate : Nat → Prop) (start bound : Nat)
+theorem firstWitness (predicate : Nat → Prop) (start bound : Nat)
     (one : ∃ k, start ≤ k ∧ k ≤ bound ∧ predicate k) :
     ∃ k, start ≤ k ∧ k ≤ bound ∧ predicate k ∧ ∀ j, start ≤ j → j < k → ¬ predicate j := by
   classical
@@ -48,7 +48,7 @@ private theorem attachedAbortFromDispatch {s t : RuleRunner.State} {p epoch}
   cases ‹OpaqueModeDrain.Step _ _ _ _ _›
   rfl
 
-private theorem drainExitFromDispatch (r : Runner Original) (m issue : Nat)
+theorem drainExitFromDispatch (r : Runner Original) (m issue : Nat)
     (exit : Outbox.DrainExitLabel (r.state m) (r.event m) issue) : r.owner m = .dispatch := by
   have pinned : r.policy m = Original := by simp [Runner.policy]
   rcases exit with ⟨ep, target, finish⟩ | ⟨ep, abort⟩ | ⟨_, ⟨ep, target, finish⟩ | ⟨ep, abort⟩⟩
@@ -62,6 +62,9 @@ private theorem drainExitFromDispatch (r : Runner Original) (m issue : Nat)
   · have edge := r.nativeStepAt m _ abort (by intro _ impossible; cases impossible)
     rw [pinned] at edge
     exact attachedAbortFromDispatch edge
+
+#print axioms firstWitness
+#print axioms drainExitFromDispatch
 
 /-- After an actual A2 fence of an admitted run, a still-current reservation
 with recordable frozen typed sources reaches its first actual compare-and-set.
