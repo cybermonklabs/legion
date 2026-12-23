@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch issue records carry the workflow mode and epochs. Readers accept records from older servers that omit those fields.
+time: 2026-12-23T07:20:32Z
+custom:
+  Issue: INFRA-3570

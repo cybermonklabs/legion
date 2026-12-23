@@ -99,6 +99,20 @@
     "last_seq": {
       "type": "integer"
     },
+    "mode": {
+      "enum": [
+        "a1",
+        "a2"
+      ],
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_state": {
+      "type": "string"
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -170,6 +184,10 @@
         "null",
         "string"
       ]
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
     },
     "status": {
       "type": "string"

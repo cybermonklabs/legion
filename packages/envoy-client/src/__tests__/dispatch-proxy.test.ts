@@ -2592,6 +2592,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   createProject: "project",
   turnOnProvenSessions: "project-update",
   turnOffProvenSessions: "project-update",
+  updateProjectDefaultMode: "project-update",
   related: "related",
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",

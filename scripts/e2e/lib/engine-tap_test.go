@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	reportSubject = "notifications.dispatch.engine.X.X-1.work.report_recorded"
+	reportSubject = "notifications.dispatch.engine.DEMO.DEMO-1.work.report_recorded"
 	issueSubject  = "notifications.dispatch.issue.DEMO.DEMO-1.work.report_recorded"
 )
 
@@ -28,7 +28,7 @@ func TestTapChecksEngineReport(t *testing.T) {
 			wantKeys: []string{"late", "obligation_id", "outcome", "request_id", "session_attempt", "work_round"},
 		},
 		{
-			name: "first extra key is reported and the row is kept", subject: reportSubject, body: withExtra,
+			name: "first extra key precedes owner checks", subject: "notifications.dispatch.engine.X.X-1.work.report_recorded", body: withExtra,
 			wantError: "/payload/evidence", wantKeys: []string{"evidence", "late", "obligation_id", "outcome", "request_id", "session_attempt", "work_round", "z_extra"},
 		},
 		{
@@ -43,6 +43,11 @@ func TestTapChecksEngineReport(t *testing.T) {
 		{
 			name: "valid body on a different event subject", subject: "notifications.dispatch.engine.DEMO.DEMO-1.issue.labels_changed",
 			body: valid, wantError: "issue.labels_changed.engine",
+			wantKeys: []string{"late", "obligation_id", "outcome", "request_id", "session_attempt", "work_round"},
+		},
+		{
+			name: "valid body on another issue", subject: "notifications.dispatch.engine.DEMO.DEMO-2.work.report_recorded",
+			body: valid, wantError: "issue_key",
 			wantKeys: []string{"late", "obligation_id", "outcome", "request_id", "session_attempt", "work_round"},
 		},
 	} {
@@ -69,16 +74,24 @@ func TestTapChecksWrappedEngineReports(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		payload   any
+		summary   *string
 		wantError string
 	}{
-		{"Envoy string payload", string(valid), ""},
-		{"Envoy object payload", json.RawMessage(valid), ""},
-		{"invalid event inside Envoy payload", string(invalid), "/payload/evidence"},
+		{name: "Envoy string payload", payload: string(valid)},
+		{name: "Envoy object payload with an empty summary", payload: json.RawMessage(valid), summary: new(string)},
+		{name: "invalid event inside Envoy payload", payload: string(invalid), wantError: "/payload/evidence"},
+		{name: "nonempty summary on the wrapper", payload: string(valid), summary: new("synthetic answer text"), wantError: "/payload_summary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wire, err := json.Marshal(map[string]any{
+			wrapper := map[string]any{
 				"event_id": "transport-1", "source": "dispatch", "topic": reportSubject, "payload": tc.payload,
-			})
+			}
+			keys := []string{"event_id", "payload", "source", "topic"}
+			if tc.summary != nil {
+				wrapper["payload_summary"] = *tc.summary
+				keys = []string{"event_id", "payload", "payload_summary", "source", "topic"}
+			}
+			wire, err := json.Marshal(wrapper)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,8 +99,21 @@ func TestTapChecksWrappedEngineReports(t *testing.T) {
 			if row.EventID != "dispatch-1" || row.EventSeq.String() != "1" || row.Type != "work.report_recorded" {
 				t.Fatalf("recorded %+v, want the inner event's metadata", row)
 			}
+			if !slices.Equal(row.EnvelopeKeys, keys) {
+				t.Fatalf("recorded wrapper keys %v, want %v", row.EnvelopeKeys, keys)
+			}
 		})
 	}
+}
+
+func TestTapRejectsShortEngineEnvelope(t *testing.T) {
+	wire, err := json.Marshal(map[string]any{
+		"id": "transport-1", "payload": json.RawMessage(engineFixture(t, "work.report_recorded.engine")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tapRow(t, reportSubject, wire, "/id")
 }
 
 func TestTapRecordsLegacyDispatchEnvelope(t *testing.T) {
@@ -107,12 +133,13 @@ func TestTapRecordsLegacyDispatchEnvelope(t *testing.T) {
 }
 
 type observedTapRow struct {
-	Subject     string          `json:"subject"`
-	EventID     string          `json:"event_id"`
-	EventSeq    json.Number     `json:"event_seq"`
-	Type        string          `json:"type"`
-	PayloadKeys []string        `json:"payload_keys"`
-	Payload     json.RawMessage `json:"payload"`
+	Subject      string          `json:"subject"`
+	EventID      string          `json:"event_id"`
+	EventSeq     json.Number     `json:"event_seq"`
+	Type         string          `json:"type"`
+	PayloadKeys  []string        `json:"payload_keys"`
+	EnvelopeKeys []string        `json:"envelope_keys"`
+	Payload      json.RawMessage `json:"payload"`
 }
 
 func tapRow(t *testing.T, subject string, wire []byte, wantError string) observedTapRow {

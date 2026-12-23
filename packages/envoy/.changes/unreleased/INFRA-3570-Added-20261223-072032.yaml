@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch records the workflow mode and epochs on each issue. The project default applies to new issues only. A project daemon can read the engine event feed in commit order without replacing its existing event subscriptions.
+time: 2026-12-23T07:20:32Z
+custom:
+  Issue: INFRA-3570

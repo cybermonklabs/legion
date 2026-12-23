@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,9 +113,6 @@ type routing struct {
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
 //
-// Test-held types ($5) must be absent from the due candidates and the owner window. Otherwise
-// they could use up the batch limit or be settled as blockers even without a send.
-//
 // A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
 // as every ownerless row is; its last two columns are the key and project of the issue its
 // payload names (recordIssue), null for every other row and for a record whose issue is gone.
@@ -123,7 +122,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
-		  and ($5::text[] is null or type <> all($5))
+		  /* test publication hold */
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		order by id
@@ -133,7 +132,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
-		  and ($5::text[] is null or type <> all($5))
+		  /* test publication hold */
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
@@ -159,7 +158,6 @@ const readBatchSQL = `
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
-			  and ($5::text[] is null or e.type <> all($5))
 			order by e.id
 			limit $1
 		) w
@@ -181,7 +179,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, '')
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -193,6 +191,25 @@ const readBatchSQL = `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+// A held row stops its owner from being selected at all. Treating it as absent
+// from the owner window would let later rows overtake it and settle its chain.
+// An ownerless row still holds only itself.
+func withTestPublishHold(query, typesArg string) string {
+	filter := strings.ReplaceAll(`
+		  and events.type <> all(HOLD_TYPES::text[])
+		  and not exists (
+			select 1 from events held
+			where held.published_at is null
+			  and (held.payload ->> 'pending') is distinct from 'true'
+			  and held.type = any(HOLD_TYPES::text[])
+			  and coalesce(held.issue_key, held.artifact_id::text, held.project_key)
+			      = coalesce(events.issue_key, events.artifact_id::text, events.project_key)
+		  )`, "HOLD_TYPES", typesArg)
+	return strings.ReplaceAll(query, "/* test publication hold */", filter)
+}
+
+var readHeldBatchSQL = withTestPublishHold(readBatchSQL, "$5")
 
 // readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
 // writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after
@@ -213,7 +230,12 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, deps.HoldPublishTypes)
+	var rows pgx.Rows
+	if len(deps.HoldPublishTypes) == 0 {
+		rows, err = deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+	} else {
+		rows, err = deps.Store.Pool.Query(ctx, readHeldBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, deps.HoldPublishTypes)
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -223,6 +245,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
+		var engine json.RawMessage
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -248,6 +271,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&engine,
+			&item.event.EngineProject,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -261,6 +286,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			pending = append(pending, item)
 			stopped = true
 			continue
+		}
+		if len(engine) != 0 {
+			item.event.Engine = engine
 		}
 		if owner != nil {
 			item.owner = *owner

@@ -157,6 +157,18 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 	}
 }
 
+func TestEngineSubjectsNameTheirProject(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{
+		"notifications.dispatch.engine.INFRA.project.rank.committed",
+		"notifications.dispatch.engine.INFRA.INFRA-12.issue.status_changed",
+	} {
+		if project, repo, ok := SubjectProject(subject); project != "INFRA" || repo != "" || !ok {
+			t.Errorf("SubjectProject(%q) = %q, %q, %v; want INFRA, empty repository, true", subject, project, repo, ok)
+		}
+	}
+}
+
 func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
