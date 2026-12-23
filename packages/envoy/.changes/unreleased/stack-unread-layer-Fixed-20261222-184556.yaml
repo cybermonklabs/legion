@@ -19,9 +19,11 @@ body: |-
   was not read. It names the unread queue place only if those outcomes disagree.
   An unread rank loan from an upper layer leaves an outcome Not judged if it changes a
   hold, a landing run's verdict, the choice at a shared head, or who gets a scarce queue place.
-  For a shared head or a scarce queue allocation whose order could change, the window
-  tests at most four unread lenders together. Past that limit it names all those facts
-  and reports Not judged instead of testing more combinations.
+  For a shared head, the window tests at most four unread lenders together.
+  The queue cap considers both unread rank loans and Not judged heads without a place
+  already counted. It keeps a pass or wait only if every allocation agrees. Beyond
+  four loans and possible heads in total, it names the unread facts instead of replaying
+  the allocations.
   A known base conflict applies even to a request whose own run did not ask that question;
   it no longer takes a place under the queue cap.
 time: 2026-12-22T18:45:56Z

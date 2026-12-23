@@ -56,37 +56,50 @@ func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	return s
 }
 
-// capCandidate is a head the queue cap ranks: no subject at it is queued or may be (mayBeQueued),
-// every other rule passes each one, and subjects lists the places in the window of those every
-// other rule frees (Free). Each of them takes a place in the queue, since the head's one check
-// frees them all. ready is whether one of them is ready; sources is the effective ranks of the
+// capCandidate is a head the queue cap ranks. Its subjects pass every other rule, or could
+// pass in the hypothetical allocation (chooseCapWithPossible). Each takes a place if it passes.
+// ready is whether one of them is ready; sources is the effective ranks of the
 // ready ones, or of every one where none is ready, each place once; since is the earliest time a
 // ready one became ready (zero where none, or no time recorded); number is the lowest number
 // among them. below is the layers under them in their landing runs (chain), bottom first, at
 // another head and not queued: GitHub queues a layer of a stack with every layer below it, and a
 // layer enters only after those below it.
 type capCandidate struct {
-	head     int
-	subjects []int
-	ready    bool
-	sources  []int
-	lenders  []int
-	since    time.Time
-	number   int
-	below    []int
+	head       int
+	subjects   []int
+	ready      bool
+	sources    []int
+	lenders    []int
+	since      time.Time
+	number     int
+	below      []int
+	unread     facts
+	unreadRank bool // A possible candidate can assume an unread rank is above known ranks.
 }
 
-// candidate is head h, at place k of the heads, as the cap ranks it, or false where the cap does
-// not judge it: a subject at it is held or not judged, or none is free.
-func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
+// possibleCapMember is the policy filter for subjects a possible head could free.
+func possibleCapMember(j judgement) bool {
+	return j.kind == NotJudged
+}
+
+// candidate is head h as the cap ranks it. A held head cannot take a place.
+func (w *window) candidate(k int, h headJudgement, possible bool) (capCandidate, bool) {
 	c := capCandidate{head: k}
+	mayBeReady := func(i int) bool {
+		return w.rankReady(i) || possible && w.unreadLayer[i].Unread != ""
+	}
 	for m, j := range h.judged {
-		switch j.kind {
-		case Held, NotJudged:
+		if j.kind == Held || j.kind == NotJudged && (!possible || !possibleCapMember(j)) {
 			return capCandidate{}, false
-		case Free:
-			c.subjects = append(c.subjects, h.members[m])
-			c.ready = c.ready || w.rankReady(h.members[m])
+		}
+		if j.kind != Free && !possibleCapMember(j) {
+			continue
+		}
+		i := h.members[m]
+		c.subjects = append(c.subjects, i)
+		c.ready = c.ready || mayBeReady(i)
+		if possible {
+			c.unread.merge(j.unread)
 		}
 	}
 	for _, i := range c.subjects {
@@ -95,7 +108,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 				c.below = append(c.below, x)
 			}
 		}
-		ready := w.rankReady(i)
+		ready := mayBeReady(i)
 		if c.ready && !ready {
 			continue
 		}
@@ -112,6 +125,9 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 		if since := w.readiness[i].Since; ready && !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
 			c.since = since
 		}
+	}
+	if possible {
+		c.unreadRank = slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known })
 	}
 	if len(c.subjects) > 0 {
 		c.number = w.prs[c.subjects[0]].Number
@@ -181,10 +197,12 @@ func headKind(h headJudgement) VerdictKind {
 // whatever its verdict, since that head's check stays a success. Each of them is logged by its
 // head's verdict (headKind). The cap judges no pull request at a head kept as published (kept),
 // and every other one there that may ride that run takes a place; for the layers above them, each
-// of them and each pull request kept as recorded is settled, as a queued one is. With a place
-// for each other pull request, every one is freed and no rank is compared. With fewer, a head
-// whose effective rank holds a rank not read is Not judged, naming it, and takes no place, since a
-// rank not read is above none and below none; the other heads take places in the order capOrder
+// of them and each pull request kept as recorded is settled, as a queued one is. A head already
+// Not judged can take a place only in a possible allocation (chooseCapWithPossible). If there
+// is room for every candidate, including the possible ones, and no candidate is blocked by a
+// lower layer, no rank is compared. While places are short, a candidate whose effective rank
+// was not read is Not judged and takes no place in the actual allocation; other candidates
+// take places in the order capOrder
 // gives them, ready ones first, each a place for each pull request it frees, until one finds too
 // few: it and every head after it wait for the cap. A head that takes more places than the cap
 // takes them when it is first and the queue is empty, as a smaller head would find room there. A
@@ -205,6 +223,7 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
+	var possible []capCandidate
 	// freed is the places settled for the layers above them: each pull request the cap frees, each
 	// kept as recorded, each charged a place at a head kept as published or at the head of one
 	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
@@ -229,6 +248,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		if kind != Free {
 			fails = ", and its head's check fails on another pull request at it"
 		}
+		takenBeforeHead := len(taken)
 		moving := -1
 		for m, i := range h.members {
 			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
@@ -248,8 +268,15 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		case moving >= 0:
 			keeper, reason = moving, "which may already be in the merge queue"
 		default:
-			if c, ok := w.candidate(k, h); ok {
-				candidates = append(candidates, c)
+			mayTake := w.s.QueueCap > 0 && kind == NotJudged && len(taken) == takenBeforeHead
+			if kind == Free || mayTake {
+				if c, ok := w.candidate(k, h, mayTake); ok {
+					if mayTake {
+						possible = append(possible, c)
+					} else {
+						candidates = append(candidates, c)
+					}
+				}
 			}
 			continue
 		}
@@ -273,13 +300,18 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	blocked := w.blocked(candidates, freed)
-	needed := 0
+	needed, total := 0, 0
 	for k, c := range candidates {
+		total += len(c.subjects)
 		if blocked[k] < 0 {
 			needed += len(c.subjects)
 		}
 	}
-	if needed <= free {
+	possibleSeats := 0
+	for _, c := range possible {
+		possibleSeats += len(c.subjects)
+	}
+	if needed <= free && (len(possible) == 0 || needed == total && needed+possibleSeats <= free) {
 		reason := fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit)
 		var waiting []Admission
 		for k, c := range candidates {
@@ -293,21 +325,19 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	}
 	var known, unread []capCandidate
 	for _, c := range candidates {
-		if slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
+		if needed > free && slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
 			unread = append(unread, c)
 		} else {
 			known = append(known, c)
 		}
 	}
-	uncertain := w.capLenderFacts(known, freed, free, limit)
 	var waiting []Admission
-	w.chooseCap(known, freed, free, limit, func(c capCandidate, result capChoice) {
-		if f := uncertain[c.head]; len(f.names) != 0 {
+	record := func(c capCandidate, result capChoice) {
+		f := result.unread
+		switch result.kind {
+		case NotJudged:
 			w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
 			waiting = w.admitted(waiting, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
-			return
-		}
-		switch result.kind {
 		case WaitsForLayer:
 			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[result.lower].Number)
 		case Free:
@@ -319,7 +349,19 @@ func (w *window) admit(heads []headJudgement) []Admission {
 				Given: result.given, Needed: len(c.subjects),
 			})
 		}
-	})
+	}
+	if len(known) == 0 || len(possible) == 0 && !slices.ContainsFunc(known, func(c capCandidate) bool { return len(c.lenders) != 0 }) {
+		w.chooseCap(known, freed, free, limit, record)
+	} else {
+		without, consensus := w.chooseCapWithPossible(known, possible, freed, free, limit)
+		inOrder := make([]capCandidate, len(known))
+		for _, c := range known {
+			inOrder[without[c.head].position] = c
+		}
+		for _, c := range inOrder {
+			record(c, consensus[c.head])
+		}
+	}
 	admissions = append(admissions, waiting...)
 	for _, c := range unread {
 		var f facts
@@ -333,6 +375,117 @@ func (w *window) admit(heads []headJudgement) []Admission {
 type capChoice struct {
 	kind                VerdictKind
 	lower, above, given int
+	position            int
+	unread              facts
+}
+
+// chooseCapWithPossible returns the allocation without unread facts and the agreed result
+// after completing possible heads and rank loans together. A pass must stay a pass and a
+// wait must stay a wait; an agreed wait keeps the first allocation's details.
+func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map[int]bool, free, limit int) (without, consensus map[int]capChoice) {
+	without = make(map[int]capChoice, len(known))
+	w.chooseCap(known, maps.Clone(freed), free, limit, func(c capCandidate, result capChoice) {
+		result.position = len(without)
+		without[c.head] = result
+	})
+	consensus = maps.Clone(without)
+	// A possible head cannot affect entry if its prerequisite places alone use up the room.
+	viable := make([]capCandidate, 0, len(possible))
+	for _, c := range possible {
+		below := 0
+		for _, x := range c.below {
+			if !freed[x] {
+				below++
+			}
+		}
+		if below < free {
+			viable = append(viable, c)
+		}
+	}
+	lenders := w.capLoanLenders(known, viable, free)
+	unreadCount := len(viable) + len(lenders)
+	if unreadCount > maxUnreadLayers {
+		var unread facts
+		for _, c := range viable {
+			unread.merge(c.unread)
+		}
+		for _, l := range lenders {
+			unread.add(w.lenderFact(l))
+		}
+		slices.SortFunc(unread.names, compareFacts)
+		for head, before := range without {
+			before.kind, before.unread = NotJudged, unread
+			consensus[head] = before
+		}
+		return without, consensus
+	}
+	if unreadCount == 0 {
+		return without, consensus
+	}
+	candidates := make([]capCandidate, 0, len(known)+len(viable))
+	markUnread := func(head int, why ...facts) {
+		decision := consensus[head]
+		decision.kind = NotJudged
+		for _, f := range why {
+			decision.unread.merge(f)
+		}
+		consensus[head] = decision
+	}
+	var loanBuf [maxUnreadLayers]int
+	for mask := 1; mask < 1<<unreadCount; mask++ {
+		loans := loanBuf[:0]
+		for k, l := range lenders {
+			if mask&(1<<(len(viable)+k)) != 0 {
+				loans = append(loans, l)
+			}
+		}
+		candidates = candidates[:0]
+		var removed facts
+		add := func(c capCandidate, possible bool) {
+			ranks := w.borrowedRanks(c.sources, c.lenders, loans)
+			if len(ranks) > len(c.sources) {
+				var unread facts
+				unread.merge(c.unread)
+				for _, l := range ranks[len(c.sources):] {
+					if !w.prs[l].Rank.Known {
+						c.unreadRank = true
+					}
+					if !w.prs[l].Rank.Known || w.ranksAbove([]int{l}, c.sources, CompareRank) {
+						unread.add(w.lenderFact(l))
+					}
+				}
+				c.sources, c.unread = ranks, unread
+			}
+			if c.unreadRank && !possible {
+				markUnread(c.head, c.unread)
+				removed.merge(c.unread)
+				return
+			}
+			candidates = append(candidates, c)
+		}
+		for _, c := range known {
+			add(c, false)
+		}
+		for k, c := range viable {
+			if mask&(1<<k) != 0 {
+				add(c, true)
+			}
+		}
+		var preceding facts
+		w.chooseCap(candidates, maps.Clone(freed), free, limit, func(c capCandidate, result capChoice) {
+			if before, ok := without[c.head]; ok && (before.kind == Free) != (result.kind == Free) {
+				markUnread(c.head, preceding, c.unread, removed)
+			}
+			if result.kind != WaitsForLayer {
+				// A head with an unread fact either took a place or found too few.
+				preceding.merge(c.unread)
+			}
+		})
+	}
+	for _, decision := range consensus {
+		slices.SortFunc(decision.unread.names, compareFacts)
+	}
+	return without, consensus
 }
 
 // chooseCap assigns the scarce places for one set of ranks. Each call owns freed.
@@ -367,67 +520,26 @@ func (w *window) chooseCap(candidates []capCandidate, freed map[int]bool, free, 
 	}
 }
 
-// capLenderFacts replays the allocation only when a candidate can change rank and places are
-// scarce. Several loans may be needed to displace a head even if none can do so alone.
-func (w *window) capLenderFacts(known []capCandidate, freed map[int]bool, free, limit int) map[int]facts {
-	if free <= 0 || len(known) < 2 {
+// capLoanLenders lists loans that can raise a candidate's rank. If there are no possible
+// heads, an unchanged order also rules out a change to the allocation.
+func (w *window) capLoanLenders(known, possible []capCandidate, free int) []int {
+	if free <= 0 || len(known)+len(possible) < 2 {
 		return nil
 	}
 	var lenders []int
-	for _, c := range known {
-		for _, l := range c.lenders {
-			if !slices.Contains(lenders, l) && (!w.prs[l].Rank.Known || w.ranksAbove([]int{l}, c.sources, CompareRank)) {
-				lenders = append(lenders, l)
+	for _, candidates := range [2][]capCandidate{known, possible} {
+		for _, c := range candidates {
+			for _, l := range c.lenders {
+				if !slices.Contains(lenders, l) && (!w.prs[l].Rank.Known || w.ranksAbove([]int{l}, c.sources, CompareRank)) {
+					lenders = append(lenders, l)
+				}
 			}
 		}
 	}
-	if len(lenders) == 0 || !w.capOrderCanChange(known, lenders) {
+	if len(possible) == 0 && len(lenders) != 0 && !w.capOrderCanChange(known, lenders) {
 		return nil
 	}
-	if len(lenders) > maxUnreadLayers {
-		// Past the limit no set of loans is replayed, as past maxUnreadLayers below a pull request.
-		uncertain := make(map[int]facts, len(known))
-		for _, c := range known {
-			var f facts
-			for _, l := range lenders {
-				f.add(w.lenderFact(l))
-			}
-			slices.SortFunc(f.names, compareFacts)
-			uncertain[c.head] = f
-		}
-		return uncertain
-	}
-	base := make(map[int]capChoice, len(known))
-	w.chooseCap(known, maps.Clone(freed), free, limit, func(c capCandidate, result capChoice) { base[c.head] = result })
-	uncertain := make(map[int]facts)
-	choices := make([]capCandidate, 0, len(known))
-	eachLoanCompletion(lenders, func(loans []int) {
-		record := func(c capCandidate, result capChoice) {
-			before := base[c.head]
-			if result.kind == before.kind && result.lower == before.lower {
-				return
-			}
-			f := uncertain[c.head]
-			for _, l := range loans {
-				f.add(w.lenderFact(l))
-			}
-			uncertain[c.head] = f
-		}
-		choices = choices[:0]
-		for _, c := range known {
-			c.sources = w.borrowedRanks(c.sources, c.lenders, loans)
-			if slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
-				record(c, capChoice{kind: NotJudged})
-			} else {
-				choices = append(choices, c)
-			}
-		}
-		w.chooseCap(choices, maps.Clone(freed), free, limit, record)
-	})
-	for _, f := range uncertain {
-		slices.SortFunc(f.names, compareFacts)
-	}
-	return uncertain
+	return lenders
 }
 
 // If no later candidate can overtake an earlier one even at its highest possible rank,
@@ -568,7 +680,15 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool {
+				if o.ready != ready {
+					return false
+				}
+				if o.unreadRank != c.unreadRank {
+					return o.unreadRank
+				}
+				return !o.unreadRank && w.ranksAbove(o.sources, c.sources, CompareRank)
+			}) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {
