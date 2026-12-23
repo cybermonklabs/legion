@@ -930,6 +930,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/lists-rollback.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
     ],
@@ -1047,6 +1048,31 @@ bun_script_test(
     data = _MULTIPROCESS_DATA + [
         "e2e/cross-build.multiprocess.e2e.ts",
         "e2e/cross-build-run.sh",
+        _MULTIPROCESS_RELEASE,
+    ],
+    directory = "packages/dispatch",
+    env = _MULTIPROCESS_RUNFILES | {
+        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+    },
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:2",
+        "merge-group-placement",
+        "release-comparison",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["cc"],
+)
+
+bun_script_test(
+    name = "e2e_lists_rollback_previous",
+    size = "small",
+    command = [_RUN_IDENTITY] + _BUILT + ["e2e/lists-rollback-run.sh"],
+    data = _MULTIPROCESS_DATA + [
+        "e2e/lists-rollback.multiprocess.e2e.ts",
+        "e2e/lists-rollback-run.sh",
         _MULTIPROCESS_RELEASE,
     ],
     directory = "packages/dispatch",

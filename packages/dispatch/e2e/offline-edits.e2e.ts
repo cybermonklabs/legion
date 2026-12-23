@@ -24,36 +24,36 @@ async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Prom
 
 async function pendingEditCount(page: Parameters<typeof documentTransport>[0], artifactId: string) {
   return page.evaluate(async (id) => {
-    const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
-      let request: IDBOpenDBRequest;
-      try {
-        request = indexedDB.open("dispatch-pending-edits");
-      } catch {
-        resolve(undefined);
-        return;
-      }
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    if (database === undefined) {
+    let known: Set<string | undefined>;
+    try {
+      known = new Set((await indexedDB.databases()).map((database) => database.name));
+    } catch {
       return 0;
     }
-    try {
-      if (!database.objectStoreNames.contains("edits")) {
-        return 0;
+    let total = 0;
+    for (const name of ["dispatch-pending-rows", "dispatch-pending-edits"]) {
+      if (!known.has(name)) continue;
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open(name);
+      request.onerror = () => opened.reject(request.error);
+      request.onsuccess = () => opened.resolve(request.result);
+      const database = await opened.promise;
+      try {
+        if (!database.objectStoreNames.contains("edits")) continue;
+        const store = database.transaction("edits", "readonly").objectStore("edits");
+        const counts = [id, `\u0001${id}`].map((storedId) => {
+          const counted = Promise.withResolvers<number>();
+          const counting = store.count(IDBKeyRange.bound([storedId], [storedId, []]));
+          counting.onerror = () => counted.reject(counting.error);
+          counting.onsuccess = () => counted.resolve(counting.result);
+          return counted.promise;
+        });
+        total += (await Promise.all(counts)).reduce((sum, count) => sum + count, 0);
+      } finally {
+        database.close();
       }
-      const store = database.transaction("edits", "readonly").objectStore("edits");
-      const counts = [id, `\u0001${id}`].map((storedId) => {
-        const counted = Promise.withResolvers<number>();
-        const request = store.count(IDBKeyRange.bound([storedId], [storedId, []]));
-        request.onerror = () => counted.reject(request.error);
-        request.onsuccess = () => counted.resolve(request.result);
-        return counted.promise;
-      });
-      return (await Promise.all(counts)).reduce((sum, count) => sum + count, 0);
-    } finally {
-      database.close();
     }
+    return total;
   }, artifactId);
 }
 
