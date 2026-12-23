@@ -1,4 +1,5 @@
 import Engine.NativeDrainControls
+import Engine.Proofs.R12a2.Effects
 import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12b.Quiet
@@ -269,5 +270,53 @@ theorem exhaustedMutantActuallyServesStart (merge : OpaqueMerge.State) :
 
 #print axioms exhaustionTail
 #print axioms exhaustedMutantActuallyServesStart
+
+theorem exhaustedMutantClockRuns (merge : OpaqueMerge.State) : ClockRuns (exhaustionTail merge) := by
+  intro n deadline
+  let k := max n deadline
+  have after : n ≤ k := Nat.le_max_left ..
+  have enough : deadline ≤ k := Nat.le_max_right ..
+  refine ⟨2 * k, by omega, ?_⟩
+  change deadline ≤ 2 + (2 * k) / 2
+  omega
+
+theorem exhaustedMutantKeepsOwedStart (merge : OpaqueMerge.State) (b : Boundary) :
+    MissedOwedStart (exhaustionTail merge) b 0 key := by
+  let r := exhaustionTail merge
+  have exactTrigger := configuredExhaustionTrigger merge r b 0 rfl
+  have known (m : Nat) : (world (r.state m)).dispatch.issues key.issue = some row := rfl
+  refine ⟨exactTrigger.1, ?_⟩
+  intro m _
+  refine ⟨⟨0, rfl⟩, ?_, ?_, ?_, ?_⟩
+  · rintro ⟨x, found, replaced⟩
+    have same : row = x := Option.some.inj ((known m).symm.trans found)
+    subst x
+    rcases replaced with closed | ⟨stop, stopped, _⟩ | wrongEpoch
+    · cases closed
+    · cases stopped
+    · exact wrongEpoch rfl
+  · rintro ⟨ask, found, _⟩
+    cases found
+  · intro x y first later
+    have sameX := Option.some.inj ((known 0).symm.trans first)
+    have sameY := Option.some.inj ((known m).symm.trans later)
+    subst x
+    subst y
+    rfl
+  · rintro ⟨id, ticket, _, _, written, _⟩
+    have before := written.1
+    have after := written.2.1
+    change (retryDue merge).fleet.starts id = none at before
+    change (retryDue merge).fleet.starts id = some ticket at after
+    rw [before] at after
+    cases after
+
+theorem exhaustedMutantRefutesSessionRecovery (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ SessionRecovery (exhaustionTail merge) b :=
+  missedStartBreaksSessionRecovery (exhaustedMutantKeepsOwedStart merge b) (fun _ _ => (cut merge).notWaiting)
+
+#print axioms exhaustedMutantClockRuns
+#print axioms exhaustedMutantKeepsOwedStart
+#print axioms exhaustedMutantRefutesSessionRecovery
 
 end Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion
