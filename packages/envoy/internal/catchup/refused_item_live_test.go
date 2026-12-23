@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -122,5 +124,122 @@ func TestAnInheritedItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
 	if !log.names(refused) {
 		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	}
+}
+
+// An item the frame builder refuses outside the range its read serves is passed with no count: the
+// read answers its result, sends the copies around the item, and counts no mailbox miss. An
+// own-mailbox read serves the context's mailbox above the context's position; an inherited read
+// serves each of a predecessor's mailboxes above that context's floor, which it takes from the
+// item's stored subject, above the successor's progress through the predecessor and before the
+// link's effective end; and neither serves an item past the page it ends before.
+func TestARefusedItemOutsideTheRangeAReadServesIsPassedWithNoCount(t *testing.T) {
+	runs := []string{"floor", "progress", "effective_end", "page"}
+	successors := make([]string, len(runs))
+	for i, run := range runs {
+		successors[i] = "ses_range_" + run + "_successor"
+	}
+	chains := catchuptest.NewChains()
+	base := newLinkRig(t, replicaConfig{chain: chains}, successors...)
+	// link makes run's predecessor gone until end and registers its successor's context, and
+	// answers that context, the predecessor and a fresh context of the predecessor.
+	link := func(lr *linkRig, run string, end time.Time) (*linkContext, string, string) {
+		successor, predecessor := "ses_range_"+run+"_successor", "ses_range_"+run+"_predecessor"
+		chains.Set(successor, chainRows(successor, catchup.PredecessorGone, end, predecessor)...)
+		return lr.scopedContext(successor), predecessor, newContext()
+	}
+	t.Run("own_mailbox_at_or_below_the_contexts_position", func(t *testing.T) {
+		lr := base.on(t)
+		lc := lr.context(rigSession)
+		handled := lc.copy(nil)
+		refused := lr.r.writer.Marker(lc.sid, lc.n, unknownMarker, "", "")
+		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: refused, AccountedSeq: lr.r.writer.MailboxTail(), AccountedAt: time.Now()})
+		after := lc.copy(nil)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the own-mailbox read from 0 of a context whose position is the unknown marker at %d", refused)
+		lc.own(0).delivered(t, what, []uint64{handled, after})
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+	t.Run("inherited_at_or_below_its_contexts_floor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox := link(lr, "floor", time.Now().Add(time.Hour))
+		lr.linkCopy(predecessor, mailbox, nil)
+		refused := lr.r.writer.Marker(predecessor, mailbox, unknownMarker, "", "")
+		lr.r.writer.Position(predecessor, mailbox, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: refused})
+		after := lr.linkCopy(predecessor, mailbox, nil)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read of %s's context whose floor is the unknown marker at %d", predecessor, refused)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, after)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+	t.Run("inherited_at_or_below_the_successors_progress", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox := link(lr, "progress", time.Now().Add(time.Hour))
+		lr.linkCopy(predecessor, mailbox, nil)
+		refused := lr.r.writer.Marker(predecessor, mailbox, unknownMarker, "", "")
+		after := lr.linkCopy(predecessor, mailbox, nil)
+		lr.r.putPredecessorProgress(lc.sid, lc.n, predecessor, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: refused, SentThrough: refused})
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read of %s whose progress is the unknown marker at %d", predecessor, refused)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, after)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+	t.Run("inherited_at_the_links_effective_end", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox := link(lr, "effective_end", time.Now().Add(time.Hour))
+		first := lr.linkCopy(predecessor, mailbox, nil)
+		refused := lr.r.writer.Marker(predecessor, mailbox, unknownMarker, "", "")
+		lr.linkCopy(predecessor, mailbox, nil)
+		end := lr.r.storedAt(refused)
+		chains.Set(lc.sid, chainRows(lc.sid, catchup.PredecessorGone, end, predecessor)...)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read of %s whose link ends at %s, the stored time of the unknown marker at %d", predecessor, end.Format(time.RFC3339Nano), refused)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, first)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+	t.Run("inherited_past_the_page", func(t *testing.T) {
+		lr := base.on(t)
+		lc, predecessor, mailbox := link(lr, "page", time.Now().Add(time.Hour))
+		budget, err := native.StoredReadPageBudgetBytes(lr.r.operator.MaxPayload())
+		if err != nil {
+			t.Fatalf("the page budget of the servers' max_payload: %v", err)
+		}
+		// Two such bodies and their headers fit the budget, and three do not.
+		body := []byte(strings.Repeat("b", int(budget*2/5)))
+		var copies []uint64
+		for range 3 {
+			copies = append(copies, lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: predecessor, ContextID: mailbox, Data: body}))
+		}
+		refused := lr.r.writer.Marker(predecessor, mailbox, unknownMarker, "", "")
+		lr.linkCopy(predecessor, mailbox, nil)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read whose page of %d bytes ends at %d, before the unknown marker at %d", budget, copies[2], refused)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, copies[:2]...)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+}
+
+// putPredecessorProgress stores progress as the progress key of session sid's context cid through
+// predecessor pred.
+func (r *rig) putPredecessorProgress(sid, cid, pred string, progress listenerwire.CatchupPredecessorProgress) {
+	r.t.Helper()
+	key, err := native.PredecessorProgressKey(sid, cid, pred)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	raw, err := listenerwire.EncodeCatchup(progress)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	positions, err := r.js.KeyValue(testnats.Context(r.t), native.PositionsBucket)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := positions.Put(testnats.Context(r.t), key, raw); err != nil {
+		r.t.Fatal(err)
 	}
 }

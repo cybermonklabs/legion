@@ -230,6 +230,9 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 			f.start = *queued.Request.MailboxSeq
 			replaced = held && position.MailboxStreamID != taken.identity
 		}
+		if held && position.MailboxStreamID == taken.identity {
+			f.handled = position.MailboxSeq
+		}
 		s.hooks.tailCaptured(ctx, queued, taken.tail)
 		if replaced {
 			f.start, f.replaced = 0, true
@@ -321,6 +324,10 @@ type framing struct {
 	// start is the read's start cursor, the first frame's chain predecessor; tail is the captured
 	// tail L, past which nothing is read.
 	start, tail uint64
+	// handled is the last copy of its own mailbox the context handled under the read's identity,
+	// its position's mailbox_seq, 0 for none: the read serves the own mailbox above it, so an own
+	// item at or below it that the frame builder refuses is passed with no count.
+	handled uint64
 	// replaced says the read follows stream_replaced: it starts at the stream's first copy, and
 	// the predecessor check discards the earlier identity's cursor with it (mailboxChain).
 	replaced bool
@@ -492,9 +499,10 @@ func (s *Service) closeReaders(ctx context.Context, readers []*bus.Reader) {
 // (out.gapOwed), carries the gap on its frame (native.ServiceFrame.RetentionGap), so the library
 // reports the gap before it hands that copy to its host; a marker or a gap item carries none, and
 // the gap waits for the next copy the read returns, as it does past an item the view excludes. A
-// stored item the builder refuses cannot be sent: an item of the context's own mailbox ends the
-// read before it (refusedItem); another mailbox's is in no view, and its own context's reads end
-// at it. Each frame is handed to the storage client's connection (bus.Client.Send) with no flush of
+// stored item the builder refuses cannot be sent: an item of the context's own mailbox above the
+// context's position ends the read before it (refusedItem), and one at or below it, which the
+// context handled, is passed; another mailbox's is in no view, and its own context's reads end at
+// it. Each frame is handed to the storage client's connection (bus.Client.Send) with no flush of
 // its own: the run flushes once before its answer.
 func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage) error {
 	seq := msg.Sequence
@@ -512,7 +520,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	}
 	headers, err := native.BuildServiceFrame(built)
 	if err != nil {
-		if f.view != nil && msg.Subject != f.view.mailbox {
+		if f.view != nil && msg.Subject != f.view.mailbox || seq <= f.handled {
 			return nil
 		}
 		return s.refusedItem(msg, err)
@@ -568,13 +576,13 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	return nil
 }
 
-// refusedItem ends a read before msg, an item of the context's own mailbox, or of a predecessor's
-// in an inherited read, that the contracts' frame builder refuses, which no frame can carry: the
-// frames before it go out, the read answers unavailable with its retry interval, and no frame or
-// answer passes the item, which a later build that frames its kind delivers. The item counts mailbox
-// persisting, so the alert on the first persisting miss fires, and the log names its sequence, its
-// stream and the headers that make the builder refuse it, so the runbook tells a kind this build
-// does not frame from a damaged record.
+// refusedItem ends a read before msg, an item in the range the read serves of the context's own
+// mailbox, or of a predecessor's in an inherited read, that the contracts' frame builder refuses,
+// which no frame can carry: the frames before it go out, the read answers unavailable with its
+// retry interval, and no frame or answer passes the item, which a later build that frames its kind
+// delivers. The item counts mailbox persisting, so the alert on the first persisting miss fires,
+// and the log names its sequence, its stream and the headers that make the builder refuse it, so
+// the runbook tells a kind this build does not frame from a damaged record.
 func (s *Service) refusedItem(msg bus.SubjectMessage, refusal error) error {
 	s.copiesRefused.Inc()
 	s.countReadMiss(ReadMissMailbox, ReadMissPersisting)

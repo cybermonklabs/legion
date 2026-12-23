@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -339,24 +340,42 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 
 // inheritedCopy reports whether the successor inherits msg, a record of p's mailboxes: a copy of a
 // gone or unresponsive predecessor above its progress and before its effective end that the
-// successor's scope takes (inheritable). A record in that range that the frame builder refuses
-// (storedFrame) is neither inherited nor passed over: refused is the builder's refusal, and the
-// read ends before it.
+// successor's scope takes (inheritable). A record in that range, and above the floor of the
+// context its stored subject names (aboveFloor), that the frame builder refuses (storedFrame) is
+// neither inherited nor passed over: refused is the builder's refusal, and the read ends before
+// it. One at or below that floor, which the predecessor's context handled, is passed with no count.
 func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (eligible bool, refused error, err error) {
 	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
 		return false, nil, nil
 	}
 	frame, refused := storedFrame(msg, in.identity, in.requestID)
 	if refused != nil {
+		above, err := s.aboveFloor(ctx, p, msg)
+		if err != nil || !above {
+			return false, nil, err
+		}
 		return false, refused, nil
 	}
 	eligible, err = s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
 	return eligible, nil, err
 }
 
+// aboveFloor reports whether msg, a record of p's mailboxes that no frame carries, is above the
+// floor of the context its stored subject names. A subject whose context no position key can name
+// is above every floor, so a damaged record still stops the read.
+func (s *Service) aboveFloor(ctx context.Context, p *predecessor, msg bus.SubjectMessage) (bool, error) {
+	owner, ok := strings.CutPrefix(msg.Subject, native.SessionMailboxPrefix+p.row.Predecessor+".")
+	if _, err := native.NativePositionKey(p.row.Predecessor, owner); !ok || err != nil {
+		return true, nil
+	}
+	floor, err := s.floor(ctx, p.floors, owner)
+	return msg.Sequence > floor, err
+}
+
 // predecessorMail reports whether a predecessor of chain holds a record the successor inherits
-// after its progress, at or below the captured tail. A record the frame builder refuses counts as
-// such mail, so the inherited read is asked for and stops at it, which counts and alerts.
+// after its progress, at or below the captured tail. A record in that range that the frame builder
+// refuses (inheritedCopy) counts as such mail, so the inherited read is asked for and stops at it,
+// which counts and alerts.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
 	for _, row := range chain {
 		if row.State == PredecessorLive {

@@ -26,8 +26,9 @@ import (
 )
 
 // linkStoreRoom is the room the predecessor cases' stores need under /dev/shm: each case stores a
-// few dozen records of a few hundred bytes.
-const linkStoreRoom = 8 << 20
+// few dozen records of a few hundred bytes, and the run of a refused item past an inherited page
+// three copies of two fifths of a page, on each of the three members.
+const linkStoreRoom = 16 << 20
 
 // linkRig is the rig of a predecessor case: one replica, a, and the daemon of
 // catchuptest.CopyProject's token, which reads its session and role mailboxes.
@@ -904,4 +905,64 @@ func TestARolePredecessorIsExplainedByTheSweepWatermark(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A gap that a predecessor P's chain tells in an inherited read rides on the frame of the next copy
+// of P the read sends. Where the read sends no later copy of P, the answer's last sequence for P
+// stays below the copy that the gap precedes, and the next inherited read that sends a later copy
+// of P carries the gap: P's mailbox holds an inherited copy A, a copy C not addressed to P, which
+// no successor inherits, naming a removed predecessor B at a time past its expiry, and, written
+// after the first read, an inherited copy D.
+func TestAnInheritedGapWithNoLaterCopyIsToldByTheNextReadThatSendsOne(t *testing.T) {
+	const (
+		successor   = "ses_link_gap_successor"
+		predecessor = "ses_link_gap_predecessor"
+	)
+	chains := catchuptest.NewChains()
+	lr := newLinkRig(t, replicaConfig{chain: chains}, successor)
+	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+	lc := lr.scopedContext(successor)
+	mailbox := newContext()
+	first := lr.linkCopy(predecessor, mailbox, nil)
+	removed := lr.linkCopy(predecessor, mailbox, lr.r.named(first))
+	told := lr.r.writer.SessionCopy(catchuptest.SessionCopy{
+		SessionID: predecessor, ContextID: mailbox, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, "ses_link_gap_other"),
+		Predecessor: &native.MailboxPredecessor{Seq: removed, UnixMs: expiredMs()},
+	})
+	lr.remove(removed)
+
+	answer, frames := lc.c.inherit("", nil)
+	result := requireInherited(t, answer, frames, first)
+	if carried := gapFrames(framesOfDeliveries(frames)); len(carried) != 0 {
+		t.Errorf("the first inherited read told a retention gap on the frames %v, want none: it sends no copy of %s after %d", carried, predecessor, told)
+	}
+	if covered := coveredThrough(result, predecessor); covered != first {
+		t.Errorf("the first inherited read answered %s's last sequence %d, want %d, its last copy sent, below %d, the copy the gap precedes", predecessor, covered, first, told)
+	}
+
+	later := lr.linkCopy(predecessor, mailbox, lr.r.named(told))
+	answer, frames = lc.c.inherit("", native.ProgressReport{{Session: predecessor, LastSeq: first}})
+	requireInherited(t, answer, frames, later)
+	if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{later}) {
+		t.Errorf("the next inherited read told a retention gap on the frames %v, want it on %d, the first later copy of %s it sends", carried, later, predecessor)
+	}
+}
+
+// framesOfDeliveries is the frame of each delivery.
+func framesOfDeliveries(deliveries []delivery) []native.Frame {
+	frames := make([]native.Frame, 0, len(deliveries))
+	for _, d := range deliveries {
+		frames = append(frames, d.frame)
+	}
+	return frames
+}
+
+// coveredThrough is the last sequence an inherited answer names for predecessor, 0 for none.
+func coveredThrough(answer native.InheritedReadAnswer, predecessor string) uint64 {
+	for _, covered := range answer.Covered {
+		if covered.Session == predecessor {
+			return covered.LastSeq
+		}
+	}
+	return 0
 }
