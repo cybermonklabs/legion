@@ -49,6 +49,7 @@ go_test(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )
 

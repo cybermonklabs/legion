@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stubVerifier is a caller verifier of one kind and of the issuers it is given, which answers what
@@ -99,6 +100,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	provider, err := kubernetes.New(kubernetes.Config{
 		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{"broker-pods"},
+		WaitArm:   testwait.BoundArm(t),
 	})
 	require.NoError(t, err)
 	named := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{"envoy-nats"})}}

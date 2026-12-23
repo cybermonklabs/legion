@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type issuers struct {
@@ -38,7 +39,7 @@ func verifyAsType(t *testing.T, b boot.Boot, tokenType string, issuer *oidctest.
 
 func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	i := newIssuers(t)
-	b, err := boot.Open(t.Context(), settingsOf(t, everyIssuer(i)), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(t.Context(), settingsOf(t, everyIssuer(i)), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	cluster, clusterKey := localCluster(t)
 	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")).WithWaitArm(testwait.BoundArm(t)), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestTheGoogleIssuerIsTheConfiguredOne(t *testing.T) {
 	t.Run("a stand-in named by BROKER_GOOGLE_OIDC_ISSUER", func(t *testing.T) {
 		standIn := oidctest.New(t)
 		key := standIn.PublishKey(t, "stand-in-key")
-		reads := &countingKeys{reads: map[string]int{}}
+		reads := newCountingKeys(t)
 		env := withEnv(vmEnv(localClusterURL(t), "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn.URL()})
 		b, err := boot.Open(t.Context(), settingsOf(t, env), reads.keys)
 		if err != nil {

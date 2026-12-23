@@ -6,25 +6,34 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
+	arm   oidc.WaitArm
 }
 
 func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	k.mu.Lock()
 	k.reads[issuer]++
 	k.mu.Unlock()
-	return oidc.NewKeys(ctx, issuer)
+	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
+}
+
+// newCountingKeys is a countingKeys whose reads wait at the test's give-up.
+func newCountingKeys(t *testing.T) *countingKeys {
+	return &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 }
 
 // settingsOf is every provider's settings read from env, as the broker reads them from its
@@ -54,7 +63,7 @@ func everyIssuer(i issuers) map[string]string {
 // TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
 // every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
 func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := newCountingKeys(t)
 	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -89,7 +98,7 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 		{name: "no Google issuer", env: nil, want: map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}}).keys)
+			b, err := boot.Open(context.Background(), settingsOf(t, c.env), newCountingKeys(t).keys)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -153,6 +162,33 @@ func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error
 	return d.keys[issuer], nil
 }
 
+// recordingArm is an oidc.WaitArm that counts its calls and then waits as inner does, so a read
+// it arms ends where inner ends it.
+type recordingArm struct {
+	inner oidc.WaitArm
+	calls atomic.Int64
+}
+
+func (r *recordingArm) arm(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	r.calls.Add(1)
+	return r.inner(ctx, bound)
+}
+
+// TestOpenGivesTheSettingsWaitArmToTheClusterIssuers: an arm the settings carry
+// (Settings.WithWaitArm) reaches the kubernetes provider Open builds, which reads its cluster's
+// issuer itself at boot. keysFor reads nothing, so every call of the arm is the provider's; which
+// of its reads ask the arm, and in what order, is oidc.IssuerSet's to answer, so the test asks
+// only that one does.
+func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
+	arm := &recordingArm{inner: testwait.BoundArm(t)}
+	if _, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "")).WithWaitArm(arm.arm), (&discovery{}).keysFor); err != nil {
+		t.Fatal(err)
+	}
+	if arm.calls.Load() == 0 {
+		t.Fatal("Open read the cluster's issuer and never asked the arm the settings carry: Settings.WithWaitArm's arm does not reach the kubernetes provider")
+	}
+}
+
 // TestOpenWiresEachNATSAudienceToItsKind: the NATS auth service's callers are each kind's verifier
 // at its NATS audience, and the pod registration verifier is the cluster's at its own audience.
 func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
@@ -161,7 +197,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -186,7 +222,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 // machine type unconfigured.
 func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := newCountingKeys(t)
 	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
 		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 	}), reads.keys)
@@ -207,7 +243,7 @@ func TestOpenListsEveryProvidersEntries(t *testing.T) {
 		"BROKER_EXCHANGE_ACCOUNTS":  "system:serviceaccount:example-ns:example-worker=ACME=ada@example.com",
 		"BROKER_EXCHANGE_WORKFLOWS": "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -248,7 +284,7 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
 		"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": jobFleet + "=PRIVA",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

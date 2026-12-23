@@ -7,23 +7,11 @@ import {
   startDispatchStack,
 } from "../../test/dispatch-stack";
 
-// An insert anchored on a paragraph inside a requirement, over the whole path an agent sends it
-// through: the real `dispatch doc-edit` of this checkout, run as a child process against a real
-// Dispatch server of this checkout, on a database of its own. The server's own Go rows
-// (insert_in_typed_block_test.go) prove where the edit route writes such an insert; this row
-// proves the anchor the CLI sends lands the markdown inside the requirement, which the coverage
-// reading then finds holding it and served by its check.
-
-/** The person who owns the project, the issue and its Verification document. */
 const PERSON = "alice";
-/** The session the CLI acts as. */
 const SESSION = "session-typed-block-insert-live";
-/** The project the row's issue is made in. */
 const PROJECT = "TYPED";
-/** The words the row inserts into the requirement. */
 const INSERTED = "It answers within a second.";
 
-/** The coverage reading of an issue, GET /api/v1/issues/{key}/coverage. */
 interface Coverage {
   readonly requirements: readonly {
     readonly block_id: string;
@@ -33,8 +21,6 @@ interface Coverage {
   readonly gaps: readonly string[];
 }
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes each once the
-// `describe` below has stopped the server writing into it.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
