@@ -1,0 +1,26 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1676,6 +1676,13 @@
+   // The editor stands at one place in this tree for a thread and for a question alike, so a move
+   // between them in one document keeps it. The skeleton stands only where no early form does, and
+   // where a failed document waits for its decision's readiness.
++  // A built control: the retired footer comes 1 s after the notice draws.
++  const [footerShownFor, setFooterShownFor] = useState<string | undefined>(undefined);
++  useEffect(() => {
++    if (!retired) return;
++    const timer = window.setTimeout(() => setFooterShownFor(item), 1_000);
++    return () => window.clearTimeout(timer);
++  }, [item, retired]);
+   const drawsDocument =
+     thread === undefined
+       ? (!failed || earlyReadsOut) && !unreadable && (builds || decisionFooter === undefined)
+@@ -1684,7 +1691,8 @@
+     decision === undefined ||
+     decisionAsk === undefined ||
+     decisionFooter === undefined ||
+-    decisionBlock === undefined ? undefined : (
++    decisionBlock === undefined ||
++    (retired && footerShownFor !== item) ? undefined : (
+       <AskBlockFooter
+         ask={footerAsk}
+         choice={decisionFooter}
