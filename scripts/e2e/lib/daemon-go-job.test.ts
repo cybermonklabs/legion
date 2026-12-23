@@ -1583,7 +1583,7 @@ test.each([
   ["gomodcache", false],
   ["gomodcache", true],
 ] as const)(
-  "a managed %s copy renews the verified live generation (update fails: %s)",
+  "a managed %s copy renews the verified live generation (update fails: %j)",
   (kind, refreshFails) => {
     const run = runSharedCopy(null, null, {
       kind,

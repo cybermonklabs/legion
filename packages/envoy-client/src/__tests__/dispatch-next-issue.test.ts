@@ -243,7 +243,7 @@ describe("dispatch next-issue through the real CLI", () => {
   });
 
   test.each([false, true])(
-    "an unread answer exits 1 with its code and reason, json=%s",
+    "an unread answer exits 1 with its code and reason, json=%j",
     async (json) => {
       answer = {
         unread: { code: "RANK_INPUT_MISSING", reason: "A requested issue is missing." },
@@ -259,7 +259,7 @@ describe("dispatch next-issue through the real CLI", () => {
     }
   );
 
-  test.each([false, true])("no candidates exit 0 without a rank request, json=%s", async (json) => {
+  test.each([false, true])("no candidates exit 0 without a rank request, json=%j", async (json) => {
     asks = [openAsk("CORE-1")];
     const result = await run(["--project", "CORE", ...(json ? ["--json"] : [])]);
     expect(result.code).toBe(0);

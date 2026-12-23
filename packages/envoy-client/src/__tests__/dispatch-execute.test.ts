@@ -2069,7 +2069,7 @@ describe("executeDispatchTool", () => {
         ] as const
     ),
   ])(
-    "%s answered 503 %s asks once and does not advise trying again",
+    "%s answered 503 %s asks once and does not advise trying again (request %#)",
     async (tool, code, args, route, refusal) => {
       const requests: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -14227,7 +14227,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/artifacts/artifact-42/edits",
       true,
     ],
-  ])("executes %s with a project document owner", async (tool, args, expectedPath, writes) => {
+  ])("executes %s with a project document owner (request %#)", async (tool, args, expectedPath, writes) => {
     const paths: string[] = [];
     const artifact = {
       id: "artifact-42",
