@@ -34,8 +34,6 @@ import { asUser } from "./users";
 const REPLY = "Then I take it from six.";
 const PAGER = "Who holds the pager?";
 const RUNBOOK = "Is the runbook current?";
-/** An agent session id of the right form that no read of the page has answered: a draft that
- *  names it makes Send read the session's state before it posts, where a known one posts at once. */
 const UNSEEN_SESSION = "01a0e0c1-0000-7000-8000-00000000f00d";
 
 async function selectWithKeys(page: Page, id: string): Promise<void> {
@@ -67,8 +65,6 @@ async function dismissElsewhere(thread: string): Promise<void> {
   });
 }
 
-/** Resolves once a read of the Inbox's rows that the page asked for after `after` resolved has
- *  answered, so a live read made while the Reply's response was held does not count. */
 async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   let answered = false;
   void after.then(() => {
@@ -82,28 +78,19 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   await response?.finished();
 }
 
-/** Opens alice's Inbox at 1440 px with the threads `listed` as its rows, steps into the reading
- *  column of `thread` by keys alone, and waits until the column draws the thread's Reply box. */
 async function openColumnOf(page: Page, listed: readonly string[], thread: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/");
   await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(listed.length);
   for (const id of listed) await expect(row(page, replyRowId(id))).toBeVisible();
-  // The pointer leaves the list, so it holds no row under it, and the keymap takes the keys from
-  // the body.
   await page.mouse.move(0, 0);
   await page.locator("body").focus();
   await selectWithKeys(page, replyRowId(thread));
   await page.keyboard.press("l");
   await expect(paneScroller(page)).toBeFocused();
-  // `l` focuses the column at once, and the column draws the thread from a read of that thread
-  // alone, which can answer after the focus moved: a Tab before it passes a column that holds no
-  // Reply box yet, and walks the whole page round before it comes back.
   await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toBeVisible();
 }
 
-/** Arms the POST hold before navigation, then lets the test press Enter on the focused Send.
- *  Installing the hold just before Enter can let Chromium send and answer the reply unheld. */
 async function holdReply(
   page: Page,
   issueKey: string
@@ -118,8 +105,6 @@ async function holdReply(
   };
 }
 
-/** Reads that the server committed the Reply whose response is held and that its held button,
- *  saying `busy`, keeps the focus: the window the live change is to fall in. */
 async function expectReplyHeld(
   send: Locator,
   committed: APIResponse,
@@ -132,8 +117,6 @@ async function expectReplyHeld(
   await expect(send).toBeFocused();
 }
 
-/** Lets the reader's Reply on `thread` answer through `release`, and resolves once its answer and
- *  the Inbox read after it have landed and the server keeps the Reply. */
 async function landReply(
   page: Page,
   issueKey: string,
@@ -168,8 +151,6 @@ const cases = [
 ] as const;
 
 for (const { dismissWhilePending, title } of cases) {
-  // @webkit: the column's switch takes the focused Send away, the focus fixup WebKit makes with
-  // no `focusout` (e2e/README.md, `webkit`).
   // SLOW(>=2s): seed two threads, commit a Reply whose response is held, then dismiss elsewhere.
   test(title, async ({ browser }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -269,10 +250,7 @@ for (const { dismissWhilePending, title } of cases) {
   });
 }
 
-// @webkit: the column's switch takes the focused Send away, the focus fixup WebKit makes with no
-// `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed two threads, hold the agent-state read a Send waits on, dismiss elsewhere, then
-// let the Reply go out and land.
 test("another tab dismissing a thread while its Inbox Reply waits on an agent's state read leaves the focus on the body and scrolls nothing, before and after the Reply lands @webkit", async ({
   browser,
 }) => {
@@ -289,8 +267,6 @@ test("another tab dismissing a thread while its Inbox Reply waits on an agent's 
     const pane = inboxPane(page);
     const statesHeld = Promise.withResolvers<void>();
     const namingReads: string[] = [];
-    // Held from before the draft names the session, so the page has no answer for it when Send is
-    // pressed, and the Send waits on this read before it posts.
     await page.route(
       (url) => url.pathname === "/api/v1/agents/states" || url.pathname === "/api/v1/agents",
       async (route) => {
@@ -357,8 +333,6 @@ test("another tab dismissing a thread while its Inbox Reply waits on an agent's 
   }
 });
 
-// @webkit: the column's going takes the focused Send away, the focus fixup WebKit makes with no
-// `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed a thread, commit a Reply whose response is held, then dismiss elsewhere.
 test("another tab dismissing the Inbox's one thread while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
   browser,
@@ -392,7 +366,6 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
       await landReply(page, issue.key, thread, () => held.fulfill({ response: committed }));
 
       await expect(pane).toHaveCount(0);
-      // The empty list is the stop a loss of the reader's own lands on (`focusEmptyList`).
       await expect(inboxList(page)).toBeVisible();
       await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(0);
       expect(
@@ -413,10 +386,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
   }
 });
 
-// @webkit: the reading view's going takes the focused Send away, the focus fixup WebKit makes
-// with no `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed a thread, commit a Reply in the reading view whose response is held, then
-// dismiss elsewhere.
 test("below 1280 px another tab dismissing the Inbox's one thread open in the reading view while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({
   browser,
 }) => {
@@ -432,8 +402,6 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
     await selectRow(page, replyRowId(thread));
-    // The click leaves the pointer where the row stood, which would hold a row under it drawn
-    // when the list comes back in the view's place.
     await page.mouse.move(0, 0);
     const view = readingViewOf(page, replyRowId(thread));
     const pane = inboxPane(page);
@@ -462,7 +430,6 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
       await landReply(page, issue.key, thread, () => held.fulfill({ response: committed }));
 
       await expect(readingView(page)).toHaveCount(0);
-      // The empty list is the stop a loss of the reader's own lands on (`focusEmptyList`).
       await expect(inboxList(page)).toBeVisible();
       await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(0);
       expect(
@@ -483,10 +450,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
   }
 });
 
-// @webkit: the column's switch takes the focused Send away, the focus fixup WebKit makes with no
-// `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed two threads, step from one to the other and pick it again, commit a Reply
-// whose response is held, then dismiss elsewhere.
 test("after a step to the next thread and a pick back, another tab dismissing a thread while its Inbox Reply is pending leaves the focus on the body and scrolls nothing once the Reply lands @webkit", async ({
   browser,
 }) => {
@@ -505,8 +469,6 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await page.mouse.move(0, 0);
     await page.locator("body").focus();
     await selectWithKeys(page, replyRowId(thread));
-    // The reader steps on to the other thread, then picks this one again with the pointer, which
-    // is no step: the read that later hands the selection on to the other thread is not this step.
     await selectWithKeys(page, replyRowId(next));
     await selectRow(page, replyRowId(thread));
     await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
@@ -516,7 +478,6 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await expect(paneScroller(page)).toBeFocused();
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
-    // The Tab waits for the thread's Reply box, as in `openColumnOf`.
     await expect(box).toBeVisible();
     const tab = tabWalk(page, 40);
     await tab(box, "Tab reaches the reply box");
@@ -555,19 +516,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
   }
 });
 
-// A Reply keeps its thread, so a Reply's form that goes while the Reply is out went for another
-// reason, and its loss moves nothing (`own-send-landing.ts`'s `canLand`). The ask's issue is
-// bob's, so the ask waits on him, and a close withdrew it: its thread is one of alice's Reply
-// rows, and its record takes a reply (`AskThread`'s `takesReply`). Another session reopens the
-// issue while alice's Reply under that record is out, which brings the ask back open, and an open
-// ask takes no reply, so the Reply's form goes with its focused button. The thread stays listed:
-// an open ask is left out of the Reply rows of the person it waits on alone (`myRepliesOwner`, the
-// server's replies.go). The row runs in the reading column and below 1280 px in the reading view,
-// whose own stop a landing there would take.
-// @webkit: the ask's reopening takes the focused Reply away with its form, the focus fixup WebKit
-// makes with no `focusout` (e2e/README.md, `webkit`).
 // SLOW(>=2s): seed an ask's thread and close its issue, commit a Reply whose response is held, then
-// reopen the issue elsewhere.
 for (const layout of ["reading column", "reading view below 1280 px"] as const) {
   test(`another session reopening a withdrawn ask's issue while the reader's Inbox Reply on its thread in the ${layout} is pending takes the Reply's form with the thread still listed, and leaves the focus on the body and scrolls nothing @webkit`, async ({
     browser,
@@ -605,8 +554,6 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
         await page.goto("/");
         await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
         await selectRow(page, replyRowId(ask.id));
-        // The click leaves the pointer where the row stood, which would hold a row under it drawn
-        // when the list comes back in the view's place.
         await page.mouse.move(0, 0);
       }
       await opened();

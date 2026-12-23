@@ -20,49 +20,18 @@ import { READING_PANE_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
-/**
- * In each Inbox view whose rows include threads, a read of the reader's threads that the server
- * refuses after its retries makes the list say that the replies could not be loaded, over the rows
- * it drew before, and never draw the empty state. Once a later read answers, the line goes. The
- * threads come in the one Inbox read (`GET /api/v2/me/inbox`) with the asks; a read of the threads
- * alone is the one a live event of a new reply in a thread of the reader's starts
- * (`movesInboxThreads`, web/src/api/event-refresh.ts), which leaves the asks as they were.
- *
- * Run it alone from `packages/dispatch`:
- *
- *     bun run e2e -- e2e/inbox-thread-error.e2e.ts --project=chromium
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** What the list says where the thread read was refused (`THREADS_REFUSED_TEXT`, Inbox.tsx). */
 const REFUSED_TEXT = "Could not load your replies.";
 
-/** The views of the Inbox whose rows include threads: the whole list, a saved address naming
- *  `type=reply`, which reads as Comment and Message, the Agent rows alone, and the old Replies
- *  address, which lands on Comment and Message (`/?type=comment%2Cmessage`). */
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
 type View = (typeof VIEWS)[number];
 
-/** What `seed` wrote, as the list's row ids (`data-inbox-row`). */
 interface Seeded {
-  /** The open asks' rows: a bare ask id each. */
   readonly asks: readonly string[];
-  /** The Agent rows: `agent:` and the reader's message id. */
   readonly agents: readonly string[];
-  /** The Reply rows: `reply:` and the root comment's id. */
   readonly replies: readonly string[];
-  /** The first Reply thread, which the session answers again to make the page read anew. */
   readonly thread: { readonly issueKey: string; readonly rootId: string };
 }
 
-/**
- * Three open asks from the session, each on its own issue, and four of the reader's threads: two
- * comment threads the session answered (Reply rows) and two one-off messages to it with a reply
- * each (Agent rows). The issue titles share no word, since the server refuses a title too like
- * one it holds (409 `POSSIBLE_DUPLICATE`).
- */
 async function seed(): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -100,7 +69,6 @@ async function seed(): Promise<Seeded> {
   };
 }
 
-/** The rows `view` lists of the seed, sorted. */
 function listedRows(view: View, seeded: Seeded): string[] {
   switch (view) {
     case "/":
@@ -113,17 +81,12 @@ function listedRows(view: View, seeded: Seeded): string[] {
   }
 }
 
-/** A refusal of the server's, the answer the routes below give a read they refuse. */
 const REFUSAL = {
   body: '{"code":"TEST_REFUSED","error":"test refusal"}',
   contentType: "application/json",
   status: 500,
 } as const;
 
-/** What the Inbox shows, read for a poll that compares all three at once: whether its list holds
- *  the alert that the replies could not be loaded, the empty state's text anywhere on the page
- *  (none where it is not drawn), and the rows the list holds, sorted. No read waits for its
- *  element, so a poll sees the page as it stands. */
 async function listState(page: Page) {
   const list = inboxList(page);
   const [empty, refused, rows] = await Promise.all([
@@ -136,7 +99,6 @@ async function listState(page: Page) {
 
 for (const view of VIEWS) {
   // SLOW(>=2s): seeds three asks and four threads, then waits out the refused read's two retries
-  // and the read the live event of a second reply starts.
   test(`a refused thread read on ${view} says the replies could not load over its rows, and a later read draws them`, async ({
     page,
   }) => {
@@ -146,9 +108,6 @@ for (const view of VIEWS) {
     try {
       await page.goto(view);
       await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows });
-      // From here every Inbox read is answered 500. The session writes in the reader's first
-      // Reply thread: the live event of that reply names the reader (`thread_logins`), so the page
-      // reads its threads again, and that read fails after its retries.
       await page.route(inboxRead, async (route) => {
         inboxReads += 1;
         await route.fulfill(REFUSAL);
@@ -185,7 +144,6 @@ for (const view of VIEWS) {
 }
 
 // SLOW(>=2s): seeds three asks and four threads, waits out the refused read's two retries, and
-// waits on two dismisses the route refuses.
 test("a refused thread read keeps its line through a refused dismiss whose rollback lands while a read is out and a dismiss that cancels that read", async ({
   page,
 }) => {
@@ -201,19 +159,13 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await holdReadMarks(page);
     await page.goto("/?type=reply");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });
-    // Each Inbox read is refused; while `holding` is set, it waits at the route first, until
-    // `held` is resolved, so a read that reaches it stays out.
     await page.route(inboxRead, async (route) => {
       inboxReads += 1;
       if (holding) await held.promise;
-      // A read the page gave up meanwhile has no request left to answer.
       await route.fulfill(REFUSAL).catch(() => undefined);
     });
-    // Each dismiss waits at the route until `refuseDismisses` is called, and is refused; one sent
-    // after that call is refused at once.
     const refuseDismisses = await refusePosts(page, "**/api/v1/me/inbox/dismiss");
 
-    // A refetch refused after its retries draws the line over the rows the read answered before.
     await createComment(
       seeded.thread.issueKey,
       { body: "The clock test stayed green overnight.", reply_to: seeded.thread.rootId },
@@ -222,8 +174,6 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
     expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
 
-    // Dismiss the digest's row: its apply takes the row out by hand, and its request waits. The
-    // column moves on to the audit thread.
     await selectRow(page, digest);
     const firstDismissSent = page.waitForRequest(
       (request) =>
@@ -236,8 +186,6 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: [audit] });
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", audit);
 
-    // The session answers in the audit thread. Its live event starts a thread read, which waits
-    // while the dismiss is out, and the column draws the reply from the same event.
     holding = true;
     const readsBefore = inboxReads;
     await createComment(
@@ -249,8 +197,6 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       page.getByText("The clock test also passed on the slow runner.").first()
     ).toBeVisible();
 
-    // Dispatch refuses the dismiss: its rollback writes the row back by hand while that read is
-    // out, and the read goes on to the route, which holds it.
     const firstRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
     refuseDismisses();
     await firstRefused;
@@ -258,8 +204,6 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await expect.poll(() => inboxReads).toBeGreaterThan(readsBefore);
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
 
-    // Dismiss the audit row: its apply gives up the read still out before it writes, and Dispatch
-    // refuses this dismiss too. No thread read has answered since the refusal, so the line stands.
     await selectRow(page, audit);
     const secondRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
     await page.locator(`[data-inbox-dismiss="${audit}"]`).first().click();

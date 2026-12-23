@@ -11,9 +11,6 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, INBOX_COUNT, recordWireReads } from "./wire-reads";
 
-// The findings on the Inbox read and on the count read's answer are soft, so a failing run still
-// reads every number this row states.
-
 const asker = writer("poll-cut-count-asker", "Asker");
 
 async function seedCounts() {
@@ -60,7 +57,6 @@ async function seedCounts() {
 }
 
 // SLOW(>=2s): two projects' asks, a document, a thread and a credential request seeded, the issue
-// page and the project page loaded, and an ask written and its event awaited.
 test("the sidebar's number, the margin's open asks and the project's pill read no Inbox, and the number rises on an ask's event", async ({
   browser,
 }) => {
@@ -105,7 +101,6 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
       expect.soft(counted.bytes, "step 2: the count read's wire bytes").toBeLessThan(1024);
     }
 
-    // Count reads do not poll, so only the event can move the number.
     await page.evaluate(() => Reflect.set(window, "__pollCutCountLoad", true));
     const ask = await createAsk(seed.issue, { question: "Who takes the follow-up?" }, asker);
     await expect

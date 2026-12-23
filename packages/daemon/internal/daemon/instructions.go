@@ -10,50 +10,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// instructionsCopies is the daemon's copy, under its state directory, of each instructions file
-// its configuration names: the deployment's own (`instructions`), the owners' plan guidance
-// (`plan_guidance`, which an owner's launch alone reads) and each declared arm's, the `memory`
-// block's among them, and every configured role prompt file. A launch's prompt ends with the
-// instructions' copies (runtime.ComposePrompt) and holds its prompt's copy among its role parts,
-// never the operator's files, which a pod cannot read.
-//
-// Boot writes each copy from the file it read with its other refusals (writeInstructionsCopies),
-// and every launch reads each file again first (refresh), so an edit of one reaches the next
-// launch of a running daemon with no restart: a Kubernetes daemon mounts its ConfigMap whole, and
-// the kubelet updates such a mount in place. A role already running keeps the prompt it launched
-// with, and an edit opens no update round, since no pod records the text (the Sandbox runtime's
-// drift reads none of it). The set of files is boot's: a file the configuration starts or stops
-// naming is a change of `legion.yaml`, which still needs a restart. A role's prompt file is logged
-// in the lines an instructions file is (refresh).
 type instructionsCopies struct {
-	log *slog.Logger
-	// mu holds one refresh at a time: launches build their specs at once, and each one compares
-	// every file against its copy and may replace it.
+	log   *slog.Logger
 	mu    sync.Mutex
 	files []instructionsCopy
 }
 
-// instructionsCopy is one operator's file and the daemon's copy of it.
 type instructionsCopy struct {
-	// source identifies the operator's file in logs.
-	source string
-	// read is source read with boot's refusal of it, and write the copy replaced whole, so a
-	// launch composing its prompt beside a refresh reads the old copy or the new one, never half
-	// of one (config.WriteDeploymentInstructions, config.WritePlanGuidance,
-	// config.WriteVariantInstructions, config.WriteRolePrompt).
-	read  func() ([]byte, error)
-	write func([]byte) error
-	// contents is what the copy holds, and failure the refusal last logged for this file: "" while
-	// the file reads and its copy is current.
+	source   string
+	read     func() ([]byte, error)
+	write    func([]byte) error
 	contents []byte
 	failure  string
 }
 
-// readArmInstructions is the instructions file of variant, an arm of experiment, read and
-// refused as boot reads it: the `memory` block's own arm (config.Variant.MemoryBlock) in the
-// block's own words (config.ReadMemoryInstructions), which the documentation quotes, and every
-// arm of the `experiments` key, `experiments.memory` included, in the experiments' words
-// (config.ReadVariantInstructions).
 func readArmInstructions(experiment string, variant config.Variant) ([]byte, error) {
 	if variant.MemoryBlock {
 		return config.ReadMemoryInstructions(variant.InstructionsPath)
@@ -61,16 +31,6 @@ func readArmInstructions(experiment string, variant config.Variant) ([]byte, err
 	return config.ReadVariantInstructions(experiment, variant.Name, variant.InstructionsPath)
 }
 
-// writeInstructionsCopies writes the copy of each instructions file and of each role's prompt file
-// boot read (readBoot) before the first pane opens, and returns the copies a launch refreshes with
-// the paths of the deployment's own copy and of the owners' plan guidance's, each "" when the
-// configuration names none. The deployment's copy is config.DeploymentInstructionsCopy, the plan
-// guidance's config.PlanGuidanceCopy, which an owner's launch alone reads (OwnsPlan); each arm's is
-// under its experiment's own directory, since two names may hold `-` and neither may hold `/`, and
-// the `memory` block's arm at the block's own `memory-instructions.md`
-// (config.VariantInstructionsFile, where a launch's arms read the copies back from:
-// experiment.Launch); each role's is config.RolePromptCopy, where a launch of the role reads it
-// back from (specs.rolePromptPaths).
 func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logger) (copies *instructionsCopies, deployment, guidance string, err error) {
 	copies = &instructionsCopies{log: log}
 	keep := func(file instructionsCopy) error {
@@ -135,15 +95,6 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 	return copies, deployment, guidance, nil
 }
 
-// refresh reads each operator's file again and replaces the copy of each one that changed, so the
-// launch about to be built carries what the files hold now; SpawnSpec calls it first. Each edit it
-// reads is logged once, at INFO, naming the file. A file that boot would refuse (for example,
-// one that is missing or blank, or a plan guidance that is no regular file or holds more than
-// config.PlanGuidanceMaxBytes) keeps the copy last read. A mistake in an edit stops no launch,
-// and the daemon warns once for each refusal, naming the file and the refusal.
-// A copy it cannot replace is the same, at ERROR. A file that reads again after a refusal is
-// logged once at INFO, whether or not its text changed. A nil c, a test's specs literal,
-// refreshes nothing.
 func (c *instructionsCopies) refresh(ctx context.Context) {
 	if c == nil {
 		return
@@ -174,10 +125,6 @@ func (c *instructionsCopies) refresh(ctx context.Context) {
 	}
 }
 
-// refused logs, once for each refusal, that launches keep the copy last read because of err. A
-// refusal is why with err's innermost cause, not err's whole text: a failed write of the copy names
-// a temporary file whose name is new at each try (os.CreateTemp), and a refusal that stands is
-// logged once.
 func (f *instructionsCopy) refused(ctx context.Context, log *slog.Logger, level slog.Level, why string, err error) {
 	cause := err
 	for inner := errors.Unwrap(cause); inner != nil; inner = errors.Unwrap(cause) {

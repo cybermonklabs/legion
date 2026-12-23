@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// ErrInvalidCheckBranches refuses a check's new or changed branches attribute.
 type ErrInvalidCheckBranches struct {
 	BlockID string
 	Branch  string
@@ -57,8 +56,6 @@ func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
 	return nil
 }
 
-// CheckBranchScope parses the entries for one check. Invalid entries in previously stored
-// documents match no head.
 func CheckBranchScope(entries []string) model.CheckBranchSet {
 	if len(entries) == 0 {
 		return nil
