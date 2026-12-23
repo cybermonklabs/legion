@@ -156,6 +156,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import type {
+  IssueReadV2,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -1557,6 +1558,35 @@ export class DispatchClient {
       { referenced_by_count: "none" },
       read
     );
+  }
+
+  /** A merged source head of this issue's exact branch, not its merge commit. A missing
+   * response or two different matches do not prove the branch has no merge. */
+  async issueMergedHead(issue: string, branch: string): Promise<string | undefined> {
+    const key = await this.#resolveIssue(issue);
+    const answer = await this.#read<Pick<IssueReadV2, "key" | "resolved_repo" | "pull_request_heads">>(
+      ["api", "v2", "issues", key],
+      { exclude: "artifacts", include: "pull_request_heads" },
+      {}
+    );
+    if (answer?.key !== key || !Array.isArray(answer.pull_request_heads)) {
+      throw new Error(`Dispatch did not return pull request heads for ${key}`);
+    }
+    const repo = answer.resolved_repo?.toLowerCase();
+    let head: string | undefined;
+    for (const entry of answer.pull_request_heads) {
+      if (entry.head_ref !== branch || entry.state !== "merged" || (repo !== undefined && entry.repo.toLowerCase() !== repo)) {
+        continue;
+      }
+      if (!/^[a-f0-9]{40}$/.test(entry.head_sha)) {
+        throw new Error(`Dispatch did not return the final head of ${branch} for ${key}`);
+      }
+      if (head !== undefined && head !== entry.head_sha) {
+        throw new Error(`Dispatch recorded more than one final head of ${branch} for ${key}`);
+      }
+      head = entry.head_sha;
+    }
+    return head;
   }
 
   async updateIssue(

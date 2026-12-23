@@ -692,6 +692,56 @@ test("an implementer standing on the merged head of the branch GitHub deleted se
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
+test("a report on a deleted branch uses the Dispatch head for that branch", async () => {
+  const { jj, calls } = fakeJj(false, "");
+  const reads: string[][] = [];
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      report: PUSHED,
+      readMergedHead: async (issue, branch) => {
+        reads.push([issue, branch]);
+        return STANDING;
+      },
+    })
+  ).resolves.toEqual({ commit: STANDING, report: PUSHED });
+  expect(reads).toEqual([[ISSUE, `legion/${ISSUE}`]]);
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
+});
+
+test("an unread Dispatch head does not recommend recreating a deleted branch", async () => {
+  const { jj } = fakeJj(false, "");
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      report: PUSHED,
+      readMergedHead: async () => {
+        throw new Error("Dispatch unavailable");
+      },
+    })
+  ).rejects.toThrow("Dispatch unavailable");
+});
+
+test("an unread Dispatch head cannot block a report on a branch that still carries its commit", async () => {
+  const { jj, calls } = fakeJj();
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      report: PUSHED,
+      readMergedHead: async () => {
+        throw new Error("Dispatch unavailable");
+      },
+    })
+  ).resolves.toEqual({ commit: STANDING, report: PUSHED });
+  expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
+});
+
 test("an implementer standing on another commit than the merged head of its deleted branch is refused naming that head", async () => {
   for (const named of [STANDING, TIP]) {
     const { jj, calls } = fakeJj(false, "");

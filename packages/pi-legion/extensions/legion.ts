@@ -924,7 +924,13 @@ export default function legionExtension(pi: PiApi): void {
         onUpdateAnswered,
         onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
         env: process.env,
-        handoffReport: paneHandoffReport(process.env),
+        handoffReport: paneHandoffReport(process.env, async (issue, branch) => {
+          const dispatch = await sessionDispatchClient();
+          if (dispatch === undefined) {
+            throw new Error(`Dispatch is not configured for the report on ${issue}`);
+          }
+          return dispatch.issueMergedHead(issue, branch);
+        }),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: () => sessionDispatchClient(),
       })

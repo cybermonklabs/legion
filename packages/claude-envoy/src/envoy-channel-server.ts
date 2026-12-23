@@ -2673,7 +2673,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         daemon,
         claim: () => claim?.capability(),
         env: process.env,
-        handoffReport: paneHandoffReport(process.env),
+        handoffReport: paneHandoffReport(process.env, async (issue, branch) => {
+          const dispatch = await userTurnDispatchClient(identity, configFile, 10_000)
+          if (dispatch === undefined) {
+            throw new Error(`Dispatch is not configured for the report on ${issue}`)
+          }
+          return dispatch.issueMergedHead(issue, branch)
+        }),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       const answer = await answerLegionTool(

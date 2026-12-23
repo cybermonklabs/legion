@@ -7,6 +7,8 @@ import { staleGitLockNote } from "./git-lock";
 
 export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
 
+export type MergedHeadReader = (issue: string, branch: string) => Promise<string | undefined>;
+
 export interface HandoffReport {
   readonly commit?: string;
   readonly report?: string;
@@ -18,6 +20,7 @@ export interface HandoffReportInput {
   readonly step?: StepCopy;
   readonly role: LegionStepRole;
   readonly pullRequest?: StepCopy["pullRequest"];
+  readonly readMergedHead?: MergedHeadReader;
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
   readonly jj?: JjRunner;
@@ -26,7 +29,7 @@ export interface HandoffReportInput {
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
   "phase" | "completionPhase" | "pullRequest" | "step"
->;
+> & Pick<LegionIssue, "generation" | "runEpoch">;
 
 export type HandoffReporter = (
   issue: HandoffRecordFields,
@@ -62,12 +65,18 @@ export const pathJj: JjRunner = async (args, cwd) => {
   }
 };
 
-export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
+export function paneHandoffReport(
+  env: NodeJS.ProcessEnv,
+  readMergedHead?: MergedHeadReader
+): HandoffReporter {
   return (issue, role, report) =>
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
       pullRequest: issue.pullRequest,
+      ...(readMergedHead !== undefined && (issue.runEpoch !== undefined || issue.generation === undefined)
+        ? { readMergedHead }
+        : {}),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
@@ -280,26 +289,32 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   );
   if (tip === "") {
     const pullRequest = (input.step ?? input).pullRequest;
-    const merged =
+    const legacyHead =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
       RECORD_HEAD.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =
-      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
-        ? merged
+      (input.readMergedHead !== undefined || legacyHead !== undefined) &&
+      (await readPushedBranch(jj, bookmark, workspace)) === ""
+        ? input.readMergedHead === undefined
+          ? legacyHead
+          : await input.readMergedHead(issue, bookmark)
         : undefined;
+    const stored = input.readMergedHead === undefined
+      ? `as the daemon's record of ${issue} holds it`
+      : `as Dispatch records for ${issue}`;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
+          `the pull request on ${bookmark} merged at ${mergedHead}, ${stored}, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
         );
       }
       if (head !== mergedHead) {
         throw new Error(
-          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, as the daemon's record of ${issue} holds it: complete again with the report's \`head\` set to ${mergedHead}`
+          `your ${handoff.word} report names ${head} as its head, not the merged head this workspace stands on, ${mergedHead}, at which the pull request on ${bookmark} merged, ${stored}: complete again with the report's \`head\` set to ${mergedHead}`
         );
       }
       return { commit: mergedHead, report };
