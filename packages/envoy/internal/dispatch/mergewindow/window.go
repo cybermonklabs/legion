@@ -808,26 +808,43 @@ func (w *window) needed() []conflicts.Question {
 	return needed
 }
 
-// subjectQuestions is the conflict questions of one subject, numbered number, that needed asks for
-// it: each question that no subject before it in askOrder asks.
+// subjectQuestions is the conflict questions of one subject, numbered number.
 type subjectQuestions struct {
 	number    int
 	questions []conflicts.Question
 }
 
-// neededBySubject is needed by subject, in askOrder, each subject that asks a question of its own.
+// neededBySubject is needed by subject, in askOrder: for each subject, each question that no
+// subject before it in askOrder asks, a subject with none of its own left out.
 func (w *window) neededBySubject() []subjectQuestions {
-	seen := map[conflicts.Question]bool{}
+	return w.bySubject(map[conflicts.Question]bool{})
+}
+
+// subjectSets is each subject of w in askOrder with every conflict question its verdict reads,
+// each once, a subject that reads none left out: unlike neededBySubject, a question two subjects
+// read is in the set of each, since a subject is judged only once its whole set is answered at one
+// base. The evaluator orders a pass's questions by these sets (Evaluator.askSequence).
+func (w *window) subjectSets() []subjectQuestions {
+	return w.bySubject(nil)
+}
+
+// bySubject is each subject's questions in askOrder, each once in its subject, and, where seen is
+// not nil, each in the first subject that asks it alone.
+func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
 	var groups []subjectQuestions
 	for _, i := range w.askOrder() {
 		g := subjectQuestions{number: w.prs[i].Number}
+		own := seen
+		if own == nil {
+			own = map[conflicts.Question]bool{}
+		}
 		for _, q := range w.questions(i) {
 			if q.noHead {
 				continue
 			}
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-			if !seen[c] {
-				seen[c] = true
+			if !own[c] {
+				own[c] = true
 				g.questions = append(g.questions, c)
 			}
 		}

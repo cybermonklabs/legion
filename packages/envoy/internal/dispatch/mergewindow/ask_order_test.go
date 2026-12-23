@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -400,138 +401,295 @@ func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole m
 	return cutEval
 }
 
-// Bases that move faster than a pass can answer every question still judge every subject within a
-// bounded number of passes. Each pass is at a new base, so no answer outlives it, and it sends only
-// the first 128 questions of its order, 2 of its 7 requests' worth, which the worker answers. A pass
-// sends half its requests in the order the window may admit, and half rotated to start at the first
-// subject with a question the last pass did not send (mergewindow.AskSequence), so every one of the
-// 30 subjects is judged within 10 passes. A question the pass sent holds no cursor, whatever its
-// answer: with #2's question about #1 answered, every pass, with the deadline's error, as the worker
-// answers work still in progress at the deadline, or with another error, every other subject is
-// still judged within the bound. A pass that sent the admission order alone (mergewindow.Needed)
-// never judges the last.
-func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) {
-	t.Parallel()
-	const subjects, capacity, bound = 30, 128, 10
-	var prs []mergewindow.PullRequest
-	for n := 1; n <= subjects; n++ {
-		prs = append(prs, pull(n, issueAt("ACME", n)))
-	}
-	broken := conflicts.Question{Head: headOf(2), Protected: headOf(1)}
-	type failure struct {
-		name string
-		fail func(q conflicts.Question) conflicts.Answer
-	}
-	failures := []failure{
-		{"none", nil},
-		{"the deadline's error", deadlineError},
-		{"a git error", func(q conflicts.Question) conflicts.Answer {
-			return conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion, Error: "git: fatal: could not read the merge"}
-		}},
-	}
-	judgedWithin := func(f failure, order func(e *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question) map[int]bool {
-		e := &mergewindow.Evaluator{}
-		judged := map[int]bool{}
-		for pass := 1; pass <= bound; pass++ {
-			s := window(prs...)
-			s.BaseSHA = fmt.Sprintf("base %d", pass)
-			whole := answer(s)
-			answers := mergewindow.Answers{}
-			sent := order(e, s)
-			sent = sent[:min(capacity, len(sent))]
-			for _, q := range sent {
-				key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-				answers[key] = whole[key]
-				if f.fail != nil && q == broken {
-					answers[key] = f.fail(q)
-				}
-			}
-			mergewindow.ResumeAfter(e, s.Repo, s, answers, sent)
-			for _, h := range mergewindow.Evaluate(s, answers).Heads {
-				for _, p := range h.PullRequests {
-					if p.Kind != mergewindow.NotJudged {
-						judged[p.Number] = true
-					}
-				}
-			}
+// askCase is one run of passes for TestTheAskOrderServesEverySubject: a snapshot and its conflicts
+// (edges); budget, the questions the worker answers each pass, in the order the pass sends them;
+// cut, how many more the pass sends, each answered with the deadline's error; moveEvery, how often
+// the base moves before a pass (0 never, 1 before every pass); failing, a question the worker answers
+// with fail every pass (fail nil for none); and passes.
+type askCase struct {
+	name      string
+	s         mergewindow.Snapshot
+	edges     []edge
+	budget    int
+	cut       int
+	moveEvery int
+	failing   conflicts.Question
+	fail      func(conflicts.Question) conflicts.Answer
+	passes    int
+}
+
+// gitError is the worker's answer to a question whose git failed.
+func gitError(q conflicts.Question) conflicts.Answer {
+	return conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion, Error: "git: fatal: could not read the merge"}
+}
+
+// runAskCase runs c's passes through the evaluator's real order (mergewindow.AskSequence and
+// mergewindow.Served) and fails t, naming c, unless:
+//   - each pass's verdicts are a whole pass's or Not judged (requireCutAgrees);
+//   - every subject whose set of questions (mergewindow.QuestionsOf) fits the budget and holds no
+//     failing question is judged, every question of its set answered at one base, within every S
+//     passes, S being the number of subjects with questions;
+//   - every larger subject without the failing question is judged within S·(⌈size/budget⌉+1)
+//     passes where the base never moves, and has each of its questions sent within that many passes
+//     where it moves.
+//
+// A panic fails t too.
+func runAskCase(t *testing.T, c askCase) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s: panicked: %v", c.name, r)
 		}
-		return judged
-	}
-	if n := len(mergewindow.Needed(window(prs...))); n <= 3*capacity {
-		t.Fatalf("a pass asks %d questions, want more than three passes' worth", n)
-	}
-	rotate := func(e *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question {
-		return mergewindow.AskSequence(e, s.Repo, s)
-	}
-	for _, f := range failures {
-		judged := judgedWithin(f, rotate)
-		for n := 1; n <= subjects; n++ {
-			if !judged[n] && !(f.fail != nil && n == 2) {
-				t.Fatalf("#%d was not judged within %d passes at moving bases (#2's question about #1 answered every pass with %s)", n, bound, f.name)
-			}
+	}()
+	sets := map[int][]conflicts.Question{}
+	for _, p := range c.s.PullRequests {
+		if qs := mergewindow.QuestionsOf(c.s, p.Number); len(qs) > 0 {
+			sets[p.Number] = qs
 		}
 	}
-	fixed := judgedWithin(failures[0], func(_ *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question {
-		return mergewindow.Needed(s)
-	})
-	if fixed[subjects] {
-		t.Fatalf("with the admission order alone, #%d was judged within %d passes: the test shows no starvation to bound", subjects, bound)
+	subjects := len(sets)
+	if subjects == 0 {
+		return
+	}
+	key := func(base string, q conflicts.Question) mergewindow.ConflictKey {
+		return mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}
+	}
+	failsOn := func(qs []conflicts.Question) bool { return c.fail != nil && slices.Contains(qs, c.failing) }
+	e := &mergewindow.Evaluator{}
+	memo := mergewindow.Answers{}
+	base := 0
+	lastJudged, firstJudged := map[int]int{}, map[int]int{}
+	sentAt := map[conflicts.Question]int{}
+	for pass := 1; pass <= c.passes; pass++ {
+		if pass == 1 || c.moveEvery > 0 && (pass-1)%c.moveEvery == 0 {
+			base++
+			memo = mergewindow.Answers{}
+		}
+		s := c.s
+		s.BaseSHA = fmt.Sprintf("base %d", base)
+		whole := answer(s, c.edges...)
+		order := mergewindow.AskSequence(e, s.Repo, s, memo)
+		sent := order[:min(len(order), c.budget+c.cut)]
+		held := maps.Clone(memo)
+		for k, q := range sent {
+			a := whole[key(s.BaseSHA, q)]
+			switch {
+			case k >= c.budget:
+				a = deadlineError(q)
+			case c.fail != nil && q == c.failing:
+				a = c.fail(q)
+			}
+			held[key(s.BaseSHA, q)] = a
+			if a.Verdict != conflicts.VerdictError {
+				memo[key(s.BaseSHA, q)] = a
+			}
+			if _, ok := sentAt[q]; !ok {
+				sentAt[q] = pass
+			}
+		}
+		mergewindow.Served(e, s.Repo, s, held, sent, len(order))
+		needed := mergewindow.Needed(s)
+		requireCutAgrees(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, whole, func(k int) bool {
+			_, ok := memo[key(s.BaseSHA, needed[k])]
+			return ok
+		})
+		for n, qs := range sets {
+			if !slices.ContainsFunc(qs, func(q conflicts.Question) bool { _, ok := memo[key(s.BaseSHA, q)]; return !ok }) {
+				lastJudged[n] = pass
+				if firstJudged[n] == 0 {
+					firstJudged[n] = pass
+				}
+			}
+			if len(qs) <= c.budget && !failsOn(qs) && pass >= subjects && pass-lastJudged[n] >= subjects {
+				t.Fatalf("%s: #%d, whose %d questions fit the budget of %d, was judged in none of passes %d to %d (S = %d)",
+					c.name, n, len(qs), c.budget, pass-subjects+1, pass, subjects)
+			}
+		}
+	}
+	for n, qs := range sets {
+		if len(qs) <= c.budget || failsOn(qs) {
+			continue
+		}
+		bound := subjects * ((len(qs)+c.budget-1)/c.budget + 1)
+		if bound > c.passes {
+			continue
+		}
+		if c.moveEvery == 0 {
+			if j := firstJudged[n]; j == 0 || j > bound {
+				t.Fatalf("%s: #%d, %d questions over a budget of %d, was first judged at pass %d, want within %d", c.name, n, len(qs), c.budget, j, bound)
+			}
+			continue
+		}
+		for _, q := range qs {
+			if p, ok := sentAt[q]; !ok || p > bound {
+				t.Fatalf("%s: #%d, %d questions over a budget of %d: its question %+v was first sent at pass %d, want within %d", c.name, n, len(qs), c.budget, q, p, bound)
+			}
+		}
 	}
 }
 
-// The rotation moves on inside a subject with more questions than a pass sends, the deep review's
-// probe of #12464: #110, the top layer of a ten-layer stack ranked first, asks each of its ten
-// layers about each of 32 queued pull requests, 320 questions, and each pass at a new base sends
-// its first four requests, 256 questions, every one answered. The cursor resumes at the first
-// question the last pass did not send, not at its subject's first, so #200, ready and ranked below
-// #110, is judged within 12 passes, as a whole pass judges it.
-func TestTheRotationMovesOnInsideASubjectLargerThanAPass(t *testing.T) {
+// numbers1To is the numbers from 1 to n.
+func numbers1To(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i + 1
+	}
+	return out
+}
+
+// The order a pass asks its questions in serves every subject (runAskCase): least recently served
+// first, a subject that fits the budget whole, a larger one split on its turn from where its last
+// turn ended. The named seeds are the reviews' cases of #12464; the rest are random windows with
+// random budgets, cuts, failing questions and base moves.
+func TestTheAskOrderServesEverySubject(t *testing.T) {
 	t.Parallel()
-	const sent, bound = 4 * 64, 12
-	prs := queuedPulls(func() []int {
-		var n []int
-		for i := 1; i <= 32; i++ {
-			n = append(n, i)
+	thirty := func() mergewindow.Snapshot {
+		var prs []mergewindow.PullRequest
+		for n := 1; n <= 30; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n)))
 		}
-		return n
-	}()...)
-	for layer := 101; layer <= 110; layer++ {
-		base, place := "main", 60+layer
-		if layer > 101 {
-			base = fmt.Sprintf("b%d", layer-1)
-		}
-		if layer == 110 {
-			place = 1
-		}
-		prs = append(prs, pull(layer, issueAt("ACME", place), layerOf(9, base)))
+		return window(prs...)
 	}
-	prs = append(prs, pull(200, issueAt("ACME", 20)))
-	if q := len(mergewindow.QuestionsOf(window(prs...), 110)); q < sent+64 {
-		t.Fatalf("#110 asks %d questions, want more than a pass sends", q)
+	stack110 := func() mergewindow.Snapshot {
+		prs := queuedPulls(numbers1To(32)...)
+		for layer := 101; layer <= 110; layer++ {
+			base, place := "main", 60+layer
+			if layer > 101 {
+				base = fmt.Sprintf("b%d", layer-1)
+			}
+			if layer == 110 {
+				place = 1
+			}
+			prs = append(prs, pull(layer, issueAt("ACME", place), layerOf(9, base)))
+		}
+		return window(append(prs, pull(200, issueAt("ACME", 20)))...)
 	}
-	e := &mergewindow.Evaluator{}
-	asked := 0
-	for pass := 1; pass <= bound; pass++ {
-		s := window(prs...)
-		s.BaseSHA = fmt.Sprintf("base %d", pass)
+	holders := func(n int, ready ...int) mergewindow.Snapshot {
+		prs := queuedPulls(numbers1To(n)...)
+		for k, r := range ready {
+			prs = append(prs, pull(r, issueAt("ACME", 1+k)))
+		}
+		return window(prs...)
+	}
+	twoBelowBudget := holders(200, 1001, 1002)
+	if a, b := len(mergewindow.QuestionsOf(twoBelowBudget, 1001)), len(mergewindow.QuestionsOf(twoBelowBudget, 1002)); a != 200 || b != 201 {
+		t.Fatalf("the near-budget seed's subjects ask %d and %d questions, want 200 and 201", a, b)
+	}
+	tail := holders(134, 1135, 1136)
+	if q := len(mergewindow.QuestionsOf(tail, 1135)); q != 134 {
+		t.Fatalf("the tail seed's first subject asks %d questions, want 134", q)
+	}
+	h21 := conflicts.Question{Head: headOf(2), Protected: headOf(1)}
+	seeds := []askCase{
+		{name: "fixed-order starvation, 30 subjects, budget 128", s: thirty(), budget: 128, moveEvery: 1, passes: 40},
+		{name: "persistent deadline error on (h2, h1)", s: thirty(), budget: 128, moveEvery: 1, failing: h21, fail: deadlineError, passes: 40},
+		{name: "persistent git error on (h2, h1)", s: thirty(), budget: 128, moveEvery: 1, failing: h21, fail: gitError, passes: 40},
+		{name: "#110 with 320 questions and #200, budget 256", s: stack110(), budget: 256, moveEvery: 1, passes: 40},
+		{name: "#110 with 320 questions and #200, budget 256, one base", s: stack110(), budget: 256, passes: 40},
+		{name: "200 holders, subjects of 200 and 201 answers, budget 256", s: twoBelowBudget, budget: 256, moveEvery: 1, passes: 12},
+		{name: "oversized tail, #1135 with 134 questions, budget 256", s: tail, budget: 256, cut: 64, moveEvery: 1, passes: 12},
+		{name: "oversized tail, #1135 with 134 questions, budget 128", s: tail, budget: 128, moveEvery: 1, passes: 12},
+		{name: "oversized tail, #1135 with 134 questions, budget 128, one base", s: tail, budget: 128, passes: 12},
+	}
+	for _, c := range seeds {
+		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
+	}
+	rng := rand.New(rand.NewPCG(12464, 7964))
+	for r := range 120 {
+		n := 3 + rng.IntN(12)
+		prs := queuedPulls(numbers1To(rng.IntN(40))...)
+		var queuedNumbers []int
+		for _, p := range prs {
+			queuedNumbers = append(queuedNumbers, p.Number)
+		}
+		stack := 0
+		for i := 100; i < 100+n; i++ {
+			var change []func(*mergewindow.PullRequest)
+			if rng.IntN(5) == 0 {
+				change = append(change, changesRequested)
+			}
+			switch x := rng.IntN(10); {
+			case x < 2 && i > 100:
+				stack++
+				change = append(change, layerOf(stack, fmt.Sprintf("b%d", i-1)))
+			case x < 3 && i > 100:
+				change = append(change, atHead(headOf(i-1)))
+			}
+			prs = append(prs, pull(i, issueAt("ACME", 1+rng.IntN(n)), change...))
+		}
+		s := capped(rng.IntN(n+1), inQueue(queuedNumbers...), prs...)
+		var edges []edge
+		needed := mergewindow.Needed(s)
+		for _, q := range needed {
+			if rng.IntN(5) == 0 {
+				edges = append(edges, edge{q.Head, q.Protected})
+			}
+		}
+		c := askCase{name: fmt.Sprintf("random window %d", r), s: s, edges: edges,
+			budget: []int{64, 96, 128, 256}[rng.IntN(4)], cut: rng.IntN(65), moveEvery: []int{0, 1, 3}[rng.IntN(3)]}
+		if len(needed) > 0 && rng.IntN(3) == 0 {
+			c.failing = needed[rng.IntN(len(needed))]
+			c.fail = []func(conflicts.Question) conflicts.Answer{deadlineError, gitError}[rng.IntN(2)]
+		}
+		largest := 1
+		for _, p := range s.PullRequests {
+			largest = max(largest, len(mergewindow.QuestionsOf(s, p.Number)))
+		}
+		c.passes = min(80, (n+len(queuedNumbers))*((largest+c.budget-1)/c.budget+2))
+		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
+	}
+}
+
+// The queue cap judges a head that many subjects wait on: 62, 63 and 64 pull requests at one head,
+// one comparison of theirs unanswered, with one place free. The cap must not fail, whatever the
+// number, and the pass judges each as a whole pass does or not at all (requireCutAgrees); a panic
+// fails the case. Beside it, the quality review's enough-room case: #30 conflicts with the base too,
+// so a whole pass gives #33 the only place and #40 waits, and with #31's own comparisons unanswered
+// #40 is not judged, not freed.
+func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
+	t.Parallel()
+	for _, many := range []int{62, 63, 64} {
+		t.Run(fmt.Sprintf("%d subjects at one head", many), func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("%d subjects at one head: panicked: %v", many, r)
+				}
+			}()
+			prs := append(queuedPulls(1), pull(100, issueAt("ACME", 10)))
+			for k := 1; k < many; k++ {
+				prs = append(prs, pull(100+k, issueAt("ACME", 10), atHead(headOf(100))))
+			}
+			prs = append(prs, pull(300, issueAt("ACME", 40)))
+			s := capped(2, inQueue(1), prs...)
+			whole := answer(s)
+			needed := mergewindow.Needed(s)
+			shared := func(q conflicts.Question) bool { return q.Head == headOf(100) && q.Protected == headOf(1) }
+			if !slices.ContainsFunc(needed, shared) {
+				t.Fatalf("no pass asks the comparison of %s with %s", headOf(100), headOf(1))
+			}
+			requireCutAgrees(t, fmt.Sprintf("%d subjects, the shared comparison unanswered", many), s, whole, func(k int) bool { return !shared(needed[k]) })
+		})
+	}
+	t.Run("enough room, #30 and #31 both conflict with the base", func(t *testing.T) {
+		s := capped(2, inQueue(1), append(queuedPulls(1),
+			pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+			pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+			pull(33, issueAt("ACME", 10), atHead(headOf(31))),
+			pull(40, issueAt("ACME", 40)))...)
 		whole := answer(s)
-		order := mergewindow.AskSequence(e, s.Repo, s)
-		order = order[:min(sent, len(order))]
-		answers := mergewindow.Answers{}
-		for _, q := range order {
-			key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-			answers[key] = whole[key]
-			if q.Head == headOf(200) {
-				asked++
+		own := func(q conflicts.Question) bool { return q.Head == headOf(31) && q.Below == headOf(30) }
+		for k, a := range whole {
+			if own(a.Question) || a.Question.Head == headOf(30) {
+				whole[k] = conflicts.Answer{Question: a.Question, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 			}
 		}
-		mergewindow.ResumeAfter(e, s.Repo, s, answers, order)
-		if _, v := verdictOf(t, mergewindow.Evaluate(s, answers).Heads, 200); v.Kind != mergewindow.NotJudged {
-			if _, full := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 200); v.Kind != full.Kind {
-				t.Fatalf("#200 at pass %d: %v, want the whole pass's %v", pass, v.Kind, full.Kind)
-			}
-			return
+		if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 40); v.Kind != mergewindow.WaitsForCap {
+			t.Fatalf("#40 in the whole pass: %+v, want waiting for the cap", v)
 		}
-	}
-	t.Fatalf("#200 was not judged within %d passes; %d of its questions were sent", bound, asked)
+		needed := mergewindow.Needed(s)
+		cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
+		if _, v := verdictOf(t, cutEval.Heads, 40); v.Kind == mergewindow.Free {
+			t.Fatalf("#40 while #31's own comparisons are unanswered: %+v, want not judged", v)
+		}
+	})
 }

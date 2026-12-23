@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -161,10 +162,9 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
-	// resume is, by repository, the number of the subject the repository's next pass starts its
-	// rotated order at (resumeAfter), absent where the last pass sent every question; a base move
-	// keeps it, since it says how far the passes got, not what they answered.
-	resume map[string]int
+	// asks is, by repository, what its passes keep to order the next one's questions (askState); a
+	// base move keeps it, since it says which subjects the passes served, not what they answered.
+	asks map[string]*askState
 	// mintFailures bounds failed check-token mints, their installation lookup included, within
 	// this replica.
 	mintFailures map[string]mintFailure
@@ -932,29 +932,40 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	if s.Unread != "" {
 		return answers, true
 	}
-	groups := w.neededBySubject()
+	groups := w.subjectSets()
 	if len(groups) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	order, rotated := e.askSequence(repo, groups)
-	var needed []conflicts.Question
-	for _, q := range order {
-		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-		if a, ok := memo.answers[key]; ok {
-			answers[key] = a
-		} else {
-			needed = append(needed, q)
+	total := 0
+	counted := map[conflicts.Question]bool{}
+	var need []subjectQuestions
+	for _, g := range groups {
+		n := subjectQuestions{number: g.number}
+		for _, q := range g.questions {
+			if !counted[q] {
+				counted[q] = true
+				total++
+			}
+			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			if a, ok := memo.answers[key]; ok {
+				answers[key] = a
+			} else {
+				n.questions = append(n.questions, q)
+			}
+		}
+		if len(n.questions) > 0 {
+			need = append(need, n)
 		}
 	}
+	needed := e.askSequence(repo, need)
 	cost.questions = len(needed)
 	cost.askBy = by
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
-	// sent is each question of a request the pass sent: the questions it never sent are those
-	// its next pass resumes at (resumeAfter).
-	sent := map[conflicts.Question]bool{}
+	// sent is the questions of the requests the pass sent, in the order it sent them (served).
+	var sent []conflicts.Question
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
 		if e.Worker == nil || token == "" || ctx.Err() != nil {
 			break
@@ -965,13 +976,11 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 		// The worker answers a request that reaches it less than DeadlineMargin before its
 		// deadline at once, working on none of it, so the pass sends no such request: its
-		// questions stay unsent, where the next pass resumes.
+		// questions stay unsent.
 		if ctx.Err() != nil || !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
 			break
 		}
-		for _, q := range batch {
-			sent[q] = true
-		}
+		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
 			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
@@ -1000,7 +1009,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	wg.Wait()
 	memo.answers = Answers{}
-	cost.failed = len(order)
+	cost.failed = total
 	for key, a := range answers {
 		if answered(a) || staleStack(a) {
 			memo.answers[key] = a
@@ -1008,78 +1017,154 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
-	e.resumeAfter(repo, s.BaseSHA, rotated, answers, sent)
+	e.served(repo, s.BaseSHA, groups, answers, sent, len(needed))
 	return answers, cost.failed == 0
 }
 
-// askSequence is the questions of groups, each once, in the order a pass sends them: 64 at a time,
-// taken in turn from groups in the order the window may admit them (askOrder) and from the same
-// groups rotated to start at the subject repo's last pass left the rotation at (resume). Half the
-// requests a pass sends thus serve the subjects the merge bot would take first, and half the
-// subjects the passes before it got to last, so where bases move faster than a pass can ask every
-// question, each subject's questions are sent within about twice as many passes as the rotated half
-// takes to go round. A subject's questions stay together, since a subject is judged only on answers
-// at one base. It answers the rotated groups too, which resumeAfter reads.
-func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order []conflicts.Question, rotated []subjectQuestions) {
-	e.mu.Lock()
-	at := e.resume[repo]
-	e.mu.Unlock()
-	start := max(0, slices.IndexFunc(groups, func(g subjectQuestions) bool { return g.number == at }))
-	rotated = append(slices.Clone(groups[start:]), groups[:start]...)
-	flat := func(groups []subjectQuestions) []conflicts.Question {
-		var out []conflicts.Question
-		for _, g := range groups {
-			out = append(out, g.questions...)
-		}
-		return out
+// askState is what a repository's passes keep to order the questions of the next one (askSequence):
+// the number of passes that recorded it (pass); for each subject, the pass that last served it
+// (lastServed); the questions the last pass got answers to from the requests it sent, the next
+// pass's budget (budget, 0 before any pass); and for a subject with more questions than a budget,
+// the place in its questions where its next turn starts (offset), and the subject whose turn the
+// current pass gave it (turn, 0 for none) with how many questions it took (took).
+type askState struct {
+	pass       int
+	lastServed map[int]int
+	budget     int
+	offset     map[int]int
+	turn, took int
+}
+
+// askState is repo's state, made on first use. Its caller holds e.mu.
+func (e *Evaluator) askStateOf(repo string) *askState {
+	if e.asks == nil {
+		e.asks = map[string]*askState{}
 	}
-	first, second := flat(groups), flat(rotated)
-	sent := make(map[conflicts.Question]bool, len(first))
-	take := func(from *[]conflicts.Question) {
-		for n := 0; n < questionsPerRequest && len(*from) > 0; *from = (*from)[1:] {
-			if q := (*from)[0]; !sent[q] {
-				sent[q] = true
-				order = append(order, q)
-				n++
+	st := e.asks[repo]
+	if st == nil {
+		st = &askState{lastServed: map[int]int{}, offset: map[int]int{}}
+		e.asks[repo] = st
+	}
+	return st
+}
+
+// askSequence is the questions of need, a pass's subjects, each with every question of its set
+// (window.subjectSets) that has no answer at the pass's base yet, in the order the pass sends them,
+// each once. Subjects go least recently served first (an unserved one before any served one), and in
+// need's order, the order the window may admit them (askOrder), among equals. A subject is served
+// when a pass got an answer to each question of its set (served). The pass's budget is the number of
+// answers the worker gave a pass that sent more than it answered (served). A subject goes whole
+// where its questions not yet in the order fit what is left of the budget, and waits behind the
+// subjects that fit where they do not, so a subject that fits a budget is never split. A subject
+// with more such questions than the whole budget is the only one split: on its turn, where it comes
+// first, it takes the whole budget, from the place its last turn ended, and the next pass orders it
+// as served. The subjects that waited follow, whole and in the same order, for a pass the worker
+// answers faster than the budget. Before the worker's pace is known, every subject fits.
+func (e *Evaluator) askSequence(repo string, need []subjectQuestions) []conflicts.Question {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.askStateOf(repo)
+	st.turn, st.took = 0, 0
+	order := slices.Clone(need)
+	place := make(map[int]int, len(need))
+	for k, g := range need {
+		place[g.number] = k
+	}
+	slices.SortStableFunc(order, func(a, b subjectQuestions) int {
+		return cmp.Or(cmp.Compare(st.lastServed[a.number], st.lastServed[b.number]), cmp.Compare(place[a.number], place[b.number]))
+	})
+	budget := st.budget
+	if budget == 0 {
+		budget = math.MaxInt
+	}
+	left := budget
+	var questions []conflicts.Question
+	planned := map[conflicts.Question]bool{}
+	add := func(qs []conflicts.Question) {
+		for _, q := range qs {
+			if !planned[q] {
+				planned[q] = true
+				questions = append(questions, q)
 			}
 		}
 	}
-	for len(first) > 0 || len(second) > 0 {
-		take(&first)
-		take(&second)
+	var waited []subjectQuestions
+	for _, g := range order {
+		var fresh []conflicts.Question
+		for _, q := range g.questions {
+			if !planned[q] {
+				fresh = append(fresh, q)
+			}
+		}
+		switch {
+		case len(fresh) <= left:
+			add(fresh)
+			left -= len(fresh)
+		case len(fresh) > budget && len(questions) == 0:
+			start := st.offset[g.number] % len(fresh)
+			add(fresh[start:])
+			add(fresh[:start])
+			st.turn, st.took = g.number, budget
+			left = 0
+		default:
+			waited = append(waited, g)
+		}
 	}
-	return order, rotated
+	for _, g := range waited {
+		add(g.questions)
+	}
+	return questions
 }
 
-// resumeAfter records, for repo's next pass (askSequence), the first subject of rotated with a
-// question the pass neither sent nor had an answer to at base, or none where it has no such
-// question. A question the pass sent counts as asked, whatever its answer: the worker answers with
-// the deadline's error both a question it never reached and one it was still working on, and a
-// question that fails every pass, answered so or with another error, would hold the cursor there.
-// Such a question is asked again by each pass that sends it, and when the rotation comes round.
-// Where that subject is the one the rotation started at, and the pass sent some of its questions,
-// the subject has more questions than the rotated half of a pass sends, so a cursor left there would
-// start every pass at it and reach no subject after it: the cursor moves to the next subject, and the
-// large subject is asked again when the rotation comes round, and by the admission order.
-func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers, sent map[conflicts.Question]bool) {
-	unasked := func(q conflicts.Question) bool {
-		_, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return !ok && !sent[q]
+// served records repo's pass at base for its next one (askSequence). A subject of groups, each with
+// its whole set, is served where the pass attempted each question of its set: one it has an answer
+// to, an error answer included, but for the deadline's, or one sent, in sent's order, before a
+// question the worker answered. The worker gives the deadline's error both to a question it never
+// reached and to one it was still working on, and it works on a pass's requests in their order, so a
+// question sent before an answered one was reached, and one sent after every answered one may not
+// have been: its subject keeps its place, and the next pass asks it first. A subject with more
+// questions than a budget is served on its turn, and its next turn starts where this one ended.
+// Where the worker answered fewer of the questions sent than the pass sent, or the pass sent fewer
+// than it planned (planned, the length of its order), so the deadline stopped it, the number the
+// worker answered, error answers but the deadline's included, is the next budget, at least one
+// request's worth; a pass that sent and got answers to its whole order measured no pace, and keeps
+// the budget, raised to what it answered.
+func (e *Evaluator) served(repo, base string, groups []subjectQuestions, answers Answers, sent []conflicts.Question, planned int) {
+	reached := func(q conflicts.Question) bool {
+		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok && !(a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix))
 	}
-	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool { return slices.ContainsFunc(g.questions, unasked) })
-	if next == 0 && len(rotated) > 1 && slices.ContainsFunc(rotated[0].questions, func(q conflicts.Question) bool { return sent[q] }) {
-		next = 1
+	got, last := 0, -1
+	at := make(map[conflicts.Question]int, len(sent))
+	for k, q := range sent {
+		at[q] = k
+		if reached(q) {
+			got, last = got+1, k
+		}
+	}
+	attempted := func(q conflicts.Question) bool {
+		k, ok := at[q]
+		return reached(q) || ok && k < last
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.resume == nil {
-		e.resume = map[string]int{}
+	st := e.askStateOf(repo)
+	st.pass++
+	for _, g := range groups {
+		if slices.ContainsFunc(g.questions, func(q conflicts.Question) bool { return !attempted(q) }) && g.number != st.turn {
+			continue
+		}
+		st.lastServed[g.number] = st.pass
+		if g.number == st.turn {
+			st.offset[g.number] += st.took
+		}
 	}
-	if next < 0 {
-		delete(e.resume, repo)
-		return
+	switch {
+	case got < len(sent) || len(sent) < planned:
+		st.budget = max(got, questionsPerRequest)
+	case st.budget > 0:
+		st.budget = max(st.budget, got)
 	}
-	e.resume[repo] = rotated[next].number
 }
 
 // published is, of the heads of s's pull requests whose queue move waits for a read, those at

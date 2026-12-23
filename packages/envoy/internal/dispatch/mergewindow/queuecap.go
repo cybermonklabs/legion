@@ -312,32 +312,33 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	for _, p := range pendings {
 		uncertain.merge(p.facts(heads))
 	}
-	withPending := slices.Clone(candidates)
-	for _, p := range pendings {
-		withPending = append(withPending, p.largest())
-	}
 	notJudged := func(admissions []Admission, c capCandidate) []Admission {
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: uncertain})
 		return w.admitted(admissions, heads[c.head], c, NotJudged, "not judged: the queue cap's places turn on "+strings.Join(uncertain.names, "; ")+", not answered")
 	}
-	blocked, blockedWith := w.blocked(candidates, freed), w.blocked(withPending, freed)
-	needed := 0
-	for k, c := range withPending {
-		if blockedWith[k] < 0 {
+	blocked := w.blocked(candidates, freed)
+	needed, total := 0, 0
+	for k, c := range candidates {
+		total += len(c.subjects)
+		if blocked[k] < 0 {
 			needed += len(c.subjects)
 		}
 	}
-	if needed <= free {
+	pendingSeats := 0
+	for _, p := range pendings {
+		pendingSeats += len(p.largest().subjects)
+	}
+	// With room for every candidate, and with pending heads only where no candidate waits for a
+	// layer and the room also holds every subject of every pending head, every way the answers may
+	// come frees each candidate alike.
+	if needed <= free && (len(pendings) == 0 || needed == total && needed+pendingSeats <= free) {
 		reason := fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit)
 		var waiting []Admission
 		for k, c := range candidates {
-			switch {
-			case blocked[k] < 0 && blockedWith[k] < 0:
+			if blocked[k] < 0 {
 				admissions = w.admitted(admissions, heads[c.head], c, Free, reason)
-			case blocked[k] >= 0 && blockedWith[k] == blocked[k]:
+			} else {
 				waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[blocked[k]].Number)
-			default:
-				waiting = notJudged(waiting, c)
 			}
 		}
 		return append(admissions, waiting...)
@@ -482,16 +483,20 @@ func (w *window) pending(k int, h headJudgement) (pendingHead, bool) {
 		return pendingHead{}, false
 	}
 	p := pendingHead{head: k, members: len(waiting)}
-	// Past maxPossibleHeads the cap judges no candidate, so it needs only the largest candidacy.
-	first := 0
-	if len(waiting) > maxPossibleHeads {
-		first = 1<<len(waiting) - 1
+	// Past maxPossibleHeads the cap judges no candidate, so it needs only the largest candidacy,
+	// every subject waiting on answers freed.
+	sets := []func(n int) bool{func(int) bool { return true }}
+	if len(waiting) <= maxPossibleHeads {
+		sets = sets[:0]
+		for set := range 1 << len(waiting) {
+			sets = append(sets, func(n int) bool { return set&(1<<n) != 0 })
+		}
 	}
-	for set := first; set < 1<<len(waiting); set++ {
+	for _, in := range sets {
 		judged := slices.Clone(h.judged)
 		for n, m := range waiting {
 			judged[m].kind = ConflictsWithBase
-			if set&(1<<n) != 0 {
+			if in(n) {
 				judged[m].kind = Free
 			}
 		}

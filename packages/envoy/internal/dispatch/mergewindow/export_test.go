@@ -38,21 +38,28 @@ const (
 )
 
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
-// (askSequence), for those tests.
-func AskSequence(e *Evaluator, repo string, s Snapshot) []conflicts.Question {
-	order, _ := e.askSequence(repo, newWindow(s).neededBySubject())
-	return order
+// (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
+func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
+	var need []subjectQuestions
+	for _, g := range newWindow(s).subjectSets() {
+		n := subjectQuestions{number: g.number}
+		for _, q := range g.questions {
+			if _, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]; !ok {
+				n.questions = append(n.questions, q)
+			}
+		}
+		if len(n.questions) > 0 {
+			need = append(need, n)
+		}
+	}
+	return e.askSequence(repo, need)
 }
 
-// ResumeAfter records answers, a pass's answers for s, and sent, the questions it sent, for repo's
-// next pass by e (resumeAfter), as the pass that sent AskSequence's questions does, for those tests.
-func ResumeAfter(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question) {
-	_, rotated := e.askSequence(repo, newWindow(s).neededBySubject())
-	asked := map[conflicts.Question]bool{}
-	for _, q := range sent {
-		asked[q] = true
-	}
-	e.resumeAfter(repo, s.BaseSHA, rotated, answers, asked)
+// Served records a pass of repo by e for s, with answers, every answer it holds at s.BaseSHA; sent,
+// the questions it sent in the order it sent them; and planned, the length of the order it had
+// (served), as the pass that sent AskSequence's questions does, for those tests.
+func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
+	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, planned)
 }
 
 // QuestionsOf is every conflict question the verdict of pull request number reads in s
