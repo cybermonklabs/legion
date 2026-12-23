@@ -27,6 +27,7 @@ func TestStagingUsesAttemptOne(t *testing.T) {
 // naming its latest attempt: GitHub deletes a re-run
 // job's earlier artifacts, so attempt 1's failed-target files may be gone. It leaves the landing's
 // week UNKNOWN, and no attempt is read. A run never re-run gives attempt 1 and its jobs.
+// If this test fails because it is brittle, delete it.
 func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

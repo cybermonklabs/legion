@@ -19,15 +19,8 @@ const (
 	stagingVerdict  = "ci-ok"
 )
 
-// stagingBot is App 5341240's bot user, whose push of a staging ref starts the staging run.
-// GitHub's /users/legion-implementer%5Bbot%5D answers id 343353655, and main's commits by the bot
-// carry 343353655+legion-implementer[bot]@users.noreply.github.com. The check matches the id as
-// well as the login: an older App's bot user, id 271566630, held this login before its rename to
-// trajectory-s-legion-implementer[bot].
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
-// checkBotActor holds actor, which subject names, to App 5341240's bot user, and reports whether
-// it is that user.
 func checkBotActor(out *result, subject string, actor *runActor) bool {
 	switch {
 	case actor == nil || actor.Login == "" || actor.ID <= 0:
@@ -57,7 +50,6 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		if r.Run.CreatedAt.IsZero() {
 			return fmt.Errorf("run %d has no created_at for the staging lookup", o.run)
 		}
-		// A run may begin on the day after the staging started.
 		for _, day := range []time.Time{r.Run.CreatedAt.Add(-24 * time.Hour), r.Run.CreatedAt} {
 			var rows stagingDay
 			if err := c.dispatchGet(ctx, "staging", o.repo, day.UTC().Format(time.DateOnly), &rows); err != nil {
@@ -166,8 +158,6 @@ func checkStaging(r *stagingRecord, o options) result {
 	if len(r.Caches) == 0 {
 		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
-	// A re-run overwrites a leg's artifact, so the artifacts are attempt 1's only while no later
-	// attempt exists.
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, cacheArtifact)
 	}
