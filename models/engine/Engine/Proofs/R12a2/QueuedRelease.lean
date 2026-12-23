@@ -229,35 +229,62 @@ private theorem pauseStep {s : RuleRunner.State} {episode : Nat} (h : PauseFrame
   · rw [Rules.permitsDrainFleet, cfg]
     exact releaseFrame (.inl ⟨episode + 1, rfl⟩) rfl
 
+private def elapsed (s : RuleRunner.State) : RuleRunner.State :=
+  capture s .tick { s.fleet with now := s.fleet.now + 1 }
+
+private theorem elapsedFrame {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    PauseFrame (elapsed s) episode := by
+  refine ⟨h.active, h.owner, ?_, h.limits, h.unattached, h.ungapped, h.unbuffered, h.pending⟩
+  simp [elapsed, capture, NativeState.captureFleet, NativeState.afterFleet, h.noQueue]
+
+private theorem elapsedStep {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    RuleRunner.Step skipsDrain s .daemon (.fleet .tick) (elapsed s) := by
+  refine .fleet _ (.native (.tick _))
+    (by intro i attached; rw [h.unattached] at attached; cases attached)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, h.limits]
+    exact ⟨by simp [Rules.allowsNormal, h.unbuffered], trivial⟩
+  · rw [Rules.permitsDrainFleet, h.limits]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
 private def repeats (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 0 => repaused merge
-  | n + 1 => nextPause (repeats merge n) (2 + n)
+  | n + 1 => nextPause (elapsed (repeats merge n)) (2 + n)
 
 private theorem repeatsFrame (merge : OpaqueMerge.State) (n : Nat) : PauseFrame (repeats merge n) (2 + n) := by
   induction n with
   | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
-  | succ n ih => exact pauseAdvances ih
+  | succ n ih => exact pauseAdvances (elapsedFrame ih)
 
 /-- The mutant can reopen and pause again arbitrarily often while the same
-configured ticket stays pending. Every completion takes its own matching
-operator input; this is not yet a claim of fairness for the full runner. -/
+configured ticket stays pending. Each round advances the real clock and takes
+its matching operator input. This does not yet discharge every other service. -/
 theorem configuredRepeatedReleaseRounds (merge : OpaqueMerge.State) :
-    ∃ active queued marked gap : Nat → RuleRunner.State,
+    ∃ active ticked queued marked gap : Nat → RuleRunner.State,
       active 0 = repaused merge ∧ ∀ n,
         (fleet (active n)).release = .active (2 + n) ∧
         PendingStart (active n) 3 ticket ∧ PendingStart (gap n) 3 ticket ∧
-        RuleRunner.Step skipsDrain (active n) .daemon (.queueRelease (3 + n) actor) (queued n) ∧
+        RuleRunner.Step skipsDrain (active n) .daemon (.fleet .tick) (ticked n) ∧
+        (timed (active (n + 1))).now = (timed (active n)).now + 1 ∧
+        RuleRunner.Step skipsDrain (ticked n) .daemon (.queueRelease (3 + n) actor) (queued n) ∧
         RuleRunner.Step skipsDrain (queued n) .daemon (.releaseEndInput (2 + n)) (marked n) ∧
         RuleRunner.Step skipsDrain (marked n) .daemon (.fleet (.finishRelease (2 + n))) (gap n) ∧
         RuleRunner.Step skipsDrain (gap n) .daemon (.fleet (.beginRelease (3 + n))) (active (n + 1)) := by
-  refine ⟨repeats merge, fun n => queueNext (repeats merge n) (2 + n),
-    fun n => ended (repeats merge n) (2 + n),
-    fun n => gapAfter (repeats merge n) (2 + n), rfl, ?_⟩
+  refine ⟨repeats merge, fun n => elapsed (repeats merge n),
+    fun n => queueNext (elapsed (repeats merge n)) (2 + n),
+    fun n => ended (elapsed (repeats merge n)) (2 + n),
+    fun n => gapAfter (elapsed (repeats merge n)) (2 + n), rfl, ?_⟩
   intro n
   have h := repeatsFrame merge n
   have same : 3 + n = (2 + n) + 1 := by omega
   rw [same]
-  exact ⟨h.active, h.pending, h.pending, queueStep h, endInputStep _ _, finishStep h, pauseStep h⟩
+  have later := elapsedFrame h
+  exact ⟨h.active, h.pending, later.pending, elapsedStep h, rfl, queueStep later,
+    endInputStep _ _, finishStep later, pauseStep later⟩
 
 #print axioms configuredRepeatedReleaseRounds
 
