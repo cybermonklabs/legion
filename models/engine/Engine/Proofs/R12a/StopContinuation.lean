@@ -15,11 +15,13 @@ def submit (s : RuleRunner.State) (id : Nat) (request : TerminalRequest) : RuleR
 noncomputable def commit (s : RuleRunner.State) (id : Nat) (key : EscalationKey) (row : Issue)
     (actor : StopActor) : RuleRunner.State :=
   let term := (fleet s).terminal
-  answer s (.answer id) { term with
+  let next := (fleet s).applyTerminal { term with
     engine := { term.engine with world := term.engine.world.stopFamily key row actor }
     replies := put term.replies id (some .committed) }
+  let f := { s.fleet with fleet := next }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.base (.terminal (.answer id))) f }
 
-private theorem stopFramesModes (w : World) (key : EscalationKey) (row : Issue) (actor : StopActor)
+theorem stopFramesModes (w : World) (key : EscalationKey) (row : Issue) (actor : StopActor)
     (current : w.dispatch.issues key.issue = some row) :
     ∀ i x, w.dispatch.issues i = some x → ∃ y, (w.stopFamily key row actor).dispatch.issues i = some y ∧
       y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless := by
@@ -66,6 +68,11 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
   obtain ⟨noStamp, noReceipt, noDisposition, control, x, known, stepless, epoch⟩ := frame
   have eq : row = x := Option.some.inj (found.symm.trans known)
   subst x
+  have nativeFound : (NativeDrain.world s.fleet).dispatch.issues key.issue = some row := found
+  have atQ : (NativeDrain.world q.fleet).dispatch.issues key.issue = some row := found
+  have pendingQ : q.fleet.fleet.finalReplies id = none := pending
+  have qConfigured : q.native.limits = some limits := configured
+  have qNormal : rules.allowsNormal q.native := normal
   have nextRequest : (fleet q).finalRequests id = some req := by
     change put (fleet s).finalRequests id (some req) id = some req
     simp [put]
@@ -77,9 +84,9 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
   have actual : TerminalCommit req (world q) (world t) :=
     .stop _ key actor row.modeEpoch attempt row found sameKey active authorized rfl authority
   have ack : Fleet.Step (fleet q) .dispatch (.terminal (.answer id)) (fleet t) :=
-    .terminal _ _ _ _ (.accept _ id req _ nextRequest pending actual) trivial
+    .terminal (fleet q) _ _ _ (.accept (fleet q).terminal id req (world t) nextRequest pendingQ actual) trivial
   have activeStamp : (s.native.drain.ledger s.fleet key.issue).activeAt row stamp := by
-    simp [NativeDrain.Ledger.activeAt, NativeDrain.State.ledger, control, found, NativeDrain.issueMode,
+    simp [NativeDrain.Ledger.activeAt, NativeDrain.State.ledger, control, nativeFound, NativeDrain.issueMode,
       stepless, stamp]
   have queuedStamp : NativeDrain.captureQueue s.native.drain s.fleet q.fleet
       (.base (.terminal (.submit id))) key.issue (.terminalRequest, id) = some stamp := by
@@ -90,7 +97,7 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
           ((fleet q).finalRequests id).map (fun
             | .close _ _ epoch _ | .stop _ _ epoch _ => epoch) |>.getD x.modeEpoch⟩ : OpaqueModeDrain.Effect))
       else none) = some stamp
-    simp [fresh, nextRequest, found, req, stamp, NativeDrain.issueMode, stepless]
+    simp [fresh, nextRequest, found, req, TerminalRequest.key, stamp, NativeDrain.issueMode, stepless]
   have submitted : s.native.drain.permitsFleet s.fleet (.base (.terminal (.submit id))) q.fleet .original := by
     refine ⟨fun i x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, candidate⟩ effect queued
@@ -116,12 +123,18 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   have exactStamp : (q.native.drain.rows key.issue).effects (.terminalRequest, id) = some stamp := by
-    simp [q, submit, answer, RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet, queuedStamp]
-  have activeQ : (q.native.drain.ledger q.fleet key.issue).activeAt row stamp := by
-    simp [q, submit, answer, RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet,
-      NativeDrain.State.ledger, NativeDrain.Ledger.activeAt, control, found, NativeDrain.issueMode, stepless, stamp]
+    change (if s.native.limits.isSome then (s.native.drain.afterFleet s.fleet
+      (.base (.terminal (.submit id))) q.fleet).rows key.issue |>.effects (.terminalRequest, id)
+      else (s.native.drain.rows key.issue).effects (.terminalRequest, id)) = some stamp
+    simp only [configured, Option.isSome_some, if_true, NativeDrain.State.afterFleet]
+    change (NativeDrain.captureQueue s.native.drain s.fleet q.fleet (.base (.terminal (.submit id)))
+      key.issue (.terminalRequest, id)).orElse _ = some stamp
+    rw [queuedStamp]
+    rfl
   have controlQ : q.native.drain.control key.issue = none := by
     simpa [q, submit, answer, RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet] using control
+  have activeQ : (q.native.drain.ledger q.fleet key.issue).activeAt row stamp := by
+    simp [NativeDrain.State.ledger, NativeDrain.Ledger.activeAt, controlQ, atQ, NativeDrain.issueMode, stepless, stamp]
   have receiptQ : (q.native.drain.rows key.issue).receipts (.terminalRequest, id) = none := by
     simpa [q, submit, answer, RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet,
       NativeDrain.captureCommit] using noReceipt
@@ -140,24 +153,32 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
       subst candidate
       have thisIssue : key.issue = i := by
         have observed : decide (key.issue = i) = true := by
-          simpa [NativeDrain.captureCommit, pending, reply, nextRequest, req] using taken
+          simpa [NativeDrain.captureCommit, pendingQ, reply, nextRequest, req, TerminalRequest.key] using taken
         exact of_decide_eq_true observed
       subst i
       refine ⟨?_, fun _ => controlQ⟩
       intro effect read
       cases Option.some.inj (exactStamp.symm.trans read)
       exact ⟨row, found, Or.inl activeQ, receiptQ, dispositionQ, trivial⟩
-  have start : RuleRunner.Step rules s .agent (.fleet (.base (.terminal (.submit id)))) q := by
-    apply RuleRunner.Step.fleet s (.native (.base _ _ _ _ sub trivial trivial))
-      (by intro i attached; rw [unconfiguredMode] at attached; cases attached) untracked trivial (.inl parent)
+  have nativeSub : TimedFleet.Step s.fleet .agent (.base (.terminal (.submit id))) q.fleet :=
+    .base _ _ _ _ sub trivial trivial
+  have nativeAck : TimedFleet.Step q.fleet .dispatch (.base (.terminal (.answer id))) t.fleet := by
+    have frame : q.fleet.afterBase (.terminal (.answer id)) (fleet t) = t.fleet := by
+      have payload : (fleet t).finalReplies id = some .committed := reply
+      change q.fleet.afterBase (.terminal (.answer id)) (fleet t) = { q.fleet with fleet := fleet t }
+      simp [TimedFleet.State.afterBase, payload]
+    exact frame ▸ .base _ _ _ _ ack trivial trivial
+  have start : RuleRunner.Step rules s .agent (.fleet (.base (.terminal (.submit id)))) q :=
+    .fleet s (.native nativeSub) (by intro i attached; rw [unconfiguredMode] at attached; cases attached)
+      untracked trivial (.inl parent)
       (by simpa [RuleRunner.Rules.permitsNativeFleet, configured] using normal)
-    simpa [RuleRunner.Rules.permitsDrainFleet, configured, mode] using submitted
-  have done : RuleRunner.Step rules q .dispatch (.fleet (.base (.terminal (.answer id)))) t := by
-    apply RuleRunner.Step.fleet q (.native (.base _ _ _ _ ack trivial trivial))
+      (by simpa [RuleRunner.Rules.permitsDrainFleet, configured, mode] using submitted)
+  have done : RuleRunner.Step rules q .dispatch (.fleet (.base (.terminal (.answer id)))) t :=
+    .fleet q (.native nativeAck)
       (by intro i attached; change s.modeIssue = _ at attached; rw [unconfiguredMode] at attached; cases attached)
       untracked trivial (.inl parent)
-      (by simpa [RuleRunner.Rules.permitsNativeFleet, show q.native.limits = some limits from configured] using normal)
-    simpa [RuleRunner.Rules.permitsDrainFleet, show q.native.limits = some limits from configured, mode] using committed
+      (by simpa [RuleRunner.Rules.permitsNativeFleet, qConfigured] using qNormal)
+      (by simpa [RuleRunner.Rules.permitsDrainFleet, qConfigured, mode] using committed)
   exact ⟨start, done, reply⟩
 
 #print axioms terminalStopEdges

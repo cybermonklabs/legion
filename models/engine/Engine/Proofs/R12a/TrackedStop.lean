@@ -62,14 +62,7 @@ private theorem trackFleet (bad : Bool) {s t : RuleRunner.State} {p : Part} {e :
     have native : (policy bad).permitsNativeGap (tracked s cursor) (.fleet e) after := by
       have native := nativePermit bad guard
       simp only [tracked, Rules.permitsNativeGap, Rules.permitsNativeFleet, found] at native ⊢
-      refine ⟨native.1, ?_⟩
-      cases e <;> try exact native.2
-      case base action =>
-        cases action <;> try exact native.2
-        case admission action => cases action <;> exact native.2
-        case engine action =>
-          cases action <;> try exact native.2
-          case engine action => cases action <;> exact native.2
+      exact ⟨native.1, by cases e <;> exact native.2⟩
     have drained : (policy bad).permitsDrainGap (tracked s cursor) (.fleet e) after := by
       have sameMode : (policy bad).mode = .original := rfl
       simpa only [tracked, Rules.permitsDrainGap, Rules.permitsDrainFleet, found, sameMode] using drain
@@ -287,11 +280,13 @@ private theorem connectedTick (bad : Bool) (s : RuleRunner.State) (cursor : GapC
   have permit : (policy bad).permitsNativeGap s (.fleet .tick) f := by
     simp [Rules.permitsNativeGap, Rules.permitsNativeFleet, Rules.allowsNormal, limits, clear]
   have edge := RuleRunner.Step.gap (rules := policy bad) s tracking move
-    (by intro _ attached; rw [unattached] at attached; cases attached) (Or.inr (by simp [ParentCapacityControls.removedRule]))
+    (by intro _ attached; rw [unattached] at attached; cases attached) (Or.inl (by cases bad <;> rfl))
     permit drain
   have stored : (cursor.withFleet f).cursor = cursor := by cases cursor <;> rfl
   change RuleRunner.Step (policy bad) s .daemon (.gap (.fleet .tick))
-    { s with fleet := f, gap := some (cursor.withFleet f).cursor,
+    { s with
+      fleet := f
+      gap := some (cursor.withFleet f).cursor
       native := s.native.captureGap s.fleet (.fleet .tick) f } at edge
   rw [stored, ← tracking] at edge
   exact edge
@@ -410,9 +405,13 @@ theorem releaseObsoleteSlot (merge : OpaqueMerge.State) (bad : Bool) :
   have step := RuleRunner.Step.gap (rules := policy bad) s trackedNow move
     (by intro _ attached; cases bad <;> cases attached) (Or.inl (by cases bad <;> rfl)) permit drain
   have same : ((cursor.withFleet s.fleet).afterFleet .daemon t.fleet).cursor = cursor := by cases cursor <;> rfl
-  have exactFleet : ((cursor.withFleet s.fleet).afterFleet .daemon t.fleet).fleet = t.fleet := rfl
-  refine ⟨?_, by cases bad <;> rfl⟩
-  simpa only [same, exactFleet, ← trackedNow, t, afterSlotRelease] using step
+  change RuleRunner.Step (policy bad) s .daemon (.gap (.fleet releaseEvent))
+    { s with
+      fleet := t.fleet
+      gap := some ((cursor.withFleet s.fleet).afterFleet .daemon t.fleet).cursor
+      native := s.native.captureGap s.fleet (.fleet releaseEvent) t.fleet } at step
+  rw [same, ← trackedNow] at step
+  exact ⟨step, by cases bad <;> rfl⟩
 
 #print axioms releaseObsoleteSlot
 

@@ -1,5 +1,7 @@
 import Engine.Proofs.R12a.WorkerLaunch
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.R12a.StopContinuation
 
 namespace Engine.V7.Contracts.Proofs.R12a.ReportFork
 
@@ -492,6 +494,7 @@ private theorem reportNativeGate {s : RuleRunner.State} {f : TimedFleet.State} {
       · exact Or.inr queued
     case base action =>
       cases action <;> try exact allowed.2
+      case admission action => cases action <;> exact allowed.2
       case engine action =>
         cases action <;> try exact allowed.2
         case engine action => cases action <;> exact allowed.2
@@ -570,6 +573,224 @@ def reportFaultPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix repo
   event := reportPrefixEvent
   senderEvent _ := none
   valid := reportFaultPrefixStep merge
+
+private def reportRules (bad : Bool) : Rules := if bad then reportFault else Original
+
+private def reportAnswered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then reportAcceptedWithoutApproval merge else reportRefused merge
+
+private def reportStopRequest : TerminalRequest := .stop key (.person 0) 0 3
+private def reportStopReceipt : StopReceipt := ⟨key, .person 0, 1⟩
+
+private def reportStopSubmitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.submit (reportAnswered merge bad) 2 reportStopRequest
+
+private noncomputable def reportStopCommitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.commit (reportStopSubmitted merge bad) 2 key row (.person 0)
+
+private theorem reportStopSteps (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (reportRules bad) (reportAnswered merge bad) .agent
+      (.fleet (.base (.terminal (.submit 2)))) (reportStopSubmitted merge bad) ∧
+    RuleRunner.Step (reportRules bad) (reportStopSubmitted merge bad) .dispatch
+      (.fleet (.base (.terminal (.answer 2)))) (reportStopCommitted merge bad) := by
+  let s := reportAnswered merge bad
+  have phase : StopContinuation.phaseRow s 2 key 0 := by
+    cases bad <;> exact ⟨rfl, rfl, rfl, rfl, row, rfl, rfl, rfl⟩
+  have actual := StopContinuation.terminalStopEdges (reportRules bad) s 2 key row (.person 0) 3 {}
+    (by cases bad <;> rfl) rfl (Or.inl rfl) (Or.inl rfl)
+    (by intro _ impossible; cases impossible) (by cases bad <;> rfl) (by cases bad <;> rfl) phase
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+    (by cases bad <;> rfl) (by cases bad <;> trivial)
+  exact ⟨actual.1, actual.2.1⟩
+
+private noncomputable def reportStopBuffered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := reportStopCommitted merge bad
+  { s with native := s.native.ingest s.fleet.now (.stopFeed reportStopReceipt) }
+
+private noncomputable def reportStopApplied (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := reportStopBuffered merge bad
+  { s with fleet := NativeTiming.applyStop s.fleet ((reportRules bad).stopFromView s reportStopReceipt)
+           gap := (reportRules bad).stopGap s
+           native := { s.native with pendingInput := none } }
+
+private theorem reportStopTaken (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (reportRules bad) (reportStopCommitted merge bad) .daemon
+      (.ingress (.stopFeed reportStopReceipt)) (reportStopBuffered merge bad) ∧
+    RuleRunner.Step (reportRules bad) (reportStopBuffered merge bad) .daemon
+      (.applyStop reportStopReceipt) (reportStopApplied merge bad) := by
+  exact ⟨.ingress _ _ (by cases bad <;> rfl), .applyStop _ _ rfl⟩
+
+private def reportRetireSlot (s : RuleRunner.State) : Fleet.State :=
+  let a := (fleet s).admission
+  (fleet s).applyAdmission { a with
+    world := { a.world with daemon := { a.world.daemon with slots := a.world.daemon.slots.filter (· != 0) } }
+    occupied := a.occupied.filter (fun reservation => reservation.key.issue != 0) }
+
+noncomputable def reportStopped (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  capture (reportStopApplied merge bad) (.admission (.release 3)) (reportRetireSlot (reportStopApplied merge bad))
+
+theorem reportStopRelease (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (reportRules bad) (reportStopApplied merge bad) .daemon
+      (.fleet (.base (.admission (.release 3)))) (reportStopped merge bad) ∧
+    (fleet (reportStopped merge bad)).occupied = [] := by
+  let s := reportStopApplied merge bad
+  let t := reportStopped merge bad
+  let slot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+  let e : TimedFleet.Event := .base (.admission (.release 3))
+  have found : (world s).dispatch.issues 0 = some (row.withStop key (.person 0)) := by
+    cases bad <;> rfl
+  have held : slot ∈ (fleet s).admission.occupied := by cases bad <;> exact List.mem_cons_self ..
+  have released : Fleet.Step (fleet s) .daemon (.admission (.release 3)) (reportRetireSlot s) :=
+    .admission _ _ _ _ (.release _ slot held (Or.inr ⟨_, found, Or.inl (by decide)⟩)) trivial trivial
+  have drain : (reportRules bad).permitsDrainFleet s e t.fleet := by
+    have configured : s.native.limits = some {} := by cases bad <;> rfl
+    have mode : (reportRules bad).mode = .original := by cases bad <;> rfl
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured, mode]
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  refine ⟨?_, by cases bad <;> rfl⟩
+  exact .fleet s (.native (.base _ _ _ _ released trivial trivial))
+    (by intro _ attached; cases bad <;> cases attached) (by cases bad <;> rfl) trivial
+    (Or.inl (by cases bad <;> rfl)) (by cases bad <;> exact ⟨trivial, trivial⟩) drain
+
+#print axioms reportStopRelease
+
+private def grantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+private def stopReply : RuleRunner.ReplyPayload := .terminal .committed
+private def settledGrant : RuleRunner.SenderState := replySettled {} (.grant 3) grantReply
+private def settledStop : RuleRunner.SenderState := replySettled settledGrant (.terminal 2) stopReply
+
+private def reportSender : Nat → RuleRunner.SenderState
+  | 27 => replyOffered {} (.grant 3)
+  | 28 => replyArrived {} (.grant 3)
+  | 29 => settledGrant
+  | 30 => replyOffered settledGrant (.terminal 2)
+  | 31 => replyArrived settledGrant (.terminal 2)
+  | n => if n ≤ 26 then {} else settledStop
+
+private def reportSenderEvent : Nat → Option RuleRunner.SenderAction
+  | 26 => some (.offer (.grant 3))
+  | 27 => some (.arrive (.grant 3))
+  | 28 => some (.receive (.grant 3))
+  | 29 => some (.offer (.terminal 2))
+  | 30 => some (.arrive (.terminal 2))
+  | 31 => some (.receive (.terminal 2))
+  | _ => none
+
+private def reportServiceEvent (n : Nat) : RuleRunner.Event :=
+  if n < 21 then reportPrefixEvent n else
+  match n with
+  | 21 => .fleet (.base (.terminal (.submit 2)))
+  | 22 => .fleet (.base (.terminal (.answer 2)))
+  | 23 => .ingress (.stopFeed reportStopReceipt)
+  | 24 => .applyStop reportStopReceipt
+  | 25 => .fleet (.base (.admission (.release 3)))
+  | _ => (reportSenderEvent n).elim (.fleet .tick) .sender
+
+private def reportServiceOwner (n : Nat) : Part :=
+  if n < 21 then reportPrefixOwner n else
+  match n with
+  | 21 => .agent
+  | 22 | 26 | 29 => .dispatch
+  | _ =>
+    match reportSenderEvent n with
+    | some (.arrive req) | some (.receive req) => RuleRunner.SenderOwner req
+    | _ => .daemon
+
+private noncomputable def reportServiceState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 21 then
+    if bad then reportFaultState merge n else reportPrefixState merge n
+  else
+  match n with
+  | 22 => reportStopSubmitted merge bad
+  | 23 => reportStopCommitted merge bad
+  | 24 => reportStopBuffered merge bad
+  | 25 => reportStopApplied merge bad
+  | _ => reportStopped merge bad
+
+private theorem reportReplySteps (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (later : 26 ≤ n)
+    (within : n < 32) :
+    ComposedStep (reportRules bad) (reportStopped merge bad) (reportSender n) (reportServiceOwner n)
+      (reportServiceEvent n) (reportSenderEvent n) (reportStopped merge bad) (reportSender (n + 1)) := by
+  let s := reportStopped merge bad
+  have unbuffered : s.native.pendingInput = none := by cases bad <;> rfl
+  have recordedGrant : RuleRunner.RequestRecorded s (.grant 3) := by cases bad <;> intro absent <;> cases absent
+  have recordedStop : RuleRunner.RequestRecorded s (.terminal 2) := by cases bad <;> intro absent <;> cases absent
+  have grant : RuleRunner.DurableReply s (.grant 3) = some grantReply := by cases bad <;> rfl
+  have stop : RuleRunner.DurableReply s (.terminal 2) = some stopReply := by cases bad <;> rfl
+  obtain ⟨offerGrant, arriveGrant, receiveGrant⟩ :=
+    settleNativeReplyEdges (reportRules bad) s {} (.grant 3) grantReply unbuffered
+      (by intro _ h; cases h) recordedGrant grant rfl rfl rfl
+  obtain ⟨offerStop, arriveStop, receiveStop⟩ :=
+    settleNativeReplyEdges (reportRules bad) s settledGrant (.terminal 2) stopReply unbuffered
+      (by intro _ h; cases h) recordedStop stop rfl rfl rfl
+  have samples : n = 26 ∨ n = 27 ∨ n = 28 ∨ n = 29 ∨ n = 30 ∨ n = 31 := by omega
+  rcases samples with atN | atN | atN | atN | atN | atN <;> subst n
+  · exact offerGrant
+  · exact arriveGrant
+  · exact receiveGrant
+  · exact offerStop
+  · exact arriveStop
+  · exact receiveStop
+
+private theorem reportUnbuffered (bad : Bool) {s : RuleRunner.State} {e : RuleRunner.Event}
+    (clear : s.native.pendingInput = none) : RuleRunner.NativeUrgency.permits (reportRules bad) s e := by
+  cases bad <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, clear]))
+
+private theorem reportServicePrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 32) :
+    ComposedStep (reportRules bad) (reportServiceState merge bad n) (reportSender n) (reportServiceOwner n)
+      (reportServiceEvent n) (reportSenderEvent n) (reportServiceState merge bad (n + 1)) (reportSender (n + 1)) := by
+  by_cases before : n < 21
+  · have senderFrames (m : Nat) (bound : m ≤ 21) : reportSender m = {} := by
+      unfold reportSender
+      split <;> first | omega | exact ite_eq_left (by omega)
+    have quiet : reportSenderEvent n = none := by unfold reportSenderEvent; split <;> first | omega | rfl
+    have source : n ≤ 21 := by omega
+    have target : n + 1 ≤ 21 := by omega
+    rw [senderFrames n source, senderFrames (n + 1) target, quiet]
+    cases bad
+    · simpa only [reportRules, reportServiceState, reportServiceOwner, reportServiceEvent, source, target, before,
+        ite_true, Bool.false_eq_true, ite_false] using reportOriginalPrefixStep merge n before
+    · simpa only [reportRules, reportServiceState, reportServiceOwner, reportServiceEvent, source, target, before,
+        ite_true] using reportFaultPrefixStep merge n before
+  · by_cases sender : 26 ≤ n
+    · have frame (m : Nat) (later : 26 ≤ m) : reportServiceState merge bad m = reportStopped merge bad := by
+        unfold reportServiceState
+        rw [if_neg (by omega)]
+        split <;> first | rfl | omega
+      rw [frame n sender, frame (n + 1) (by omega)]
+      exact reportReplySteps merge bad n sender within
+    · have samples : n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 := by omega
+      rcases samples with atN | atN | atN | atN | atN <;> subst n
+      · refine ⟨(reportStopSteps merge bad).1, rfl, reportUnbuffered bad ?_⟩
+        cases bad <;> rfl
+      · refine ⟨(reportStopSteps merge bad).2, rfl, reportUnbuffered bad ?_⟩
+        cases bad <;> rfl
+      · refine ⟨(reportStopTaken merge bad).1, rfl, reportUnbuffered bad ?_⟩
+        cases bad <;> rfl
+      · cases bad <;> exact ⟨(reportStopTaken merge _).2, rfl, Or.inr (Or.inr ⟨.stopFeed reportStopReceipt, rfl, rfl⟩)⟩
+      · exact ⟨(reportStopRelease merge bad).1, rfl, reportUnbuffered bad rfl⟩
+
+noncomputable def reportServicePrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (reportRules bad) 32 where
+  state := reportServiceState merge bad
+  sender := reportSender
+  owner := reportServiceOwner
+  event := reportServiceEvent
+  senderEvent := reportSenderEvent
+  valid := reportServicePrefixStep merge bad
+
+def reportServiceScript : Nat → Option Input
+  | 21 => some (.agent (.base (.terminal (.submit 2))))
+  | 23 => some (.stopFeed reportStopReceipt)
+  | 27 => some (.senderAccepted (.grant 3))
+  | 30 => some (.senderAccepted (.terminal 2))
+  | n => reportPrefixScript n
+
+#print axioms reportServicePrefix
 
 #print axioms reportFaultPrefix
 

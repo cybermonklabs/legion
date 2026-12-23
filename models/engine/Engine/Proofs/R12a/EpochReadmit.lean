@@ -74,7 +74,8 @@ private theorem liftAdmission (bad : Bool) {s : RuleRunner.State} {p e next}
     (drain : (policy bad).permitsDrainFleet s (.base (.admission e)) (admitted s e next).fleet) :
     RuleRunner.Step (policy bad) s p (.fleet (.base (.admission e))) (admitted s e next) :=
   .fleet _ (.native (.base _ _ _ _ (.admission _ _ _ _ edge allowed gate) trivial trivial))
-    (by simp [RuleRunner.State.keepsMode, unattached]) free trivial (Or.inl (by cases bad <;> rfl)) normal drain
+    (by intro issue attached; rw [unattached] at attached; cases attached)
+    free trivial (Or.inl (by cases bad <;> rfl)) normal drain
 
 private theorem releaseStep (merge : OpaqueMerge.State) (bad : Bool) :
     RuleRunner.Step (policy bad) (resumedAfterStop merge) .daemon (.fleet releaseEdge) (releasedOld merge) := by
@@ -151,6 +152,8 @@ private theorem reserveStep (merge : OpaqueMerge.State) (bad : Bool) :
         by_cases initial : generation = 0
         · subst generation
           cases Option.some.inj captured
+          have sameMode : (policy bad).mode = .original := by cases bad <;> rfl
+          simp only [sameMode]
           exact ⟨rfl, rfl, resumedRow, resumedFound merge,
             ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
         · change (if decide (0 = generation) then _ else none) = some effect at captured
@@ -375,7 +378,8 @@ theorem readmissionPrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
   · have source : n ≤ 11 := by omega
     have target : n + 1 ≤ 11 := by omega
     cases bad
-    · simpa only [readmissionState, readmissionOwner, readmissionEvent, early, source, target, ite_true, policy]
+    · simpa only [readmissionState, readmissionOwner, readmissionEvent, early, source, target, ite_true, policy,
+        Bool.false_eq_true, ite_false]
         using stopResumePrefixStep merge n early
     · simpa only [readmissionState, readmissionOwner, readmissionEvent, early, source, target, ite_true, policy]
         using earlyEpochStopResumePrefix merge n early
