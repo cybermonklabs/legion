@@ -103,10 +103,7 @@ type Config struct {
 	// person may decide secret requests on (projectaccess.RelayedReadBound, in mayShowRecords and
 	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
 	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
-	Clock clock.Clock
-	// WaitArm replaces the bounds of the sign-in's reads of the provider, its discovery document,
-	// its key set and its code exchange, with a test's give-up (oidc.WithWaitArm). Production never
-	// sets it, and nil keeps those bounds.
+	Clock   clock.Clock
 	WaitArm oidc.WaitArm
 }
 

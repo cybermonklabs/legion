@@ -1152,12 +1152,6 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
-	// BROKER_TEST_GIVE_UP: the moment a test gives up, in RFC 3339, or none for a test with no end
-	// (clock.ParseDeadline). Set, every bound of the broker's reads of the test's issuers below the
-	// request's deadline, and every bound the API server arms on its clock, ends then in place of
-	// its production duration (cmd/cipherd's give-up clock); the zero value, unset, keeps them. For
-	// tests alone, as BROKER_TEST_SECOND is: every ordinary build refuses it, and so does a broker in
-	// a cluster or on a store that is no development store.
 	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
@@ -3172,10 +3166,6 @@ const (
 
 var uppercaseNamesDefault = uppercaseNamesOnValue
 
-// testGiveUpInCluster is "on" only in the broker cmd/cipherd's tests link (-ldflags -X;
-// cipherd_test_time_unit_in_cluster under Bazel) for a row that runs the broker in a cluster, which
-// then takes BROKER_TEST_GIVE_UP with KUBERNETES_SERVICE_HOST set. No setting sets it, and every
-// other build leaves it empty and refuses the give-up in a cluster.
 var testGiveUpInCluster = ""
 
 func parseUppercaseNames(value string) (bool, error) {

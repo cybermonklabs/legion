@@ -644,10 +644,6 @@ func TestLoadReadsTheTestSecond(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheTestGiveUp pins BROKER_TEST_GIVE_UP: unset, TestGiveUp is the zero deadline;
-// outside a cluster, an RFC 3339 moment and none each load as that deadline; a value that is
-// neither is refused naming the setting; and in a cluster (KUBERNETES_SERVICE_HOST set) a moment
-// and none are each refused naming both variables.
 func TestLoadReadsTheTestGiveUp(t *testing.T) {
 	t.Parallel()
 	if cfg, err := Load(env(validEnv())); err != nil || !cfg.TestGiveUp.IsZero() {

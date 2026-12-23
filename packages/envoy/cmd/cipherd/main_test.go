@@ -481,20 +481,11 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	})
 }
 
-// brokerGivingUp is the broker a test of its own issuers' answers starts: the
-// cipher_test_time_unit build and the BROKER_TEST_GIVE_UP line that gives the broker's reads of
-// those issuers, and the route bounds its API server arms, the test's own give-up
-// (testwait.GiveUpAt; none under -timeout 0), so a slow local issuer is not taken for an outage.
-// A test of one of those bounds starts an ordinary broker without it.
 func brokerGivingUp(t *testing.T) (binary, giveUp string) {
 	t.Helper()
 	return buildBrokerWithTestTimeUnit(t), giveUpLine(t)
 }
 
-// brokerGivingUpInCluster is brokerGivingUp for a test that starts its broker in a cluster
-// (KUBERNETES_SERVICE_HOST set), where every other build refuses BROKER_TEST_GIVE_UP: the
-// cipher_test_time_unit build linked with config's testGiveUpInCluster on, which only this
-// package's tests build (cipherd_test_time_unit_in_cluster under Bazel).
 func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -503,7 +494,6 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	}), giveUpLine(t)
 }
 
-// giveUpLine is the BROKER_TEST_GIVE_UP line of t's own give-up.
 func giveUpLine(t *testing.T) string {
 	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }

@@ -857,11 +857,6 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND,
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL and BROKER_TEST_GIVE_UP in every ordinary build, on a
-// development store outside a cluster too, so no deployment and no local stack a person runs takes
-// any of them. main runs it beside refuseAirlockTestSettingsInProduction, before the database opens
-// or a socket binds.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
@@ -878,10 +873,6 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	return nil
 }
 
-// giveUpClock is the wall clock with every bound armed on it ending at a test's give-up
-// (config.Config.TestGiveUp) in place of its production duration. Its WithTimeout is the wait arm
-// (oidc.WaitArm) of the broker's reads of the test's issuers, and the clock is the API server's,
-// which arms its route bounds on it.
 type giveUpClock struct {
 	clock.Clock
 	deadline clock.Deadline
@@ -891,8 +882,6 @@ func (c giveUpClock) WithTimeout(ctx context.Context, bound time.Duration) (cont
 	return c.deadline.WithTimeout(clock.Real(), ctx, bound)
 }
 
-// testGiveUp is the wait arm and the API server's clock BROKER_TEST_GIVE_UP gives a test's broker,
-// and nil for both where it is unset, as production leaves every one of them.
 func testGiveUp(cfg config.Config) (oidc.WaitArm, clock.Clock) {
 	if cfg.TestGiveUp.IsZero() {
 		return nil, nil
@@ -933,17 +922,6 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 	}
 }
 
-// refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, the test
-// give-up's one, project access's one, the proxy chain's three and the judge's one, unless the
-// store is a development store and so this is a local run, as the port-0 refusal above does and
-// for the same reason: each points the broker at a stand-in, lets it dial an address no production
-// proxy may dial, shortens a grant, time unit or failure cache below what production gives it,
-// moves a bound or its clock, or turns off a check the proxy or the judge is made of. One reaching
-// a real deployment must fail loudly at boot rather than quietly serve a broker that is not the one
-// the operator configured. The refusal names the variable it found, since an operator reads which
-// of its settings it has to take out. Extracted from main so a test can drive it directly instead
-// of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1734,15 +1712,6 @@ func serviceNames(cfg config.Config) []string {
 	return cfg.PolicyConfiguration.RegisteredServices
 }
 
-// issuerKeys is the boot's read of an issuer's published signing keys, for Google's and GitHub's
-// issuers: the source a token's own key is resolved against, both for the verifier that answers
-// whether a token verifies and for the RFC 8693 exchange, which needs the key itself. Each read
-// takes the same boot deadline discovery does: an issuer that accepts the connection and never
-// answers refuses the boot rather than hanging it with no health endpoint serving. No key is
-// fetched there; the first token read reads the set, under arm where a test gave one
-// (oidc.WithWaitArm) and under the key set's own bound where arm is nil, as in production. The
-// Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER names itself, in the background, so
-// none of them refuses the boot.
 func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
 	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
 		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
@@ -1915,9 +1884,6 @@ type clientCheckLog struct {
 	unwritten bool
 }
 
-// runClientChecks checks the sign-in client at once and every clientCheckInterval after, until
-// ctx ends, holding what the passes logged. Each pass reads the provider under arm, nil in
-// production.
 func runClientChecks(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store) {
 	var logged clientCheckLog
 	for {
@@ -1930,22 +1896,6 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, arm oidc.WaitA
 	}
 }
 
-// checkSignInClient takes one pass of the client check and writes what it found, with the time,
-// into the row GET /signin/status answers. A test drives this rather than waiting an hour for
-// the loop above to take its second pass. Its discovery and its code request wait on arm where a
-// test gives one (oidc.WithWaitArm), and on oidc.TokenTimeout where arm is nil.
-//
-// Neither half can stop the broker. A provider that cannot be asked is the answer
-// issuer_unreachable and a line in the log, not a boot that fails: people sign in through a
-// path that reads the discovery document again on its own, so a check that fails says nothing
-// about whether the next sign-in works. A write that fails loses this pass's answer and the
-// next pass writes again.
-//
-// Each half logs only a change from what logged holds, which it then updates: the check
-// logs clientCheckFailedMessage when it finds a state that is not ready and not the one logged
-// last, and clientCheckReadyMessage when it finds ready after one that was not; the write logs
-// clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
-// when it succeeds after one that failed.
 func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store, logged *clientCheckLog) {
 	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret, oidc.WithWaitArm(arm))
 	if ctx.Err() != nil {
