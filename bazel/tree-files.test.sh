@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# tree_files keeps matching files, excludes a suffix, and keeps an explicit path.
 set -euo pipefail
 
 root=bazel/testdata/tree-files

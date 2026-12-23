@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
 
-// The row of //bazel/bun:git_index_ids_test, a `git_index = "ids"` target (runner.sh
-// --git-index-ids): its copy's index lists the declared source files with their object ids, what
-// census_structure reads from it (ls-files -s, a work-tree grep) answers, and the repository holds
-// no object, which is what makes the index cheap for a large tree.
 const root = path.resolve(import.meta.dir, "../..");
 const payload = "bazel/bun/testdata/git-index-payload.txt";
 

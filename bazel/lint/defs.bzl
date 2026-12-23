@@ -14,8 +14,6 @@ _TREE = "//:tree"
 _ATTRIBUTES = "//bazel/lint:gitattributes"
 _INVENTORY = "//bazel/lint:tracked_paths"
 
-# A graph-side superset, not a Git attribute parser. The path inventory lets
-# Git verify that the content subset does not omit any file of the named class.
 _CLASS_FILES = {
     "javascript": {"name_suffixes": [".js", ".jsx", ".mjs", ".cjs"]},
     "markdown": {"name_suffixes": [".md", ".mdx"]},
@@ -38,23 +36,19 @@ _CLASS_FILES = {
     },
 }
 
-
 def _lint_tracked_paths_impl(ctx):
     output = ctx.actions.declare_file(ctx.label.name + ".json")
     paths = [f.short_path for f in ctx.files.tree if f.is_source and not f.owner.workspace_name]
     ctx.actions.write(output, json.encode(sorted(paths)))
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
-
 lint_tracked_paths = rule(
     implementation = _lint_tracked_paths_impl,
     attrs = {"tree": attr.label(allow_files = True, mandatory = True)},
 )
 
-
 def _runfile(label):
     return "$(rlocationpath %s)" % label
-
 
 def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = None, per_file = False, stage = False, config = None, module = None, packages = [], exclude = [], program = None, tools = [], data = [], forbid_level = None, tags = [], timeout = "moderate", size = None):
     """Run one linter against its list; `bazel run //<package>:<name>.update` rewrites it."""
@@ -82,8 +76,6 @@ def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = 
         if tool != "shellcheck" or files_class != "shell" or stage:
             fail("%s: per_file requires ShellCheck over the shell class without staging" % name)
         reports = name + "_reports"
-        # Only explicitly supplied data is eligible for -x. A target with no
-        # sourced inputs keys each action on its file alone.
         extra = [label for label in data if native.package_relative_label(label) != Label(_TREE)]
         sources = None
         if extra:
@@ -118,8 +110,6 @@ def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = 
         size = size,
     )
 
-    # Use the same tool resolver and materialized inputs as the test. Only the
-    # output baseline is a path in the developer's workspace.
     baseline_label = native.package_relative_label(baseline)
     baseline_path = (baseline_label.package + "/" if baseline_label.package else "") + baseline_label.name
     declared = tool_attributes(tools)
@@ -127,7 +117,8 @@ def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = 
         name = update_name,
         srcs = [_UPDATE],
         args = [_runfile(_WITH_TOOLS), "LEGION_WRAPPED_TEST=" + _runfile(_RUNNER)] + [
-            shell.quote(k + "=" + v) for k, v in sorted(declared.env.items())
+            shell.quote(k + "=" + v)
+            for k, v in sorted(declared.env.items())
         ] + ["--"] + args + ["--mode", "update", "--update-path", baseline_path],
         data = merge_data(inputs, [_WITH_TOOLS, _RUNNER] + declared.data),
         tags = ["manual"],

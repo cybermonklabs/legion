@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# with-tools.sh also serves bazel test, which supplies its own TEST_TMPDIR.
 export RUNFILES_DIR=${RUNFILES_DIR:-$0.runfiles}
 export TEST_TMPDIR
 TEST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/lint-baseline-update.XXXXXXXX")

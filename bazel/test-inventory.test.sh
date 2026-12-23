@@ -1,71 +1,4 @@
 #!/usr/bin/env bash
-# Harness for bazel/test-inventory.sh over a real Bazel graph and separate protocol fixtures.
-# The scratch checkout holds one shell harness and what the lock checks read: a root manifest
-# whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
-# bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
-# bazel/bazel_patterns.py. The stand-in Bazel answers the one query the script asks
-# (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
-# attributes the script asks for, and two rules of its own: a test that holds the case's held
-# labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins and
-# the ignored directories are .github/scripts/graph-inputs.test.sh's.
-#
-# The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
-# attribute the script compares set, the wrapper's holding the inner's. Cases:
-#   good                  the pinned Bazel reports a test's actual source edge; removing that
-#                         edge from the same workspace leaves a tracked test the check must name;
-#   shared answer         with --rules naming a file not there yet, the script asks Bazel and
-#                         writes the answer there; run again, it reads that file and calls Bazel
-#                         not at all, with the same output; run without --rules beside that file,
-#                         it asks Bazel again; a usage it does not know exits 2;
-#   no inner              a graph with no ci-inner test passes;
-#   not manual            an inner without manual fails, naming it;
-#   manual alone          an inner tagged manual but not ci-inner, which a wrapper holds, fails,
-#                         naming it and the wrapper;
-#   held by no test       an inner no test holds in its data fails, naming it;
-#   indirect holder       a non-test direct dependent of an inner is included when a test reaches
-#                         it, as rdeps()'s transitive universe requires, but not otherwise;
-#   manual beside an      a filegroup in an outer test's data that holds an inner and a test tagged
-#     inner               manual alone, which no test holds in its data, passes: that manual test
-#                         is outside the rules rdeps(tests(//...), inners, 1) read, so no leak;
-#   held by an inner      an inner only another ci-inner test holds fails the same way;
-#   <attribute> left      for each attribute the script compares (tags, target_compatible_with,
-#                         env, env_inherit, args, data, size, timeout), the wrapper without the
-#                         inner's value fails, naming the inner, the attribute, the value and the
-#                         wrapper;
-#   one wrapper short     of two wrappers that hold the same inner, the one without the inner's
-#                         env fails, naming it, and the one with every attribute goes unnamed;
-#   file in no target     a test file no target holds still fails, naming it, while the later
-#                         checks still run (an answer with no label at all is no query failure);
-#   data of no sh_test    a test file in the data of a test that is no sh_test fails;
-#   file in a filegroup   a test file only a filegroup holds, in the data of an sh_test, fails,
-#                         naming it;
-#   Bun file beside one   a Bun test file in no target, beside one a Bun target holds, fails,
-#                         naming every test that directly reads the neighboring file;
-#   Go file in an inner   a Go test file only a wrapper's inner go_test holds passes; the same file
-#                         in the srcs of no go_test fails, naming it;
-#   Go file in an sh_test a Go test file only an sh_test holds in its srcs fails, naming it;
-#   excluded              two files EXCLUDED names, one through a * that crosses directories, pass
-#                         and count as excluded; a file beside them that no pattern matches fails,
-#                         naming it;
-#   query fails           a failed query fails the check, with Bazel's error;
-#   query fails after     a query that prints a whole graph that passes and then fails fails the
-#     its answer          check, with Bazel's error, and prints no check's summary;
-#   lock input missing    for each lock input (bun.lock, the root manifest, the workspace's, its
-#                         file: tarball and the patch), a Bun test target that installs without it
-#                         fails, naming both; a target tagged bun-no-install without any passes;
-#                         a target that runs the runner from its data under with-tools.sh without
-#                         them fails, naming each, and a harness that holds the runner passes; a
-#                         timed Bun service owner with no install passes with bun-runner on its
-#                         inner alone, and fails, naming it, with the tag on its public test;
-#   lock input held       a Bun test target that holds the lock inputs through a filegroup, and
-#     through others      bun.lock through the output file of a rule that reads it, passes;
-#   no Bun test target    a graph with no Bun test target fails, saying so;
-#   answer lost a test    a bazel-diff answer for a lock file that no longer names a test its
-#                         expect line lists fails, naming the fixture and the test, and one whose
-#                         changed file git tracks no more fails too.
-#
-# Run it with bazel test //bazel:test_inventory_test, which supplies the pinned Bazel and registry.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -76,7 +9,6 @@ source "$repo_root/.github/scripts/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
@@ -102,10 +34,6 @@ make_tree() {
 
 echo "real Bazel target membership"
 real_bazel=$(command -v bazel)
-# The sandbox has no network, so the pinned Bazel resolves its own default module graph from the
-# pinned registry the target declares (@downloader_config_registry), laid out as a local registry:
-# each locked MODULE.bazel and source.json, and a metadata.json with no yanked version for each
-# module. The query fetches no module, so no archive is needed.
 registry=$work/registry
 python3 - "${TEST_SRCDIR:?}/${INVENTORY_REGISTRY_ANCHOR:?}" "$registry" <<'PY'
 import json, pathlib, sys
@@ -171,10 +99,6 @@ if [ "$FAIL" -ne 0 ]; then cat "$work/real-held.out" "$work/real-omitted.out"; f
 tree=$work/tree
 make_tree "$tree"
 
-# The stand-in Bazel: `query --output=streamed_jsonproto ...` prints $STUB_DIR/answer.jsonl, which
-# run writes, or fails when $STUB_DIR/query-fails exists, as a query Bazel cannot answer does; when
-# $STUB_DIR/query-fails-after-answer exists, it prints the answer and then fails. It keeps each
-# call's arguments in $STUB_DIR/calls, a --query_file as the query it holds.
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 words=()
@@ -201,7 +125,6 @@ esac
 SH
 chmod +x "$work/bazel"
 
-# rule <label> <rule class> <attribute JSON>...: a line of streamed_jsonproto.
 rule() {
   local name=$1 class=$2
   shift 2
@@ -209,10 +132,7 @@ rule() {
     "$(printf '%s\n' "$@" | jq -sc '[.[] | select(.name | IN("srcs", "data", "test", "service")) | .. | objects | .stringListValue[]?, .stringValue? // empty]')" \
     '[]' "$@"
 }
-# set <attribute> <JSON of the value field>: an attribute set explicitly.
 set_attr() { printf '{"name":"%s",%s,"explicitlySpecified":true}' "$1" "$2"; }
-# graph_rule <label> <rule class> <JSON list of its direct inputs> <JSON list of its outputs>
-# <attribute JSON>...: a line of streamed_jsonproto with the rule's inputs and outputs.
 graph_rule() {
   local name=$1 class=$2 inputs=$3 outputs=$4
   shift 4
@@ -220,11 +140,8 @@ graph_rule() {
   printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"%s","attribute":[%s],"ruleInput":%s,"ruleOutput":%s}}\n' \
     "$name" "$class" "$*" "$inputs" "$outputs"
 }
-# json_list: each line of stdin as one JSON list of strings.
 json_list() { jq -R . | jq -sc .; }
-# The lock inputs of the scratch checkout, as labels.
 LOCK_INPUTS=(//:bun.lock //:package.json //:web/package.json //:vendor/sdk.tgz //:patches/one.patch)
-# What bazel/bun/defs.bzl's macros give every Bun test target, whatever runs first: the tag.
 BUN_TAGS=$(set_attr tags '"stringListValue":["bun-runner"]')
 
 declare -A INNER WRAPPER
@@ -246,8 +163,6 @@ WRAPPER[size]=${INNER[size]}
 WRAPPER[timeout]=$(set_attr timeout '"stringValue":"eternal"')
 ATTRS=(tags target_compatible_with env env_inherit args data size timeout)
 
-# wrapper [<attribute>=<its JSON on the wrapper, or nothing to leave it out>]...: the wrapper, its
-# attributes changed as given.
 wrapper() {
   local -A own=()
   local attr change attributes=()
@@ -258,12 +173,10 @@ wrapper() {
   done
   rule //pkg:x_test sh_test "${attributes[@]}"
 }
-# pair [<attribute>=<JSON>]...: the wrapper, its attributes changed as given, and the inner.
 pair() {
   wrapper "$@"
   inner
 }
-# inner [<attribute>=<its JSON on the inner>]...: the inner, its attributes changed as given.
 inner() {
   local -A own=()
   local attr change attributes=()
@@ -275,12 +188,6 @@ inner() {
   rule //pkg:x_test_inner go_test "${attributes[@]}"
 }
 
-# run <name> [<tree>]: runs the script in the scratch checkout (<tree>, else the shared one) with
-# the case's stand-in answer, written to $work/<name>/answer.jsonl from the case's files there:
-# rules.jsonl; held, the labels a test holds in its data (pkg/a.test.sh's unless the case writes
-# it); and bun, the Bun test targets (//pkg:a_bun_test unless the case writes it), each holding
-# every lock input but those the `<label> <target>` lines of missing name for it. Its output is in
-# $work/<name>.out and its status in $work/<name>.status.
 run() {
   local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target
   [ -e "$dir/held" ] || echo '//pkg:a.test.sh' > "$dir/held"
@@ -299,7 +206,6 @@ run() {
     > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
 }
-# case_dir <name>: the directory of a case's stand-in answers.
 case_dir() { mkdir -p "$work/$1"; printf '%s' "$work/$1"; }
 
 echo "good"
@@ -402,9 +308,6 @@ run service_untimed
 check "a service wrapper's internal runner is accepted" "$(is "$(cat "$work/service_untimed.status")" 0)"
 
 echo "a service wrapper's runner without ci-service-inner"
-# As //tools/testservices/porttaker:port_hold_check was: the test of a rules_itest service_test,
-# tagged manual alone, which the legs would select and run without the environment its
-# service_test gives it.
 {
   rule //pkg:port_hold_test service_test \
     "$(set_attr test '"stringValue":"//pkg:port_hold_check"')"
@@ -464,8 +367,6 @@ check "a filegroup outside the tests' closure still cannot supply a wrapper" \
   "$(contains "$(cat "$work/outside_test_universe.out")" "::error:://pkg:wrapped_inner is tagged ci-inner, and no test that is not ci-inner holds it in its data")"
 
 echo "manual beside an inner"
-# No test holds //pkg:manual_only in its data and it holds no inner, so it is outside the rules
-# rdeps(tests(//...), inners, 1) read; only the filegroup beside it holds it.
 {
   rule //pkg:outer_test sh_test "$(set_attr data '"stringListValue":["//pkg:inner_files"]')"
   rule //pkg:inner_files filegroup "$(set_attr data '"stringListValue":["//pkg:wrapped_inner","//pkg:manual_only"]')"
@@ -507,7 +408,6 @@ run inner_held
 check "it fails" "$(is "$(cat "$work/inner_held.status")" 1)"
 check "an inner's data does not count" "$(contains "$(cat "$work/inner_held.out")" "::error:://pkg:x_test_inner is tagged ci-inner, and no test that is not ci-inner holds it in its data")"
 
-# For each attribute: the wrapper's value without the inner's, and the value the error names.
 declare -A LEFT=(
   [tags]="$(set_attr tags '"stringListValue":["deadline:900","external","x86_64"]')|no-sandbox"
   [target_compatible_with]="|@platforms//os:linux"
@@ -531,8 +431,6 @@ for attr in "${ATTRS[@]}"; do
 done
 
 echo "one wrapper short"
-# Two public wrappers hold the same inner: //pkg:x_test carries every attribute the inner sets,
-# and //pkg:y_test carries all of them but env.
 {
   pair
   rule //pkg:y_test sh_test "${WRAPPER[tags]}" "${WRAPPER[target_compatible_with]}" "${WRAPPER[env_inherit]}" \
@@ -562,8 +460,6 @@ check "it fails" "$(is "$(cat "$work/py_data.status")" 1)"
 check "it names the test file" "$(contains "$(cat "$work/py_data.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
 
 echo "file in a filegroup"
-# The harness reaches an sh_test only through a filegroup in its data: an input of the test, not a
-# test it runs.
 {
   pair
   rule //pkg:a_files filegroup "$(set_attr srcs '"stringListValue":["//pkg:a.test.sh"]')"
@@ -599,8 +495,6 @@ check "the repair names every direct test reader, as tests(rdeps(..., 1)) did" \
   "$(contains "$(cat "$work/bun_beside_readers.out")" "::error file=pkg/b.test.ts::pkg/b.test.ts is in no Bazel test target: add it to //pkg:also_reads_test //pkg:held_test, the test targets that hold pkg/a.test.ts, or name it")"
 
 echo "Go file in an inner"
-# A Go test file that only the inner of a wrapper holds: Gazelle's go_test is the inner (tagged
-# ci-inner and manual), and the public test is an sh_test whose srcs hold no Go file.
 make_tree "$work/tree-go"
 printf 'package pkg\n' > "$work/tree-go/pkg/x_test.go"
 git -C "$work/tree-go" add -A
@@ -617,7 +511,6 @@ check "it names the Go file" \
   "$(contains "$(cat "$work/go_none.out")" "::error file=pkg/x_test.go::pkg/x_test.go is in the srcs of no go_test target")"
 
 echo "Go file in an sh_test"
-# A Go test file runs only from the srcs of a go_test, so the srcs of an sh_test do not count.
 {
   wrapper
   rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}"
@@ -630,8 +523,6 @@ check "it names the Go file" \
 check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/go_sh_srcs.out")" 1)"
 
 echo "excluded"
-# Two files EXCLUDED names, one under a pattern whose * crosses directories and one it names whole,
-# need no target and count as excluded; a file beside them that no pattern matches still fails.
 make_tree "$work/tree-excluded"
 mkdir -p "$work/tree-excluded/scripts/nats-census/cmd" "$work/tree-excluded/docs/research/internet-of-cognition"
 printf 'package cmd\n' > "$work/tree-excluded/scripts/nats-census/cmd/a_test.go"
@@ -662,7 +553,6 @@ check "it says the query failed, with Bazel's error" \
 check "Bazel's error is shown" "$(contains "$(cat "$work/query.out")" "no such package 'broken'")"
 
 echo "query fails after its answer"
-# Bazel prints the whole graph of the good case, and then fails: what it printed is no answer.
 pair > "$(case_dir query_late)/rules.jsonl"
 touch "$work/query_late/query-fails-after-answer"
 run query_late
@@ -690,10 +580,6 @@ run no_install
 check "it passes" "$(is "$(cat "$work/no_install.status")" 0)"
 
 echo "lock inputs missing on a Bun target that runs the runner from its data"
-# A requires-docker bun_test (bazel/bun/defs.bzl) runs with-tools.sh, which runs the runner its
-# data holds: it installs, so it must hold the lock inputs, as //packages/envoy-client:bun_test
-# does. A harness that holds the runner in its data to test it runs harness.sh, and is no Bun test
-# target.
 {
   pair
   graph_rule //pkg:docker_bun_test sh_test '["//bazel/bun:runner.sh"]' '[]' \
@@ -711,7 +597,6 @@ check "it names each of the five lock inputs, and no harness" \
   "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
 
 echo "a timed Bun service owner with no install"
-# The inner runs the runner and carries bun-runner.
 timed_owner() {
   pair
   graph_rule //pkg:svc_bun_test timed_service_test '["//pkg:svc_bun_test_service","//bazel/bun:runner.sh"]' '[]' \
@@ -734,7 +619,6 @@ check "it names the public test" \
   "$(contains "$(cat "$work/timed_bun_public.out")" "::error:://pkg:svc_bun_test: a timed_service_test carries the tag bun-runner")"
 
 echo "lock inputs held through others"
-# bun.lock through the output file of a rule that reads it, the rest through a filegroup.
 through() {
   pair
   graph_rule //:bun_install_inputs filegroup '["//:package.json","//:web/package.json","//:vendor/sdk.tgz","//:patches/one.patch"]' '[]'

@@ -51,8 +51,6 @@ lint_baseline_test(
     tool = "fixture",
 )
 
-# The cache proof builds both targets, changes one shell file or unrelated text,
-# and reads the executed ShellCheck actions from Bazel's execution log.
 filegroup(
     name = "cache_fixture_tree",
     srcs = glob(["testdata/shellcheck/**"]),

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Build the recorder from the pinned archive and its ordered patches. Bazel fetches the archive.
 set -euo pipefail
 
 archive=${1:?expected the pinned strace archive}
@@ -34,8 +33,6 @@ while read -r file checksum; do
 done <<<"${manifest#*$'\n'}"
 (
     cd -- "$src"
-    # Bundled Linux headers keep the host's headers out of the build. No debug info means the
-    # compiler does not embed the temporary source path in the recorder.
     CC=gcc CFLAGS=-O2 ./configure --enable-mpers=no --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
     make -j2 SUBDIRS="bundled src"
 )

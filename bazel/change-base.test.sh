@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Harness for bazel/change-base.sh over scratch repositories: the bytes of a file, a nested file,
-# an executable file and a file of NUL, CR and non-UTF-8 bytes, each as the commit holds it, and
-# nothing for a path the commit lacks; a directory's path, which writes each file below it as the
-# commit holds them; a file's path the commit holds as a directory, a symbolic link or a submodule
-# refused by name, and a directory's path it holds as a file or with a symbolic link or a
-# submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
-# shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
-#
-# Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,14 +11,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-# commit <repository> <message>: commits the repository's index as it stands, and prints the id.
 commit() {
   git -C "$1" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m "$2"
   git -C "$1" rev-parse HEAD
 }
 
-# run <out> <argument>...: the tool with those arguments, its status in $status and its stderr
-# in $err.
 run() {
   local out=$1
   shift
@@ -39,9 +25,6 @@ run() {
   [ -d "$out" ] || mkdir -p "$out"
 }
 
-# The origin: a first commit holding a file of each kind, a directory with a nested directory, a
-# symbolic link and a directory holding one, and a second that changes the baseline, removes one
-# file of the directory and adds another, and adds a submodule and a directory holding one.
 origin=$work/origin
 mkdir -p "$origin/web/scripts" "$origin/dir/nested" "$origin/linked"
 printf '{"version": 1, "fingerprints": {}}\n' > "$origin/web/scripts/baseline.json"

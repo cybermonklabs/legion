@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Harness for bazel/ci-tools-excerpt.sh, ci_tools_excerpt's program (bazel/ci_tools_excerpt.bzl).
-# PyYAML (the declared pyyaml tool puts it on PYTHONPATH) reads an excerpt and the manifest it came
-# from, and an excerpt is right where its rows are the manifest's rows of those names, field for
-# field, in the manifest's order, and it holds nothing else. The cases:
-#   real        every row of this repository's .github/ci-tools.yaml excerpted alone, all of them
-#               in one excerpt, and two rows with --registry, which adds the manifest's registry;
-#   bytes       an excerpt of the real jj row keeps its bytes through an edit to another row, a
-#               comment line added inside the row and after tools:, a blank line inside the row
-#               and an edit to the registry line it does not copy; its bytes change with an edit to
-#               the row's version and with a comment added after that value, which is the control
-#               that the comparison can fail. Each edit is checked to have changed the manifest;
-#   openers     rows opened by a comment, by a bare `  -` and by their first key, a quoted name, a
-#               name and a value with a comment after them, and a nested value, an anchor, an alias
-#               and a comment line in rows not named, which leave the named rows right;
-#   row         a nested value, an anchor, an alias, a tag, a block scalar of each kind, a flow
-#               sequence and mapping, a merge key and a line that is no `key: value`, each in a
-#               named row, refused with its line; the next row of the same manifest, named alone,
-#               is excerpted;
-#   placement   lines under tools: indented one, two or three spaces or by a tab, a dash with no
-#               space after it, and a first key indented past the dash, refused with their line
-#               whichever row is named, since each hides where a row starts;
-#   manifest    a missing row, a row named twice, a second tools: key, tools: with a value on its
-#               line, and with --registry no registry line or two, each refused by name; the
-#               manifest with no registry line is excerpted without --registry;
-#   usage       too few arguments, an empty name, a name with a space and a name given twice.
-#
-# Run from anywhere, with a python3 that imports yaml: bash bazel/ci-tools-excerpt.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,8 +11,6 @@ manifest=$repo_root/.github/ci-tools.yaml
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-# run <name> [--registry] <manifest> <row>...: the program over that manifest, writing
-# $work/<name>.yaml; its status in $status and its stderr in $err.
 run() {
   local name=$1 flags=()
   shift
@@ -54,9 +25,6 @@ run() {
   err=$(cat "$work/$name.stderr")
 }
 
-# same_rows <manifest> <excerpt> [--registry] <row>...: true where PyYAML reads the excerpt as the
-# manifest's rows of those names, in the manifest's order, under tools:, and with --registry the
-# manifest's registry beside them, and nothing else; on false, both readings go to stderr.
 same_rows() {
   python3 -B - "$@" <<'PY'
 import sys
@@ -86,10 +54,8 @@ else:
 PY
 }
 
-# same_bytes <file> <file>: true where the two files hold the same bytes.
 same_bytes() { cmp -s -- "$1" "$2" && echo true || echo false; }
 
-# line_of <file> <text>: the number of the first line of the file that is that text.
 line_of() { LINE_TEXT=$2 awk '$0 == ENVIRON["LINE_TEXT"] { print NR; exit }' "$1"; }
 
 echo "case: real: every row of the manifest, alone and together, reads as the manifest's own"
@@ -102,7 +68,6 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     for row in yaml.safe_load(handle)["tools"]:
         print(row["name"])
 ' "$manifest")
-# An instrument that enumerated nothing has not passed: the manifest holds over a hundred rows.
 check "the control: PyYAML reads more than 50 rows from $manifest (it read ${#rows[@]})" "$(is "$((${#rows[@]} > 50))" 1)"
 run all "$manifest" "${rows[@]}"
 check "all rows together: exits 0" "$(is "$status" 0)"
@@ -148,8 +113,6 @@ for row in "${rows[@]}"; do
 done
 run bytes "$manifest" jj
 check "the excerpt of jj: exits 0" "$(is "$status" 0)"
-# changed <name> <file>: the excerpt of jj from that manifest at $work/<name>.yaml, after a check
-# that the edit changed the manifest, so a case whose edit missed its line fails rather than pass.
 changed() {
   check "$1: the edit changed the manifest" "$(cmp -s -- "$manifest" "$2" && echo false || echo true)"
   run "$1" "$2" jj
@@ -225,7 +188,6 @@ check "the bare dash's row alone: the row, not merged into the row above it" "$(
 run first "$work/openers.manifest" first
 check "the row above it alone: the row, without the bare dash's keys" "$(same_rows "$work/openers.manifest" "$work/first.yaml" first)"
 
-# The manifest the row and placement cases insert a line into, after row a's version line.
 base() {
   printf '%s\n' 'registry: example.invalid/legion/ci' 'tools:' '  - name: anchored' '    version: &v 0.1.0' \
     '  - name: a' '    version: 1.0.0' "$@" '  - name: b' '    version: 2.0.0'
@@ -237,9 +199,6 @@ check "the control: the base manifest without an inserted line excerpts b" "$(is
     version: 2.0.0")"
 
 echo "case: row: what a named row may not hold, refused with its line"
-# refused_in_row <label> <offending line> <line>...: the lines inserted into row a, which names the
-# offending one; a refused, b excerpted. The refusal's stderr stays in $refused_err, since the run of
-# b replaces $err.
 refused_in_row() {
   local label=$1 offending=$2 line
   shift 2
@@ -269,8 +228,6 @@ check "merge: says it is no key: value" "$(contains "$refused_err" 'no `key: val
 refused_in_row text '    just text' '    just text'
 
 echo "case: placement: a line that hides where a row starts, refused whichever row is named"
-# refused_anywhere <label> <line>: that line inserted into row a; b, which does not hold it, is
-# refused naming its line.
 refused_anywhere() {
   local label=$1 line
   base "$2" > "$work/$label.manifest"

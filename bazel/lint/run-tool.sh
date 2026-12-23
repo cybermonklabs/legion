@@ -97,8 +97,6 @@ if [[ -n $class ]]; then
   git ls-files -z -- ":(attr:quality-class=$class)" > "$manifest" || fail 'reading declared tracked files'
   mapfile -d '' -t selection < "$manifest"
   if [[ -n $tracked ]]; then
-    # Git classifies the full path inventory to detect omissions; the sandbox has
-    # contents only for the declared subset. Keep the inventory independent of bytes.
     jq -j '.[] | ., "\u0000"' "$(resolve "$tracked")" > "$scratch/paths" || fail 'reading tracked path inventory'
     [[ -s $scratch/paths ]] || fail 'empty tracked path inventory'
     git check-attr -z --stdin quality-class < "$scratch/paths" > "$scratch/classes" || fail 'classifying tracked paths'
@@ -124,7 +122,6 @@ if [[ -n $class ]]; then
     cp -- "$config" "$work/${config##*/}" || fail 'staging configuration'
   fi
   if [[ $tool == markdownlint ]]; then
-    # ':' makes markdownlint-cli2 treat a filename literally, not as a glob.
     for i in "${!selection[@]}"; do selection[i]=:${selection[i]}; done
   elif ! $per_file; then
     for i in "${!selection[@]}"; do
@@ -137,7 +134,6 @@ elif [[ -n $module ]]; then
   if [[ $work == "$root" ]]; then module=.; else module=${work#"$root/"}; fi
   export GOWORK=off
   if [[ -f $root/go.work ]]; then
-    # `go work edit -json` reads only go.work. It does not resolve any module.
     uses=$(GOWORK="$root/go.work" GOTOOLCHAIN=local go work edit -json "$root/go.work") || fail 'reading go.work'
     work_uses=$(jq -r '.Use[]?.DiskPath' <<< "$uses") || fail 'reading go.work use paths'
     while IFS= read -r use; do
