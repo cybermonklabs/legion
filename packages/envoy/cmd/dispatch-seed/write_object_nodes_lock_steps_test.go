@@ -25,12 +25,12 @@ const (
 // nodes of an ask batch and of a message batch the same way, before the batch's
 // first asks or messages row. The issue batch takes no owner lock; an item batch takes the owner
 // lock of each of its items first, in owner key order, since the window write after its rows takes
-// each item's (refs.WriteItemWindows). Each batch writes its nodes in ascending (kind, id),
-// whatever order it lists them in, graphstore.Write appends the base attributes those nodes carry
-// right after them, and only then does the batch write its rows, each of which names its node by
-// its own key. The issue and the message batches state their tuples at the sentinel. The ask batch
-// states each ask's under the ask's opening event (askOpenedEventID), which the seed numbers
-// itself and the batch copies after its rows.
+// each item's (refs.WriteItemWindows, refs.WriteItemsWindows). Each batch writes its nodes in
+// ascending (kind, id), whatever order it lists them in, graphstore.Write appends the base
+// attributes those nodes carry right after them, and only then does the batch write its rows, each
+// of which names its node by its own key. The issue and the message batches state their tuples at
+// the sentinel. The ask batch states each ask's under the ask's opening event (askOpenedEventID),
+// which the seed numbers itself and the batch copies after its rows.
 //
 // Each batch is followed through one hold of each step, every hold taken before the batch starts
 // (lockstep.Follow), and the test reads where the batch's own backend waits behind each and which
