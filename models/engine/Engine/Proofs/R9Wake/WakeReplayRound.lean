@@ -174,7 +174,7 @@ theorem disconnectedOrDrainingRejectsStart (s : RuleRunner.State) (limits : Limi
       rw [configured] at native
       unfold RuleRunner.Rules.permitsNativeFleet at native
       rw [configured] at native
-      obtain ⟨_, _, _, _, active, _⟩ := native.2.2.2.resolve_right (by decide)
+      obtain ⟨_, _, _, _, active, _⟩ := native.2.2.2.1.resolve_right (by decide)
       cases active.symm.trans drained
 
 #print axioms disconnectedOrDrainingRejectsStart
