@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -58,6 +59,33 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 	if steps != len(want) {
 		t.Fatalf("phase.Order holds %d phases that run a step, and the want table %d: a phase of the table is no phase of the line", steps, len(want))
+	}
+}
+
+// A move the workflow core made out of the owner's acceptance is the architect's sign-off, whatever
+// report it carried: the core's settle of sign-offs carries the report of the step the owner
+// accepted, the reviewer's on the default steps, and its settle of attestations the acceptance's
+// empty row. Every other move is named by the role of its report, so the reviewer's report of a
+// move out of reviewing stays the review's approval.
+func TestACoreMoveOutOfTheAcceptanceIsTheSignOff(t *testing.T) {
+	t.Parallel()
+	reviewer, architect := record.PhaseRow{Role: claim.RoleReviewer}, record.PhaseRow{Role: claim.RoleArchitect}
+	for _, tc := range []struct {
+		name      string
+		from      phase.Phase
+		handoff   record.PhaseRow
+		movedBack bool
+		want      TriggerKind
+	}{
+		{"the sign-off settle's move, carrying the accepted review", phase.Accepting, reviewer, false, TriggerSignOff},
+		{"the attestation settle's move, carrying the acceptance's row", phase.Accepting, architect, false, TriggerSignOff},
+		{"a move past the last step of the acceptance, which names no phase", "", architect, false, TriggerSignOff},
+		{"the review's own approval", phase.Reviewing, reviewer, false, TriggerReviewApproved},
+		{"the review's request for changes", phase.Reviewing, reviewer, true, TriggerReviewRejected},
+	} {
+		if got := coreTrigger(tc.from, tc.handoff, tc.movedBack); got != tc.want {
+			t.Errorf("%s: coreTrigger(%q, %s, %v) = %s, want %s", tc.name, tc.from, tc.handoff.Role, tc.movedBack, got, tc.want)
+		}
 	}
 }
 

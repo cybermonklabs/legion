@@ -103,6 +103,13 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	// AwaitingPerson says the issue's root waits on a person before its first step
+	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
+	// verifying or done): the two own states of the issue no task row holds, which the issue's
+	// standing reads over its tasks' (issueStanding, the engine's derivedStanding).
+	AwaitingPerson bool
+	OwnState       string
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
 	// architect's move back is fenced on; zero where no event names a task or no step is open.
 	OpenStep StepEntry
@@ -348,6 +355,10 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventSignOff is the owner's sign-off of the task SignOffTask names, "" for none (the engine's
+	// signOff): judged, and refused, as the engine's sign_off route and fact judge it, otherwise the
+	// acceptance's row completes and the settle's sign-off pass runs.
+	EventSignOff EventKind = "sign_off"
 	// EventBackward is a move back (request_backward_move) of a task by the worker of its step or by
 	// the issue's architect from accepting: the core judges it and returns the task.
 	EventBackward EventKind = "backward"
@@ -372,6 +383,8 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	SignOffTask string
 
 	Backward   Backward
 	Retry      Retry
@@ -503,6 +516,11 @@ func NewSettle(at core.Time) Event {
 // for a start of a new entry.
 func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
+}
+
+// NewSignOff is the owner's sign-off of task, "" where the call names none.
+func NewSignOff(at core.Time, task string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
 }
 
 // NewBackward is a move back b (EventBackward).
@@ -662,6 +680,14 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// Accepted is the place of the step the owner's sign-off accepted, on the start a move out of
+	// the owner's acceptance emits for the step it enters (the owe_task, or the await_agent that
+	// holds it where the agent is busy): the sign-off pass's move (settleSignOffs) and the
+	// attestation settle's move out of an acceptance. It is the place before the acceptance, so 0
+	// where the acceptance is the line's first place, and 0 on every other start (INFRA-6532 S4;
+	// LEGION 2026-12-18 00:59Z and 01:16Z). The carrier reads it, so the
+	// engine no longer infers a sign-off from the state's shape.
+	Accepted int64
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
