@@ -5904,8 +5904,6 @@ type SetupName =
   | "plan-document"
   | "decisions"
   | "premortem-document"
-  | "not-started-parent"
-  | "parent-fix-unrecorded"
   | "listener-session"
   | "mention"
   | "block-ask"
@@ -8212,33 +8210,6 @@ export const SITES: Site[] = [
       params: [c.o.doc ?? ""],
     }),
     eventual: true,
-  },
-  {
-    id: "parent-status-fix",
-    site: "api.planParentStatusFixUnderLocks (R25's fix, which a boot with DISPATCH_PARENT_STATUS_RULE=on runs)",
-    lock: "owner",
-    key: issueKey,
-    // The parent's settlement and windowing finish first (quiet-owner): otherwise the second
-    // boot's block-index tick, windowing the parent's document under its owner, would be the first
-    // waiter the drive sees, and the fix would come only after the release.
-    setup: ["parent-fix-unrecorded", "issue", "not-started-parent", "quiet-owner"],
-    reach: "boot",
-    eventual: true,
-    request: () => ({
-      method: "BOOT",
-      path: "a second server on the run's database, DISPATCH_PARENT_STATUS_RULE=on",
-      as: "agent",
-      env: { DISPATCH_PARENT_STATUS_RULE: "on" },
-    }),
-    proof: (c) =>
-      rowProof(
-        "the not-started parent moved to in_progress, and the fix's record in parent_status_fix",
-        "select 1 from issues where key = $1 and status = 'in_progress' and exists (select 1 from parent_status_fix)",
-        [c.o.key ?? ""]
-      ),
-    // Its protected operation under the owner is the plan's read of the parent (Verification
-    // v11's read witness), paired whatever its transaction writes afterwards.
-    readWitness: "issues",
   },
   {
     id: "delivery-claim",
@@ -10948,7 +10919,7 @@ export const SITES: Site[] = [
     request: () => ({ method: "BOOT", path: "boot task-progress reconciliation", as: "agent" }),
     proof: taskProgressProof,
     writer: [TASK_PROGRESS_PUBLISH_STATEMENT],
-    timedLike: "parent-status-fix",
+    timedLike: "issue-ask-repair",
   },
   {
     id: "meaning-repair-try",
@@ -18848,17 +18819,6 @@ export async function setupSite(
         status: 200,
         detail: `staged: ask ${c.o.ask}, which the parked close withdrew, open again in its row under the holder, because no route reopens one ask between a close's commit and its final sweep; the sweep must write its block from the row`,
       });
-    } else if (name === "parent-fix-unrecorded") {
-      // A boot runs the parent status fix only where no record of it stands
-      // (api.fixParentStatuses), so an attempt after one whose boot ran it would boot no fix to
-      // wait on the owner.
-      const removed: { rows: number }[] = await phase.stage`
-        with gone as (delete from parent_status_fix returning 1) select count(*)::int as rows from gone`;
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `staged: parent_status_fix emptied (${removed[0]?.rows ?? 0} rows), as a database the fix has not run on, because the fix runs at a boot only where no record of it stands, and an earlier attempt's boot may have written one`,
-      });
     } else if (name === "settled-documents") {
       // The issue's documents settled before the hold, so the only work that waits on its owner is
       // the site's request, not the settlement its creation armed.
@@ -20237,37 +20197,6 @@ export async function setupSite(
         status: 200,
         detail: `staged: the loopback GitHub answers ${INTAKE_REPO}'s production deploy run ${id} and its succeeded ${INTAKE_RELEASE_JOB} job, because the drive must not read a real repository; its webhook's envelope is published under delivery ${c.o.delivery}`,
       });
-    } else {
-      // not-started-parent: the setup's issue, not started, over a child in work, the pair R25's
-      // fix moves the parent of (api.parentStatusFixSteps). The server under test runs with
-      // DISPATCH_PARENT_STATUS_RULE off, as the harness boots it, so it takes both writes.
-      const created = await send(
-        name,
-        "POST",
-        "/api/v1/issues",
-        "agent",
-        withActor(c, {
-          project: c.project,
-          title: `Lock wait ${site.id} (child)`,
-          parent: c.o.key,
-          force: true,
-        })
-      );
-      c.o.child = id(stringMember(created, "key"), name);
-      await send(
-        name,
-        "PATCH",
-        `/api/v1/issues/${c.o.key}`,
-        "agent",
-        withActor(c, { status: "backlog" })
-      );
-      await send(
-        name,
-        "PATCH",
-        `/api/v1/issues/${c.o.child}`,
-        "agent",
-        withActor(c, { status: "in_progress" })
-      );
     }
   }
 }

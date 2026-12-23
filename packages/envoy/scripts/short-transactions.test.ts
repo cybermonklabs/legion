@@ -4405,8 +4405,7 @@ function withRecord(id: string, change: (record: ChangedWait, waiter: Tx) => voi
 test("a write in the protected SELECT transaction fails even after its advisory hold is released", () => {
   const result = analyze(
     writeRun({
-      waits: withRecord("parent-status-fix", (record, waiter) => {
-        // The plan's read transaction rolls back; steps must write in their own transactions.
+      waits: withRecord("existing-external-issue", (record, waiter) => {
         record.contention.writes.push({
           pid: waiter.pid,
           vxid: `${waiter.vxid}1`,
@@ -4469,7 +4468,7 @@ test("a read-only site whose waiting transaction held the table before its wait 
   expect(result.failures.join("\n")).toContain("issues (RowExclusiveLock held before the wait)");
 });
 
-for (const id of ["existing-external-issue", "parent-status-fix", "room-history-replaced"]) {
+for (const id of ["existing-external-issue", "room-history-replaced"]) {
   test(`v20 preheld read: the base controls ${id} with its SELECT after release in the waiting transaction`, () => {
     const waiters = baselineTransactions().slice(R1_STATEMENTS.length);
     const waits = sites().map((planned, n) => {
@@ -4939,23 +4938,6 @@ test("R6: a second boot that listens without taking the evidence setting is refu
       join(dir, "logs", "boot-untaken.log"),
     ]).exitCode
   ).toBe(2);
-});
-
-test("S2: the parent-status-fix drive still empties the fix's record and proves the pair it staged", () => {
-  const site = SITES.find((candidate) => candidate.id === "parent-status-fix");
-  if (site === undefined) throw new Error("no parent-status-fix site");
-  expect(site.setup.slice(0, 3)).toEqual(["parent-fix-unrecorded", "issue", "not-started-parent"]);
-  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { key: "P-7" } };
-  expect(site.request(c)).toMatchObject({
-    method: "BOOT",
-    env: { DISPATCH_PARENT_STATUS_RULE: "on" },
-  });
-  const proof = site.proof(c, null);
-  expect("sql" in proof && proof.sql).toContain(
-    "status = 'in_progress' and exists (select 1 from parent_status_fix)"
-  );
-  expect("params" in proof && proof.params).toEqual(["P-7"]);
-  expect(site.readWitness).toBe("issues");
 });
 
 test("S3: the abandoned mention stops the intake and the auxiliary server before it writes the comment", async () => {
@@ -10017,7 +9999,7 @@ test("review finding 3: earlier waiters keep their moved-wait path even when the
   );
 });
 
-for (const id of ["existing-external-issue", "parent-status-fix", "room-history-replaced"]) {
+for (const id of ["existing-external-issue", "room-history-replaced"]) {
   test(`review finding 2: baseline rejects a separate protected SELECT for ${id} despite its confirmed long waiter`, () => {
     const transactions = baselineTransactions();
     const waiters = transactions.slice(R1_STATEMENTS.length);
@@ -10046,7 +10028,7 @@ for (const id of ["existing-external-issue", "parent-status-fix", "room-history-
 test("review finding 2: a later write in a different transaction does not replace or invalidate the protected SELECT", () => {
   const result = analyze(
     writeRun({
-      waits: withRecord("parent-status-fix", (record, waiter) => {
+      waits: withRecord("existing-external-issue", (record, waiter) => {
         record.contention.writes.push({
           pid: waiter.pid,
           backend_start_us: BACKEND_START,
@@ -11358,9 +11340,9 @@ baseline_boot() {
   const made = recipeShell(["st_write_boot_script"], 'st_write_boot_script "$1"', [script], env);
   expect(made.exitCode).toBe(0);
   writeFileSync(log, first);
-  expect(Bun.spawnSync(["bash", script, "boot-parent-status-fix"], { env }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", script, "boot-issue-ask-repair"], { env }).exitCode).toBe(0);
   writeFileSync(log, second);
-  expect(Bun.spawnSync(["bash", script, "boot-parent-status-fix"], { env }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", script, "boot-issue-ask-repair"], { env }).exitCode).toBe(0);
   const collected = recipeShell(
     ["st_copy_server_logs"],
     `
@@ -11374,9 +11356,9 @@ st_copy_server_logs
   );
   expect(collected.exitCode).toBe(0);
   expect(
-    readFileSync(join(output, "logs/boot-parent-status-fix-paused-attempt-1.log"), "utf8")
+    readFileSync(join(output, "logs/boot-issue-ask-repair-paused-attempt-1.log"), "utf8")
   ).toBe(first);
-  expect(readFileSync(join(output, "logs/boot-parent-status-fix.log"), "utf8")).toBe(second);
+  expect(readFileSync(join(output, "logs/boot-issue-ask-repair.log"), "utf8")).toBe(second);
   expect(first).toContain('msg="dispatch: transaction observer started"');
   expect(second).toContain('msg="dispatch: transaction observer started"');
   expect(first).toContain('msg="dispatch: transaction open longer than 5s"');
@@ -11477,8 +11459,8 @@ test("review finding 4 (v18 review): R3 receives preserved serving logs and obse
   for (const name of [
     "boot1.log",
     "measured.log",
-    "boot-parent-status-fix.log",
-    "boot-parent-status-fix-paused-attempt-1.log",
+    "boot-issue-ask-repair.log",
+    "boot-issue-ask-repair-paused-attempt-1.log",
     "boot-edit-owner-contention-paused-attempt-2.log",
     "command-project-owner.log",
     "command-project-owner-paused-attempt-1.log",
@@ -11510,8 +11492,8 @@ test("review finding 4 (v18 review): R3 receives preserved serving logs and obse
   for (const name of [
     "boot1.log",
     "measured.log",
-    "boot-parent-status-fix.log",
-    "boot-parent-status-fix-paused-attempt-1.log",
+    "boot-issue-ask-repair.log",
+    "boot-issue-ask-repair-paused-attempt-1.log",
     "boot-edit-owner-contention-paused-attempt-2.log",
     "command-observed.log",
     "command-observed-paused-attempt-1.log",

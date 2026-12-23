@@ -2495,9 +2495,8 @@ st_drive() {
     st_refuse "$admin_conninfo"
   st_log "copying the fixture $fixture into $database"
   st_create_database "$database" "$fixture"
-  # A fixture holds R25's fix as production does (st_fixture), so the parent-status-fix site's boot
-  # has the pair it stages as its only work. A fixture sealed before that holds no record, and its
-  # site would run the fix over the whole seed, as in xbkbt: such a fixture is refused.
+  # A fixture holds R25's fix as production does (st_fixture); one sealed before that holds no
+  # record of it and is refused.
   [[ "$(st_psql "$st_conninfo" -tAc 'select count(*) from parent_status_fix')" == 1 ]] ||
     st_refuse "the fixture $fixture holds no parent_status_fix record: it was sealed before st_fixture ran R25's fix over the seed; build it again"
   st_index_ratio "$admin_conninfo"

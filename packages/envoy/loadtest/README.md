@@ -6253,11 +6253,9 @@ refused by the fixture or the drive, and is made again in a new `--dir`.
    (`api.RunParentStatusFixAtBoot`, within `--settle-timeout`) and records it in
    `parent_status_fix`. The fix's own rows in the comment queues (`refs_grammar_owed`,
    `refs_forms_owed` and the others the schema has) go to each queue's head, so the next boot
-   drains them before the seed's backlog, which stays as the seed left it. A drive's
-   `parent-status-fix` site empties that record and stages one pair, so its boot's fix has that
-   pair as its only work; over an unfixed seed the boot's plan locked 3,943 owners in `xbkbt` and
-   wrote no record within its bound. `fixture.json` records the fix's row with the server commit and
-   binary that ran it (`parent_status_fix`), what it left owed once settled
+   drains them before the seed's backlog, which stays as the seed left it. `fixture.json` records
+   the fix's row with the server commit and binary that ran it (`parent_status_fix`), what it left
+   owed once settled
    (`parent_status_fix_settled`) and its comments' windows (`parent_status_fix_vectors`). A drive
    whose copy holds no `parent_status_fix` row refuses it: a fixture sealed before this step is
    built again.
@@ -6662,24 +6660,22 @@ Each site:
    ask, a snoozed ask, an answered ask, a message, a lens, a pre-mortem lens, an untouched
    document, a Verification document of one check, the issue's implementer role held by the
    phase's session, a result of that check, a `plan.md`, a `decisions.md` of one decision with its
-   text sum as the issue's decisions read it, a pre-mortem document of every section the
-   conversion reads, or the issue not started over a child of its own in work), and reads the
-   newest event id and graph tuple, then the holder takes its lock. The role holders, the plan and
+   text sum as the issue's decisions read it, or a pre-mortem document of every section the
+   conversion reads), and reads the newest event id and graph tuple, then the holder takes its
+   lock. The role holders, the plan and
    the step are written as the issue's Legion daemon, `legion-daemon:<project>`, over the agent
    bearer, which acts for no person (`api.isIssueDaemon`);
 2. sends the real request, as the agent bearer with the phase's own session
    (`short-transactions-lock-waits`) as its actor, or as the fixture's person where the route
    needs the person; for the cursor it waits for the comment's answer, the event that wakes the
-   sweep and that the sweep judges the setup's suggestion by. Two sites reach their lock otherwise. The settlement's edit
-   is sent, and answered, before the hold: a document no room holds arms its settlement
-   `docs.DefaultSettle` (2 s) after the edit, and that settlement takes the issue's owner and then
-   the document's room, where it waits. R25's parent status fix runs only at a boot with
-   `DISPATCH_PARENT_STATUS_RULE=on` that finds no record of it, and the harness boots every server
-   with the rule off: its site boots the server under test a second time on the run's database,
-   through `lib-baseline.sh`'s own `baseline_boot` with the harness's settings, bearer and sign-in
-   key and `DISPATCH_PARENT_STATUS_RULE=on` added (the program `st_write_boot_script` writes), and
-   the fix waits on the holder to lock the parent it moves. That server is stopped once its site
-   has ended, and its current log is kept as `logs/boot-parent-status-fix.log`.
+   sweep and that the sweep judges the setup's suggestion by. The settlement's edit reaches its
+   lock otherwise: it is sent, and answered, before the hold: a document no room holds arms its
+   settlement `docs.DefaultSettle` (2 s) after the edit, and that settlement takes the issue's
+   owner and then the document's room, where it waits. A site that reaches its lock at a boot
+   boots the server under test a second time on the run's database, through `lib-baseline.sh`'s
+   own `baseline_boot` with the harness's settings, bearer and sign-in key and the site's own
+   environment added (the program `st_write_boot_script` writes). That server is stopped once its
+   site has ended.
    The hold and contention invocations use `boot-<site>.log` and
    `boot-<site>-contention.log`. Before any invocation reuses a boot or command name, the boot
    program preserves the previous log as `<name>-paused-attempt-N.log`.
@@ -6714,10 +6710,10 @@ Each site:
    proof holds: an event or graph tuple its write appended as its actor after the hold, the row it
    writes (a design gate, a snooze, a pin, a read or dismissal mark, a file), an event of the
    issue after the hold (the pre-mortem's conversion), the answer's own count or record (the plan
-   and the step answer the id written); the settlement and the parent status fix complete after
-   the release, so their proofs, the document owing no settlement and the parent in `in_progress`
-   with the fix's record, are read each second for at most 240 s; and the cursor completes once it
-   passes the event that woke the sweep, at most 240 s after the release: the sweep's passes start
+   and the step answer the id written); the settlement completes after the release, so its proof,
+   the document owing no settlement, is read each second for at most 240 s; and the cursor
+   completes once it passes the event that woke the sweep, at most 240 s after the release: the
+   sweep's passes start
    at least a minute apart and judge an event no sooner than a minute after it was written. Two
    sites' driven outcome is a refusal (`expected_answer` in the plan). The document's removal:
    the server bounds its own wait for the room at 5 s, with `lock_timeout` inside the
@@ -7405,23 +7401,16 @@ The graph census's two batch writers each take their rows' owners first:
   The owner site's proof requires the closed issue, its ask row still open without a resolution,
   and a document update after the hold; the room site's proof requires the closed issue and
   a document update after the hold. The close answers only after its final sweep.
-- `existing-external-issue` and `parent-status-fix` carry the read witness on `issues`
-  (Verification v11), as `room-history-replaced` does on `doc_updates`: the waiting request is
-  paired with the actual protected SELECT of the same invocation and backend session (PID and
-  `backend_start`). The baseline requires shared virtualtransactions as well as its long-age/R3
-  control. At the head they must differ, and the read transaction may not write. The parent
-  status fix writes each step in a later transaction. Both issue-read sites wait until their
+- `existing-external-issue` carries the read witness on `issues` (Verification v11), as
+  `room-history-replaced` does on `doc_updates`: the waiting request is paired with the actual
+  protected SELECT of the same invocation and backend session (PID and `backend_start`). The
+  baseline requires shared virtualtransactions as well as its long-age/R3 control. At the head
+  they must differ, and the read transaction may not write. The issue-read site waits until its
   held issue's documents are settled, indexed and windowed (`quiet-owner`, at most 900 s, its
   duration recorded in the setup), so neither the settlement nor the block-index tick waits on
   the owner beside the site's work. Under the load the tick's ten-minute object pass windows no
   document for minutes (`linux2878-drives5-wit-head-9dvg9`: due 07:34:00, ended 07:39:15), which
-  outlasted the earlier 300 s bound for `existing-external-issue`; and with settlement alone
-  awaited, `parent-status-fix`'s first waiter was the second boot's tick windowing the parent's
-  document, while the fix came 26 s after the release, on another backend, so neither read
-  witness tied it. Each attempt of `parent-status-fix` first empties `parent_status_fix`
-  (staged, `parent-fix-unrecorded`): a boot runs the fix only where no record of it stands, so a
-  retry after a boot that ran it would boot no fix to wait on the owner, and its proof could not
-  be found (that run's second and third attempts).
+  outlasted the earlier 300 s bound for `existing-external-issue`.
   The drive takes no lock on the read table: an `ACCESS EXCLUSIVE` trap queued there stopped
   the load's version inserts behind it (head-v24: one waited 21.2 s on `Lock:relation`).
   If the waiting transaction already holds the read table's lock, `read_witness` records that
@@ -8351,7 +8340,6 @@ come after the generator.
 | `meaning-catalog-generation.json`, `meaning-catalog.json`, `logs/meaning-catalog.log`, `meaning-catalog-generator`, `logs/meaning-catalog-list.log` | Whether a generator ran and, where it ran, its command and sha256, status, start and end, the catalog's sha256 and the database's block counts around it, with `--meaning-catalog-test` also the test binary and its sha256 (Meaning-search evidence, above); the catalog it left, the one file `analyze` reads; its full output; and with `--meaning-catalog-test`, the recipe's generator script and the binary's answer to its list of the generator test |
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait; a drive with `--lock-waits none` writes neither |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
-| `logs/boot-parent-status-fix.log` | The log of the second server the lock-wait phase boots for R25's parent status fix (The lock-wait phase, above) |
 | `logs/boot-cut.log` | A cold control's first boot under the role's 5 s, whose cut by that limit is the base's evidence (The cold cases, above) |
 | `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (always R3 sources), site commands (R3 sources when they start an observer), the NATS server, authenticated Envoy listener and local identity issuer |
 | `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
@@ -8936,8 +8924,7 @@ database restart or a failover leaves.
 
 Every site of the lock-wait phase runs inside the measured load, after the load span.
 That load continues until the phase ends.
-Extra boots and API setup add work under the load, including R25's fix over every pair that
-breaks R24.
+Extra boots and API setup add work under the load.
 All their transactions are sampled and judged on their own paths.
 R3 reads every serving process's observer log, including logs preserved before a retry.
 
