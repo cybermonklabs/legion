@@ -273,12 +273,12 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // Beside those it reports what is deployed: `commit`, the legion commit this process's binary
 // was built from (null when the build did not stamp one), `fleet_commit`, the commit of the latest
 // announcement that every live server process serves one build (startup.Announcer.FleetCommit:
-// null when there is none, or before this process's announcer has first read the table, and up
-// to one announcer interval behind the table, a read the announcer makes anyway, so the probe
-// adds no statement to the database), and `schema_version`, the highest migration the database
-// has applied, read by the same probe (null when the database did not answer). A deploy check
-// compares commit and schema_version with the commit its image pin names and that commit's
-// migrations, so neither is ever filled with a guess.
+// null when there is none, or before this process's announcer has first read the table, and read
+// again at each announcement's insert, which wakes every announcer, a read the announcer makes
+// anyway, so the probe adds no statement to the database), and `schema_version`, the highest
+// migration the database has applied, read by the same probe (null when the database did not
+// answer). A deploy check compares commit and schema_version with the commit its image pin names
+// and that commit's migrations, so neither is ever filled with a guess.
 //
 // `outbox_publisher` says whether this process publishes the events outbox now: true while it
 // holds the outbox's publisher hold and the hold's deadline has not passed, false when it stands
