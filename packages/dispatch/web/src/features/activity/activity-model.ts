@@ -422,15 +422,22 @@ export interface ActivityInput {
 }
 
 /**
- * Every event of the issue, newest first, one line each: no grouping into turns and no hiding,
- * which is what separates this list from the Conversation's. A line's description is read in
- * sequence order, so `issue.updated` can say what status it reopened from.
+ * The issue's ordinary history, newest first. Engine projections of an ordinary
+ * issue write do not add a second row. Descriptions are made in sequence order
+ * so `issue.updated` can say which status it reopened from.
  */
 export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput): ActivityItem[] {
   const lines: Extract<ActivityItem, { kind: "event" }>[] = [];
   let previousIssueStatus: string | undefined;
 
   for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (
+      event.type === "issue.status_changed" ||
+      event.type === "issue.labels_changed" ||
+      event.type === "issue.parent_changed"
+    ) {
+      continue;
+    }
     lines.push({
       kind: "event",
       id: `activity:${event.id}`,

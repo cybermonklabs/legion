@@ -3994,7 +3994,7 @@ export const dispatchToolSpecs = [
         const input = value as Readonly<Record<string, unknown>>;
         return (
           projectKeyValidation.check(value) &&
-          (input.proven_sessions !== undefined || input.default_mode !== undefined)
+          (input["proven_sessions"] !== undefined || input["default_mode"] !== undefined)
         );
       },
       message: `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,

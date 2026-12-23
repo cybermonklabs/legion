@@ -475,3 +475,16 @@ test.each([
     [`recorded event ${type}`],
   ]);
 });
+
+test("engine copies do not add rows to an issue's ordinary activity", () => {
+  const original = message(1, "2026-10-25T12:00:00Z");
+  const copies = ["issue.status_changed", "issue.labels_changed", "issue.parent_changed"] as const;
+  const events = [
+    original,
+    ...copies.map((type, index) => ({ ...original, id: index + 2, seq: index + 2, type })),
+  ] as DispatchEvent[];
+  const items = buildActivityItems({ events, lastReadSeq: 1, today: "2026-10-25" });
+  expect(items.flatMap((item) => (item.kind === "event" ? [item.event.type] : []))).toEqual([
+    "message.created",
+  ]);
+});
