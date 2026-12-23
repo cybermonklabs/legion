@@ -702,13 +702,27 @@ func TestATokenWhoseExpiryComesDuringTwoLateLookupsIsHandedOnExpired(t *testing.
 	})
 }
 
+// A cache's Now is the time on its clock, and a nil cache's is the zero time.
+func TestACachesNowIsItsClocksTimeAndZeroOnANilCache(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(cacheStart)
+	cache := NewCache(fake)
+	fake.Advance(time.Second)
+	if now := cache.Now(); !now.Equal(cacheStart.Add(time.Second)) {
+		t.Fatalf("the cache's Now is %s, want its clock's %s", now, cacheStart.Add(time.Second))
+	}
+	var none *Cache
+	if now := none.Now(); !now.IsZero() {
+		t.Fatalf("a nil cache's Now is %s, want the zero time", now)
+	}
+}
+
 // A process takes a token's use once a minute whatever the cache drops (TakeTokenUse): the first
 // take of a token is true, and a take after ForgetToken and after ForgetAll is false, as is one
 // a nanosecond short of TokenUseInterval after the first; one at that interval is true. Another
-// token's take is its own, and a nil cache takes every use. The takes are bounded as the entries
-// are: past identityCacheEntries other tokens the oldest take is dropped, and its token is taken
-// again. Through JoinToken, a drop between two misses on a token keeps the second from joining the
-// first's held lookup, and the two lookups take the token's use once between them.
+// token's take is its own, and a nil cache takes every use. Through JoinToken, a drop between two
+// misses on a token keeps the second from joining the first's held lookup, so each lookup runs,
+// and each may read the token's use as due.
 //
 // Control: ForgetToken clearing the takes answers a take again after the drop, and the row fails.
 func TestATokensUseIsTakenOnceAMinuteWhateverTheDrops(t *testing.T) {
@@ -747,31 +761,12 @@ func TestATokensUseIsTakenOnceAMinuteWhateverTheDrops(t *testing.T) {
 		t.Fatal("a nil cache answered a take false, want every take true")
 	}
 
-	bounded := NewCache(fake)
-	bounded.TakeTokenUse(hash)
-	for n := range identityCacheEntries {
-		var next [sha256.Size]byte
-		binary.BigEndian.PutUint64(next[:], uint64(n))
-		if !bounded.TakeTokenUse(next) {
-			t.Fatalf("the first take of token %d's use answered false, want true", n)
-		}
-	}
-	if held, indexed := bounded.uses.Len(), len(bounded.usedAt); held != identityCacheEntries || indexed != identityCacheEntries {
-		t.Fatalf("after %d tokens' takes the cache holds %d takes and indexes %d, want %d of each", identityCacheEntries+1, held, indexed, identityCacheEntries)
-	}
-	if !bounded.TakeTokenUse(hash) {
-		t.Fatalf("the take of a token whose take %d later ones pushed out answered false, want true", identityCacheEntries)
-	}
-
 	testwait.Bubble(t, func(t testing.TB) {
 		cache := NewCache(clocktest.New(cacheStart))
 		hash, token := keptToken("dsp_joined")
 		entered, release := make(chan struct{}), make(chan struct{})
-		var lookups, takes atomic.Int64
+		var lookups atomic.Int64
 		lookUp := func(_ context.Context, hash [sha256.Size]byte, read Read) (KeptToken, bool, error) {
-			if cache.TakeTokenUse(hash) {
-				takes.Add(1)
-			}
 			if lookups.Add(1) == 1 {
 				close(entered)
 				<-release
@@ -792,10 +787,46 @@ func TestATokensUseIsTakenOnceAMinuteWhateverTheDrops(t *testing.T) {
 		if n := lookups.Load(); n != 2 {
 			t.Fatalf("the token was looked up %d times, want twice: the drop kept the second miss from joining the first", n)
 		}
-		if n := takes.Load(); n != 1 {
-			t.Fatalf("the two lookups took the token's use %d times between them, want once", n)
-		}
 	})
+}
+
+// A take of a token's use stands for its whole minute however many other tokens take one
+// (TakeTokenUse): once a token's use is taken, more tokens than the cache holds entries
+// (identityCacheEntries) take theirs, and the token's take a nanosecond short of TokenUseInterval
+// later is still false. At that interval every take has lapsed: the token's take is true, and the
+// cache holds that take alone.
+//
+// Control: TakeTokenUse dropping the oldest take past identityCacheEntries takes answers the
+// token's take true inside the minute, and the row fails.
+func TestATokensUseIsHeldItsMinuteHoweverManyTokensTakeOne(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(cacheStart)
+	cache := NewCache(fake)
+	hash, _ := keptToken("dsp_held")
+	if !cache.TakeTokenUse(hash) {
+		t.Fatal("the first take of a token's use answered false, want true")
+	}
+	const others = identityCacheEntries + 1
+	for n := range others {
+		var next [sha256.Size]byte
+		binary.BigEndian.PutUint64(next[:], uint64(n))
+		if !cache.TakeTokenUse(next) {
+			t.Fatalf("the first take of token %d's use answered false, want true", n)
+		}
+	}
+	fake.Set(cacheStart.Add(TokenUseInterval - time.Nanosecond))
+	if cache.TakeTokenUse(hash) {
+		t.Fatalf("a token's use was taken again %s after the last, once %d other tokens had taken theirs, want once a minute",
+			TokenUseInterval-time.Nanosecond, others)
+	}
+	fake.Set(cacheStart.Add(TokenUseInterval))
+	if !cache.TakeTokenUse(hash) {
+		t.Fatalf("a token's use %s after the last take answered false, want true", TokenUseInterval)
+	}
+	if held, indexed := cache.uses.Len(), len(cache.usedAt); held != 1 || indexed != 1 {
+		t.Fatalf("%s after %d tokens' takes the cache holds %d takes and indexes %d, want the one taken since",
+			TokenUseInterval, others+1, held, indexed)
+	}
 }
 
 // readPanicLogged is the message of the record join writes when it recovers a panic in a read,

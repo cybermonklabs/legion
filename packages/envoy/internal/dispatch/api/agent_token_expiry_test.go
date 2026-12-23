@@ -369,10 +369,11 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 // own shadows pg_catalog.now() for a connection whose search_path names that schema first, which
 // only this store's connections do. Every other connection, and every column default (created_at's
 // and expires_at's among them), still reads pg_catalog's, and each call makes a schema of its own,
-// so stores whose clocks stand at different moments share one database. It is databaseClockAhead
+// so stores whose clocks stand at different moments share one database. configure makes any
+// further change to the store's pool configuration (storetest.Reopened). It is databaseClockAhead
 // (database_clock_test.go) with a clock that does not move, so a row can stand a request exactly
 // at a bound.
-func databaseClockAt(t *testing.T, database *store.Store, at time.Time) *store.Store {
+func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configure ...func(*pgxpool.Config)) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	at = at.UTC().Truncate(time.Microsecond)
@@ -387,6 +388,9 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time) *store.S
 	}
 	pinned := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
+		for _, change := range configure {
+			change(config)
+		}
 	})
 	// Without this check a search_path the store ignored would leave the row judging against the
 	// true clock and passing for the wrong reason.
@@ -632,6 +636,58 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 // (identity.Cache.joinOnce); the flight's read runs on a goroutine of its own, under no request.
 func requestsWaitingOnATokenFlight() int {
 	return goroutinesParkedIn("select", "identity.(*Cache).joinOnce(", "api.(*server).personalTokenActor(")
+}
+
+// A token whose lookup waits for a connection across its last seconds before its expiry is
+// admitted: on a store of one connection whose now() stands at the moment the lookup's statement
+// starts (databaseClockAt), a token's expiry is a second after that moment. The row holds the
+// store's one connection, so the request's lookup waits for it in the pool, and moves the identity
+// cache's clock 3 seconds, inside the time an entry stands (identity.IdentityCacheTTL), before it
+// lets the connection go: the token had 4 seconds left when its request came, and its statement
+// reads the 1 second left from its own start. The request is answered 200: that second counts on
+// the cache's clock from the statement's start (KeptToken.ExpiresBy), not from the request's.
+//
+// Control: lookUpPersonalToken counting ExpiresBy from its join's start (read.After(left)) answers
+// 401 TOKEN_EXPIRED.
+//
+//nolint:paralleltest // it counts the lookups waiting for a connection in the whole process (lookupsWaitingForAConnection), which would count every parallel test's too.
+func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *testing.T) {
+	database := storetest.Open(t)
+	at := databaseNow(t, database.Pool).Add(time.Minute)
+	single := databaseClockAt(t, database, at, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		config.MinConns = 0
+		config.MinIdleConns = 0
+	})
+	fake := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{store: single, identityCache: identity.NewCache(fake)})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "waits for a connection", kind.scopes, nil)
+	const left, wait = time.Second, 3 * time.Second
+	setTokenExpiry(t, database, kind, minted.ID, at.Add(left))
+
+	held, err := single.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the store's one connection: %v", err)
+	}
+	testcleanup.Add(t, held.Release)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token) }()
+	waitUntil(t, "the request's lookup to wait for the store's one connection", func() bool { return lookupsWaitingForAConnection() == 1 })
+	fake.Advance(wait)
+	held.Release()
+
+	if response := testwait.Receive(t, "the request's answer", answer); response.Code != http.StatusOK {
+		t.Fatalf("a token whose lookup waited %s for a connection and read %s left from its statement's start got %d %s, want 200",
+			wait, left, response.Code, response.Body.String())
+	}
+}
+
+// lookupsWaitingForAConnection counts the goroutines of the process in which a personal token's
+// lookup (lookUpPersonalToken) waits for a connection of a full pool, parked in pgxpool's Acquire
+// on the pool's semaphore.
+func lookupsWaitingForAConnection() int {
+	return goroutinesParkedIn("select", "semaphore.(*Weighted).Acquire(", "pgxpool.(*Pool).Acquire(", "api.(*server).lookUpPersonalToken(")
 }
 
 // A request whose token's expiry comes while both of its lookups run late is refused 401
