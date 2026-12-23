@@ -393,7 +393,7 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
-          triggerClassName={`${dsGhostControlStart} min-w-0 max-w-full`}
+          triggerClassName={`${dsGhostControlStart} min-w-0 max-w-full max-[760px]:max-w-[calc(100%+0.5rem)]`}
           triggerDescribedBy={descriptionId}
           triggerTitle={title}
           value={value}
