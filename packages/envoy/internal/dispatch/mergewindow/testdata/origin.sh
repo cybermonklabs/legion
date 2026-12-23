@@ -14,8 +14,9 @@ unset XDG_CONFIG_HOME
 export HOME="$work/home"
 mkdir -p "$HOME"
 export GIT_AUTHOR_DATE="2000-01-01T00:00:00Z" GIT_COMMITTER_DATE="2000-01-01T00:00:00Z"
-# An empty GIT_TEMPLATE_DIR copies no template: git's own template directory is a host path that no
-# test target declares.
+# Under a host git an empty GIT_TEMPLATE_DIR copies no template, since git's own template directory
+# is a host path that no test target declares; the declared git (//bazel/tools:git) puts its pinned
+# templates, which are runfiles, in its place.
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR='' git -c user.name='CI test' \
     -c user.email=ci-test@example.com -c gc.auto=0 -c maintenance.auto=false "$@"

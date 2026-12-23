@@ -163,11 +163,12 @@ func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 }
 
 // Environment is the whole environment of the fixture's git commands: a HOME of the test's own,
-// no system or global configuration, no template directory, no prompt, and the fixture's file
+// no system or global configuration, an empty GIT_TEMPLATE_DIR, no prompt, and the fixture's file
 // origin allowed. No variable of the test process reaches them. The git that runs is the one on
-// the test process's PATH, and it finds its own helpers through its exec path. An empty
-// GIT_TEMPLATE_DIR copies no template into a repository the fixture makes: git's own template
-// directory is a host path that no test target declares.
+// the test process's PATH, and it finds its own helpers through its exec path. Under a host git
+// the empty GIT_TEMPLATE_DIR copies no template, since git's own template directory is a host
+// path that no test target declares; the declared git (//bazel/tools:git) puts its pinned
+// templates, which are runfiles, in its place.
 //
 // Automatic maintenance is off for these commands because detached Git maintenance can keep
 // mutating fixture repositories after a command returns and invalidate repository snapshot
