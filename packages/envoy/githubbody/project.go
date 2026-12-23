@@ -6,6 +6,8 @@ import (
 	"encoding/json/jsontext"
 	"reflect"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // Project returns the JSON fields the decoder for event reads, or an empty string for an
@@ -26,14 +28,22 @@ func Project(event string, raw []byte) (string, error) {
 }
 
 var bodyProjections = func() map[string]projection {
-	push := projectionOf(reflect.TypeFor[PushEvent]())
-	// PushEvent has no Action field, but the envelope retains the action if GitHub supplies one.
-	push.fields["action"] = projectionField{key: `"action":`}
-	return map[string]projection{
+	shapes := map[string]projection{
 		"pull_request":        projectionOf(reflect.TypeFor[PullRequestEvent]()),
 		"pull_request_review": projectionOf(reflect.TypeFor[ReviewEvent]()),
-		"push":                push,
+		"push":                projectionOf(reflect.TypeFor[PushEvent]()),
 	}
+	identityFields := projectionOf(reflect.TypeFor[identity]()).fields
+	for _, shape := range shapes {
+		// Of also decodes the repository fallback fields before using the event-specific decoder.
+		// Retain the action even for push, whose event-specific decoder has no Action field.
+		shape.fields["action"] = identityFields["action"]
+		repository := shape.fields["repository"]
+		for name, field := range identityFields["repository"].value.fields {
+			repository.value.fields[name] = field
+		}
+	}
+	return shapes
 }()
 
 type projection struct {
@@ -55,8 +65,7 @@ func projectionOf(t reflect.Type) projection {
 	if t == reflect.TypeFor[json.RawMessage]() {
 		return projection{raw: true}
 	}
-	if reflect.PointerTo(t).Implements(reflect.TypeFor[json.Unmarshaler]()) {
-		// The decoder reads a single value, for example a time.Time string.
+	if t == reflect.TypeFor[time.Time]() {
 		return projection{}
 	}
 	switch t.Kind() {
@@ -78,17 +87,37 @@ func projectionOf(t reflect.Type) projection {
 			fields[strings.ToLower(name)] = projectionField{string(key) + ":", projectionOf(f.Type)}
 		}
 		return projection{fields: fields}
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice:
 		item := projectionOf(t.Elem())
 		if item.raw {
 			return projection{raw: true}
 		}
 		return projection{item: &item}
-	case reflect.Map, reflect.Interface:
-		return projection{raw: true}
-	default:
+	case reflect.Bool, reflect.String, reflect.Int, reflect.Int64:
 		return projection{}
+	default:
+		panic("unsupported GitHub body projection type: " + t.String())
 	}
+}
+
+func (p projection) field(name string) (projectionField, bool) {
+	if field, ok := p.fields[name]; ok {
+		return field, true
+	}
+	for i := range len(name) {
+		if name[i] < utf8.RuneSelf {
+			continue
+		}
+		// encoding/json folds Unicode case variants, including long s and the Kelvin sign.
+		for key, field := range p.fields {
+			if strings.EqualFold(key, name) {
+				return field, true
+			}
+		}
+		return projectionField{}, false
+	}
+	field, ok := p.fields[strings.ToLower(name)]
+	return field, ok
 }
 
 func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
@@ -126,7 +155,7 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 				return err
 			}
 			var ok bool
-			field, ok = p.fields[strings.ToLower(key.String())]
+			field, ok = p.field(key.String())
 			if !ok {
 				if err := dec.SkipValue(); err != nil {
 					return err

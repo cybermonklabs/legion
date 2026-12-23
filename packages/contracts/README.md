@@ -207,7 +207,8 @@ With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
 
 - `github_event`: the delivery's `X-GitHub-Event`.
 - `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
-  reads, plus `action` and `repository.full_name` as supplied by GitHub.
+  reads, including the action and the fields used to check the repository and pull request
+  against the subject. Push commit entries stay intact because the decoder reads their raw JSON.
 - `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
   hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
   (the incoming webhook size). It identifies the delivery and its object using the repository,

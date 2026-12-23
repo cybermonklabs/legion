@@ -93,6 +93,63 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 	}
 }
 
+func TestTheProjectionPreservesRepositoryFallbackAndFoldedKeys(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, event, raw string
+		decode           func(githubbody.Body) (any, error)
+	}{
+		{
+			"repository fallback", "pull_request",
+			`{"action":"opened","number":7,"repository":{"name":"widgets","owner":{"login":"acme","id":42}},"pull_request":{"number":7,"base":{"repo":{"full_name":"acme/widgets"}}}}`,
+			func(b githubbody.Body) (any, error) { return githubbody.PullRequestOf(b) },
+		},
+		{
+			"Unicode case folding", "pull_request_review",
+			`{"action":"submitted","repository":{"full_name":"acme/widgets"},"pull_request":{"number":7},"review":{"id":70,"\u017ftate":"approved"}}`,
+			func(b githubbody.Body) (any, error) { return githubbody.ReviewOf(b) },
+		},
+		{
+			"lookalike ID must not override", "pull_request_review",
+			`{"action":"submitted","repository":{"full_name":"acme/widgets"},"pull_request":{"number":7},"review":{"id":70,"\u0130d":71}}`,
+			func(b githubbody.Body) (any, error) { return githubbody.ReviewOf(b) },
+		},
+		{
+			"last folded match wins", "pull_request_review",
+			`{"action":"submitted","repository":{"full_name":"acme/widgets"},"pull_request":{"number":7},"review":{"state":"commented","\u017ftate":"approved"}}`,
+			func(b githubbody.Body) (any, error) { return githubbody.ReviewOf(b) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &bodyPublisher{}
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
+			rec := serveSigned(handler, row.event, uuid.NewString(), []byte(row.raw), "", "")
+			if rec.Code != http.StatusOK || len(publisher.published) != 1 {
+				t.Fatalf("status = %d, published %d envelopes, want 200 and one envelope", rec.Code, len(publisher.published))
+			}
+			decode := func(item contracts.Envelope) (any, error) {
+				body, err := githubbody.Of(item)
+				if err != nil {
+					return nil, err
+				}
+				return row.decode(body)
+			}
+			projected := publisher.published[0]
+			original := projected
+			original.GithubBody = row.raw
+			want, err := decode(original)
+			if err != nil {
+				t.Fatalf("decode original: %v", err)
+			}
+			got, err := decode(projected)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("decode projection = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 	t.Parallel()
 	const commits = `[ { "id":"1", "message":"<test>", "added":[], "modified":[".github/CODEOWNERS"], "removed":[] } ]`

@@ -52,21 +52,17 @@ function githubFields(envelope: Record<string, unknown>): string[] {
   return Object.keys(envelope).filter((key) => key.startsWith("github_"));
 }
 
-/** Checks the projection when enabled for this event. The capped payload stays either way. */
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
   if (githubBodiesRun && ["pull_request", "pull_request_review", "push"].includes(delivery.event)) {
     expect(typeof envelope.github_body, `${subject}'s github_body`).toBe("string");
-    const projected = envelope.github_body as string;
-    expect(Buffer.byteLength(projected, "utf8"), `${subject}'s projected bytes`).toBeLessThan(
-      delivery.body.length / 2
-    );
+    const projected = JSON.parse(envelope.github_body as string);
     const raw = JSON.parse(delivery.body.toString("utf8"));
-    expect(JSON.parse(projected)).toMatchObject({
+    expect(projected).toMatchObject({
       repository: { full_name: raw.repository.full_name },
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
-    expect(JSON.parse(projected).repository).not.toHaveProperty("url");
+    expect(projected.repository).not.toHaveProperty("url");
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {

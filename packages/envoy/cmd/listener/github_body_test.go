@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,11 +50,37 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 			if err := json.Unmarshal(held[0], &stored); err != nil {
 				t.Fatalf("decode the stored envelope: %v", err)
 			}
-			if row.on && (stored.GithubEvent != "pull_request" || !json.Valid([]byte(stored.GithubBody)) || len(stored.GithubBody) >= len(body)/4 || stored.GithubBodyOmitted != nil) {
-				t.Fatalf("the stored envelope carries event %q and %d of %d body bytes, marker %v, want the projection", stored.GithubEvent, len(stored.GithubBody), len(body), stored.GithubBodyOmitted)
+			if !row.on {
+				if stored.GithubEvent != "" || stored.GithubBody != "" || stored.GithubBodyOmitted != nil {
+					t.Fatalf("the stored envelope carries event %q, %d bytes of body and marker %v, want none", stored.GithubEvent, len(stored.GithubBody), stored.GithubBodyOmitted)
+				}
+				return
 			}
-			if !row.on && (stored.GithubEvent != "" || stored.GithubBody != "" || stored.GithubBodyOmitted != nil) {
-				t.Fatalf("the stored envelope carries event %q, %d bytes of body and marker %v, want none", stored.GithubEvent, len(stored.GithubBody), stored.GithubBodyOmitted)
+			decode := func(envelope contracts.Envelope) githubbody.PullRequestEvent {
+				t.Helper()
+				body, err := githubbody.Of(envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event, err := githubbody.PullRequestOf(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return event
+			}
+			original := stored
+			original.GithubBody = string(body)
+			if got, want := decode(stored), decode(original); !reflect.DeepEqual(got, want) {
+				t.Errorf("stored pull request = %+v, want %+v", got, want)
+			}
+			var projected struct {
+				Repository map[string]json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(stored.GithubBody), &projected); err != nil {
+				t.Fatal(err)
+			}
+			if projected.Repository["url"] != nil {
+				t.Error("the stored projection retains repository.url")
 			}
 		})
 	}
