@@ -213,6 +213,8 @@ var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key 
 
 var issuesSQL builtSQL = "select " + issueColumns + " from issues order by key"
 
+var projectIssuesSQL builtSQL = "select " + issueColumns + " from issues where project = $1 order by key"
+
 var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and (phase <> 'done' or status = 'todo')
 		union all select ` + issueColumns + ` from issues

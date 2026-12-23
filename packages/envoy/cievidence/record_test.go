@@ -16,6 +16,7 @@ var (
 	observedAt = time.Date(2026, 12, 7, 11, 21, 0, 0, time.UTC)
 )
 
+// everyFieldRun is a check run with every field set, as a webhook or a read gives one.
 func everyFieldRun(id int64) cievidence.CheckRun {
 	return cievidence.CheckRun{
 		ID: id, AppID: 15368, AppSlug: "github-actions", Name: "envoy-go (leg 5)",
@@ -28,6 +29,7 @@ func everyFieldRun(id int64) cievidence.CheckRun {
 	}
 }
 
+// everyFieldStatus is a commit status with every field set, in state.
 func everyFieldStatus(context string, id int64, state cievidence.StatusState) cievidence.Status {
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
@@ -84,7 +86,16 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // gives, pending among them, to every field the contract names for it, each kept through a
 // revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
-	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "creator_login", "creator_id", "id"}
+	type wireStatus struct {
+		Context      string    `json:"context"`
+		State        string    `json:"state"`
+		CreatedAt    time.Time `json:"created_at"`
+		TargetURL    string    `json:"target_url"`
+		Description  string    `json:"description"`
+		CreatorLogin string    `json:"creator_login"`
+		CreatorID    int64     `json:"creator_id"`
+		ID           int64     `json:"id"`
+	}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
@@ -100,17 +111,20 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 			}
 			var members struct {
 				Record struct {
-					Statuses []map[string]json.RawMessage `json:"statuses"`
+					Statuses []wireStatus `json:"statuses"`
 				} `json:"record"`
 			}
 			plain := inflate(t, text)
 			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
-			for _, member := range statusMembers {
-				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's status has no %q: %s", member, plain)
-				}
+			want := wireStatus{
+				Context: status.Context, State: string(state), CreatedAt: status.CreatedAt,
+				TargetURL: status.TargetURL, Description: status.Description,
+				CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID, ID: status.ID,
+			}
+			if got := members.Record.Statuses; len(got) != 1 || got[0] != want {
+				t.Errorf("wire statuses = %+v, want one entry %+v", got, want)
 			}
 		})
 	}
@@ -142,23 +156,20 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	if !reflect.DeepEqual(decoded, answer) {
 		t.Fatalf("the answer read back is %+v, want %+v", decoded, answer)
 	}
-	runs := answer.Runs()
-	if len(runs) != len(answer.CheckRuns) {
-		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(answer.CheckRuns))
+	runs := decoded.Runs()
+	if len(runs) != len(decoded.CheckRuns) {
+		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(decoded.CheckRuns))
 	}
 	for i, run := range runs {
 		if run.Read == nil || *run.Read != answer.Read {
-			t.Errorf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
+			t.Fatalf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
 		}
-		if answer.CheckRuns[i].Read != nil {
+		if decoded.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
 	}
 	runs[0].Read.Boundary++
-	if runs[1].Read.Boundary != answer.Read.Boundary {
-		t.Error("changing the first run's read boundary changed the second run")
-	}
-	if got := answer.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
-		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
+	if runs[1].Read.Boundary != answer.Read.Boundary || decoded.Read.Boundary != answer.Read.Boundary {
+		t.Errorf("changing one returned read point changed another: runs = %+v, answer = %+v", runs, decoded.Read)
 	}
 }

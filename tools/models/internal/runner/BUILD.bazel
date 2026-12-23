@@ -68,7 +68,11 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestActualNestedModelCommand"]),
+        anchored([
+            "TestActualNestedModelCommand",
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+        ]),
     ],  # keep
     data = glob(["testdata/**"]),
     deadline = 120,  # keep
@@ -136,4 +140,19 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+go_test_part(
+    name = "runner_buildgo_test",
+    size = "medium",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+        ]),
+    ],
+    deadline = 180,
+    tools = ["go"],
 )
