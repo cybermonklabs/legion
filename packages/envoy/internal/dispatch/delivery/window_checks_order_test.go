@@ -182,14 +182,9 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 		}
 	})
 	for _, word := range []string{"neutral", "skipped"} {
-		t.Run("undated_"+word, func(t *testing.T) {
-			undated := record("o", "R", word, "", 30)
-			failed := record("o", "r", "failure", newer, 20)
-			lone := reduceWindowChecks(nil, cistore.SummaryOf(undated, true))
-			if got := windowAppRuns(lone); len(got) != 1 || got[0].Conclusion != "" {
-				t.Errorf("only undated %s: got %+v, want no usable conclusion", word, got)
-			}
-			for _, pair := range [][2]cistore.State{{undated, failed}, {failed, undated}} {
+		checkFailure := func(t *testing.T, candidate, failed cistore.State) {
+			t.Helper()
+			for _, pair := range [][2]cistore.State{{candidate, failed}, {failed, candidate}} {
 				view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], true))
 				view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], true))
 				want := cistore.CheckRunRef{Name: name, ID: 200, AppID: 5341305, Conclusion: "failure"}
@@ -200,6 +195,17 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 					t.Errorf("store after %s then %s: got %q, want the dated failure", pair[0].Repo, pair[1].Repo, got)
 				}
 			}
+		}
+		t.Run("undated_"+word, func(t *testing.T) {
+			undated := record("o", "R", word, "", 30)
+			lone := reduceWindowChecks(nil, cistore.SummaryOf(undated, true))
+			if got := windowAppRuns(lone); len(got) != 1 || got[0].Conclusion != "" {
+				t.Errorf("only undated %s: got %+v, want no usable conclusion", word, got)
+			}
+			checkFailure(t, undated, record("o", "r", "failure", newer, 20))
+		})
+		t.Run("dated_tie_"+word, func(t *testing.T) {
+			checkFailure(t, record("o", "R", word, newer, 20), record("o", "r", "failure", newer, 20))
 		})
 	}
 	t.Run("three_records", func(t *testing.T) {
