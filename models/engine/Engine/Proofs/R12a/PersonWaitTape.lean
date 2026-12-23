@@ -702,7 +702,7 @@ theorem replacementReadySteps (merge : OpaqueMerge.State) :
   refine ⟨.ingress _ _ rfl, ?_, ⟨rfl, rfl⟩, (nativeRegisteredWait merge).2.2.2.2.2.1⟩
   exact .acceptReady _ 4 replacementTicket (replacementRuntime s) rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
-    (by decide) received (by intro _ missing; cases missing) drain
+    (by change 0 < 1; decide) received (by intro _ missing; cases missing) drain
 
 #print axioms stepWaitClock
 #print axioms replacementSendStep
@@ -859,7 +859,7 @@ private theorem waitLaunchWire (choice : UnansweredChoice) (merge : OpaqueMerge.
     (early : n < 8) : UnansweredPoint choice merge n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
   all_goals try omega
-  all_goals prove_wait_wire
+  all_goals cases choice <;> prove_wait_wire
 
 set_option linter.unusedSimpArgs false in
 private theorem waitRegisterWire (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat)
@@ -1001,21 +1001,29 @@ theorem unansweredMatchedPrefix (choice : UnansweredChoice) (merge : OpaqueMerge
     (∀ n < 13, (unansweredRun .keeps merge).owner n = (unansweredRun choice merge).owner n ∧
       (unansweredRun .keeps merge).event n = (unansweredRun choice merge).event n ∧
       (unansweredRun .keeps merge).senderEvent n = (unansweredRun choice merge).senderEvent n) := by
+  have boundary (c : UnansweredChoice) :
+      (unansweredTail c merge).state 0 = (completedWaitPrefix c merge).state 20 := by cases c <;> rfl
+  have beforeJoin (c : UnansweredChoice) :=
+    (completedWaitPrefix c merge).joinBefore (unansweredTail c merge) rfl (boundary c) rfl
   constructor
   · intro n early
-    have near : n ≤ 20 := by omega
+    obtain ⟨good, goodSender⟩ := (beforeJoin .keeps).1 n (by omega)
+    obtain ⟨bad, badSender⟩ := (beforeJoin choice).1 n (by omega)
+    unfold unansweredRun
+    rw [good, goodSender, bad, badSender]
     have before : n < 17 := by omega
     have shared : n < 14 := by omega
-    have branch : n ≤ 13 := early
-    cases choice <;> simp [unansweredRun, FairContinuation.Prefix.join, completedWaitPrefix,
-      completedWaitState, settledUnansweredPrefix, settledUnansweredState, unansweredPrefix, near, before, shared, branch]
+    simp only [completedWaitPrefix, completedWaitState, settledUnansweredPrefix,
+      settledUnansweredState, unansweredPrefix, before, shared, early, ite_true, and_self]
   · intro n early
-    have near : n < 20 := by omega
+    obtain ⟨good, goodEvent, goodSender⟩ := (beforeJoin .keeps).2 n (by omega)
+    obtain ⟨bad, badEvent, badSender⟩ := (beforeJoin choice).2 n (by omega)
+    unfold unansweredRun
+    rw [good, goodEvent, goodSender, bad, badEvent, badSender]
     have before : n < 17 := by omega
     have shared : n < 14 := by omega
-    cases choice <;> simp [unansweredRun, FairContinuation.Prefix.join, completedWaitPrefix,
-      settledUnansweredPrefix, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
-      unansweredPrefix, near, before, shared, early]
+    simp only [completedWaitPrefix, settledUnansweredPrefix, settledUnansweredOwner, settledUnansweredEvent,
+      settledUnansweredTag, unansweredPrefix, before, shared, early, ite_true, and_self]
 
 #print axioms unansweredCausal
 #print axioms unansweredMatchedArrivals
@@ -1217,12 +1225,16 @@ theorem answeredRelaunchStep (merge : OpaqueMerge.State) (bad : Bool) :
   have noIncumbent : ¬ LiveOrReplacing (world s) key := by
     cases bad <;> exact noWaitingArchitect merge
   have slot : (fleet s).hasAdmittedSlot key := by cases bad <;> exact openSlot merge
-  have nowReady : (0 : Nat) ≤ s.fleet.now := Nat.zero_le _
+  have nowReady : ((s.fleet.fleet.engine.retries key).getD {}).nextAt ≤ s.fleet.now := by
+    cases bad <;> exact Nat.zero_le _
   have ready : TimedFleet.Step s.fleet .daemon (.start key id) t.fleet := by
     refine .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key id row 0 ?_ rfl (Or.inl rfl)
-      (List.mem_cons_self ..) absent unblocked (Nat.le_refl _)) trivial ⟨⟨0, rfl⟩, slot⟩) nowReady noIncumbent ?_ ?_
+      (List.mem_cons_self ..) absent unblocked (Nat.le_refl _)) trivial
+      ⟨⟨0, by cases bad <;> rfl⟩, slot⟩) nowReady noIncumbent ?_ ?_
     all_goals cases bad <;> rfl
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.start key id) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.start key id) t.fleet .original
     refine ⟨fun _ issue stored => ⟨issue, stored, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, target⟩ stamp queued
@@ -1265,6 +1277,8 @@ theorem answeredRelaunchSendStep (merge : OpaqueMerge.State) (bad : Bool) :
       (.sendStart _ id replacementPending row (by cases bad <;> rfl) rfl (by cases bad <;> rfl)
         (by cases bad <;> rfl)) rfl) trivial ⟨0, by cases bad <;> rfl⟩)
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.send id) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.send id) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, by cases bad <;> rfl, by cases bad <;> rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, target⟩ stamp queued
@@ -1325,6 +1339,8 @@ theorem answeredRelaunchReadySteps (merge : OpaqueMerge.State) (bad : Bool) :
     .receiveRunning _ id replacementPending row (by cases bad <;> rfl) rfl
       (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.connected id) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.connected id) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, by cases bad <;> rfl, by cases bad <;> rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ absent
@@ -1404,6 +1420,8 @@ theorem answeredDecisionStep (merge : OpaqueMerge.State) (bad : Bool) :
   have fstep : Fleet.Step s.fleet.fleet .agent act t.fleet.fleet :=
     .engine _ _ _ _ (.engine _ _ _ _ core rfl) trivial trivial
   have guard : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ stamp captured
@@ -1460,6 +1478,8 @@ theorem answeredDecisionQueueStep (merge : OpaqueMerge.State) (bad : Bool) :
     .work _ _ _ _ (.enqueue _ 8 (answeredCommitDuty bad) ready (by cases bad <;> rfl) (by cases bad <;> rfl)
       (by intro _ existsRequest; cases bad <;> cases existsRequest)) trivial
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
@@ -1496,6 +1516,8 @@ theorem answeredDecisionCommitStep (merge : OpaqueMerge.State) (bad : Bool) :
   have moves : Fleet.Step s.fleet.fleet .dispatch act t.fleet.fleet :=
     .work _ _ _ _ (.execute _ 8 (answeredCommitDuty bad) _ (by cases bad <;> rfl) (by cases bad <;> rfl) core) trivial
   have drain : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    rw [Rules.permitsDrainFleet, show s.native.limits = some {} by cases bad <;> rfl,
+      show (answeredProfile bad).rules.mode = .original by cases bad <;> rfl]
     change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
