@@ -459,7 +459,7 @@ export class StructuralCarry {
    * document, which no host opens, would read the first one's origin-free writes as the page's.
    */
   private pageChose(transaction: Y.Transaction): boolean {
-    return transaction.local && !isEditorRepair(transaction) && !this.redrawWrites.has(transaction);
+    return transaction.local;
   }
 
   /**
