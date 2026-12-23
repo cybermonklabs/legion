@@ -102,7 +102,7 @@ func appliedFactKinds(t *testing.T) []string {
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+			FlowDeadline FlowHoldsChanged LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]

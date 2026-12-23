@@ -452,6 +452,20 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 				t.Fatalf("%s stands in %s after the pass, want planning: its slot starts its first phase", child, got.Phase)
 			}
 		}},
+		{kind: record.LineMemberRestart, name: "member_restart needing a slot after flow stops holding", run: func(t *testing.T, k p0Kind) {
+			const root, child = "LEGION-100", "LEGION-101"
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			p0Holder(t, pool, "LEGION-1", "A", record.P1)
+			p0Tree(t, pool, root, "B", record.P1, true)
+			matrixMember(t, pool, root, child, "B1", phase.Implementing, "in_progress", k.shape)
+			if _, err := pool.Exec(t.Context(), `update issues set flow_restart_owed=true where key=$1`, child); err != nil {
+				t.Fatal(err)
+			}
+			assertStandsAs(t, pool, child, record.LineMemberRestart, record.PartStarting, false)
+			tick(t, pool, admission, "tick")
+			assertRowHolders(t, pool, "LEGION-1", child)
+		}},
 		{kind: record.LineAnswered, name: "answered, holding its row", run: func(t *testing.T, k p0Kind) { answeredP0Root(t, k, true) }},
 		{kind: record.LineAnswered, name: "answered, needing a row", run: func(t *testing.T, k p0Kind) { answeredP0Root(t, k, false) }},
 	}
