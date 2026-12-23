@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -264,6 +265,50 @@ func listDaemonInventory() (daemonInventory, error) {
 	listed, err := testtypes.ModulePackages(daemonModule, inv.root)
 	if err != nil {
 		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
+	}
+	// plant-modproof: print what the inventory lists, the modules go.work names, each listed
+	// package inside one of those modules, and whether the manifest holds stockgit's export data.
+	{
+		repo := filepath.Join(inv.root, "..", "..")
+		for _, pkg := range listed {
+			fmt.Fprintf(os.Stderr, "plant-inventory: %s %s\n", pkg.Path, pkg.Dir)
+		}
+		work, werr := os.ReadFile(filepath.Join(repo, "go.work"))
+		if werr != nil {
+			fmt.Fprintf(os.Stderr, "plant-go.work: missing (%v)\n", werr)
+		}
+		var modules []string
+		inUse := false
+		for _, line := range strings.Split(string(work), "\n") {
+			line = strings.TrimSpace(line)
+			switch {
+			case line == "use (":
+				inUse = true
+			case inUse && line == ")":
+				inUse = false
+			case inUse && line != "" && !strings.HasPrefix(line, "//"):
+				modules = append(modules, filepath.Clean(filepath.Join(repo, line)))
+			}
+		}
+		daemon, _ := filepath.Abs(inv.root)
+		nested := 0
+		for _, module := range modules {
+			abs, _ := filepath.Abs(module)
+			fmt.Fprintf(os.Stderr, "plant-module: %s\n", abs)
+			if abs == daemon {
+				continue
+			}
+			for _, pkg := range listed {
+				dir, _ := filepath.Abs(pkg.Dir)
+				if dir == abs || strings.HasPrefix(dir, abs+string(filepath.Separator)) {
+					nested++
+					fmt.Fprintf(os.Stderr, "plant-nested-listed: %s (module %s)\n", pkg.Path, abs)
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "plant-nested-listed-count: %d of %d modules, go.work read: %t\n", nested, len(modules), werr == nil)
+		manifest, merr := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_GO_EXPORT_DATA")))
+		fmt.Fprintf(os.Stderr, "plant-manifest-stockgit: %t (read error: %v)\n", strings.Contains(string(manifest), "\"github.com/cybermonklabs/legion/packages/daemon/stockgit\""), merr)
 	}
 	imports := map[string]bool{}
 	for _, path := range plantedImports {
