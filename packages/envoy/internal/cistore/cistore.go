@@ -133,7 +133,7 @@ type Check struct {
 	// Like MergeBot, the mark follows the CheckRunID across writes.
 	Verification bool `json:"verification,omitempty"`
 	// VerificationUpdatedAt orders this marked run's results across records of the same head.
-	// It is the recorder's Unix time in microseconds, advanced on status or conclusion changes.
+	// It is the recorder's Unix time in microseconds for the last observed change to the result.
 	VerificationUpdatedAt int64 `json:"verification_updated_at,omitempty"`
 	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
 	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
@@ -2014,10 +2014,10 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // passed. It takes no claim away, starts no verify request, keeps SettledHash and publishes no
 // settlement again.
 //
-// A new completed verification run or a changed conclusion re-arms a settled record. On an
-// unsettled record, a new terminal conclusion at the same marked run ID advances the generation.
-// If the current generation has a claim, the advance waits for its publication. This preserves
-// the verification request and lets readers take the new conclusion at the next settlement.
+// A new completed verification run, a changed conclusion, or an advanced GitHub time re-arms
+// a settled record. On an unsettled record, such a change at the same marked run ID advances
+// the generation. If the current generation has a claim, the advance waits for its publication:
+// the verification request remains valid, and readers take the update at the next settlement.
 //
 // A change that moves the CI snapshot, such as replacing an unmarked run with a marked one,
 // re-arms the record (rearm) and clears SettledHash.
@@ -3263,7 +3263,7 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // fact that the obsolete snapshot emitted. published is the record the settlement was built from
 // (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
 // A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A marked window run or a new verification conclusion that
+// Every other publication clears it. A marked window run or a changed verification result that
 // arrived after the authorization read can require a fresh settlement at the same verified hash.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
@@ -3325,8 +3325,8 @@ func settlementWakeRunsChanged(current, published State) bool {
 }
 
 // resettles reports whether hash is the verified snapshot retained in State.SettledHash.
-// A marked window run, a new completed marked Dispatch verification run, or a change to its
-// conclusion can re-arm a settled record without changing that snapshot.
+// A marked window run or an updated terminal verification run can re-arm a settled record
+// without changing that snapshot.
 // The next settlement then needs no verify request of its own.
 // An unverified publication establishes no SettledHash, and every ordinary CI change clears it.
 func resettles(settledHash, hash string) bool {
