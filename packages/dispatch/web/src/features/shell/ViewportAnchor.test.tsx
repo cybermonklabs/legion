@@ -2564,6 +2564,54 @@ test("rows the host names as leaving let the focused row below them move up into
   }
 });
 
+/** Draws the rows `grown` `by` px taller in the layout effects of the commit that draws it, ahead
+ *  of the anchor's own pass, as a row's own control grows it in that commit. */
+function Grows({ by, grown }: { by: number; grown: readonly string[] }): null {
+  useLayoutEffect(() => {
+    heights = Object.fromEntries(grown.map((id) => [id, ROW_HEIGHT + by]));
+  }, [by, grown]);
+  return null;
+}
+
+// A Dismiss over two marked rows above the reader's row, while its write is out: each row names
+// the press in its own control, whose wider words ("Dismissing…") wrap the row onto one more
+// line, and only a later commit takes the rows away. Measured in the Inbox at 390x664 at #10136's
+// 5fd36169, where a row is 104 px and that line makes it 132: the anchor made the growth of the
+// row above its own good, scrolling the window 28 px down, and once the rows had gone the row the
+// press lands on stood 23 px above the window's foot, where a landing by the cut alone wanted it
+// at the foot. The rows are the press's: a change of their height moves the rows after them as
+// their going will, and the anchor scrolls nothing for it. Once they go, the row after them
+// stands at their place.
+test("rows named as leaving that grow before they go move the rows after them, with no scroll", () => {
+  const going = (id: string) => id === "r3" || id === "r4";
+  const grown = ["r3", "r4"];
+  const view = render(<List leaving={going} rows={ids(12)} />);
+  try {
+    setScrollY(100);
+    buttonOf("r6").focus();
+    const place = viewportTop("r3");
+    const before = viewportTop("r6") ?? 0;
+
+    view.rerender(
+      <List leaving={going} rows={ids(12)}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(window.scrollY).toBe(100);
+    expect(viewportTop("r6")).toBe(before + 56);
+
+    view.rerender(
+      <List leaving={going} rows={ids(12).filter((id) => !going(id))}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(viewportTop("r5")).toBe(place);
+    expect(window.scrollY).toBe(100);
+  } finally {
+    view.unmount();
+  }
+});
+
 // The same Dismiss while a dialog's scroll lock puts `overflow: hidden` on the body, as the
 // Inbox's Decline dialog does at a phone's width until the decline lands and the dialog goes with
 // its row. Chromium then takes the window's scroll anchoring from the body, so the browser's own

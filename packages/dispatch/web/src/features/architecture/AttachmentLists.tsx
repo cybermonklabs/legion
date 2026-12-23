@@ -275,7 +275,7 @@ function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
           {issue.key} · {issue.title}
         </TruncatedText>
       </Link>
-      <StatusPill>{statusText(issue.status)}</StatusPill>
+      <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
     </div>
   );
 }

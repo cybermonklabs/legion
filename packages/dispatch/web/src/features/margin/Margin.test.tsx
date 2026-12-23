@@ -664,6 +664,47 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   }
 });
 
+test("Margin shows a visible High urgency cue only on the high-urgency ask under Needs you", async () => {
+  const highAsk: Ask = {
+    ...unanchoredAsk,
+    id: "ask-high-urgency",
+    question: "Can we stop the rollout?",
+    urgency: "high",
+  };
+  const mediumAsk: Ask = { ...unanchoredAsk, urgency: "med" };
+  const queryClient = marginQueryClient();
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const getAsk = answerAskThreads(highAsk, mediumAsk);
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    askRow(highAsk),
+    askRow(mediumAsk),
+  ]);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeVisible();
+    const mediumCard = within(await marginAskCard(mediumAsk.id, "needs-you")).getByRole("article");
+    const highCard = within(await marginAskCard(highAsk.id, "needs-you")).getByRole("article");
+    expect(mediumCard).toBeVisible();
+    expect(within(mediumCard).queryByText("High", { exact: true })).not.toBeInTheDocument();
+    expect(within(highCard).getByText("High", { exact: true })).toBeVisible();
+  } finally {
+    view.unmount();
+    listIssueAsks.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
 // Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
 // the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
 // wrote for the author, and gives the focus back to Answer, so one more press sends the findings.

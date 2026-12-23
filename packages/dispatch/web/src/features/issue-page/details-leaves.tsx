@@ -1,7 +1,7 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { statusGlyph } from "../../components/list/status-glyph";
+import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
@@ -237,15 +237,13 @@ export function PropertySection({
 }
 
 /** The one text glyph of Details' rows drawn smaller than the row's text, so that it fits its
- *  14 px column (`Row`'s `w-3.5`): the page's typeface (`Dispatch Inter`, `styles.css`) draws ⊘
- *  19 px wide at the row's 14 px, to 2 px from the row's name, and 13 px wide at 9 px. Every
- *  other text glyph fits at the row's size, and each icon is drawn to the column. */
+ *  16 px column (`Row`'s `w-4`): the page's typeface (`Dispatch Inter`, `styles.css`) draws ⊘
+ *  19 px wide at the row's 14 px, and 13 px wide at 9 px. Every other text glyph and icon fits. */
 export const SMALL_GLYPH = "⊘";
 
-/** The Status row's shape: that of a status in motion, as the prototype draws the row, which the
- *  page's one status icon draws (`StatusGlyph`). It is named through `statusGlyph`, since the
- *  character that names it is no character the page draws as text. */
-export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
+/** The Status row's own shape: a status in motion, as the prototype draws the row, through the
+ *  page's one status icon, with no status test id, since it names no issue's status. */
+export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 /**
  * One row of Details (the prototype's `.frow`): a column of 112 px with the property's shape
@@ -286,7 +284,7 @@ export function Row({
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
           <span
             aria-hidden="true"
-            className={`w-3.5 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
+            className={`w-4 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
           >
             {glyph}
           </span>

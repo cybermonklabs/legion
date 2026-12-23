@@ -7,23 +7,11 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pagePaneBg,
-  secondaryButtonGroupDisabledText,
-  secondaryButtonGroupHoverBorder,
-} from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { pageFailedText } from "../../theme/classes";
+import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -301,33 +289,25 @@ export function IssuePriorityLine({
       // as an empty box where no CJK font is installed, which is this pod's Chromium and some
       // readers' browsers.
       triggerAriaLabel={triggerName}
-      // Outside `NoTooltips` it draws a small bordered square, as tall as the chips beside it,
-      // inside a hit area that draws nothing: 44 px on a phone, and 32 px from `md`, as the P0-P3
-      // tag's is (`badge-select.ts`). Inside `NoTooltips` it is 28 px tall from `md`, as the
-      // controls beside it in Details are (the repository's box, `main`'s input in
-      // `RepoControl.tsx`, with its `md:min-h-7`; the labels' and the components' triggers'
-      // `sm:min-h-7`). Below 1280 px, where a pointer of the device is coarse, `styles.css` gives
-      // each a 44 px floor. On a phone, after the chips' group (`CappedGroup`,
-      // `data-layout-group="advances"`) when its last entry is a chip, the square stands 8 px
-      // after that chip's edge (`PriorityChip` gives its link no room at its right there): the
-      // hit area moves 12 px back over the line's gap and starts its square 8 px in, keeping
-      // its 44 px to the square's right, above the chip's own target where
-      // the two meet. After a "+N" control, or with no chip, it stands at the line's gap. The
-      // square lights under the pointer and dims while the trigger is `disabled` or
-      // `aria-disabled`: the trigger is the `group` its states are read from, since the square
-      // itself is never disabled.
+      // A ghost control at the design language's one control height (`dsGhostControl`: 28 px
+      // with a mouse, 36 px with a finger, with the 44 px press square of `ds-control`), never an
+      // outlined 22 px square among ghost controls (the design's Part 5, rule 3). With no words
+      // it is the square its mark needs; where it draws its words ("Add a priority", in Details'
+      // add row on an issue that advances none) it hangs its own 8 px of padding outside its
+      // place in the line (triage fix 18), so its words stand where the line puts its next item.
+      // On a phone, after the chips' group (`CappedGroup`, `data-layout-group="advances"`) when
+      // its last entry is a chip, it stands 8 px after that chip's edge
+      // (`PRIORITY_TRIGGER_AFTER_CHIP`). Inside `NoTooltips` it is the same control in the page's
+      // own colours, with no fill until the pointer is on it, and none while a save holds it
+      // (`refused:`, `aria-disabled`).
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (
-        <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
-        >
-          +
-        </span>
+        <span>+</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
