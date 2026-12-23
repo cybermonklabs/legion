@@ -375,8 +375,10 @@ func main() {
 	cancelSecret()
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		PaneRegistrars: cfg.PaneRegistrars}
 	logIntrospectors(cfg)
+	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess

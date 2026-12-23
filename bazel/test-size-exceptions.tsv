@@ -459,7 +459,6 @@
 //packages/dispatch:bun_test_web_main_theme	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:bun_test_web_wide	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:e2e_chromium_alone	medium	long	-
-//packages/dispatch:e2e_cross_build_previous	medium	eternal	1800
 //packages/dispatch:e2e_firefox_alone	medium	moderate	-
 //packages/dispatch:e2e_full_shard_1001	medium	moderate	-
 //packages/dispatch:e2e_full_shard_1002	medium	moderate	-
@@ -686,7 +685,6 @@
 //packages/dispatch:e2e_github_bodies	medium	moderate	59
 //packages/dispatch:e2e_layout_shard_1	medium	moderate	285
 //packages/dispatch:e2e_layout_shard_2	medium	moderate	285
-//packages/dispatch:e2e_multiprocess	medium	long	-
 //packages/dispatch:e2e_multiprocess_witness	medium	eternal	-
 //packages/dispatch:e2e_verified_github	medium	moderate	-
 //packages/dispatch:e2e_visual	medium	moderate	210

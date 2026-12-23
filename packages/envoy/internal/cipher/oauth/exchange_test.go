@@ -408,7 +408,8 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// the person and the machine; a machine login's names its approver; a pane's names its machine
+// entry's person and project, as a pod entry's does; and each fixed-session
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -424,6 +425,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
 		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
+		"pane-session":  named,
 	}
 	if len(today) != len(narrowingRows) {
 		t.Fatalf("today's literals name %d kinds and narrowingRows %d: each kind's literal is written here", len(today), len(narrowingRows))
