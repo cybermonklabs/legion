@@ -62,6 +62,7 @@ interface FakeHistory {
   readonly base_sha: string;
   readonly commits?: number;
   readonly total_commits?: number;
+  readonly ahead_by?: number;
   readonly status?: string;
   readonly files?: number;
   readonly page_bytes?: readonly number[];
@@ -261,7 +262,7 @@ function historyCompare(
     base_commit: { sha: history.base_sha },
     merge_base_commit: { sha: history.base_sha },
     status: history.status ?? "ahead",
-    ahead_by: total,
+    ahead_by: history.ahead_by ?? total,
     behind_by: 0,
     total_commits: total,
     commits: page,

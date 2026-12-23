@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -2452,6 +2451,11 @@ func (r headAttributionResult) incompleteRead(by string, at time.Time) EarlierRe
 	if r.complete {
 		return EarlierRead{}
 	}
+	if HistoryNotReadYet(r.incompleteErr) {
+		// A moment would read as a refusal (headRefused), which keeps results reads off the row
+		// for CommitPullSettledFor, while no load has read that history at GitHub's cap whole.
+		return EarlierRead{By: by, Cause: causeText(r.incompleteErr)}
+	}
 	return EarlierRead{By: by, At: at, Cause: causeText(r.incompleteErr)}
 }
 
@@ -2461,18 +2465,6 @@ func (r headAttributionResult) incompleteRead(by string, at time.Time) EarlierRe
 var errNoHeadRepository = errors.New("the envelope names no head repository, so a fork's head cannot be told from a branch of the repository")
 
 var errEnvelopeBodyCut = errors.New("the envelope's body was cut, so a trailer past the cut may name another issue")
-
-func commitReadRefusedForGood(err error) bool {
-	var refused *githubapp.StatusError
-	var tooLarge *githubapp.ResponseTooLargeError
-	switch {
-	case RepositoryUnreadable(err), errors.Is(err, githubapp.ErrCommitPageUndecodable), errors.As(err, &tooLarge), historyRefusedForGood(err):
-		return true
-	case errors.As(err, &refused):
-		return !httpoutage.Is(refused.Status)
-	}
-	return false
-}
 
 // headAttribution's scope is the read scope whose candidates read for the same bound inputs it
 // takes in place of a statement of its own (readScopeOf), nil where the inputs must be read again.
@@ -2726,13 +2718,14 @@ type payloadAttribution struct {
 
 // payloadRead is payload's attribution's inputs (payloadAttribution) for a pull request of pullRepo
 // held to heldTo (attributePayload): delivery, a read with no request's memo, writes its line of
-// calls to logger, and writer is its history read's fills option (historyOptions.fills).
+// calls to logger, writer is its history read's fills option (historyOptions.fills), and the read's
+// token is heldTo's (historyOptions.tokenRepo), as attributePayload mints it.
 func payloadRead(heldTo, pullRepo string, payload pullRequestPayload, stored *commitKeys, delivery, writer bool, logger *slog.Logger) payloadAttribution {
 	read := payloadAttribution{
 		facts: heldFacts(heldTo, pullRepo, payload), headRepo: heldHeadRepository(payload, heldTo, pullRepo), pullRepo: pullRepo,
 	}
 	read.facts.historyKeys = stored
-	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer}
+	read.history = historyOptions{head: payload.Head.SHA, base: payload.Base.SHA, fills: writer, tokenRepo: heldTo}
 	if payload.Commits != nil {
 		pull := historyOf(payload)
 		read.history.pull = &pull

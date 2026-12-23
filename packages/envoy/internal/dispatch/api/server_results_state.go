@@ -43,11 +43,15 @@ type serverResultsState struct {
 	resultsGitHubDeadline  time.Duration
 	ownResultsCalls        *resultsCallPool
 	ownResultsCallsOnce    sync.Once
+	loads                  *delivery.HistoryLoads
+	loadsOnce              sync.Once
 }
 
 const resultsGitHubTimeout = 40 * time.Second
 
 var errResultsGitHubDeadline = errors.New("the results read's GitHub deadline passed")
+
+var errHistoryLoadDeadline = errors.New("the load's GitHub deadline passed")
 
 const historyStopMessage = "dispatch: a results read's history read stopped at the results history deadline"
 
@@ -76,17 +80,44 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string, l
 	}
 	slotWait := s.clock().Now().Sub(waitedFrom)
 	stopped := func(read delivery.HistoryStop) {
-		log.Info(historyStopMessage,
-			"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
+		attrs := []any{"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
 			"calls", read.Calls, "pages_left", read.PagesLeft,
 			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
-			"error", errResultsGitHubDeadline)
+			"error", errResultsGitHubDeadline}
+		if read.Load != "" {
+			attrs = append(attrs, "load_id", read.Load)
+		}
+		log.Info(historyStopMessage, attrs...)
 	}
-	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, stopped)
+	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, s.historyLoads(), stopped)
 	return delivery.WithGitHubDeadline(computation, stop), func() {
 		<-s.resultsReads
 		release()
 	}, nil
+}
+
+// historyLoads answers nil on a server register did not build, such as the merge bot's gate reader
+// (NewGateReader): it has no lifetime to run a load on, so its reads join the API's loads and start
+// none. A load takes none of the server's results slots (takeResultsRead), so readers waiting on it
+// in every slot still leave it to run.
+func (s *server) historyLoads() *delivery.HistoryLoads {
+	s.loadsOnce.Do(func() {
+		if s.lifetime == nil {
+			return
+		}
+		s.loads = &delivery.HistoryLoads{
+			Lifetime: s.lifetime,
+			Go:       func(load func()) { s.detached.Go(load) },
+			Deadline: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errHistoryLoadDeadline)
+			},
+			Now:   s.resultsNow,
+			Calls: s.resultsCalls().calls,
+			Width: s.callSlots(),
+			Log:   s.log(),
+		}
+	})
+	return s.loads
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency

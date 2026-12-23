@@ -5,8 +5,7 @@ body: |-
   take a list of 250 as the whole history, so a trailer in the listed commits could credit the pull
   request to one issue while an older commit named another. Where the list holds 250 commits and
   the pull request counts more, Dispatch now reads the history through GitHub's comparison of its
-  base and head, up to 9,999 commits, and takes it only where the counts add up and the history
-  ends at the head; a history GitHub counts at its cap of 10,000 is never whole. A pull request's
+  base and head, and takes it only where the counts add up and the history ends at the head. A pull request's
   head written after a history read that failed is stored with its credit incomplete, unless the
   commit keys of an earlier whole read at the same head and base branch stand in for that history.
 

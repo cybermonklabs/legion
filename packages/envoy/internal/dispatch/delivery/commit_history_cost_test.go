@@ -162,11 +162,11 @@ func TestAHistoryPastThePerReadBoundIsNotKept(t *testing.T) {
 // messages took, 1.9 MB as a decoded []string for 4,205 commits, the memo's production bounds keep
 // every history a read takes whole: its bound on one history (commitHistoryReadBytes) keeps one of
 // maxHistoryCommits, and its floor (commitHistoryMemoFloor) holds 21 histories of #10241's 6,829
-// commits at once, and 14 of maxHistoryCommits.
+// commits at once, 14 of githubCommitCap's 10,000 and 7 of maxHistoryCommits.
 func TestTheMemoKeepsTheLongestHistoriesAtTheirMeasuredSize(t *testing.T) {
 	t.Parallel()
 	message := strings.Repeat("m", 1_900_000/4_205-commitMessageHeaderBytes)
-	for _, row := range []struct{ commits, held int }{{6_829, 21}, {maxHistoryCommits, 14}} {
+	for _, row := range []struct{ commits, held int }{{6_829, 21}, {githubCommitCap, 14}, {maxHistoryCommits, 7}} {
 		messages := slices.Repeat([]string{message}, row.commits)
 		memo := newCommitHistories(commitHistoryMemoFloor, commitHistoryReadBytes)
 		for i := range row.held {
@@ -478,7 +478,7 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 	stop, passDeadline := context.WithCancelCause(t.Context())
 	var stops []HistoryStop
 	var mu sync.Mutex
-	ctx := WithHistoryDeadline(t.Context(), stop, func(stopped HistoryStop) {
+	ctx := WithHistoryDeadline(t.Context(), stop, nil, func(stopped HistoryStop) {
 		mu.Lock()
 		defer mu.Unlock()
 		stops = append(stops, stopped)

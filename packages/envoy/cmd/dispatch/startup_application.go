@@ -63,6 +63,10 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	built.Notices = listenerHub
 	startup.listenerHub = listenerHub
+	// The API's Attributor reads through the memo of whole histories that Delivery's holds
+	// (processAttributor): Delivery's readers start no load of a history at GitHub's cap, so they
+	// rely on the loads the API starts, which fill that memo and hold their failures in it.
+	built.CommitHistories = startup.attributor.CommitHistories()
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

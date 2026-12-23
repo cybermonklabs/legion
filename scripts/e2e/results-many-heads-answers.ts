@@ -1,5 +1,10 @@
 import { sortQueryParameters } from "./lib/url-query";
-import { comparePageCommits, type LinkedHead, type Manifest } from "./results-many-heads-fixture";
+import {
+  comparePageCommits,
+  githubCommitCap,
+  type LinkedHead,
+  type Manifest,
+} from "./results-many-heads-fixture";
 
 export type JsonValue =
   | null
@@ -604,11 +609,10 @@ export function readFailedWordsProblems(
   return problems;
 }
 
-export const maxHistoryCommits = 10_000;
 const pageBounds: Readonly<Record<string, number>> = {
   check_runs: 100,
   commit_pulls: 10,
-  compare_history: Math.ceil(maxHistoryCommits / comparePageCommits),
+  compare_history: Math.ceil(githubCommitCap / comparePageCommits),
   pull_commits: 3,
 };
 const pageAttempts = 3;
@@ -876,7 +880,7 @@ function earlierReadProblems(line: LogFields): string[] {
   const problems: string[] = [];
   const at = Date.parse(textOf(line[earlierAt]));
   const written = Date.parse(textOf(line.time));
-  if (Number.isNaN(at) || at <= 0) {
+  if (Number.isNaN(at)) {
     problems.push(`${named} carries no ${earlierAt}: ${JSON.stringify(line[earlierAt] ?? null)}`);
   } else if (!Number.isNaN(written) && at > written) {
     problems.push(

@@ -125,10 +125,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		startup.exitBoot()
 	}
-	commitHistories := delivery.NewCommitHistories()
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(commitHistories).
-		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	attributor := processAttributor(mergeWindow, approvalCheck, mergeableReadSince, mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
@@ -177,7 +174,6 @@ func (startup *startupState) openDatabase() {
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
-	startup.commitHistories = commitHistories
 	startup.webDistDir = webDistDir
 	startup.release = release
 	startup.dashboardEntry = dashboardEntry
@@ -185,6 +181,12 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+func processAttributor(mergeWindow []string, approvalCheck mergewindow.ApprovalCheck, mergeableReadSince time.Time, mergeBotClaims []string) *delivery.Attributor {
+	return delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(delivery.NewCommitHistories()).
+		WithMergeBotClaims(mergeBotClaims)
 }
 
 const textTreePartitionBootWindow = time.Minute

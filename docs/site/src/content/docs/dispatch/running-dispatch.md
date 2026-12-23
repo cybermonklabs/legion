@@ -846,9 +846,10 @@ its first reading, and after GitHub no longer has the repository it read before.
   reads, the results reads of its gate among them), `merge_state` (the merge-state reader: its
   queries of pull requests' `mergeable`, and for a topic record its reads of an installation's
   repositories), `webhook_intake` (the delivery intakes), `results` (the calls a results read on a
-  route of the API makes while it reads CI, its check runs among them), `commit_history` (a pull
-  request's history read: its commit list, its read of the pull request and its comparison,
-  whichever of the parts here asked for it, so those calls count here and not under that part),
+  route of the API makes while it reads CI, its check runs among them), `commit_history` (every
+  request a pull request's history read sends GitHub for its pages, and every call of the
+  process's load of a history at GitHub's cap, its token mints among them, since no reader's caller
+  kind is the load's; those requests count here and not under the part that asked for them),
   `proxy` (the GitHub proxy), `api` (every other call a route of the API makes), `rate_reading`
   (the reading itself) and `other` (a call whose context no part of Dispatch tagged with its kind,
   `githubrate.Other`).

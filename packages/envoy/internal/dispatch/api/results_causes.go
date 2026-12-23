@@ -149,22 +149,24 @@ func causesErr(causes []readCause) error {
 	return errors.Join(errs...)
 }
 
-// cutByTheDeadline is whether the read's own GitHub deadline cut every read behind causes
+// cutByTheDeadline is whether every read behind causes ended with nothing learned
 // (cutByItsDeadline), true for none.
 func cutByTheDeadline(causes []readCause) bool {
 	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !cutByItsDeadline(cause) })
 }
 
-// cutByItsDeadline is whether the read's own GitHub deadline cut the read behind cause
-// (errResultsGitHubDeadline).
+// cutByItsDeadline is whether the read behind cause ended with nothing learned: the read's own
+// GitHub deadline cut it (errResultsGitHubDeadline), or it met a history at GitHub's cap that it
+// did not get for a reason that says nothing of the history, such as a load not done for it
+// (delivery.HistoryNotReadYet).
 func cutByItsDeadline(cause readCause) bool {
-	return errors.Is(cause.err, errResultsGitHubDeadline)
+	return errors.Is(cause.err, errResultsGitHubDeadline) || delivery.HistoryNotReadYet(cause.err)
 }
 
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key
 // field that names the read, the checks it served and the error, and where the error rests on an
 // earlier read's failure (delivery.EarlierReadError), that read: its id where it names one
-// (earlier_log_id), its moment (earlier_at) and its error (earlier_error).
+// (earlier_log_id), its moment where it names one (earlier_at) and its error (earlier_error).
 func (c readCause) attrs(checks []string) []any {
 	attrs := []any{"dependency", c.key.dependency}
 	for _, field := range []struct{ name, value string }{
@@ -185,7 +187,10 @@ func (c readCause) attrs(checks []string) []any {
 	if earlier.Read.By != "" {
 		attrs = append(attrs, "earlier_log_id", earlier.Read.By)
 	}
-	return append(attrs, "earlier_at", earlier.Read.At, "earlier_error", earlier.Read.Cause)
+	if !earlier.Read.At.IsZero() {
+		attrs = append(attrs, "earlier_at", earlier.Read.At)
+	}
+	return append(attrs, "earlier_error", earlier.Read.Cause)
 }
 
 // causeFrame is the causes one capture met (comparisonReader.capture), each once.
