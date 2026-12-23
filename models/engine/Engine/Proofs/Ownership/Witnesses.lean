@@ -418,6 +418,85 @@ theorem configuredOwnershipWitness :
 
 end ConfiguredAuthority
 
+section ConfiguredCascade
+
+private def waitingRoot : Issue := { row := ⟨.todo, true, ⟨11, 2⟩⟩ }
+private def stoppedMiddle (closed : Bool) : Issue :=
+  { row := ⟨if closed then .done else .in_progress, true, ⟨23, 5⟩⟩ }
+private def workingLeaf : Issue := { row := ⟨.in_progress, true, ⟨41, 7⟩⟩ }
+private def untouched : Issue := { row := ⟨.in_progress, true, ⟨67, 13⟩⟩ }
+
+private def cascadeWorld (closed : Bool) : World :=
+  { dispatch := {
+    issues := fun
+      | 0 => some waitingRoot
+      | 1 => some (stoppedMiddle closed)
+      | 2 => some workingLeaf
+      | 3 => some untouched
+      | _ => none
+    parents := fun
+      | 1 => some 0
+      | 2 => some 1
+      | _ => none } }
+
+private def queuedStop : TimedFleet.Event := .base (.admission (.stopWaiting 0))
+
+private theorem queuedStopKeepsStamp (closed : Bool) :
+    ∀ i x, (cascadeWorld closed).dispatch.issues i = some x →
+      ∃ y, ((cascadeWorld closed).stopFamily ⟨0, 2⟩ waitingRoot .controller).dispatch.issues i = some y ∧
+        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless := by
+  intro i x found
+  by_cases root : i = 0
+  · subst i
+    cases Option.some.inj found
+    exact ⟨_, rfl, rfl, rfl⟩
+  · simp only [World.stopFamily, put, ite_eq_right root]
+    split
+    · rw [found]
+      split <;> exact ⟨_, rfl, rfl, rfl⟩
+    · exact ⟨_, found, rfl, rfl⟩
+
+/-- One actual Dispatch step at a queued root reaches the open grandchild,
+including when the middle row is closed. The issue-mode stamp is unchanged. -/
+theorem parentStopWitness (closed : Bool) :
+    ∃ r : Runner Original, Seen r 0 queuedStop ∧ r.owner 0 = .dispatch ∧
+      (world (r.state 0)).dispatch = (cascadeWorld closed).dispatch ∧
+      (world (r.state 1)).dispatch.issues 0 = some (waitingRoot.withStop ⟨0, 2⟩ .controller) ∧
+      (world (r.state 1)).dispatch.issues 1 =
+        some (if closed then stoppedMiddle true else (stoppedMiddle false).withStop ⟨1, 5⟩ .controller) ∧
+      (world (r.state 1)).dispatch.issues 2 = some (workingLeaf.withStop ⟨2, 7⟩ .controller) ∧
+      (world (r.state 1)).dispatch.issues 3 = some untouched := by
+  let w := cascadeWorld closed
+  let old : TimedFleet.State := { fleet := { engine := { world := w } } }
+  let s : RuleRunner.State := { boot with fleet := old }
+  have admitted : Admission.Step old.fleet.admission .dispatch (.stopWaiting 0)
+      { old.fleet.admission with world := w.stopFamily ⟨0, 2⟩ waitingRoot .controller } :=
+    .stopWaiting _ _ _ .controller rfl rfl trivial
+  let stopped : TimedFleet.State := { old with fleet := { old.fleet with engine := { old.fleet.engine with
+    world := w.stopFamily ⟨0, 2⟩ waitingRoot .controller } } }
+  have move : TimedFleet.Step old .dispatch queuedStop stopped :=
+    .base _ _ _ _ (.admission _ _ _ _ admitted trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s queuedStop stopped := by
+    change ({} : NativeDrain.State).permitsFleet old queuedStop stopped .original
+    apply NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl)
+    · rintro _ ⟨kind, _⟩
+      cases kind <;> rfl
+    · exact queuedStopKeepsStamp closed
+  let next : RuleRunner.State := { s with fleet := stopped, native := s.native.captureFleet old queuedStop stopped }
+  have edge : RuleRunner.Step Original s .dispatch (.fleet queuedStop) next :=
+    .fleet s (.native move) (by intro _ impossible; cases impossible)
+      rfl trivial (.inl rfl) ⟨trivial, trivial⟩ drain
+  let tail := tickRun next rfl rfl (by intro _ impossible; cases impossible)
+  let r := consRun s .dispatch (.fleet queuedStop) tail edge (.inr (.inl trivial)) rfl
+  refine ⟨r, rfl, rfl, rfl, rfl, ?_, ?_, rfl⟩
+  · cases closed <;> rfl
+  · exact w.stopFamilyCommitsDescendant _ _ _ _ 2 (by decide)
+      (.through (p := 1) rfl (.child rfl)) rfl (by decide)
+
+#print axioms parentStopWitness
+
+end ConfiguredCascade
+
 #print axioms configuredBootWitness
 
 end Engine.V7.Contracts.Ownership

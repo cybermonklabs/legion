@@ -126,7 +126,8 @@ theorem independentPass (r : Runner Original) (input : InputTrace) : Independent
   intro n issue pr rev approved
   let key : DeliveryKey := ⟨issue, pr, rev⟩
   obtain ⟨check, _, observed⟩ := (projectedTrainApproval r input n key).mp approved
-  have move : NativeFinalization.Step _ _ _ (.approve key check) _ _ := by
+  have move : NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet (r.owner n)
+      (.approve key check) (r.state (n+1)).native.finalization (r.state (n+1)).fleet := by
     simpa only [policyOriginal] using observed
   have approval := (move.approvalAt_iff key check).mpr rfl
   have sealed : (r.state (n+1)).native.finalization.approvals key = some check := approval.2
@@ -292,7 +293,8 @@ private theorem publicationHistory (r : Runner Original) (input : InputTrace) (b
     subst e
     have step := r.nativeStepAt p _ rfl (by intro action eq; rw [eq] at label; cases label)
     have event := publishHasLabel step label
-    have actual : NativeFinalization.Step _ _ _ (.publish key result) _ _ := by
+    have actual : NativeFinalization.Step (r.state p).native.finalization (r.state p).fleet (r.owner p)
+        (.publish key result) (r.state (p+1)).native.finalization (r.state (p+1)).fleet := by
       simpa only [policyOriginal] using (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
     have round : (TrainResult.ofNative result).native = result := by cases result <;> rfl
     obtain ⟨m, before, recorded, _⟩ := finalizationHistory r input boot p key result actual.publishEffects.2.1
@@ -513,7 +515,7 @@ private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (bo
       have atLeast := Nat.le_trans lower after
       have durable := forwardRow cells stable (n+1) m atLeast result.native entry.2
       obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled _ _ key result.native durable (absent m atLeast)
-      refine ⟨m, after, _, _, rfl, ?_, quietUrgent r m _ free⟩
+      refine ⟨m, after, .finalization (.publish key result.native), _, rfl, ?_, quietUrgent r m _ free⟩
       rw [policyOriginal]
       exact .finalization _ trivial publish (tracks m atLeast))
     have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).finalizationEffect
@@ -527,8 +529,8 @@ private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (bo
   rw [eq] at observed
   exact ⟨published, by omega, observed⟩
 
-private theorem trainProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
-    (service : DispatchService r) (quiet : ∀ k, QuietAfter r k)
+theorem trainProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : DispatchService r) (quiet : ∀ k, ∃ m ≥ k, (r.state m).native.pendingInput = none)
     (issuePersists : ∀ k i x, (world (r.state k)).dispatch.issues i = some x →
       ∀ later ≥ k, ∃ row, (world (r.state later)).dispatch.issues i = some row)
     (available : TrainAvailable (project r input)) (n issue pr rev : Nat)
@@ -538,7 +540,8 @@ private theorem trainProgress (r : Runner Original) (input : InputTrace) (boot :
       ∃ published ≥ m, (project r input).finalizedPublished published issue pr rev result := by
   let key : DeliveryKey := ⟨issue, pr, rev⟩
   obtain ⟨check, approvedLabel, observed⟩ := (projectedTrainApproval r input n key).mp approved
-  have approval : NativeFinalization.Step _ _ _ (.approve key check) _ _ := by
+  have approval : NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet (r.owner n)
+      (.approve key check) (r.state (n+1)).native.finalization (r.state (n+1)).fleet := by
     simpa only [policyOriginal] using observed
   obtain ⟨_, _, _, _, row, _, arrives, _, _⟩ := approval.approveEffects
   have attached : (r.state (n+1)).keepsMode (timed (r.state (n+1))) := by
@@ -549,16 +552,17 @@ private theorem trainProgress (r : Runner Original) (input : InputTrace) (boot :
     exact after (r.nativeStepAt n _ approvedLabel (by intro a bad; cases bad))
   obtain ⟨k, later, result, outcome⟩ := available n issue pr rev approved
   obtain ⟨m, recordLater, recorded⟩ := eventuallyRecord r input boot service k key result
-    (observedOutcome r input k key result outcome) (quiet (k+1))
+    (observedOutcome r input k key result outcome) (fun l _ => quiet l)
     (fun l bound => issuePersists (n+1) issue row arrives l (by omega))
     (fun l bound => logicalModeSince r (n+1) l (by omega) attached)
   obtain ⟨p, publishLater, published⟩ := eventuallyPublish r input boot service m key result recorded
-    (quiet (m+1)) (fun l bound => logicalModeSince r (n+1) l (by omega) attached)
+    (fun l _ => quiet l) (fun l bound => logicalModeSince r (n+1) l (by omega) attached)
   exact ⟨m, by omega, result, recorded, ⟨k, later, by omega, outcome⟩, p, by omega, published⟩
 
 #print axioms outcomeHistory
 #print axioms finalizationHistory
 #print axioms implementerAtApproval
 #print axioms independentPass
+#print axioms trainProgress
 
 end Engine.V7.Contracts.Ownership
