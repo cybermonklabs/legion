@@ -603,6 +603,68 @@ func TestReleaseOverdueConfirmationDoesNotUndoANewerClaim(t *testing.T) {
 	}
 }
 
+func TestReleaseWaitsForAnUncommittedClaim(t *testing.T) {
+	t.Parallel()
+	requirePeopleDatabase(t)
+	for _, col := range []string{"outliving_checked_at", "confirm_tried_at"} {
+		t.Run(col, func(t *testing.T) {
+			database := storetest.Open(t)
+			pool := database.Pool
+			ctx := testwait.Context(t)
+			people := NewPgPeopleStore(pool, testSigningKey(), nil)
+			const person = "pending-commit@example.com"
+			signInSubject(t, people, person, "subject-pending", "refresh", "example.com", nil)
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			var stamp time.Time
+			if err := tx.QueryRow(ctx, `update people set `+col+` = now() where email = $1 returning `+col, person).Scan(&stamp); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the claim's transaction live. The release sees its old row
+			// version until the COMMIT lands, even if the claim's caller left.
+			done := make(chan error, 1)
+			go func() {
+				if col == "outliving_checked_at" {
+					done <- people.ReleaseSignedOutHolder(ctx, auth.SignedOutClaim{Email: person, CheckedAt: stamp})
+				} else {
+					done <- people.ReleaseOverdueConfirmation(ctx, auth.ConfirmationClaim{Email: person, TriedAt: stamp})
+				}
+			}()
+			testwait.Until(t, "the release to wait on the stamp or incorrectly skip it", func() (struct{}, bool) {
+				select {
+				case err := <-done:
+					done <- err
+					return struct{}{}, true
+				default:
+				}
+				var waiting bool
+				err := pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
+					and wait_event_type = 'Lock' and query like $1)`, "%set "+col+" = case when%").Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return struct{}{}, waiting
+			})
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the release to finish", (<-chan error)(done)); err != nil {
+				t.Fatal(err)
+			}
+			var got *time.Time
+			if err := pool.QueryRow(ctx, `select `+col+` from people where email = $1`, person).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != nil {
+				t.Fatalf("the stamp remained after the release and commit: %v", got)
+			}
+		})
+	}
+}
+
 // Claims of the membership pass's sign-out step take a signed-out row with a stored token whose
 // last check is missing or older than the age, the missing first, then the oldest, and answer the
 // sign-out and sign-in times a guarded forget compares.
