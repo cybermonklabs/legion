@@ -166,7 +166,7 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 			}
 			logs := r.logs.String()
 			// slog quotes a value only where it holds a space: one layer is written layers=[2].
-			unjudged := logLines(logs, `msg="dispatch: merge bot: a merge found done is confirmed with its trailers unjudged, since its staging's run is unknown"`, ` layers=[2]`)
+			unjudged := logLines(logs, `msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged, since its staging's run is unknown"`, ` layers=[2]`)
 			switch read {
 			case "read":
 				if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "head=head-2", "commit=squash-2-of-2")) != 1 || len(unjudged) != 0 {

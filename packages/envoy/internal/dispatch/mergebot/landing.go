@@ -227,7 +227,7 @@ func (b *Bot) noteSettledTrailers(ctx context.Context, repo string, a MergeActio
 		for i, layer := range layers {
 			numbers[i] = layer.Number
 		}
-		const unknown = "dispatch: merge bot: a merge found done is confirmed with its trailers unjudged, since its staging's run is unknown"
+		const unknown = "dispatch: merge bot: a settled merge is confirmed with its trailers unjudged, since its staging's run is unknown"
 		if err != nil {
 			b.log().Warn(unknown, "repo", repo, "staging", a.Staging, "layers", numbers, "error", err)
 		} else {

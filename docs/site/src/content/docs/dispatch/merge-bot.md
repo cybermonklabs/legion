@@ -591,9 +591,13 @@ each unit not merged yet it:
    at each later step until GitHub answers `merged` or `failed`. When it counts a merge as its own
    whose squash commit's message does not end with that pull request's trailer pair, such as a
    stack's layer or a merge GitHub's auto-merge made on the bot's post, it logs `a pull request
-   landed with no Train-Run or Train-Member trailer` at Info. A stack's unit in a repository
-   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
-   any post on its heads.
+   landed with no Train-Run or Train-Member trailer` at Info. A later settling of the journal (the
+   sweep, or a rollback) confirms such a merge first, then reads its staging for the run; where
+   that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
+   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
+   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
+   repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
+   `stack_not_proven`, before any post on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
