@@ -310,7 +310,7 @@ theorem fixedLateAdmittedDrainWitness :
       (timed (r.state 11)).current ⟨0, 0⟩ ∧
       (fleet (r.state 11)).hasAdmittedSlot ⟨0, 0⟩ ∧ IssueDrainPhase (r.state 11) 0 .a2 .a1 := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-  obtain ⟨p, sender, joinState, joinSender, boot, blank, prefixState, owner, event, sends, durable, stored, wires⟩ :=
+  obtain ⟨p, sender, joinState, joinSender, boot, blank, prefixState, _, owner, event, sends, durable, stored, wires⟩ :=
     fixedLateReceiptPrefix merge
   let tail := fixedLateTail merge sender
   let r := p.join tail rfl joinState.symm joinSender.symm
