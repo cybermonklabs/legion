@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch limits each CI verify pass to 30 seconds of work under its lease. A busy queue no longer keeps one server holding the lease for minutes at a time. Unfinished requests stay queued, and the next pass still checks open pull requests first.
+time: 2026-12-23T11:26:48Z
+custom:
+    Issue: pr12744
