@@ -171,9 +171,13 @@ STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
 HELPER_PIDS=()
+# AWAITING names what the run is waiting for while it waits. No wait of this script has a bound of
+# its own, so a run that a person stops says what it was still waiting for.
+AWAITING=""
 
 cleanup() {
 	local pid
+	[ -z "$AWAITING" ] || echo "airlock-check: stopped while waiting for $AWAITING" >&2
 	for pid in "${HELPER_PIDS[@]+"${HELPER_PIDS[@]}"}" "${EXTRA_BROKER_PIDS[@]+"${EXTRA_BROKER_PIDS[@]}"}"; do
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 			kill "$pid" 2>/dev/null || true
@@ -294,22 +298,22 @@ contains() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 
 # --- The stack ---------------------------------------------------------------------------------
 
-# await waits for a line a process logs, and ends the run the moment that process dies: a
-# stack that never came up proves nothing, and the check's own steps would each fail with a
-# reason that is not the check's.
-await() { # <what> <seconds> <log> <pattern> <pid>
-	local i
-	for ((i = 0; i < $2 * 2; i++)); do
-		if grep -qE "$4" "$3" 2>/dev/null; then return 0; fi
-		if ! kill -0 "$5" 2>/dev/null; then
-			echo "airlock-check: $1 exited before it was ready; see $3" >&2
-			tail -n 20 "$3" >&2 || true
+# await waits for a line a process logs, for as long as that process runs, and ends the run the
+# moment it dies: a stack that never came up proves nothing, and the check's own steps would each
+# fail with a reason that is not the check's. It has no bound of its own, since the check's own
+# stack loads the machine it runs on and so says nothing about how long a start takes.
+await() { # <what> <log> <pattern> <pid>
+	AWAITING="$1; see $2"
+	until grep -qE "$3" "$2" 2>/dev/null; do
+		if ! kill -0 "$4" 2>/dev/null; then
+			AWAITING=""
+			echo "airlock-check: $1 exited before it was ready; see $2" >&2
+			tail -n 20 "$2" >&2 || true
 			exit 1
 		fi
 		sleep 0.5
 	done
-	echo "airlock-check: $1 was not ready within $2 seconds; see $3" >&2
-	exit 1
+	AWAITING=""
 }
 
 # start_stack runs dev-airlock.sh with the options its caller names, waits for its banner to be
@@ -322,7 +326,7 @@ start_stack() {
 	: >"$STACK_LOG"
 	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
-	await "the stack" 900 "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
+	await "the stack" "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
 	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
@@ -396,7 +400,7 @@ start_extra_broker() { # <name> <VAR=value>...
 	( with_broker_env "${EXTRA_BROKER_BIN:-$BROKER_BIN}" ) >"$log" 2>&1 &
 	local pid=$!
 	EXTRA_BROKER_PIDS+=("$pid")
-	await "the $name broker" 120 "$log" '"message":"airlock proxy listening"' "$pid"
+	await "the $name broker" "$log" '"message":"airlock proxy listening"' "$pid"
 	EXTRA_API_ADDR="$(logged_addr 'broker listening' "$log")"
 	EXTRA_PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$log")"
 }
@@ -405,17 +409,16 @@ start_extra_broker() { # <name> <VAR=value>...
 # command whose AGENT_SECRETS_URL and HTTPS_PROXY are the fronts - every agent-secrets run - is
 # served by a broker this script started. The broker's public URL is the front's, so a session's
 # proofs, which are signed for that URL, verify at it. front_backends_stack points them back at
-# the stack's own brokers. Each front rereads its backends file when it changes; a moment is
-# enough for both to have read it.
+# the stack's own brokers. Each front reads its backends file again, when the file has changed, as
+# it accepts each connection (cmd/dev-proxy-stands, front.go), so the first call after the write
+# already goes to the brokers it names.
 front_backends() { # <api addr> <proxy addr>
 	printf '%s\n' "$1" >"$AIRLOCK_DIR/api-backends"
 	printf '%s\n' "$2" >"$AIRLOCK_DIR/proxy-backends"
-	sleep 2
 }
 front_backends_stack() {
 	printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$AIRLOCK_DIR/api-backends"
 	printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$AIRLOCK_DIR/proxy-backends"
-	sleep 2
 }
 
 # logged_addr answers the addr field of the first line of a broker's log whose message is the one
@@ -508,15 +511,15 @@ release_values() { # <name>
 # release_approved is release for a human-tier name: the request waits for its person, so this
 # approves it on the broker's page as the stack's person does (approve_record), waits for its
 # grant, and releases it. A live grant of the name and lifetime is handed back with no request
-# (the broker's reuse), and is released as it is. It answers 1, with RELEASE_JSON empty, when no
-# grant came within a minute.
+# (the broker's reuse), and is released as it is. It answers 1, with RELEASE_JSON empty, when the
+# request was decided with no grant: denied, or expired while it waited.
 release_approved() { # <name> <ttl> <reason>
 	RELEASE_JSON="" PLACEHOLDER="" PROXY_PASSWORD="" GRANT_ID=""
 	# A pending request exits non-zero, which is no failure here: its state is read below.
 	RELEASE_REQUEST="$(agent-secrets request "$1" --ttl "$2" --reason "$3" --json 2>"$WORK_DIR/request.err")"
 	GRANT_ID="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.grant_id // ""' 2>/dev/null)"
 	if [ -z "$GRANT_ID" ]; then
-		local request record i
+		local request record status state
 		request="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.request_id // ""' 2>/dev/null)"
 		record="$(printf '%s' "$RELEASE_REQUEST" | jq -r '.approve_url // ""' 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n 1)"
 		[ -n "$request" ] && [ -n "$record" ] || {
@@ -524,19 +527,25 @@ release_approved() { # <name> <ttl> <reason>
 			return 1
 		}
 		# An approval the page answered 503 POLICY_STALE grants nothing, and is not posted again
-		# (approve_record): the release stops here rather than wait a minute for a grant.
+		# (approve_record): the release stops here rather than wait for a grant that cannot come.
 		if ! approve_record "$record" >/dev/null 2>&1 && grep -qxF "$record" "$WORK_DIR/approve/policy-stale" 2>/dev/null; then
 			echo "airlock-check: the approval of the request for $1 answered 503 POLICY_STALE" >&2
 			return 1
 		fi
-		for ((i = 0; i < 60; i++)); do
-			GRANT_ID="$(agent-secrets status "$request" --json 2>/dev/null | jq -r '.grant_id // ""')"
+		# A status the broker did not answer names no state, and is read again.
+		AWAITING="the grant of the request for $1 after its approval"
+		while :; do
+			status="$(agent-secrets status "$request" --json 2>/dev/null)"
+			GRANT_ID="$(printf '%s' "$status" | jq -r '.grant_id // ""' 2>/dev/null)"
+			state="$(printf '%s' "$status" | jq -r '.state // ""' 2>/dev/null)"
 			[ -n "$GRANT_ID" ] && break
+			[ -z "$state" ] || [ "$state" = pending ] || break
 			sleep 1
 		done
+		AWAITING=""
 	fi
 	[ -n "$GRANT_ID" ] || {
-		echo "airlock-check: the request for $1 was not granted within a minute of its approval" >&2
+		echo "airlock-check: the request for $1 was decided with no grant after its approval: ${state:-no state}" >&2
 		return 1
 	}
 	release_values "$1"
@@ -653,6 +662,8 @@ k1_python() {
 # k1_case runs one of k1's two commands under the scanner and judges the five places.
 # bound is true when the name's profile has a proxy block, which is the check itself; false is
 # its negative control, where the same run must find the value in env.txt and in the environment.
+# The command stays up after its calls until the scanner closes its standard input, which the
+# scanner does once its scan is done or as it exits (airlock/memscan.py).
 k1_case() { # <name> <label> <value> <bound true|false>
 	local name="$1" label="$2" value="$3" bound="$4" python
 	local dir="$WORK_DIR/k1-$label"
@@ -664,7 +675,7 @@ k1_case() { # <name> <label> <value> <bound true|false>
 printf 'Authorization: Bearer %s' "\$$name" | curl -fsS -H @- $AIRLOCK_S_URL/ok >curl.out
 env > env.txt
 : > ready
-sleep 5
+cat >/dev/null
 EOF
 	python="$(k1_python)"
 	"$python" "$SCRIPT_DIR/airlock/memscan.py" "$dir/ready" "$dir/needles" "$dir/scan.json" "$dir" \
@@ -773,12 +784,15 @@ check_k1() {
 	# installations; the token is its one installation's.
 	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
 	revokes_before="$K1_GITHUB_REVOKES"
-	revokes_after="$revokes_before"
-	for _ in $(seq 30); do
+	# The give-back runs in the background of that release, so the wait ends at the revoke it
+	# sends, however long a loaded machine makes it.
+	AWAITING="GitHub's stand-in to receive the revoke the session's own release gives back"
+	while :; do
 		revokes_after="$(github_revokes)"
-		[ "$revokes_after" -gt "$revokes_before" ] && break
+		[ "$revokes_after" -gt "$revokes_before" ] 2>/dev/null && break
 		sleep 0.5
 	done
+	AWAITING=""
 	# The token reaches curl on standard input, in no command line.
 	proxy_status="$(printf 'Authorization: Bearer %s' "$proxy_token" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/acme-org/k1")"
 	observe "github: GitHub got $((revokes_after - revokes_before)) revoke(s) after the session's own release, and a read at GitHub with the token the proxy sent S, $(shape "$proxy_token"), answered $proxy_status"
@@ -1132,7 +1146,7 @@ check_k4() {
 	(cd "$WORK_DIR/svc" && exec python3 -u -m http.server 0 --bind 127.0.0.1 >"$WORK_DIR/svc.log" 2>&1) &
 	svc_pid=$!
 	HELPER_PIDS+=("$svc_pid")
-	await "the .svc stand-in" 30 "$WORK_DIR/svc.log" '^Serving HTTP on 127\.0\.0\.1 port [1-9][0-9]* ' "$svc_pid"
+	await "the .svc stand-in" "$WORK_DIR/svc.log" '^Serving HTTP on 127\.0\.0\.1 port [1-9][0-9]* ' "$svc_pid"
 	svc_port="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([1-9][0-9]*\) .*/\1/p' "$WORK_DIR/svc.log" | head -n 1)"
 
 	local s_before t_before
@@ -1695,11 +1709,11 @@ k6_second_aws() {
 	"$STANDS_BIN" --dir "$d/files" --aws-key "$key_id=$secret" >"$d/report.json" 2>"$d/stands.log" &
 	local pid=$!
 	HELPER_PIDS+=("$pid")
-	local _
-	for _ in $(seq 1 100); do
-		grep -q 'stands listening' "$d/stands.log" 2>/dev/null && break
+	AWAITING="the second AWS stand-in; see $d/stands.log"
+	until grep -q 'stands listening' "$d/stands.log" 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; do
 		sleep 0.1
 	done
+	AWAITING=""
 	local url ca records_url
 	url="$(jq -r '.stands.aws.url' "$d/report.json")"
 	ca="$(jq -r '.ca_cert_file' "$d/report.json")"
@@ -1919,7 +1933,7 @@ k7_broker() {
 		>"$d/proxy-front.json" 2>"$d/proxy-front.log" &
 	front_pid=$!
 	HELPER_PIDS+=("$front_pid")
-	await "k7's proxy front" 30 "$d/proxy-front.log" 'front listening addr=' "$front_pid"
+	await "k7's proxy front" "$d/proxy-front.log" 'front listening addr=' "$front_pid"
 	K7_PROXY_URL="$(jq -r .url "$d/proxy-front.json")"
 	broker_env \
 		BROKER_PROFILES_FILE="$d/profiles.json" \
@@ -1936,8 +1950,8 @@ k7_broker() {
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
 	EXTRA_BROKER_PIDS+=("$started")
-	await "k7's broker" 120 "$d/broker.log" '"message":"airlock proxy listening"' "$started"
-	await "k7's proxy intermediate" 60 "$d/broker.log" '"message":"proxy intermediate"' "$started"
+	await "k7's broker" "$d/broker.log" '"message":"airlock proxy listening"' "$started"
+	await "k7's proxy intermediate" "$d/broker.log" '"message":"proxy intermediate"' "$started"
 	K7_API_URL="http://$(logged_addr 'broker listening' "$d/broker.log")"
 	proxy_addr="$(logged_addr 'airlock proxy listening' "$d/broker.log")"
 	if [ "$K7_API_URL" = "http://" ] || [ -z "$proxy_addr" ]; then
@@ -2538,13 +2552,14 @@ check_k9() {
 	# The baseline: the same calls through a tunnel that reads nothing of what it carries. It is
 	# a minute rather than ten: a median needs no more, and the ten minutes are the load's.
 	"$STANDS_BIN" load tunnel --listen 127.0.0.1:0 --to 127.0.0.2:443 >"$WORK_DIR/k9/tunnel.addr" 2>"$WORK_DIR/k9/tunnel.log" &
-	HELPER_PIDS+=($!)
-	local plain=""
-	for _ in $(seq 1 40); do
-		plain="$(head -n 1 "$WORK_DIR/k9/tunnel.addr" 2>/dev/null)"
-		[ -z "$plain" ] || break
+	local tunnel_pid=$! plain
+	HELPER_PIDS+=("$tunnel_pid")
+	AWAITING="k9's plain tunnel to name its address; see $WORK_DIR/k9/tunnel.log"
+	until grep -qE '^127\.0\.0\.1:[1-9][0-9]*$' "$WORK_DIR/k9/tunnel.addr" 2>/dev/null || ! kill -0 "$tunnel_pid" 2>/dev/null; do
 		sleep 0.25
 	done
+	AWAITING=""
+	plain="$(head -n 1 "$WORK_DIR/k9/tunnel.addr" 2>/dev/null)"
 	echo "airlock-check: k9 is measuring the baseline through a plain tunnel for 60 seconds..." >&2
 	"$STANDS_BIN" load load --proxy-file <(printf 'http://%s\n' "$plain") --host s.airlock.test --ca "$AIRLOCK_CA_CERT_FILE" \
 		--rate 50 --seconds 60 --out "$WORK_DIR/k9/baseline.json" >/dev/null 2>"$WORK_DIR/k9/baseline.err"
@@ -3001,9 +3016,10 @@ k47_log_since() {
 # and its whole environment, and makes the calls <mode> names, each with the placeholder as a
 # Bearer token, each line of its output file <step>=<status> <what the answer and curl said>.
 # all is the six calls of (a) to (d); get is (a)'s GET; messages is (c); gated is (a)'s GET once
-# the driver has made the go file, after the command has made the ready file. Each path is printed
-# with printf %q, as in check_k3's steps file; a call's body and error files add the call's step
-# name, "$1", to that quoted prefix when the call runs.
+# the driver has made the go file, after the command has made the ready file, and the command ends
+# with no call if the driver has gone first. Each path is printed with printf %q, as in check_k3's
+# steps file; a call's header, body and error files add the call's step name, "$1", to that quoted
+# prefix when the call runs.
 k47_steps() { # <label> <name> <all|get|messages|gated>
 	local label="$1" name="$2" mode="$3" d="$WORK_DIR/k47"
 	{
@@ -3019,7 +3035,7 @@ say "no_proxy=\${NO_PROXY:-}"
 env >$(printf %q "$d/env-$label.txt")
 call() {
 	local code
-	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -o $(printf %q "$d/body-$label-")"\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>$(printf %q "$d/err-$label-")"\$1")"
+	code="\$(printf 'Authorization: Bearer %s' "\$P" | curl -sS --max-time 60 --resolve api.anthropic.com:443:$AIRLOCK_ANTHROPIC_ADDRESS -D $(printf %q "$d/head-$label-")"\$1" -o $(printf %q "$d/body-$label-")"\$1" -w '%{http_code}' -X "\$2" -H @- -H 'Content-Type: application/json' \${4:+--data "\$4"} "$AIRLOCK_ANTHROPIC_URL\$3" 2>$(printf %q "$d/err-$label-")"\$1")"
 	say "\$1=\$code \$(cat $(printf %q "$d/body-$label-")"\$1" $(printf %q "$d/err-$label-")"\$1" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
 }
 EOF
@@ -3036,7 +3052,7 @@ EOF
 		messages) printf '%s\n' "call messages POST /v1/messages '{\"model\":\"k47\"}'" ;;
 		gated)
 			printf '%s\n' ": >$(printf %q "$d/ready-$label")" \
-				"for i in \$(seq 1 300); do [ -e $(printf %q "$d/go-$label") ] && break; sleep 1; done" \
+				"until [ -e $(printf %q "$d/go-$label") ]; do kill -0 $$ 2>/dev/null || exit 1; sleep 1; done" \
 				"call get GET /v1/organizations/workspaces"
 			;;
 		esac
@@ -3045,15 +3061,26 @@ EOF
 
 # k47_run runs one agent-secrets run of <name> with <ttl> and a reason naming k47, its command
 # k47_steps', its stderr where approve_watch reads the page of a request that waits for a person,
-# and reads the command's output into K47OUT.
+# and reads the command's output into K47OUT. The proxy writes a call's line once it has carried
+# the call's answer, so the command can hold the answer before the line is written: k47_run returns
+# once every answer a broker gave the command (its X-Broker-Answer-Id; a CONNECT's 200 is left
+# out) has its line in a broker's log.
 declare -A K47OUT
 k47_run() { # <label> <name> <ttl> <what the run does>
-	local d="$WORK_DIR/k47" key value
+	local d="$WORK_DIR/k47" key value head id
 	agent-secrets "$2" --ttl "$3" --wait 5m --reason "airlock check k47: $4" -- bash "$d/steps-$1.sh" >>"$d/runs.log" 2>>"$d/cli.err"
 	K47_EXIT=$?
 	K47OUT=()
 	while IFS='=' read -r key value; do [ -n "$key" ] && K47OUT["$key"]="$value"; done <"$d/out-$1" 2>/dev/null
-	sleep 1
+	for head in "$d/head-$1-"*; do
+		id="$(awk 'tolower($0) ~ /^http\// { id = ""; connect = ($0 ~ / Connection established/) } !connect && tolower($1) == "x-broker-answer-id:" { id = $2 } END { sub(/\r$/, "", id); print id }' "$head" 2>/dev/null)"
+		[ -n "$id" ] || continue
+		AWAITING="a broker's line for answer $id of k47's $1 run"
+		until grep -qsF "\"answer_id\":\"$id\"" "$AIRLOCK_DIR"/broker*.log "$WORK_DIR"/broker-*.log; do
+			sleep 0.2
+		done
+	done
+	AWAITING=""
 }
 
 # k47_code is the status of one call of K47OUT, empty for a call the run did not make. The script
@@ -3219,7 +3246,7 @@ check_k47() {
 	# --- The 3601 answer: a new grant of N (another lifetime, so no live grant is handed back),
 	# released while the exchange answers 3600, and its command's first call made only once the
 	# exchange answers 3601, so the proxy's own mint is the one that meets it. ---
-	local pid i tokens_before fresh_lines fresh_api fresh_tokens n_svac
+	local pid tokens_before fresh_lines fresh_api fresh_tokens n_svac
 	n_svac="$(stored_value "${STACK_SECRETS_PREFIX}airlock-anthropic-narrowed" | jq -r .service_account_id)"
 	api_mark="$(records_count anthropic)"
 	k47_log_mark
@@ -3227,11 +3254,11 @@ check_k47() {
 	rm -f "$d/ready-fresh" "$d/go-fresh"
 	k47_run fresh "$AIRLOCK_ANTHROPIC_NARROWED_SECRET" 50m "a new grant whose first call meets an exchange that answers expires_in 3601" &
 	pid=$!
-	for ((i = 0; i < 600; i++)); do
-		[ -e "$d/ready-fresh" ] && break
-		kill -0 "$pid" 2>/dev/null || break
+	AWAITING="k47's fresh run to reach its call; see $d/cli.err"
+	until [ -e "$d/ready-fresh" ] || ! kill -0 "$pid" 2>/dev/null; do
 		sleep 0.5
 	done
+	AWAITING=""
 	tokens_before="$(curl -sS "$AIRLOCK_ANTHROPIC_TOKENS_URL" | jq length)"
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3601}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >"$d/answer-3601.json"
 	: >"$d/go-fresh"
