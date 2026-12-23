@@ -291,4 +291,10 @@ theorem liftOverdueParent {init due : TimedFleet.State} {duty : ParentDutyKey} {
 theorem overdueParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
   liftOverdueParent TimedFleet.ParentCapacityControls.OneSlot.control
 
+theorem wakingParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
+  liftOverdueParent TimedFleet.ParentCapacityControls.WakingParents.control
+
+theorem productiveHolderCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
+  liftOverdueParent TimedFleet.ParentCapacityControls.ProductiveHolder.control
+
 end Engine.V7.RuleRunner.ControlProofs

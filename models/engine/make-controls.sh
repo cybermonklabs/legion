@@ -15,6 +15,7 @@ rows=$(git show "$base:$registry")
 [[ -n $rows ]] || exit 2
 baseline=$(git show "$base:$profile")
 [[ $baseline == *'def activeRules : Rules := {}'* ]] || exit 2
+GIT_INDEX_FILE="$scratch/index" git read-tree "$base"
 while IFS=$'\t' read -r rule field value prop; do
   [[ $rule =~ ^[a-zA-Z0-9.-]+$ && $field =~ ^[A-Za-z]+$ && $value =~ ^([.][[:alnum:]]+|true)$ &&
      $prop =~ ^[[:alnum:]]+$ ]] || exit 2
@@ -32,7 +33,6 @@ theorem counterexample : ControlProofs.$prop activeRules := ControlProofs.${prop
 end Engine.V7.RuleRunner.Control
 LEAN
   )
-  GIT_INDEX_FILE="$scratch/index" git read-tree "$base"
   GIT_INDEX_FILE="$scratch/index" git update-index --add --cacheinfo "100644,$blob,$profile" \
     --cacheinfo "100644,$certificate,$proof"
   tree=$(GIT_INDEX_FILE="$scratch/index" git write-tree)

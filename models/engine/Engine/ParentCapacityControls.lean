@@ -78,6 +78,24 @@ def overdueAt (s : State) (key : ParentDutyKey) (limit : Nat) : Prop :=
 def dutyAbsent (s : State) (key : ParentDutyKey) : Prop :=
   s.fleet.engine.pending key = none ∧ s.fleet.engine.owed key = none
 
+abbrev commitEvent (key : ParentDutyKey) : Event := .base (.engine (.commit key))
+
+/-- Weak fairness of decision 5's two handlers: the daemon's enqueue and
+    Dispatch's commit, each taken if it stays enabled. -/
+def Run.dutyFair {v : Variant} (run : Run v) (key : ParentDutyKey) : Prop :=
+  (∀ n, (∀ m ≥ n, ∃ p t, MoveWith v (run.state m) p (enqueueEvent key) t) →
+      ∃ m ≥ n, run.event m = enqueueEvent key) ∧
+    (∀ n, (∀ m ≥ n, ∃ p t, MoveWith v (run.state m) p (commitEvent key) t) →
+      ∃ m ≥ n, run.event m = commitEvent key)
+
+/-- Decision 5 as a liveness property of a variant: on every run fair to its
+    two handlers, a child that stays overdue from `n` on, whose obligation was
+    not refused, gets a durable duty of its parent's architect. -/
+def OwesUnderFairness (v : Variant) : Prop :=
+  ∀ (run : Run v) (key : ParentDutyKey) (limit n : Nat), run.dutyFair key →
+    (run.state n).fleet.engine.refused key = none → (∀ m ≥ n, overdueAt (run.state m) key limit) →
+    key.episode = 0 → ∃ m ≥ n, ∃ duty, (run.state m).fleet.engine.owed key = some duty
+
 /-! ## Without the rule, no decision 5 duty is ever recorded -/
 
 private theorem coreKeepsAbsent {s t : V7.State} {p : Part} {a : V7.Action} (step : V7.Step s p a t)
@@ -147,6 +165,35 @@ theorem mutantNeverOwes {a b : State} (trace : Fleet.Path (MoveWith .dropsOverdu
   | initial => exact absent
   | next _ move ih => exact mutantKeepsAbsent move cause ih
 
+/-- In the mutant the native enqueue is not a step: the event leaves the state
+    unchanged. -/
+theorem mutantEnqueueRecordsNothing {s t : State} {key : ParentDutyKey} (cause : key.cause = .childOverdue)
+    (move : MoveWith .dropsOverdueChildDuty s .daemon (enqueueEvent key) t) : t = s := by
+  cases move with
+  | native _ kept => exact absurd cause (kept.resolve_left (by decide))
+  | dropsOverdueChildDuty => rfl
+
+/-- Lifting interface for a shared runner: a relation that admits every kept
+    native step, the Dispatch boundary observations and the mutant's no-op
+    enqueue admits every move of either variant. -/
+theorem MoveWith.lift {v : Variant} {R : State → Part → Event → State → Prop}
+    (native : ∀ {s t p e}, Step s p e t → v.keeps e → R s p e t)
+    (observed : ∀ {s t e}, AdmissionControls.DispatchObservation s e t → R s .dispatch e t)
+    (dropped : ∀ {s t} (key : ParentDutyKey), v = .dropsOverdueChildDuty → key.cause = .childOverdue →
+      Step s .daemon (enqueueEvent key) t → R s .daemon (enqueueEvent key) s)
+    {s t : State} {p : Part} {e : Event} (move : MoveWith v s p e t) : R s p e t := by
+  cases move with
+  | native step kept => exact native step kept
+  | observed observation => exact observed observation
+  | dropsOverdueChildDuty _ key mutant cause actual => exact dropped key mutant cause actual
+
+theorem runNeverOwes (run : Run .dropsOverdueChildDuty) {key : ParentDutyKey} (cause : key.cause = .childOverdue)
+    (absent : dutyAbsent (run.state 0) key) : ∀ n, dutyAbsent (run.state n) key := by
+  intro n
+  induction n with
+  | zero => exact absent
+  | succ n ih => exact mutantKeepsAbsent (run.valid n) cause ih
+
 /-! ## One control, stated once for every fixture -/
 
 /-- Both variants reach `due` from `init`. At `due` the child of `key` is
@@ -192,6 +239,15 @@ private theorem append {S E : Type} {step : S → Part → E → S → Prop} {a 
   induction rest with
   | initial => exact first
   | next _ move ih => exact .next ih move
+
+/-- The headline of each control: from the same initial state, the original
+    reaches the durable duty and the mutant never does. -/
+theorem Control.distinguishes {init due : State} {key : ParentDutyKey} {limit : Nat}
+    (control : Control init due key limit) :
+    (∃ t, Fleet.Path (MoveWith .original) init t ∧ ∃ duty, t.fleet.engine.owed key = some duty) ∧
+      ∀ t, Fleet.Path (MoveWith .dropsOverdueChildDuty) init t → t.fleet.engine.owed key = none := by
+  obtain ⟨owing, path, owed, _⟩ := control.durable
+  exact ⟨⟨owing, append control.original path, owed⟩, control.neverOwed⟩
 
 private theorem kept {s t : State} {p : Part} {e : Event} (step : Step s p e t) (other : ¬ removedRule e) :
     KeptStep s p e t := ⟨step, other⟩
@@ -452,6 +508,47 @@ private theorem waitingRunFiresForever (due : State) (key : ParentDutyKey) (caus
   show (if 2 * n % 2 = 0 then enqueueEvent key else .tick) = enqueueEvent key
   simp only [show 2 * n % 2 = 0 by omega, ↓reduceIte]
 
+/-- The original rule at `due`: the exercised enqueue and Dispatch's commit
+    record the duty, and the parent's current architect can record its choice. -/
+private theorem durableDuty (due : State) (key : ParentDutyKey) (eligibleAt limit : Nat) (parent : Issue)
+    (authority : SessionId) (cause : key.cause = .childOverdue) (current : key.current due.fleet.engine.world)
+    (queued : due.fleet.engine.eligibleSince key.child = some eligibleAt)
+    (unadmitted : key.child.issue ∉ due.fleet.engine.world.daemon.slots) (late : eligibleAt + limit ≤ due.now)
+    (episode : key.episode = 0) (new : due.fleet.engine.pending key = none)
+    (fresh : due.fleet.engine.owed key = none) (unanswered : due.fleet.engine.refused key = none)
+    (found : due.fleet.engine.world.dispatch.issues key.parent.issue = some parent)
+    (session : due.fleet.engine.world.currentArchitect key.parent authority)
+    (undecided : due.fleet.engine.parentChoices key = none) :
+    ∃ owing, Fleet.Path (MoveWith .original) due owing ∧ (∃ duty, owing.fleet.engine.owed key = some duty) ∧
+      ∃ decided, Step owing .agent (.base (.engine (.decide key))) decided := by
+  let duty : ParentDuty := ⟨due.now, due.now + limit⟩
+  have queue := enqueueStep due key eligibleAt limit cause current queued unadmitted late episode new
+  have commit := commitStep (enqueue due key duty) key duty (by simp [enqueue, withEngine, put]) current fresh
+    unanswered
+  have owed : (commitOwed (enqueue due key duty) key duty).fleet.engine.owed key = some duty := by
+    simp [commitOwed, enqueue, withEngine, put]
+  refine ⟨_, .next (.next .initial (.native queue (Or.inl rfl))) (.native commit (Or.inl rfl)), ⟨duty, owed⟩, ?_⟩
+  exact ⟨_, engineStep (.parentDecides _ key duty parent
+    ⟨parent.custody.architect, authority, parent.modeEpoch, .takeWork⟩ owed current found rfl rfl session undecided)
+    trivial trivial trivial trivial⟩
+
+private theorem exercisedAt {due : State} {key : ParentDutyKey} (cause : key.cause = .childOverdue)
+    (enabled : ∃ t, Step due .daemon (enqueueEvent key) t) :
+    (∃ t, Step due .daemon (enqueueEvent key) t) ∧
+      MoveWith .dropsOverdueChildDuty due .daemon (enqueueEvent key) due := by
+  obtain ⟨t, actual⟩ := enabled
+  exact ⟨⟨t, actual⟩, .dropsOverdueChildDuty _ t key rfl cause actual⟩
+
+/-- An issue that holds no admitted slot gets no architect turn (§5.1, §5.2). -/
+private theorem noSlotNoStart {s t : State} {key : EscalationKey} {id : SessionId}
+    (unadmitted : ¬ s.fleet.hasAdmittedSlot key) : ¬ Step s .daemon (.start key id) t := by
+  intro step
+  cases step
+  have core : ∃ next, Fleet.Step s.fleet .daemon (.engine (.retryArchitect key id)) next := ⟨_, by assumption⟩
+  obtain ⟨_, move⟩ := core
+  cases move
+  exact unadmitted (by assumption : s.fleet.engineGate (.retryArchitect key id)).2
+
 /-! ## Control 1: a parent waiting on its child with one slot -/
 
 namespace OneSlot
@@ -557,5 +654,478 @@ theorem fixture :
       decide⟩⟩
 
 end OneSlot
+
+/-! ## Control 2: two parents and their fresh child with one slot
+
+Under v19 a parent keeps its slot through a wait, so with one slot two parents
+cannot both hold a slot and a wait. The second parent `P2` (issue 2) is the
+parent of the holder `P1` (issue 0) and entered the working set by a status move
+that is not the daemon's grant. It is an eligible contender with no reservation
+and therefore no architect turn. `P1` holds the only slot; its live architect's
+wait on its fresh child `C` (issue 1) has passed its deadline. `C` and `P2` both
+contend for the slot that `P1` holds. -/
+
+namespace WakingParents
+
+private def holderKey : EscalationKey := ⟨0, 0⟩
+private def childKey : EscalationKey := ⟨1, 0⟩
+def childWait : WaitDeclaration := ⟨0, 8, holderKey, 1, 2⟩
+def duty : ParentDutyKey := ⟨holderKey, childKey, .childOverdue, 0⟩
+
+private def direct (s : State) (i : IssueId) : State :=
+  let w := s.fleet.engine.world
+  withWorld s { w with dispatch := { w.dispatch with issues := put w.dispatch.issues i (some working) } }
+
+def init : State := empty 1
+private def created : State := create (create (create init 2 none) 0 (some 2)) 1 (some 0)
+private def moved : State := direct created 2
+private def published : State := publish (publish (publish moved 0 todo) 1 todo) 2 working
+private def reserved : State := reserve published 0 3
+private def granted : State := grant reserved (slot 0 3)
+private def staged : State := stage granted holderKey 8
+private def requested : State := sent staged holderKey 8
+private def running : State := connect requested holderKey 8
+private def waiting : State := accept (declare running childWait) childWait 0
+private def eligible : State := markEligible waiting childKey 0
+def due : State := tick (tick eligible)
+
+/-- A person's direct move of `P2` to `in_progress`: a Dispatch boundary input,
+    the same observation `AdmissionControls` uses. -/
+private theorem directed : AdmissionControls.DispatchObservation created (.base (.admission .external)) moved :=
+  .directWorking _ 2 todo 0 rfl rfl rfl
+
+private theorem noLiveHolder : ¬ LiveOrReplacing granted.fleet.engine.world holderKey := by
+  rintro ⟨_, _, impossible, _⟩
+  cases impossible
+
+private theorem noPersonWait : ¬ granted.fleet.engine.world.openPersonWait holderKey := by
+  rintro ⟨_, _, impossible, _⟩
+  cases impossible
+
+private theorem front : Fleet.Path KeptStep init created :=
+  .next (.next (.next .initial (createStep init 2 none rfl)) (createStep (create init 2 none) 0 (some 2) rfl))
+    (createStep (create (create init 2 none) 0 (some 2)) 1 (some 0) rfl)
+
+private theorem back : Fleet.Path KeptStep moved due := by
+  have p0 := publishStep moved 0 todo rfl
+  have p1 := publishStep (publish moved 0 todo) 1 todo rfl
+  have p2 := publishStep (publish (publish moved 0 todo) 1 todo) 2 working rfl
+  have r := reserveStep published 0 3 rfl rfl (fun _ h => by cases h) (by decide) rfl (fun _ => rfl)
+    (fun j _ _ _ different => Nat.pos_of_ne_zero different) ⟨0, rfl⟩
+  have g := grantStep reserved (slot 0 3) rfl rfl rfl
+  have st := startStep granted holderKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl noPersonWait
+    (Nat.zero_le _) ⟨slot 0 3, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ noLiveHolder rfl rfl
+  have se := sendStep staged holderKey 8 working _ rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have co := connectStep requested holderKey 8 working _ rfl rfl rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have de := declareStep running childWait rfl
+  have ac := acceptStep (declare running childWait) childWait working 0 rfl rfl rfl (fun h => by cases h)
+  have el := markEligibleStep waiting childKey 0 rfl rfl rfl
+  exact .next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next
+    (.next .initial p0) p1) p2) r) g) st) se) co) de) ac) el) (tickStep eligible)) (tickStep (tick eligible))
+
+private theorem prefixPath (v : Variant) : Fleet.Path (MoveWith v) init due :=
+  append (.next (liftPath front) (.observed directed)) (liftPath back)
+
+private theorem dueSlots : due.fleet.engine.world.daemon.slots = [0] := by decide
+
+private theorem unadmitted (k : Nat) : duty.child.issue ∉ (at_ due k).fleet.engine.world.daemon.slots := by
+  show 1 ∉ due.fleet.engine.world.daemon.slots
+  rw [dueSlots]
+  decide
+
+private theorem current (k : Nat) : duty.current (at_ due k).fleet.engine.world :=
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unadmitted k⟩
+
+private theorem enabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent duty) t :=
+  ⟨_, enqueueStep (at_ due k) duty 0 2 rfl (current k) rfl (unadmitted k)
+    (by show 0 + 2 ≤ 2 + k; omega) rfl rfl⟩
+
+theorem control : Control init due duty 2 where
+  original := prefixPath _
+  mutant := prefixPath _
+  overdue := ⟨rfl, current 0, 0, rfl, by decide⟩
+  full := by decide
+  durable := durableDuty due duty 0 2 working 8 rfl (current 0) rfl (unadmitted 0) (by decide) rfl rfl rfl rfl rfl
+    ⟨rfl, rfl⟩ rfl
+  exercised := exercisedAt rfl (enabled 0)
+  neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
+  stuck := ⟨waitingRun due duty rfl enabled, rfl, waitingRunFiresForever due duty rfl enabled,
+    fun n => ⟨⟨rfl, current (n / 2), 0, rfl, by show 0 + 2 ≤ 2 + n / 2; omega⟩, rfl, rfl⟩⟩
+
+private theorem secondUnadmitted : ¬ due.fleet.hasAdmittedSlot ⟨2, 0⟩ := by
+  rintro ⟨r, member, same, _⟩
+  change r ∈ [slot 0 3] at member
+  simp only [List.mem_singleton] at member
+  subst member
+  exact absurd same (by decide)
+
+/-- One physical slot, held by `P1`; `P2` is working, eligible, unreserved and
+    gets no turn; `P1`'s live architect waits on `C` past the wait's deadline;
+    `C` and `P2` are both admission candidates. -/
+theorem fixture :
+    due.fleet.engine.capacity = 1 ∧ due.fleet.engine.world.daemon.slots = [0] ∧
+      due.fleet.engine.world.dispatch.parents 0 = some 2 ∧ due.fleet.engine.world.dispatch.parents 1 = some 0 ∧
+      (due.fleet.engine.world.dispatch.issues 2).map (·.row.status) = some .in_progress ∧
+      due.fleet.engine.world.daemon.attempts 8 = some ⟨holderKey, .architect, .running⟩ ∧
+      due.fleet.engine.world.daemon.acceptedWaits 0 = some childWait ∧ childWait.deadline ≤ due.now ∧
+      (∃ x, due.fleet.admission.candidate 2 x .alreadyWorking) ∧
+      (∃ x, due.fleet.admission.candidate 1 x .needsGrant) ∧
+      ¬ due.fleet.hasAdmittedSlot ⟨2, 0⟩ ∧ (∀ id t, ¬ Step due .daemon (.start ⟨2, 0⟩ id) t) := by
+  have unheld (i : IssueId) (other : i ≠ 0) : ∀ r ∈ due.fleet.occupied, r.key.issue ≠ i := by
+    intro r member
+    change r ∈ [slot 0 3] at member
+    simp only [List.mem_singleton] at member
+    subst member
+    exact Ne.symm other
+  exact ⟨rfl, dueSlots, rfl, rfl, rfl, rfl, rfl, by decide,
+    ⟨working, ⟨rfl, rfl, rfl⟩, Or.inl rfl, unheld 2 (by decide)⟩,
+    ⟨todo, ⟨rfl, rfl, rfl⟩, rfl, unheld 1 (by decide)⟩,
+    secondUnadmitted, fun _ _ => noSlotNoStart secondUnadmitted⟩
+
+end WakingParents
+
+/-! ## Control 3: a productive holder that never frees its slot
+
+Two slots. `P` (issue 0) holds one and its live architect waits on its child
+`C` (issue 2). `Q` (issue 1) holds the other, and its live architect authors a
+new outcome report at every odd step of the mutant's run, forever. -/
+
+namespace ProductiveHolder
+
+private def parentKey : EscalationKey := ⟨0, 0⟩
+private def holderKey : EscalationKey := ⟨1, 0⟩
+private def childKey : EscalationKey := ⟨2, 0⟩
+def childWait : WaitDeclaration := ⟨0, 8, parentKey, 2, 2⟩
+def duty : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0⟩
+
+def init : State := empty 2
+private def created : State := create (create (create init 0 none) 1 none) 2 (some 0)
+private def published : State := publish (publish (publish created 0 todo) 1 todo) 2 todo
+private def parentReserved : State := reserve published 0 3
+private def parentGranted : State := grant parentReserved (slot 0 3)
+private def holderReserved : State := reserve parentGranted 1 4
+private def holderGranted : State := grant holderReserved (slot 1 4)
+private def parentStaged : State := stage holderGranted parentKey 8
+private def parentRequested : State := sent parentStaged parentKey 8
+private def parentRunning : State := connect parentRequested parentKey 8
+private def parentWaiting : State := accept (declare parentRunning childWait) childWait 0
+private def holderStaged : State := stage parentWaiting holderKey 9
+private def holderRequested : State := sent holderStaged holderKey 9
+private def holderRunning : State := connect holderRequested holderKey 9
+private def eligible : State := markEligible holderRunning childKey 0
+def due : State := tick (tick eligible)
+
+private theorem noLiveParent : ¬ LiveOrReplacing holderGranted.fleet.engine.world parentKey := by
+  rintro ⟨_, _, impossible, _⟩
+  cases impossible
+
+private theorem noLiveHolder : ¬ LiveOrReplacing parentWaiting.fleet.engine.world holderKey := by
+  rintro ⟨id, a, found, same, _⟩
+  by_cases eight : id = 8
+  · subst eight
+    have known : parentWaiting.fleet.engine.world.daemon.attempts 8 = some ⟨parentKey, .architect, .running⟩ := rfl
+    have eq := Option.some.inj (known.symm.trans found)
+    subst eq
+    exact absurd same (by decide)
+  · have other : parentWaiting.fleet.engine.world.daemon.attempts id = none := by
+      show put (put (fun _ => none : Table SessionId Attempt) 8 (some ⟨parentKey, .architect, .pending⟩)) 8
+        (some ⟨parentKey, .architect, .running⟩) id = none
+      simp [put, eight]
+    rw [other] at found
+    cases found
+
+private theorem noPersonWait (s : State) (key : EscalationKey)
+    (none : s.fleet.engine.world.daemon.personWaits key.issue = none) : ¬ s.fleet.engine.world.openPersonWait key := by
+  rintro ⟨_, _, waiting, _⟩
+  rw [none] at waiting
+  cases waiting
+
+private theorem prefixPath : Fleet.Path KeptStep init due := by
+  have c1 := createStep init 0 none rfl
+  have c2 := createStep (create init 0 none) 1 none rfl
+  have c3 := createStep (create (create init 0 none) 1 none) 2 (some 0) rfl
+  have p0 := publishStep created 0 todo rfl
+  have p1 := publishStep (publish created 0 todo) 1 todo rfl
+  have p2 := publishStep (publish (publish created 0 todo) 1 todo) 2 todo rfl
+  have r0 := reserveStep published 0 3 rfl rfl (fun _ h => by cases h) (by decide) rfl (fun _ => rfl)
+    (fun j _ _ _ different => Nat.pos_of_ne_zero different) ⟨0, rfl⟩
+  have g0 := grantStep parentReserved (slot 0 3) rfl rfl rfl
+  have r1 := reserveStep parentGranted 1 4 rfl rfl
+    (fun r member => by
+      change r ∈ [slot 0 3] at member
+      simp only [List.mem_singleton] at member
+      subst member
+      decide)
+    (by decide) rfl (fun _ => rfl)
+    (fun j _ _ c different => by
+      rcases j with _ | _ | j
+      · exact (c.2.2 _ (List.mem_cons_self ..) rfl).elim
+      · exact (different rfl).elim
+      · omega)
+    ⟨0, rfl⟩
+  have g1 := grantStep holderReserved (slot 1 4) rfl rfl rfl
+  have ps := startStep holderGranted parentKey 8 working rfl rfl (Or.inl rfl) (by decide) rfl
+    (noPersonWait _ _ rfl) (Nat.zero_le _)
+    ⟨slot 0 3, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ noLiveParent rfl rfl
+  have pse := sendStep parentStaged parentKey 8 working _ rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have pco := connectStep parentRequested parentKey 8 working _ rfl rfl rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have de := declareStep parentRunning childWait rfl
+  have ac := acceptStep (declare parentRunning childWait) childWait working 0 rfl rfl rfl (fun h => by cases h)
+  have hs := startStep parentWaiting holderKey 9 working rfl rfl (Or.inl rfl) (by decide) rfl
+    (noPersonWait _ _ rfl) (Nat.zero_le _) ⟨slot 1 4, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+    ⟨0, rfl⟩ noLiveHolder rfl rfl
+  have hse := sendStep holderStaged holderKey 9 working _ rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have hco := connectStep holderRequested holderKey 9 working _ rfl rfl rfl rfl rfl rfl rfl ⟨0, rfl⟩
+  have el := markEligibleStep holderRunning childKey 0 rfl rfl rfl
+  exact .next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next
+    (.next (.next (.next (.next (.next (.next (.next (.next .initial c1) c2) c3) p0) p1) p2) r0) g0) r1) g1)
+    ps) pse) pco) de) ac) hs) hse) hco) el) (tickStep eligible)) (tickStep (tick eligible))
+
+private theorem dueSlots : due.fleet.engine.world.daemon.slots = [1, 0] := by decide
+
+/-- `Q`'s outcome reports: one fresh report id per productive step. -/
+private def report (i : Nat) : AuthoredReport := ⟨holderKey, 9, i, .workReady, 0, ⟨0, i⟩, i⟩
+private def reportsBefore (k : Nat) : Table Nat AuthoredReport := fun i => if i < k then some (report i) else none
+private def withReports (reports : Table Nat AuthoredReport) : State :=
+  let w := due.fleet.engine.world
+  withWorld due { w with agents := { w.agents with reports } }
+
+private theorem reportsNext (k : Nat) :
+    reportsBefore (k + 1) = put (reportsBefore k) k (some (report k)) := by
+  funext i
+  by_cases same : i = k
+  · subst same
+    simp [reportsBefore, put]
+  · by_cases lower : i < k
+    · simp [reportsBefore, put, same, lower, Nat.lt_succ_of_lt lower]
+    · have above : ¬ i < k + 1 := by omega
+      simp [reportsBefore, put, same, lower, above]
+
+private theorem startsAtDue : withReports (reportsBefore 0) = due := by
+  have empty : reportsBefore 0 = due.fleet.engine.world.agents.reports := by
+    funext i
+    show (if i < 0 then some (report i) else none) = none
+    simp
+  rw [empty]
+  rfl
+
+private theorem authorStep (reports : Table Nat AuthoredReport) (k : Nat) (fresh : reports k = none) :
+    KeptStep (withReports reports) .agent (.base (.engine (.engine (.reportAuthored k))))
+      (withReports (put reports k (some (report k)))) :=
+  kept (worldStep (.authorReport _ k (report k) ⟨_, rfl, rfl, rfl⟩ working rfl rfl rfl rfl fresh)
+    rfl trivial trivial trivial trivial) (fun h => h)
+
+private theorem unadmitted (reports : Table Nat AuthoredReport) :
+    duty.child.issue ∉ (withReports reports).fleet.engine.world.daemon.slots := by
+  show 2 ∉ due.fleet.engine.world.daemon.slots
+  rw [dueSlots]
+  decide
+
+private theorem current (reports : Table Nat AuthoredReport) : duty.current (withReports reports).fleet.engine.world :=
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unadmitted reports⟩
+
+private theorem enabled (reports : Table Nat AuthoredReport) :
+    ∃ t, Step (withReports reports) .daemon (enqueueEvent duty) t :=
+  ⟨_, enqueueStep (withReports reports) duty 0 2 rfl (current reports) rfl (unadmitted reports)
+    (by show 0 + 2 ≤ 2; decide) rfl rfl⟩
+
+/-- The mutant's run: the enqueue at every even index and `Q`'s next report at
+    every odd index. -/
+private def productiveRun : Run .dropsOverdueChildDuty where
+  state n := withReports (reportsBefore (n / 2))
+  owner n := if n % 2 = 0 then .daemon else .agent
+  event n := if n % 2 = 0 then enqueueEvent duty else .base (.engine (.engine (.reportAuthored (n / 2))))
+  valid n := by
+    show MoveWith _ (withReports (reportsBefore (n / 2))) (if n % 2 = 0 then .daemon else .agent)
+      (if n % 2 = 0 then enqueueEvent duty else .base (.engine (.engine (.reportAuthored (n / 2)))))
+      (withReports (reportsBefore ((n + 1) / 2)))
+    by_cases even : n % 2 = 0
+    · have same : (n + 1) / 2 = n / 2 := by omega
+      simp only [even, ↓reduceIte]
+      rw [same]
+      obtain ⟨t, actual⟩ := enabled (reportsBefore (n / 2))
+      exact .dropsOverdueChildDuty _ t duty rfl rfl actual
+    · have next : (n + 1) / 2 = n / 2 + 1 := by omega
+      simp only [even, ↓reduceIte]
+      rw [next, reportsNext]
+      have move := authorStep (reportsBefore (n / 2)) (n / 2) (by simp [reportsBefore])
+      exact .native move.1 (Or.inr move.2)
+
+private theorem firesForever : ∀ n, ∃ m ≥ n, productiveRun.event m = enqueueEvent duty := by
+  intro n
+  refine ⟨2 * n, by omega, ?_⟩
+  show (if 2 * n % 2 = 0 then enqueueEvent duty else .base (.engine (.engine (.reportAuthored (2 * n / 2))))) =
+    enqueueEvent duty
+  simp only [show 2 * n % 2 = 0 by omega, ↓reduceIte]
+
+theorem control : Control init due duty 2 where
+  original := liftPath prefixPath
+  mutant := liftPath prefixPath
+  overdue := ⟨rfl, startsAtDue ▸ current _, 0, rfl, by decide⟩
+  full := by decide
+  durable := durableDuty due duty 0 2 working 8 rfl (startsAtDue ▸ current _) rfl (by rw [dueSlots]; decide)
+    (by decide) rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl
+  exercised := exercisedAt rfl (startsAtDue ▸ enabled _)
+  neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
+  stuck := ⟨productiveRun, startsAtDue, firesForever,
+    fun n => ⟨⟨rfl, current _, 0, rfl, by show 0 + 2 ≤ 2; decide⟩, rfl, rfl⟩⟩
+
+/-- The same mutant run is productive forever: `Q`'s live architect authors a
+    new report at every odd index, `Q` keeps its admitted slot, both slots stay
+    occupied, and the duty of `P`'s architect is never recorded. -/
+theorem productive : ∃ run : Run .dropsOverdueChildDuty, run.state 0 = due ∧
+    (∀ n, ∃ m ≥ n, run.event m = enqueueEvent duty) ∧
+    (∀ n, ∃ m ≥ n, ∃ i, run.owner m = .agent ∧ run.event m = .base (.engine (.engine (.reportAuthored i)))) ∧
+    ∀ n, (run.state n).fleet.engine.world.daemon.attempts 9 = some ⟨⟨1, 0⟩, .architect, .running⟩ ∧
+      (∀ i < n / 2, (run.state n).fleet.engine.world.agents.reports i = some ⟨⟨1, 0⟩, 9, i, .workReady, 0, ⟨0, i⟩, i⟩) ∧
+      (run.state n).fleet.hasAdmittedSlot ⟨1, 0⟩ ∧
+      (run.state n).fleet.engine.capacity ≤ (run.state n).fleet.occupied.length ∧
+      (run.state n).fleet.engine.owed duty = none := by
+  refine ⟨productiveRun, startsAtDue, firesForever, ?_, fun n => ⟨rfl, ?_, ?_,
+    by show due.fleet.engine.capacity ≤ due.fleet.occupied.length; decide, rfl⟩⟩
+  · intro n
+    refine ⟨2 * n + 1, by omega, n, ?_, ?_⟩
+    · show (if (2 * n + 1) % 2 = 0 then Part.daemon else .agent) = .agent
+      simp only [show ¬ (2 * n + 1) % 2 = 0 by omega, ↓reduceIte]
+    · show (if (2 * n + 1) % 2 = 0 then enqueueEvent duty
+        else .base (.engine (.engine (.reportAuthored ((2 * n + 1) / 2))))) = _
+      simp only [show ¬ (2 * n + 1) % 2 = 0 by omega, ↓reduceIte, show (2 * n + 1) / 2 = n by omega]
+  · intro i lower
+    show reportsBefore (n / 2) i = _
+    simp [reportsBefore, lower, report, holderKey]
+  · exact ⟨slot 1 4, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+
+/-- Both slots are held: `P`'s live architect waits on `C` past the wait's
+    deadline, `Q`'s architect is live, and `C` is an unadmitted candidate. -/
+theorem fixture :
+    Reachable due ∧ due.fleet.engine.capacity = 2 ∧ due.fleet.engine.world.daemon.slots = [1, 0] ∧
+      due.fleet.engine.world.dispatch.parents 2 = some 0 ∧
+      due.fleet.engine.world.daemon.attempts 8 = some ⟨parentKey, .architect, .running⟩ ∧
+      due.fleet.engine.world.daemon.attempts 9 = some ⟨holderKey, .architect, .running⟩ ∧
+      due.fleet.engine.world.daemon.acceptedWaits 0 = some childWait ∧ childWait.deadline ≤ due.now ∧
+      due.fleet.admission.candidate 2 todo .needsGrant :=
+  ⟨reachablePath (.initial 2) prefixPath, rfl, dueSlots, rfl, rfl, rfl, rfl, by decide,
+    ⟨⟨rfl, rfl, rfl⟩, rfl, fun r member => by
+      change r ∈ [slot 1 4, slot 0 3] at member
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+      rcases member with rfl | rfl <;> decide⟩⟩
+
+end ProductiveHolder
+
+/-! ## Separate witness: every slot held by a parent that waits on its child
+
+Not the one-slot control. With two slots, both parents hold a slot and a wait:
+the reachable form of "two waking parents" under v19. Starting from control 3's
+`due`, Dispatch creates `Q`'s child `C2` (issue 3), `Q`'s architect declares a
+wait on it, and its eligibility clock starts. Each parent's architect then owes
+its own decision in the original, and neither duty is ever recorded without the
+rule. -/
+
+namespace BothWaiting
+
+private def secondChildKey : EscalationKey := ⟨3, 0⟩
+def secondWait : WaitDeclaration := ⟨1, 9, ⟨1, 0⟩, 3, 4⟩
+def firstDuty : ParentDutyKey := ProductiveHolder.duty
+def secondDuty : ParentDutyKey := ⟨⟨1, 0⟩, secondChildKey, .childOverdue, 0⟩
+
+def init : State := ProductiveHolder.init
+private def created : State := create ProductiveHolder.due 3 (some 1)
+private def published : State := publish created 3 todo
+private def waiting : State := accept (declare published secondWait) secondWait 2
+private def eligible : State := markEligible waiting secondChildKey 2
+def due : State := tick (tick eligible)
+
+private theorem tail : Fleet.Path KeptStep ProductiveHolder.due due := by
+  have c := createStep ProductiveHolder.due 3 (some 1) rfl
+  have p := publishStep created 3 todo rfl
+  have de := declareStep published secondWait rfl
+  have ac := acceptStep (declare published secondWait) secondWait working 2 rfl rfl rfl (fun h => by cases h)
+  have el := markEligibleStep waiting secondChildKey 2 rfl rfl rfl
+  exact .next (.next (.next (.next (.next (.next (.next .initial c) p) de) ac) el) (tickStep eligible))
+    (tickStep (tick eligible))
+
+private theorem prefixPath : Fleet.Path KeptStep init due := append ProductiveHolder.prefixPath tail
+
+private theorem dueSlots : due.fleet.engine.world.daemon.slots = [1, 0] := by decide
+
+private theorem firstUnadmitted (k : Nat) :
+    firstDuty.child.issue ∉ (at_ due k).fleet.engine.world.daemon.slots := by
+  show 2 ∉ due.fleet.engine.world.daemon.slots
+  rw [dueSlots]
+  decide
+
+private theorem secondUnadmitted (k : Nat) :
+    secondDuty.child.issue ∉ (at_ due k).fleet.engine.world.daemon.slots := by
+  show 3 ∉ due.fleet.engine.world.daemon.slots
+  rw [dueSlots]
+  decide
+
+private theorem firstCurrent (k : Nat) : firstDuty.current (at_ due k).fleet.engine.world :=
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => firstUnadmitted k⟩
+
+private theorem secondCurrent (k : Nat) : secondDuty.current (at_ due k).fleet.engine.world :=
+  ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => secondUnadmitted k⟩
+
+private theorem firstEnabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent firstDuty) t :=
+  ⟨_, enqueueStep (at_ due k) firstDuty 0 2 rfl (firstCurrent k) rfl (firstUnadmitted k)
+    (by show 0 + 2 ≤ 4 + k; omega) rfl rfl⟩
+
+private theorem secondEnabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEvent secondDuty) t :=
+  ⟨_, enqueueStep (at_ due k) secondDuty 2 2 rfl (secondCurrent k) rfl (secondUnadmitted k)
+    (by show 2 + 2 ≤ 4 + k; omega) rfl rfl⟩
+
+theorem firstControl : Control init due firstDuty 2 where
+  original := liftPath prefixPath
+  mutant := liftPath prefixPath
+  overdue := ⟨rfl, firstCurrent 0, 0, rfl, by decide⟩
+  full := by decide
+  durable := durableDuty due firstDuty 0 2 working 8 rfl (firstCurrent 0) rfl (firstUnadmitted 0)
+    (by decide) rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl
+  exercised := exercisedAt rfl (firstEnabled 0)
+  neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
+  stuck := ⟨waitingRun due firstDuty rfl firstEnabled, rfl, waitingRunFiresForever due firstDuty rfl firstEnabled,
+    fun n => ⟨⟨rfl, firstCurrent (n / 2), 0, rfl, by show 0 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl⟩⟩
+
+theorem secondControl : Control init due secondDuty 2 where
+  original := liftPath prefixPath
+  mutant := liftPath prefixPath
+  overdue := ⟨rfl, secondCurrent 0, 2, rfl, by decide⟩
+  full := by decide
+  durable := durableDuty due secondDuty 2 2 working 9 rfl (secondCurrent 0) rfl (secondUnadmitted 0)
+    (by decide) rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl
+  exercised := exercisedAt rfl (secondEnabled 0)
+  neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
+  stuck := ⟨waitingRun due secondDuty rfl secondEnabled, rfl,
+    waitingRunFiresForever due secondDuty rfl secondEnabled,
+    fun n => ⟨⟨rfl, secondCurrent (n / 2), 2, rfl, by show 2 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl⟩⟩
+
+/-- In the original both parents' architects owe a decision at once. -/
+theorem bothOwed : ∃ owing, Fleet.Path (MoveWith .original) due owing ∧
+    (∃ duty, owing.fleet.engine.owed firstDuty = some duty) ∧ (∃ duty, owing.fleet.engine.owed secondDuty = some duty) := by
+  let d1 : ParentDuty := ⟨due.now, due.now + 2⟩
+  let s1 := enqueue due firstDuty d1
+  let s2 := commitOwed s1 firstDuty d1
+  let d2 : ParentDuty := ⟨s2.now, s2.now + 2⟩
+  let s3 := enqueue s2 secondDuty d2
+  let s4 := commitOwed s3 secondDuty d2
+  have q1 := enqueueStep due firstDuty 0 2 rfl (firstCurrent 0) rfl (firstUnadmitted 0) (by decide) rfl rfl
+  have c1 := commitStep s1 firstDuty d1 rfl (firstCurrent 0) rfl rfl
+  have q2 := enqueueStep s2 secondDuty 2 2 rfl (secondCurrent 0) rfl (secondUnadmitted 0) (by decide) rfl rfl
+  have c2 := commitStep s3 secondDuty d2 rfl (secondCurrent 0) rfl rfl
+  exact ⟨s4, .next (.next (.next (.next .initial (.native q1 (Or.inl rfl))) (.native c1 (Or.inl rfl)))
+    (.native q2 (Or.inl rfl))) (.native c2 (Or.inl rfl)), ⟨d1, rfl⟩, ⟨d2, rfl⟩⟩
+
+/-- Every slot is held by a parent whose live architect waits on an
+    unadmitted child past the wait's deadline. -/
+theorem fixture :
+    Reachable due ∧ due.fleet.engine.capacity = 2 ∧ due.fleet.engine.world.daemon.slots = [1, 0] ∧
+      due.fleet.engine.world.daemon.acceptedWaits 0 = some ProductiveHolder.childWait ∧
+      due.fleet.engine.world.daemon.acceptedWaits 1 = some secondWait ∧
+      ProductiveHolder.childWait.deadline ≤ due.now ∧ secondWait.deadline ≤ due.now ∧
+      due.fleet.engine.world.daemon.attempts 8 = some ⟨⟨0, 0⟩, .architect, .running⟩ ∧
+      due.fleet.engine.world.daemon.attempts 9 = some ⟨⟨1, 0⟩, .architect, .running⟩ :=
+  ⟨reachablePath (.initial 2) prefixPath, rfl, dueSlots, rfl, rfl, by decide, by decide, rfl, rfl⟩
+
+end BothWaiting
 
 end Engine.V7.TimedFleet.ParentCapacityControls
