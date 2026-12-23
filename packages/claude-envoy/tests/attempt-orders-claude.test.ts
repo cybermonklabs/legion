@@ -190,7 +190,9 @@ for (const [name, labels] of [
       dispatch: { writeReceipt: "none", stored: "stop-error" },
     })
     expect(
-      driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { reason } }) => reason),
     ).toEqual(["transcript_unread"])
     expect(driver.nativeInputs).toHaveLength(1)
   })
@@ -473,6 +475,46 @@ for (const [name, labels, observed] of [
   })
 }
 
+// In a pane, a write whose connection ended unanswered leaves the Send unknown, and the bridge
+// keeps its line queued. A Stop whose cancel cannot reach that line leaves the Send unknown and
+// names nothing; a second Stop's cancel then reaches the line and removes it untaken, which
+// withdraws the Send, and the second Stop's answer names it Not run. Its bound passing between the
+// two Stops changes nothing while no pass has asked for its cannot-tell reply. Control: a Send a
+// Stop left unknown, which the bridge's removal does not withdraw.
+for (const [name, labels] of [
+  ["", []],
+  [" after its bound, before any pass", ["clock@0.1"]],
+] as const) {
+  test(`in a pane, a second Stop whose cancel reaches the line of a Send the first one left unknown withdraws it${name}, and names it`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      "write-unanswered@0.1",
+      "stop@0.1",
+      "stop-answer@0.1",
+      ...labels,
+      "stop@0.2",
+      "stop-answer@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "not-run",
+      written: 0,
+      replyPosts: 0,
+      dispatch: { writeReceipt: "none", stored: "withdrawn" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual([[], [1]])
+  })
+}
+
 // Beside the mod, a Send handed over with its handoff record written whose write request never
 // reaches the mod was written by nothing, so the plugin clears that record before it saves the
 // refusal, and the next frame records the hand-over again and hands the Send over, which the mod
@@ -594,7 +636,9 @@ for (const [name, labels] of [
       dispatch: { writeReceipt: "none", stored: "stop-error" },
     })
     expect(
-      driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { reason } }) => reason),
     ).toEqual(["transcript_unread"])
     expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1"])
   })
@@ -721,7 +765,9 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     dispatch: { writeReceipt: "none", stored: "stop-error" },
   })
   expect(
-    driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+    driver.dispatch.posts
+      .filter((post) => post.route === "reply")
+      .map(({ body: { reason } }) => reason),
   ).toEqual(["transcript_unread"])
   expect(driver.nativeInputs).toHaveLength(1)
 })

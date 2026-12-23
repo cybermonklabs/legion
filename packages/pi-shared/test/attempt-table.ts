@@ -2955,7 +2955,8 @@ export function nextOrderSteps(
   if (state.stops.length < driver.stops) {
     candidates.push({ event: "stop", generation, occurrence: state.stops.length + 1 });
     candidates.push({ event: "stop-save-fails", generation, occurrence: state.stops.length + 1 });
-  }
+  } else if (named && secondStopReaches(state, variant))
+    candidates.push({ event: "stop", generation, occurrence: 2 });
   if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
   if (state.framed && !state.relayAckCommitted && state.brokerRedeliveries === 0)
     candidates.push({ event: "broker-redeliver", generation, occurrence: 1 });
@@ -3160,6 +3161,33 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
  * command, known result or nonwithdrawable live host hold, attempt by attempt, and its answer
  * names each withdrawn attempt (`withdrawn_attempts`).
  */
+/** In a pane, a Stop left unknown a Send whose line its cancel could not reach, and its answer has
+ *  gone: only named orders press a second Stop, whose cancel reaches that line, and only before the
+ *  Send's cannot-tell reply is asked. */
+function secondStopReaches(state: OrderModelState, variant: OrderVariant): boolean {
+  return (
+    variant.host === "claude" &&
+    variant.mode === "bridge" &&
+    variant.kind === "plain" &&
+    state.stops.length === 1 &&
+    (state.restoredHanding === "marked" || state.restoredHanding === "due") &&
+    !state.requests.some(
+      (request) => attemptOf(state, request) === state && request.purpose === "cannot-tell"
+    ) &&
+    state.lineUnreached &&
+    !state.stopAnswerPending &&
+    !state.savesRefused
+  );
+}
+/** The bridge removes untaken the line of a Send a Stop left unknown, which withdraws it, and the
+ *  Stop's answer names it. */
+function removedMarkWithdrawn(state: OrderModelState): void {
+  state.restoredHanding = "none";
+  state.cannotTell = false;
+  state.withdrawn = true;
+  state.hostHandoffComplete = true;
+  state.frameHolds = false;
+}
 function stopSession(state: OrderModelState, variant: OrderVariant): void {
   state.stops.push(state.generation);
   state.stopGeneration = state.generation;
@@ -3375,6 +3403,11 @@ export function advanceOrderState(
         state.cannotTell = true;
       break;
     case "stop":
+      // By a second Stop the line the first one's cancel could not reach has come to the bridge.
+      if (state.stops.length === 1 && secondStopReaches(state, variant)) {
+        state.lineUnreached = false;
+        removedMarkWithdrawn(state);
+      }
       stopSession(state, variant);
       break;
     case "stop-save-fails":
