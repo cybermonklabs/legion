@@ -75,6 +75,7 @@
     "@axe-core/playwright": "^4.14.0",
     "@datadog/browser-rum-slim": "7.19.0",
     "@legion/cipher-client": "workspace:*",
+    "@legion/design": "workspace:*",
     "@nats-io/jetstream": "3.5.0",
     "@nats-io/kv": "3.5.0",
     "@nats-io/nats-core": "3.5.0",

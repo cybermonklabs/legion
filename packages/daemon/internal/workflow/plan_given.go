@@ -308,7 +308,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -542,14 +542,11 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 
 // definesRefusedRole says whether fact's version changes task, a task of stored that runs, in
 // nothing but the definition of the role of the step it stands at, where the engine refused that
-// step's start because the deployment no longer defines the role or lists its model
-// (Walk.lostWork, refuseLostStart), and the version's definition lets the step start: no agent
-// works that step, so the version that defines its role under the same name is taken, and the
-// start the core owes starts once the version is written (afterVersion, CoreEvents.HandBack). The
-// definition is compared with the one held, the plan in force, gives the role, or none
-// (plan.RunningChange of the version with held's definition of the role). A version that runs the
-// step as another role still changes the running task beyond its text and is refused, since the
-// start the core owes names the role, and so is one whose definition leaves the step lost.
+// step's start because the deployment no longer lists its model (Walk.lostWork, refuseLostStart).
+// No agent works that step, so a version that keeps its role and replaces the unavailable model
+// is taken. It starts on the original obligation once the version is written (CoreEvents.HandBack).
+// Compare the rest of the plan with the current role definition restored: an owed start names
+// its role, so this exception must not allow the version to change the step's role.
 func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
@@ -721,10 +718,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
-// once the work started, each start of a step that the engine refused because the deployment no
-// longer defined its role or model, and that the core still owes, starts where the version defines
-// that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
-// start's own obligation.
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)

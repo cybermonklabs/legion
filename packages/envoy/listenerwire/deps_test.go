@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // listenerwire imports the standard library, httpoutage, the outage rule Outage reads, and
@@ -20,7 +21,7 @@ func TestListenerwireImportsOnlyTheStandardLibraryHttpoutageAndNative(t *testing
 	allowed := []string{"github.com/sjawhar/envoy/httpoutage", "github.com/sjawhar/envoy/listenerwire/native"}
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
