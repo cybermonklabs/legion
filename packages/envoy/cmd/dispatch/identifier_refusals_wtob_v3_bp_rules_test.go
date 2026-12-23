@@ -605,18 +605,19 @@ func wtobV3TestWB59(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB60 holds each side's own build's announcement row, as run
-// 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded it in r4/cause/*/cut: B's row its two
-// lists, where W's lacks both columns, and each row its own build's tuple_kinds, W's 18 kinds and
-// B's 19, attests the one B adds. Each side's answer carries its stack's build, which the
-// comparator holds the row's commit to.
+// wtobV3TestWB60 holds each side's own build's announcement row: B's row its two lists, the emits
+// run 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded in r4/cause/*/cut and the
+// emits_fields field B d00d0711 adds (wtobWB60Fields), where W's lacks both columns, and each row
+// its own build's tuple_kinds as that run recorded them, W's 18 kinds and B's 19, attests the one
+// B adds. Each side's answer carries its stack's build, which the comparator holds the row's
+// commit to.
 func wtobV3TestWB60(t *testing.T) {
-	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "ccd91893fa34555c182f7d76a900ce083359971d", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
+	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "d00d0711341df8d9c0551ca3261a506646c8ac75", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
 	const announcements = "server_build_announcements"
 	wKinds := []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask", "has_kind",
 		"in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
 	bKinds := slices.Insert(slices.Clone(wKinds), 1, any("attests"))
-	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{}
+	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{"handoff.recorded:waits_for"}
 	columns := func(commit string, kinds []any, lists ...any) map[string]any {
 		row := map[string]any{"commit": commit, "tuple_kinds": kinds}
 		if len(lists) == 2 {
@@ -657,6 +658,7 @@ func wtobV3TestWB60(t *testing.T) {
 		for name, tc := range map[string]nearMiss{
 			"other emits":                        {w, bSide(columns(own, bKinds, []any{"step.recorded"}, fields)), "B's own build's announcement lists emits"},
 			"null emits_fields":                  {w, bSide(columns(own, bKinds, emits, nil)), "B's own build's announcement lists emits"},
+			"ccd91893's empty emits_fields":      {w, bSide(columns(own, bKinds, emits, []any{})), "B's own build's announcement lists emits"},
 			"B's own row without the lists":      {w, bSide(columns(own, bKinds)), "lacks emits and emits_fields"},
 			"another build's row with the lists": {wSide(columns(third, wKinds)), bSide(columns(third, wKinds, emits, fields)), "lists what it emits"},
 			"the columns on W":                   {wSide(columns(wOwn, wKinds, emits, fields)), b, "W's server_build_announcements row holds"},

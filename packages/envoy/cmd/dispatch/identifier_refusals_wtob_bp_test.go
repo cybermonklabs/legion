@@ -915,11 +915,12 @@ func wtobWB59Written(c *identifierWToBCase, b *identifierRequestEffectDelta, row
 // ---- WB-60: B' lists in its build announcement the events it emits ----
 
 // wtobWB60Emits and wtobWB60Fields are the lists B's announcer writes in its own build's row
-// (startup/started.go:251-254 at B ccd91893; model.RecordEventTypes and RecordEventFields,
-// model/model.go:4583,4589).
+// (startup/started.go:251-254 at B ccd91893; model.RecordEventTypes, model/model.go:4583 at
+// ccd91893; RecordEventFields, model/model.go:4664 at B d00d0711: handoff.recorded's waits_for,
+// which 05bd599272 (#12195) adds).
 var (
 	wtobWB60Emits  = []any{model.StepRecordedEventType, model.PlanRecordedEventType}
-	wtobWB60Fields = []any{}
+	wtobWB60Fields = []any{"handoff.recorded:waits_for"}
 )
 
 // wtobWB60WTupleKinds and wtobWB60BTupleKinds are the tuple_kinds each build's announcer writes in
