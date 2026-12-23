@@ -457,17 +457,20 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 }
 
 // reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
-// executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no wake of
-// that architect is to be made or awaited, and no earlier notice of that architect fences it. A
-// fenced row answers the fencing row, which a seek runs first (clearFence).
+// executor reads it (deliverNotice): the row still stands and its logical notice has not ended
+// (readSoughtCatchUp), a newer catch-up does not supersede it, its architect did not stop with its
+// finished tree, no wake of that architect is to be made or awaited, and no earlier notice of that
+// architect fences it. A fenced row answers the fencing row, which a seek runs first (clearFence).
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
-	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
-	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {
+	issue, tree, owed, err := r.readSoughtCatchUp(c)
+	if errors.Is(err, errNoticeUnroutable) {
 		return false, 0
 	}
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
+	}
+	if !owed {
+		return false, 0
 	}
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
 	if err != nil {
@@ -488,6 +491,38 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, earlier
 	}
 	return true, 0
+}
+
+// readSoughtCatchUp reads in one repeatable-read, read-only transaction what reachesItsPublish
+// weighs of c, as the executor's own read reads it (readNoticeTree): whether its publish is still
+// owed, and if so its issue, its tree's route (readNoticeRoute) and the tree's earlier notices
+// (record.Store.EarlierNotices). It asks for no lease: a seek weighs a candidate before any claim
+// leases it, and the executor's lease check (stillOwed, record.Store.OutboxSendState) refuses the
+// empty token of an unleased row, so it would read every such candidate as gone.
+func (r *keptRun) readSoughtCatchUp(c keptSoughtCatchUp) (record.Issue, treeSnapshot, bool, error) {
+	var issue record.Issue
+	var tree treeSnapshot
+	var owed bool
+	err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		// A row finished with no end marker reads as not ended (record.NoticeSendState reads the
+		// logical notice alone), so the row itself is read too.
+		if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where id = $1)", c.row.ID).Scan(&owed); err != nil || !owed {
+			return err
+		}
+		state, err := record.NoticeSendState(ctx, tx, c.telling())
+		if err != nil {
+			return err
+		}
+		if owed = !state.Ended; !owed {
+			return nil
+		}
+		if issue, tree.noticeRoute, err = r.runner.readNoticeRoute(ctx, tx, c.row.Issue, map[string]noticeRoute{}); err != nil {
+			return err
+		}
+		tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, c.row.ID)
+		return err
+	})
+	return issue, tree, owed, err
 }
 
 // keptPlanRows is the rows a lane could claim now (claimable) as one seek's plan reads them: read
@@ -900,7 +935,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 // architect (relaunchAfterRefusal); and for the held tree it leaves out the death of the process in
 // a task's turn (deathInTheTasksTurn), the root's park (park) where the held tree is the root, and
 // the adoption of the queued root into it (adoptQueued) (spentHoldOn). Every other step stays. So
-// nothing but the spent branch's own hand-over (spentKept) names what the spent copy claimed: with
+// nothing but the spent branch's own hand-over (spentKeptIn) names what the spent copy claimed: with
 // that hand-over its fresh catch-up tells it, and without it the decision is left with nothing to
 // tell it, which held reports.
 func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
@@ -943,7 +978,7 @@ func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
 // claim holds its role, has said it is ready on that launch, and the workflow has been told that
 // ready (readyFactEnabled), so no ready of that architect is coming that would name what c claims,
 // and the re-hold does not find it stopped with its tree (reholdNotice's stoppedWithTree). Without
-// the spent branch's hand-over (spentKept), what c claims would then wait for that architect's next
+// the spent branch's hand-over (spentKeptIn), what c claims would then wait for that architect's next
 // launch, which may never come.
 func (r *keptRun) holdsItsLaunch(c keptSoughtCatchUp) bool {
 	held := r.runner.supervisedClaim(c.tree.token)

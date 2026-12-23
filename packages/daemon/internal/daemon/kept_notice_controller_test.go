@@ -36,12 +36,15 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 		absent        bool
 		failedForward bool
 		controller    int
+		// ends is whether the first run ends the notice locally (noticeEndedLocally) for settle to
+		// finish.
+		ends bool
 	}{
-		{"its_architect_failed", supervise.StateFailed, "", false, true, false, 1},
-		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, 1},
-		{"its_tree_lingers_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, false, 1},
-		{"failed_forward_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, true, 1},
-		{"control:_its_architect_holds_its_role", supervise.StateWorking, "", false, false, false, 0},
+		{"its_architect_failed", supervise.StateFailed, "", false, true, false, 1, true},
+		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, 1, true},
+		{"its_tree_lingers_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, false, 1, true},
+		{"failed_forward_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, true, 1, false},
+		{"control:_its_architect_holds_its_role", supervise.StateWorking, "", false, false, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -85,10 +88,19 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			} else {
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-				// The row runs twice, as a run whose finish was lost runs again.
-				for range 2 {
-					if err := runner.notice(ctx, row, kept); err != nil {
-						t.Fatalf("run the workspace-kept notice: %v", err)
+				// The row runs twice, as a run whose finish was lost runs again. A first run that ends
+				// the notice commits that end with the controller's copy (endUndeliveredNotice), so the
+				// repeat observes the end (bare record.ErrNoticeEnded) rather than making it.
+				for attempt := range 2 {
+					err := runner.notice(ctx, row, kept)
+					if tc.ends && attempt > 0 {
+						if !errors.Is(err, record.ErrNoticeEnded) || endsLocally(err) {
+							t.Fatalf("run the workspace-kept notice again = %v, want the bare record.ErrNoticeEnded of a row that observed its end, not noticeEndedLocally", err)
+						}
+						continue
+					}
+					if endsLocally(err) != tc.ends || !tc.ends && err != nil {
+						t.Fatalf("run the workspace-kept notice = %v, want it ended locally %v (noticeEndedLocally)", err, tc.ends)
 					}
 				}
 			}

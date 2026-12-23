@@ -28,6 +28,9 @@ import type { DispatchEnvironment } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
 import type { EnvoyEnvironment } from "../envoy-settings";
 
+/** The public JWK carried in an exchange proof, independent of the consumer's DOM libraries. */
+type ProofHeader = { readonly jwk: Readonly<Record<string, unknown>> & { readonly kty: string } };
+
 /** A server a test starts, which the calling file's `afterEach` stops. */
 interface Stoppable {
   stop: (closeActive?: boolean) => void;
@@ -224,14 +227,14 @@ export function natsBrokerStandIns(prefix: string) {
             { status: 400 }
           );
         }
-        let header: { readonly jwk: JsonWebKey };
+        let header: ProofHeader;
         try {
           header = JSON.parse(
             Buffer.from(
               (request.headers.get("DPoP") ?? "").split(".")[0] ?? "",
               "base64url"
             ).toString()
-          ) as { readonly jwk: JsonWebKey };
+          ) as ProofHeader;
         } catch {
           state.badProofs += 1;
           return Response.json(

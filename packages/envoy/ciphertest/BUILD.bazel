@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/brokertokens",
     ],
 )

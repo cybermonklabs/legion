@@ -91,6 +91,12 @@ Where the architect's copy ends with no delivery, the `outcome` of its record be
 
 - `the listener could not forward it (<why>), and it was sent again the most times a notice is`
 
+- `the message bus stream refused the notice (<detail>)`
+
+- `the listener refused the notice (refused with status <status> and code <code>)`, or `the listener refused the notice (refused with status <status> and no code)` where the answer names no code
+
+- `the listener refuses the notice however often it is sent`
+
 A listener's report of a failed forward after the publish takes back the record's `delivered`.
 While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
 Where no copy is queued, the record says why the notice was not delivered.

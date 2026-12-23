@@ -13,7 +13,9 @@ go_library(
     ],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/httpwait",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -43,4 +45,13 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
     ],
+)
+
+# The captured listener answer packages/pi-shared/src/legion-claim-core.test.ts reads as the 409 to a
+# claim whose write the stream refused. Gazelle does not see a runtime file read, so pi-shared's
+# test data names it.
+# keep
+exports_files(
+    ["testdata/publish/409-stream-refused.json"],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )

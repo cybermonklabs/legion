@@ -2,7 +2,7 @@ import { shorterInterval } from "./shorter-interval";
 import type { StallLimitsLog } from "./stall-limits";
 
 /**
- * The first wait before a role claim the listener answered 503 is made again
+ * The first wait before a role claim the listener asked for again is made again
  * (`claimRoleAgainOnBusy`, `src/legion-claim-core.ts`), which each later wait doubles up to that
  * module's cap.
  *

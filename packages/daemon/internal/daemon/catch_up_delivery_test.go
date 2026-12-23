@@ -67,18 +67,27 @@ func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int
 }
 
 // deliver leases the one queued catch-up of LEGION-1 and runs it as a lane does, returning the
-// payload the row holds and every notice the run published.
+// payload the row holds and every notice the run published. The run must answer nothing.
 func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice) {
 	t.Helper()
-	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
-	if err := d.runner.notice(context.Background(), leased, queued); err != nil {
+	queued, published, err := d.attempt(t)
+	if err != nil {
 		t.Fatalf("deliver the catch-up: %v", err)
 	}
+	return queued, published
+}
+
+// attempt is deliver handing back what the run answered, for a case whose run ends the row rather
+// than publishing it.
+func (d *catchUpDelivery) attempt(t *testing.T) (record.Notice, []record.Notice, error) {
+	t.Helper()
+	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	err := d.runner.notice(context.Background(), leased, queued)
 	var published []record.Notice
 	for _, sent := range d.publisher.published() {
 		published = append(published, sent.payload.(record.Notice))
 	}
-	return queued, published
+	return queued, published, err
 }
 
 // The replay of dispatch://INFRA-2819. A catch-up was composed when the architect's claim was ready
@@ -261,7 +270,10 @@ func TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded(
 		return recordtest.WriteIssue(ctx, tx, d.records, *stored)
 	})
 
-	queued, published := d.deliver(t)
+	queued, published, err := d.attempt(t)
+	if !endsLocally(err) {
+		t.Fatalf("deliver the catch-up = %v, want the superseded catch-up ended locally (noticeEndedLocally)", err)
+	}
 	if queued.CatchUp.Generation != 1 {
 		t.Fatalf("the queued catch-up is of generation %d, want 1", queued.CatchUp.Generation)
 	}
@@ -598,7 +610,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	// The lane retries the row whose run failed, and the digest of version 9 settles the step
 	// before the retry.
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
+		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: w.now, LastError: lost.Error()})
 	})
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)

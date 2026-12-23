@@ -34,7 +34,7 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	//
 	// The lock takes no row: a lane finishing a catch-up deletes its row and then waits on the
 	// decisions it claimed, which the callers of this drop have locked first (workflow.Adopt and
-	// spentKept lock them through UnclaimedKept before they queue a catch-up), so a row lock here
+	// spentKeptIn lock them through UnclaimedKept before they queue a catch-up), so a row lock here
 	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
@@ -43,20 +43,50 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	eligible := `kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> ''))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
+			and live.lease_token <> ''))`
+	args := []any{string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix}
+	// Decide which groups are eligible before taking their keys. In particular, never wait for a
+	// finishing leased kept telling's key while the caller holds the decisions that finish needs.
+	candidates, err := tx.Query(ctx, `select id from outbox where `+eligible+` order by id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	picked, err := pgx.CollectRows(candidates, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	if err := lockNoticeRows(ctx, tx, picked); err != nil {
+		return nil, err
+	}
+	args = append(args, picked)
+	rows, err := tx.Query(ctx, `delete from outbox where `+eligible+` and id=any($5)
+		returning id, `+noticeLogicalID, args...)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type droppedNotice struct{ id, logical int64 }
+	dropped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (droppedNotice, error) {
+		var dropped droppedNotice
+		err := row.Scan(&dropped.id, &dropped.logical)
+		return dropped, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the dropped catch-ups of %s: %w", issue, err)
+	}
+	ids := make([]int64, 0, len(dropped))
+	for _, row := range dropped {
+		// Every key was taken before the DELETE, so this writes no marker for a group skipped
+		// by the actual delete and takes no new lock after an outbox-row lock.
+		if err := endLogicalNotice(ctx, tx, row.logical, row.id, time.Now().UTC()); err != nil {
+			return nil, err
+		}
+		ids = append(ids, row.id)
 	}
 	return ids, nil
 }

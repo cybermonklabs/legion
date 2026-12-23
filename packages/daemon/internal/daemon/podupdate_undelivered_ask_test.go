@@ -414,6 +414,7 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 	rig.tick()
 	row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
+	row = claimStoredOutboxRow(t, rig.lane, row)
 
 	// The implementer's machine is held inside a Resume: it holds its own lock for the whole
 	// call, as a relaunch into a pod being built does.
@@ -499,6 +500,7 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
+	row = claimStoredOutboxRow(t, rig.lane, row)
 
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()

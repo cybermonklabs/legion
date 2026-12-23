@@ -98,6 +98,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",

@@ -65,7 +65,7 @@ test("an Envoy call gives its credential the attempt less the request's reserve,
         });
         return promise;
       },
-      stale: () => {},
+      stale: () => false,
       secret: () => "",
     },
   });
@@ -97,7 +97,7 @@ test("a send the auth gate refused for want of the credential that could not be 
       });
       return promise;
     },
-    stale: () => {},
+    stale: () => false,
     secret: () => "",
   };
   const answers: Response[] = [];
