@@ -72,8 +72,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// walkSecondAgent is the token of a numbered agent of role on issue, the role's numbered name
-// (claim.NumberedAgentName): a second claim of the role beside its own token (record.Run.Claim).
 func walkSecondAgent(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -83,8 +81,6 @@ func walkSecondAgent(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// rowNamesClaim is whether a supervise row of op queued for issue names want, the claim it acts on
-// (record.SuperviseRequest.ClaimOf, as the executor reads it).
 func rowNamesClaim(t *testing.T, pool *pgxpool.Pool, issue, op string, want claim.Token) bool {
 	t.Helper()
 	for _, req := range superviseRowsOf(t, pool, issue, op) {
@@ -96,10 +92,6 @@ func rowNamesClaim(t *testing.T, pool *pgxpool.Pool, issue, op string, want clai
 	return false
 }
 
-// suspendReachesSecondClaim seeds an issue whose implementer role holds two stored claims — the
-// role's own and a numbered agent's — and checks that Engine.suspend enqueues a suspend row naming the
-// second claim (claimTargets reaches every stored claim of the role). A suspend narrowed to the
-// role's own token would name it in no row, and the second claim would run on.
 func suspendReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -118,10 +110,6 @@ func suspendReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// retireTaskReachesSecondClaim seeds a root in implementing with an open Dispatch child, whose
-// implementer step's open run a numbered agent works, and checks that the
-// admission pass's stop (StopForChildren) enqueues a retire_task row naming that claim. A read
-// narrowed to the role's own token would name it in no row, and the numbered agent would run on.
 func retireTaskReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,14 +137,6 @@ func retireTaskReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// queuedReadmissionReachesSecondClaim seeds a root in implementing whose implementer step a
-// numbered agent works (its open run names the implementer-2 claim), with that claim's start of
-// implementing queued under a person's re-admission and naming its own claim, as started and
-// StartPromotedWorker queue it, and an open Dispatch child. The admission pass's stop
-// (StopForChildren) holds the start, and the hold keeps its re-admission (queuedReadmission) for
-// the return's start. A read of the queued start by the role's own token matches no row of the
-// second claim, so the hold would keep no re-admission, and the return's start of the numbered
-// agent would wait out the hour of its failed launches.
 func queuedReadmissionReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,9 +170,6 @@ func queuedReadmissionReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// stepStopReachesSecondClaim stops a task at testing whose tester step a numbered agent works, and
-// checks that stopTask's step_stop names that claim. A read narrowed to the role's own token would
-// name it in no row, and the numbered agent's process would run on.
 func stepStopReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -212,11 +189,6 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lookLifeSecondAgent seeds a merging child whose ended tester run names its numbered
-// agent, then applies its merge and close to open a production check. The look's start, retirement
-// and check close must each reach that ended run's claim, not the tester's own token. The numbered
-// run is the latest run of the tester's place: it starts after the runs the merging seed wrote
-// (recordtest.SeedAt starts them minutes before now), as a later start of a place always does.
 func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	t.Helper()
 	rig := newCheckRig(t)
@@ -233,9 +205,6 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	return rig, want
 }
 
-// lookStartReachesSecondClaim checks that the production check's look start (lookStart) names the
-// second claim that worked the checking role's ended run. Replacing lookStart's checkWorkerNamed
-// call with the role's open-run worker is the negative control: an open-run reader misses the ended tester run.
 func lookStartReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -244,15 +213,6 @@ func lookStartReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lookRetirementReachesSecondClaim checks that the look's retirement (retireLook, driven by the
-// check's pass) names the second claim that worked the checking role's ended run. The pass
-// retires the look twice, and both retire_look rows come out of retireLook's one enqueue: the
-// report's names the claim the report carries (checkReported's reported token), and the check's
-// close names the claim of the checking run at the check's generation (markCheckClosed,
-// checkWorkerNamed). A control that narrowed checkWorkerNamed alone would leave the report's row
-// naming the second claim, so the negative control narrows that enqueue to the role's own token
-// (the retire_look row names no claim: Claim "" in place of named): no retire_look row then
-// names the numbered claim, and the look's task would stay on it.
 func lookRetirementReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -264,11 +224,6 @@ func lookRetirementReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// checkCloseReachesSecondClaim checks that the check's close (closeCheck's issue_close, driven by
-// the pass) names the second claim that works the checking role's step, and no other row does
-// before it: the issue's close at the merge spares that claim (leave's spare of the checking role's
-// step worker), so the issue_close that names it is closeCheck's alone. Replacing checkClosed's
-// checkWorkerNamed call with the role's open-run worker is the negative control: it names the role's own token.
 func checkCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -346,13 +301,6 @@ func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 	}
 }
 
-// retroEndSparesSecondClaim opens the retro after the issue's close on the second claim that works
-// the checking role's step of its open production check, as the retro's agent
-// (record.RunRetro.Agent), and checks that the retro's end at its report (finishRetroAfterClose's
-// stopIssueAfterRetro) queues no issue_close of that claim: the check's close stops it
-// (closeCheck), and the check's looks run on it until then. A read narrowed to the role's own token
-// would find the retro's agent working no open check, and the retro's end would close the claim by
-// its slot (`tester-2`).
 func retroEndSparesSecondClaim(t *testing.T) {
 	t.Parallel()
 	rig, want := lookLifeSecondAgent(t)
@@ -362,8 +310,6 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		// A run the record holds no row of gets its start at the retro's first, on the line of the
-		// release before, as the workflow's markRunStartedAtRetro writes it; a row it holds keeps it.
 		if err := records.MarkRunStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened, false); err != nil {
 			return err
 		}
@@ -418,9 +364,6 @@ func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	}
 }
 
-// seedTwoImplementerClaims stores issue and two claims of its implementer role — the role's own
-// token and a numbered agent's — both suspended, and answers the numbered agent's token: the state a
-// walk's row seeds to check a request reaches the second claim.
 func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue) claim.Token {
 	t.Helper()
 	ctx := context.Background()
@@ -442,10 +385,6 @@ func seedTwoImplementerClaims(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	return second
 }
 
-// stopLeftTreeReachesSecondClaim seeds a child carried into another tree, still holding two claims
-// of its implementer role in the old tree, and checks that StopLeftTree's old-tree suspend names the
-// second claim. A read narrowed to the role's own token would name it in no suspend row, and the
-// numbered agent's claim would run on in the old tree.
 func stopLeftTreeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -464,9 +403,6 @@ func stopLeftTreeReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// leaveReachesSecondClaim seeds a child that leaves the workflow blocked, holding two claims of its
-// implementer role, and checks that its leave's close (leave's everyClaim) names the second claim in
-// a suspend row. A read narrowed to the role's own token would name it in no suspend row.
 func leaveReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -493,11 +429,6 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lingeringTreeOfTwoClaims seeds a root in merging and its member in implementing,
-// holding two claims of its implementer role (seedTwoImplementerClaims), and begins the root's
-// linger as the root's close does (beginLinger): the state both walks of the linger read, the
-// suspend of the member's claims and, at the linger's expiry, the tree's close (closeTreeRows). It
-// answers the pool, the engine, the root, the member and the numbered agent's token.
 func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -522,9 +453,6 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 	return pool, engine, root, member, second
 }
 
-// beginLingerReachesSecondClaim seeds a root whose tree begins lingering with a member holding two
-// claims of its implementer role, and checks that beginLinger's suspend of the member's claims names
-// the second claim. A read narrowed to the role's own token would name it in no suspend row.
 func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
@@ -533,14 +461,6 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lingerCloseReachesSecondClaim applies the expiry of the linger lingeringTreeOfTwoClaims begins
-// (intake.LingerExpired, under the event id the outbox's linger_close row applies it by) and
-// checks that the tree's close (lingerExpired's closeTreeRows) queues, for the root generation
-// whose linger it closes, a tree_close of the member's second claim beside the one of the role's
-// own claim: the close writes one row for each stored claim of the member (claimTargets), naming
-// the claim where it is not its role's own token. A close whose rows named the role's own token
-// for every target would close the own claim twice and leave the numbered agent's claim running
-// in the tree the close deletes.
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
@@ -567,17 +487,6 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// suspendedOwnerReachesSecondClaim seeds an issue whose one running step a numbered agent of its
-// role works — the step's open run is that agent's claim — beside the role's own claim, which
-// works no step, both stored suspended, and applies each fact that starts the suspended owners of
-// the project's unfinished phases in running trees (suspendedPhaseOwners, whose read of the stored
-// suspended claims by token is suspendedRuns'): the boot's resume by rule of a claim the daemon
-// suspended (booted), at an implementer's step, and the cutover's repair of a merger the idle
-// release left released (cutoverMergerRepair), at the merge. The two share that read and the
-// start they build (startSuspendedOwner), and each picks its owners by terms of its own. Each must
-// queue one rule resume naming the second claim and no start of the role's own claim. A read of
-// the suspended claims narrowed to the role's own token answers no suspended owner of the step, so
-// neither fact starts the numbered agent, which stays suspended with its step's work undone.
 func suspendedOwnerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -621,12 +530,6 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// seedBootsSuspendedStep is the boot's case of suspendedOwnerReachesSecondClaim, as
-// TestTheBootResumesEachTasksSuspendedClaimOfOneRole seeds its tasks: the root holding a slot in
-// implementing, its one task a at the implementer's step, which the plan gives the numbered agent
-// implementer-2 and whose open run is that agent's claim, raised at entry 1, and the role's own
-// claim beside it, each suspended by the daemon's rule (seedSuspendedAgent). It answers the engine
-// and the boot's fact under its event id.
 func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -643,14 +546,6 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
 }
 
-// seedCutoversReleasedMerge is the cutover's case of suspendedOwnerReachesSecondClaim:
-// the issue in merging on its one-task plan `implementer reviewer`, its pull request #42 open,
-// the merge's open run on the numbered merger merger-2, as
-// TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun seeds one, started after the runs
-// the merging seed wrote, the merger's row of the merge holding a READY head, and the merger's own
-// claim and merger-2's both left released by the idle release (seedReleasedAgent) with no backstop
-// armed: the merger the `awaiting_merge` cutover left stopped. The repair reads the backstops from
-// the pod records (Config.Pods). It answers the engine and the repair's fact under its event id.
 func seedCutoversReleasedMerge(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Merging)
@@ -667,10 +562,6 @@ func seedCutoversReleasedMerge(t *testing.T, pool *pgxpool.Pool) (*Engine, strin
 	return engine, "cutover-merger-repair:LEGION", intake.CutoverMergerRepair{}
 }
 
-// seedReleasedAgent records the claim of agent on key, a root, as a claim of role the idle release
-// left suspended as `released`, the one suspension the cutover's repair of a stopped merger acts on
-// (cutoverMergerRepair), as seedSuspendedAgent records one the daemon's rule suspended, and
-// answers its token (agentClaim).
 func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent claim.Agent) claim.Token {
 	t.Helper()
 	token := agentClaim(t, key, agent)
@@ -683,17 +574,6 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 	return token
 }
 
-// settlementWakeReachesSecondClaim seeds the wake rig's root on a plan of two tasks, a and b,
-// each running at its implementer's step: a's agent the role's own name, whose open run is the
-// role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
-// each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
-// the issue's pull request, whose branch no one task holds, wakes the worker of each step that
-// takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each task, whose
-// worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
-// claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
-// worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
-// implementer-2's claim released with its step's settlement untold. Task z, needing a and b and
-// not started, is the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 func settlementWakeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -735,15 +615,6 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// claimTargetsFallbackReachesSecondClaim seeds an issue in implementing whose implementer's step
-// the numbered agent implementer-2 works (the step's open run is that agent's claim, seedStepRun)
-// while the role's own claim is the role's one stored claim: a start already past its fences brings
-// the agent's claim up after a walk reads the stored claims. claimTargets gives each stored claim a
-// target and, in its second loop, each role whose step's worker (RoleWorker) is none of the stored
-// claims a target by that worker, named. So Engine.suspend of the implementer queues a suspend row
-// of the role's own stored claim and one naming implementer-2's claim. A worker read narrowed to the
-// role's own token finds the own claim already reached and queues no row of implementer-2's, which
-// runs on once it comes up.
 func claimTargetsFallbackReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

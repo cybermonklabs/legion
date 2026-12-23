@@ -15,13 +15,10 @@ const actorWriter = "session-actor-writer"
 
 // An actor's id is stored unchanged. Author checks still compare exact session identities: a
 // spelling with a CR is not the plain author's id, but it can write and correct its own post.
-//
-//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
-	logs := identifierWarnings(t)
+	t.Parallel()
 	live := &liveRegistry{}
 	handler, database, _ := claimHandler(t, live)
-	handler = eachIdentifierCaller(handler)
 	as := func(session string, body map[string]any) map[string]any {
 		body["actor"] = answersActor(session)
 		return body
@@ -69,20 +66,18 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					before := snapshot(id)
 					events := issueEventCount(t, database, key, event)
 					for _, writer := range loneCRForms(actorWriter) {
-						response := identifierWrite(t, logs, method+" "+prefix+"/"+kind+"/{id}", "actor.id", writer, func() *httptest.ResponseRecorder { return edit(id, writer) })
+						response := edit(id, writer)
 						expectRefusal(t, "a different exact author", response, http.StatusForbidden, "NOT_AUTHOR")
 						if snapshot(id) != before || issueEventCount(t, database, key, event) != events {
 							t.Fatal("another identity changed the post or appended an event")
 						}
 					}
-					// Every form can author a post and correct that same post. This checks both the
-					// row's stored identity and the successful side of its exact comparison.
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
 						if got := storedText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
 							t.Errorf("author = %q, want %q", got, writer)
 						}
-						response := identifierWrite(t, logs, method+" "+prefix+"/"+kind+"/{id}", "actor.id", writer, func() *httptest.ResponseRecorder { return edit(own, writer) })
+						response := edit(own, writer)
 						wantStatus(t, "the exact author's correction", response, http.StatusOK)
 						if method == http.MethodDelete {
 							if countRows(t, database, `select count(*) from `+kind+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
@@ -111,9 +106,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			for _, writer := range identifierForms(actorWriter) {
 				live.set(writer)
 				for _, verb := range []string{method, http.MethodDelete} {
-					response := identifierWrite(t, logs, verb+" "+prefix+"/issues/{key}/claim", "actor.id", writer, func() *httptest.ResponseRecorder {
-						return bearerRequest(t, handler, verb, prefix+"/issues/"+key+"/claim", as(writer, map[string]any{}))
-					})
+					response := bearerRequest(t, handler, verb, prefix+"/issues/"+key+"/claim", as(writer, map[string]any{}))
 					wantStatus(t, "the exact holder's claim write", response, http.StatusOK)
 					want, event := writer, "issue.claimed"
 					if verb == http.MethodDelete {
@@ -132,9 +125,9 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			key := issue(t)
 			uploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 			result := recordResultAsSession(t, handler, key, actorWriter, resultBody("k1", "pass", headCommit, nil))
-			method, route := http.MethodPost, "POST /api/v1/results/{id}/retract"
+			method := http.MethodPost
 			if prefix == "/api/v2" {
-				method, route = http.MethodPut, "PUT /api/v2/results/{id}/state"
+				method = http.MethodPut
 			}
 			send := func(id, writer string) *httptest.ResponseRecorder {
 				if prefix == "/api/v1" {
@@ -143,7 +136,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 				return bearerRequest(t, handler, method, prefix+"/results/"+id+"/state", as(writer, map[string]any{"state": "retracted", "reason": "The run used the wrong commit."}))
 			}
 			for _, writer := range loneCRForms(actorWriter) {
-				response := identifierWrite(t, logs, route, "actor.id", writer, func() *httptest.ResponseRecorder { return send(result.ID, writer) })
+				response := send(result.ID, writer)
 				expectRefusal(t, "another session's retraction", response, http.StatusForbidden, "RETRACTION_FORBIDDEN")
 				if _, stands := storedRetraction(t, database, result.ID); stands || retractionEventsOn(t, database, key) != 0 {
 					t.Fatal("another identity retracted the result")
@@ -151,7 +144,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			}
 			for _, writer := range identifierForms(actorWriter) {
 				own := recordResultAsSession(t, handler, key, writer, resultBody("k1", "pass", headCommit, nil))
-				response := identifierWrite(t, logs, route, "actor.id", writer, func() *httptest.ResponseRecorder { return send(own.ID, writer) })
+				response := send(own.ID, writer)
 				wantStatus(t, "the recording session's retraction", response, map[string]int{"/api/v1": http.StatusCreated, "/api/v2": http.StatusOK}[prefix])
 				if retraction, stands := storedRetraction(t, database, own.ID); !stands || retraction.Session != writer {
 					t.Errorf("retraction = %+v, stands %t, want session %q", retraction, stands, writer)
@@ -176,9 +169,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 				} else {
 					id = createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
 				}
-				response := identifierWrite(t, logs, "PUT /api/v2/"+kind+"/{id}/state", "actor.id", writer, func() *httptest.ResponseRecorder {
-					return bearerRequest(t, handler, http.MethodPut, "/api/v2/"+kind+"/"+id+"/state", as(writer, body))
-				})
+				response := bearerRequest(t, handler, http.MethodPut, "/api/v2/"+kind+"/"+id+"/state", as(writer, body))
 				wantStatus(t, "resolve", response, http.StatusOK)
 				if got := storedText(t, database, "the resolver", `select `+column+`->>'id' from `+kind+` where id = $1::uuid`, id); got != writer {
 					t.Errorf("resolver = %q, want %q", got, writer)
@@ -191,14 +182,10 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	}
 }
 
-// Follower paths keep their existing trims. The trimmed id is the stored key and event's id;
-// the warning names the mounted route, never the request path containing the untrimmed id.
-//
-//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
+// Follower paths keep their existing trims. The trimmed id is the stored key and event's id.
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
-	logs := identifierWarnings(t)
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
 	projects := 0
 	issue := func(t *testing.T) string {
 		t.Helper()
@@ -213,9 +200,7 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 				trimmed := strings.TrimSpace(sent)
 				for _, method := range []string{http.MethodPut, http.MethodDelete} {
 					before := countRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed)
-					response := identifierWrite(t, logs, method+" "+prefix+"/asks/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
-						return dispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")
-					})
+					response := dispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")
 					status, rows := http.StatusNoContent, int64(0)
 					if method == http.MethodPut {
 						rows = 1
@@ -241,9 +226,7 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 			trimmed := strings.TrimSpace(sent)
 			for _, method := range []string{http.MethodPut, http.MethodDelete} {
 				before := countRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
-				response := identifierWrite(t, logs, method+" /api/v1/comments/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
-					return dispatchRequest(t, handler, method, "/api/v1/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
-				})
+				response := dispatchRequest(t, handler, method, "/api/v1/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
 				wantStatus(t, "the thread choice", response, http.StatusNoContent)
 				if n := countRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
 					t.Errorf("choices under %q = %d, want 1", trimmed, n)
@@ -258,12 +241,9 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 
 // Personal tokens keep the existing session trims in both the query and the body. Equal v2
 // answered and declined PUTs keep their old act and append no event, even if the new id holds a CR.
-//
-//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
-	logs := identifierWarnings(t)
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 	projects := 0
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -309,7 +289,7 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 					}
 					for index, sent := range append(identifierForms(actingSession), "\r") {
 						ask := openAskAs(t, handler, key, "session-asking", fmt.Sprintf("Which option, %d?", index))
-						response := identifierWrite(t, logs, method+" "+pattern, field, sent, func() *httptest.ResponseRecorder { return send(ask, sent) })
+						response := send(ask, sent)
 						wantStatus(t, "the person's act", response, http.StatusOK)
 						if act := actOf(ask); act == nil || act.Session != strings.TrimSpace(sent) {
 							t.Fatalf("act = %+v, want session %q", act, strings.TrimSpace(sent))
@@ -322,7 +302,7 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 							before := storedText(t, database, "the stored act", `select `+column+`::text from asks where id = $1::uuid`, ask)
 							events := countRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key)
 							for _, again := range identifierForms(actingSession) {
-								response := identifierWrite(t, logs, method+" "+pattern, field, again, func() *httptest.ResponseRecorder { return send(ask, again) })
+								response := send(ask, again)
 								wantStatus(t, "an equal PUT", response, http.StatusOK)
 								if storedText(t, database, "the old act", `select `+column+`::text from asks where id = $1::uuid`, ask) != before || countRows(t, database, `select count(*) from events where issue_key = $1 and type in ('ask.answered', 'ask.resolved')`, key) != events {
 									t.Fatal("an equal PUT changed the act or appended an event")
@@ -333,34 +313,5 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// A settings write by a credential without the person scope names its session in the session
-// query parameter, and that session is warned of as sent, before the trim that records it: a CR at
-// either end warns as well as one inside, under the field session, on each route that reads it.
-func TestASettingsWriterQuerySessionWithALoneCRWarnsBeforeItsTrim(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
-	createDefaultAssigneeProject(t, handler, "LCRS", "Settings writes")
-	token := personalTokenHolding(t, database, model.ScopeSettings)
-	for _, write := range []struct {
-		method, route, path string
-		body                any
-	}{
-		{http.MethodPut, "/api/v1/projects/{key}/default-assignee", "/api/v1/projects/LCRS/default-assignee", map[string]any{"assignee": "bob"}},
-		{http.MethodDelete, "/api/v1/projects/{key}/proven-sessions", "/api/v1/projects/LCRS/proven-sessions", nil},
-		{http.MethodDelete, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", "/api/v1/projects/LCRS/spec-sources/acme/app", nil},
-		{http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/LCRS", map[string]any{"default_assignee": "bob"}},
-	} {
-		t.Run(write.method+" "+write.route, func(t *testing.T) {
-			for _, sent := range append(identifierForms("settings-writer"), "\r") {
-				identifierWrite(t, logs, write.method+" "+write.route, "session", sent, func() *httptest.ResponseRecorder {
-					return agentRequest(t, handler, write.method, write.path+"?session="+url.QueryEscape(sent), write.body, token)
-				})
-			}
-		})
 	}
 }

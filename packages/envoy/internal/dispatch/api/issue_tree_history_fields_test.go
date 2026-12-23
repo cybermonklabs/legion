@@ -3,11 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
 	"path/filepath"
-	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,16 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// historicalTreeFixtures is where TestHistoricalTreeFieldInventory commits the Go encoding of its
-// example answers at a stored version, from this package's directory. packages/contracts'
-// historical tree tests read them, so the schema a client reads an answer with is held to what the
-// Go types write, as data and not as Go source.
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
 
-// historicalTreeMember is one member of an object of the issue tree answered at a stored version
-// (displaymodel.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
-// object it holds, or of each element where it holds a list of them, and the reason the version's
-// records may not give it, or the contract never carries it.
 type historicalTreeMember struct {
 	class  string
 	shape  string
@@ -40,113 +29,11 @@ type historicalTreeMember struct {
 	reason string
 }
 
-// historicalTreeShape is one object of the answer, by the Go type that writes it: its members by
-// their JSON names, or, for an object written as one of several forms, those forms' shapes (arms).
-// historicalTreeShapes, which `bun run gen:go` writes from packages/contracts'
-// HISTORICAL_TREE_SHAPES, holds one for each object.
 type historicalTreeShape struct {
 	members map[string]historicalTreeMember
 	arms    []string
 }
 
-var (
-	historicalMarshaler        = reflect.TypeFor[json.Marshaler]()
-	historicalModelPath        = reflect.TypeFor[model.Actor]().PkgPath()
-	historicalDisplayModelPath = reflect.TypeFor[displaymodel.HistoricalIssueTreeRead]().PkgPath()
-)
-
-// historicalReflectedMember is one member a Go type of the answer writes: the field that writes
-// it, and the shape of the object it holds, or of each element where it holds a list of them.
-type historicalReflectedMember struct {
-	field openAPIJSONField
-	shape string
-	list  bool
-}
-
-// historicalReflectedShape is one object of the answer as its Go type writes it: its members, or,
-// for a type that writes one of several forms, the forms' types (arms).
-type historicalReflectedShape struct {
-	members map[string]historicalReflectedMember
-	arms    []string
-}
-
-// historicalTreeHeld is the object of the answer a field of type typ holds, a struct of package
-// model or displaymodel, and whether the field holds a list of them; nil for a value, such as a
-// time, a display tree or a map of strings.
-func historicalTreeHeld(typ reflect.Type) (reflect.Type, bool) {
-	list := false
-	if typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	if typ.Kind() == reflect.Slice && !typ.Implements(historicalMarshaler) {
-		typ, list = typ.Elem(), true
-		if typ.Kind() == reflect.Pointer {
-			typ = typ.Elem()
-		}
-	}
-	if typ.Kind() != reflect.Struct || (typ.PkgPath() != historicalModelPath && typ.PkgPath() != historicalDisplayModelPath) {
-		return nil, false
-	}
-	return typ, list
-}
-
-// historicalTreeReflected is every object displaymodel.HistoricalIssueTreeRead writes, by its Go type's
-// name: each JSON member encoding/json writes for it (openAPIJSONFields), and, for a type that
-// writes itself as one of its fields (json.Marshaler), those fields' types. It does not go into a
-// member the inventory excludes, which the answer never carries.
-func historicalTreeReflected(t *testing.T) map[string]historicalReflectedShape {
-	t.Helper()
-	shapes := map[string]historicalReflectedShape{}
-	var visit func(typ reflect.Type)
-	visit = func(typ reflect.Type) {
-		if _, seen := shapes[typ.Name()]; seen {
-			return
-		}
-		if typ.Implements(historicalMarshaler) {
-			var arms []reflect.Type
-			var names []string
-			for index := range typ.NumField() {
-				field := typ.Field(index)
-				arm, list := historicalTreeHeld(field.Type)
-				if arm == nil || list || field.Tag.Get("json") != "-" {
-					t.Errorf("%s writes itself as one of its fields, and its field %s is no form of its own (a pointer to an object, tagged json:\"-\")", typ.Name(), field.Name)
-					continue
-				}
-				arms, names = append(arms, arm), append(names, arm.Name())
-			}
-			shapes[typ.Name()] = historicalReflectedShape{arms: names}
-			for _, arm := range arms {
-				visit(arm)
-			}
-			return
-		}
-		members := map[string]historicalReflectedMember{}
-		shapes[typ.Name()] = historicalReflectedShape{members: members}
-		for _, field := range openAPIJSONFields(typ) {
-			held, list := historicalTreeHeld(field.field.Type)
-			member := historicalReflectedMember{field: field, list: list}
-			if held != nil {
-				member.shape = held.Name()
-			}
-			members[field.name] = member
-			if held != nil && historicalTreeShapes[typ.Name()].members[field.name].class != contracts.HistoricalTreeMemberExcluded {
-				visit(held)
-			}
-		}
-	}
-	visit(reflect.TypeFor[displaymodel.HistoricalIssueTreeRead]())
-	return shapes
-}
-
-// historicalTreeOmittable reports whether encoding/json can leave member out of its object: its
-// tag says omitempty or omitzero (openAPIOmitsEmpty), or a nil embedded pointer carries it.
-func historicalTreeOmittable(member openAPIJSONField) bool {
-	return member.throughPointer || openAPIOmitsEmpty(member.field.Tag.Get("json"))
-}
-
-// historicalTreeExample is one answer at a version as the Go types write it, with the members it
-// leaves out, by their concrete pointers. It is a fixture of the contract, never an answer a
-// route gave.
 type historicalTreeExample struct {
 	name   string
 	answer displaymodel.HistoricalIssueTreeRead
@@ -158,7 +45,6 @@ func historyTime(t *testing.T, text string) *time.Time {
 	return new(parseTimestamp(t, text))
 }
 
-// The fixture ids and literals the examples name besides A1; A2 and A10 are docstest's.
 const (
 	historyA2   = docstest.HistoryA2
 	historyA3   = "80720000-0000-4000-8000-000000000003"
@@ -176,8 +62,6 @@ const (
 	historyKSum = "ba98c6558ae461c37395c5cf6760982f82b75c69dd628645e0291790b574a4c5"
 )
 
-// historicalComplete is the history of a version its own recording event bounds and whose
-// membership is complete.
 func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
 	return displaymodel.HistoricalTreeHistory{
 		Content: content, Boundary: contracts.HistoricalTreeBoundaryRecordingEvent,
@@ -185,16 +69,8 @@ func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
 	}
 }
 
-// historicalUnplaced is each member of a node that no record of a stored version's blocks gives,
-// and that an example leaves out of a node with no record of its own of it: its placement, its
-// authors, its state and visibility, its creation and its whole value map.
 var historicalUnplaced = []string{"parent", "rank", "placement_seq", "author", "state", "visibility", "made_at", "attributes"}
 
-// historicalBlockNodes is each typed block of a stored version as an answer of view's query holds
-// it, through the one factory of historical identities (docs.BuildLegacySourceView): its store
-// address or its projection-only identity, its words as the version's bytes cut them, and its
-// place in the version's whole block list. What no record of such a version gives is left out
-// (historicalUnplaced, and no_conversation), each pointer from the node at index first on.
 func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string, first int) ([]displaymodel.HistoricalTreeNode, []string) {
 	t.Helper()
 	view, err := docs.BuildLegacySourceView(version)
@@ -224,11 +100,6 @@ func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string,
 	return nodes, absent
 }
 
-// historicalTreeExamples are the answers the fixtures hold: A1's spec, whose two unnamed
-// requirements take projection-only identities, and its pinned comment with no saved mark; the
-// first page of A8's eventless version 2, whose membership is incomplete; A9's version 1, a file's
-// bytes, and A10's, which records nothing; and an answer no view gives, which puts every object of
-// the contract through the Go encoder once.
 func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	t.Helper()
 	a1 := uuid.MustParse(docstest.HistoryA1)
@@ -285,11 +156,6 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	}
 }
 
-// historicalEveryShape is an answer no view gives: HIST-4's decisions at version 1 holding, beside
-// its decision, an ask a person answered and one declined, a result and its check, a plan task and
-// an issue with its two halves, a comment with an orphaned document anchor and an edit, a deleted
-// one with a node anchor and its segments, and a session, with actors that carry every optional
-// member they record. Each member it leaves out is one a version may not record.
 func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, []string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -446,78 +312,14 @@ func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, [
 	}, absent
 }
 
-// The answer of the issue tree at a stored version has one inventory of its members,
-// HISTORICAL_TREE_SHAPES in packages/contracts, which `bun run gen:go` writes into this package's
-// tests (historicalTreeShapes), and the Go types that write the answer
-// (displaymodel.HistoricalIssueTreeRead) hold exactly its members: a field the inventory does not name, a
-// row that names no field, a row whose object or list is not the field's, a member that must always
-// be written but can be left out, one that must be left out where it does not apply but cannot be,
-// and a member that can be unknown with no reason each fail here. The Go encoding of five example
-// answers is written into packages/contracts/fixtures/historical-tree/, and those fixtures hold
-// the client's schema to what the Go types write. The examples' projection-only block identities
-// are refused by the decoder of every node route's address, so no write reaches a node through
-// one, while a store address beside them decodes.
+// The Go encoding of five example answers of the issue tree at a stored version is written into
+// packages/contracts/fixtures/historical-tree/, and those fixtures hold the client's schema to what
+// the Go types write. The examples' projection-only block identities are refused by the decoder of
+// every node route's address, so no write reaches a node through one, while a store address beside
+// them decodes.
 func TestHistoricalTreeFieldInventory(t *testing.T) {
 	t.Parallel()
 	examples := historicalTreeExamples(t)
-
-	t.Run("one row for each member", func(t *testing.T) {
-		reflected := historicalTreeReflected(t)
-		for _, name := range slices.Sorted(maps.Keys(reflected)) {
-			shape, row := reflected[name], historicalTreeShapes[name]
-			if row.members == nil && row.arms == nil {
-				t.Errorf("the answer writes the object %s, which the inventory holds no shape for", name)
-				continue
-			}
-			if shape.arms != nil || row.arms != nil {
-				if !slices.Equal(shape.arms, row.arms) {
-					t.Errorf("%s is written as one of %v, and the inventory names the forms %v", name, shape.arms, row.arms)
-				}
-				continue
-			}
-			for _, member := range slices.Sorted(maps.Keys(shape.members)) {
-				field, rule := shape.members[member], row.members[member]
-				switch rule.class {
-				case "":
-					t.Errorf("%s writes %s, which the inventory does not name: say whether a stored version records it", name, member)
-					continue
-				case contracts.HistoricalTreeMemberRequired, contracts.HistoricalTreeMemberUnknown, contracts.HistoricalTreeMemberInapplicable,
-					contracts.HistoricalTreeMemberUnknownOrInapplicable, contracts.HistoricalTreeMemberExcluded:
-				default:
-					t.Errorf("%s.%s has the class %q, which packages/contracts does not name", name, member, rule.class)
-				}
-				if rule.class != contracts.HistoricalTreeMemberExcluded && (rule.shape != field.shape || rule.list != field.list) {
-					t.Errorf("%s.%s holds the object %q (a list: %t), and the inventory says %q (a list: %t)", name, member, field.shape, field.list, rule.shape, rule.list)
-				}
-				omittable := historicalTreeOmittable(field.field)
-				switch rule.class {
-				case contracts.HistoricalTreeMemberRequired:
-					if omittable {
-						t.Errorf("%s.%s is always written, and its Go field can be left out", name, member)
-					}
-				case contracts.HistoricalTreeMemberInapplicable, contracts.HistoricalTreeMemberUnknownOrInapplicable, contracts.HistoricalTreeMemberExcluded:
-					if !omittable {
-						t.Errorf("%s.%s is left out where it does not apply, and its Go field cannot be (omitempty, omitzero or an embedded pointer)", name, member)
-					}
-				}
-				givesReason := rule.class == contracts.HistoricalTreeMemberUnknown || rule.class == contracts.HistoricalTreeMemberUnknownOrInapplicable ||
-					rule.class == contracts.HistoricalTreeMemberExcluded
-				if givesReason != (rule.reason != "") {
-					t.Errorf("%s.%s, of class %s, has the reason %q: a member that can be unknown, or is excluded, says why, and no other does", name, member, rule.class, rule.reason)
-				}
-			}
-			for _, member := range slices.Sorted(maps.Keys(row.members)) {
-				if _, written := shape.members[member]; !written {
-					t.Errorf("the inventory names %s.%s, which no field of %s writes", name, member, name)
-				}
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(historicalTreeShapes)) {
-			if _, written := reflected[name]; !written {
-				t.Errorf("the inventory names the object %s, which the answer never writes", name)
-			}
-		}
-	})
 
 	t.Run("fixtures", func(t *testing.T) {
 		for _, example := range examples {

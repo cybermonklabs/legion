@@ -1,35 +1,8 @@
-/**
- * How this package reads a block of HTML. The Proof schema has no node for one and gains none; it
- * has the inline `html` node a tag inside a paragraph is drawn as.
- *
- * Two readings meet here. micromark opened an HTML block of one complete tag (kind 7) on a
- * paragraph's lazy continuation line, which exits the containers behind that line; CommonMark
- * forbids a type-7 block from interrupting a paragraph at all, and goldmark — the Dispatch
- * server's reader — obeys that. `src/html-flow.ts` is the copy of micromark's construct whose one
- * changed line closes that, registered the way the container directive's own copy is (#2403).
- *
- * A block of HTML that does open then stands where only a block node may. Milkdown built the
- * inline `html` node there, so the parse threw `Cannot create node for doc` and the whole view
- * failed to draw rather than drawing — and inside a block quote, a list item or a footnote
- * definition it dropped the container with the block and every word around it, the same loss of a
- * reader's text the lazy line used to cause. `remarkHtmlBlockParagraphs` draws each block of HTML
- * as a paragraph whose one child is that block's text as an inline `html` node, so it draws in
- * place, keeps its container, and serializes back to the markdown it was written as (#2507).
- *
- * Every case runs in both engines this package builds: the read-write parse the editor shares and
- * the read-only parse Dispatch draws a comment and a past version with.
- */
-
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 
-/**
- * `node` as nested `type[child, ...]` text: a text node is its quoted string, an inline HTML node
- * its quoted value, and a node under marks carries `<mark+mark>`, so a tree reads as the markdown
- * it came from without its block ids.
- */
 function outline(node: ProseMirrorNode): string {
   const marks = node.marks.map((mark) => mark.type.name).join("+");
   const under = marks === "" ? "" : `<${marks}>`;
@@ -42,7 +15,6 @@ function outline(node: ProseMirrorNode): string {
   return `${node.type.name}${under}[${children.join(", ")}]`;
 }
 
-/** One typed block, taking any block, so a `:::` container can hold a block of HTML. */
 const blockSchema: BlockSchema = {
   version: 1,
   types: [{ name: "callout", content: "block+", render: "host", attributes: {} }],
@@ -50,10 +22,6 @@ const blockSchema: BlockSchema = {
 
 const engines = ["read-write", "read-only"] as const;
 
-/**
- * The engine `mode` names, minting a fixed block id so a typed block's serialized opening line is
- * the same text on every run.
- */
 function engine(mode: (typeof engines)[number]): Promise<HeadlessProofEditor> {
   return createHeadlessProof({ blockSchema, readOnly: mode === "read-only", blockId: () => "b1" });
 }
@@ -103,10 +71,6 @@ const documentLevel: Case[] = [
     `doc[paragraph["a"], ${htmlParagraph("<div>")}]`,
     "a\n\n<div>\n",
   ],
-  // The up-to-three spaces a block may open with are block syntax: micromark takes them into the
-  // block's token, and the Dispatch server, reading the same line as the inline HTML it is,
-  // reads a paragraph whose leading whitespace is not its text. The drawn paragraph holds the
-  // tag alone, so the two readers agree and the markdown writes back as it came.
   [
     "a block opening one space in",
     " </script>\n",
@@ -122,11 +86,6 @@ const documentLevel: Case[] = [
   ],
 ];
 
-/**
- * A container holding nothing but a block of HTML keeps both: the container, which Milkdown used
- * to drop with it, and the block's text. A bullet list writes back with remark-stringify's `*`
- * marker, as every bullet list in this package does, and a typed block with its minted id.
- */
 const containers: Case[] = [
   ["a block quote", "> <div>\n", `doc[blockquote[${htmlParagraph("<div>")}]]`, "> <div>\n"],
   [
@@ -225,19 +184,6 @@ const unchanged: Case[] = [
   ],
 ];
 
-/**
- * A record mark covering whole blocks is written as a `<span …>` line and a `</span>` line, which
- * are two blocks of HTML until the mark plugins have paired them: drawing a paragraph around
- * either line first would leave the mark unread and both lines in the document, so the transform
- * runs after those plugins. The pair collapses to the one node it covers rather than standing as
- * two blocks of HTML of its own.
- *
- * A mark over a block of HTML alone then reaches no node that may carry it: the drawn paragraph
- * holds one inline `html` node, an inline leaf, and `withoutLeafMarks`
- * (`src/editor/schema/leaf-marks`) takes every mark off such a node, since Go's reader refuses a
- * mark on any node that is not text and this editor's own store drops one on the next round trip.
- * So the spans are read and consumed, and what stands is the block of HTML on its own.
- */
 const markSpans: Case[] = [
   [
     "a block-level mark span is read before a block of HTML is drawn",

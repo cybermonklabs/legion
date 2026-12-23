@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The commits of this test: J, the head of acme/infra#9; K, a commit acme/infra holds that no head
-// names; U and W, commits neither repository holds; and H, the head of acme/app#70.
 const (
 	otherRepositoryJ = "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
 	otherRepositoryK = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
@@ -36,8 +34,6 @@ const (
 	otherRepositoryH = "7070707070707070707070707070707070707070"
 )
 
-// otherRepositoryVerification is k1, a check a role proves, and c1, a check CI proves through the
-// job go-checks.
 const otherRepositoryVerification = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 	"The server records a result against a check.\n" +
 	":::\n\n" +
@@ -45,9 +41,6 @@ const otherRepositoryVerification = ":::check{#k1 surface=\"cli\" run=\"go test 
 	"The server builds at the head.\n" +
 	":::\n"
 
-// otherRepositoryGitHub is GitHub for acme/app and acme/infra: the commits each repository holds,
-// each repository that answers 503 to a read of a commit, and the check runs of each repository at
-// each commit, with the count of the reads of each.
 type otherRepositoryGitHub struct {
 	mu          sync.Mutex
 	held        map[string]bool
@@ -77,8 +70,6 @@ func (g *otherRepositoryGitHub) setRuns(repo, sha string, runs ...map[string]any
 	g.runs[otherRepositoryKey(repo, sha)] = runs
 }
 
-// reads is how many times GitHub was asked whether repo holds sha, and how many times for its
-// check runs at sha.
 func (g *otherRepositoryGitHub) reads(repo, sha string) (commits, runs int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -86,7 +77,6 @@ func (g *otherRepositoryGitHub) reads(repo, sha string) (commits, runs int) {
 	return g.commitReads[key], g.runReads[key]
 }
 
-// serve is a Dispatch whose GitHub App's GitHub is g, and the database it runs on.
 func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -159,8 +149,6 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 	return handler, database
 }
 
-// otherRepositoryBasis is one basis of a check as the results read answers it, with only the
-// members this test reads.
 type otherRepositoryBasis struct {
 	Kind        string `json:"kind"`
 	Commit      string `json:"commit"`
@@ -177,7 +165,6 @@ func (b otherRepositoryBasis) String() string {
 	return fmt.Sprintf("%s %s at %s, repo %q", b.Kind, number, b.Commit, b.Repo)
 }
 
-// otherRepositoryCheck is one check of the results read, with only the members this test reads.
 type otherRepositoryCheck struct {
 	BlockID      string                 `json:"block_id"`
 	ComparedWith []otherRepositoryBasis `json:"compared_with"`
@@ -190,7 +177,6 @@ type otherRepositoryCheck struct {
 	} `json:"pass_stands"`
 }
 
-// otherRepositoryRead is the check blockID of the results read of issue.
 func otherRepositoryRead(t *testing.T, handler http.Handler, issue, blockID string) otherRepositoryCheck {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
@@ -212,7 +198,6 @@ func otherRepositoryRead(t *testing.T, handler http.Handler, issue, blockID stri
 	return otherRepositoryCheck{}
 }
 
-// otherRepositoryRecord records a pass of k1 at commit and answers the status and the body.
 func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit string) (int, string) {
 	t.Helper()
 	response := recordResult(t, handler, issue, resultBody("k1", "pass", commit, nil))
@@ -224,6 +209,7 @@ func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit str
 // J is taken, and so is one at a commit that acme/infra holds and no head names; a commit neither
 // repository holds is refused, naming both; and a 503 of acme/infra stores the result, since it is
 // no proof. A check CI proves reads #9's run in acme/infra alone, and #9's basis names acme/infra.
+// If this test fails because it is brittle, delete it.
 func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	github := &otherRepositoryGitHub{
@@ -352,24 +338,18 @@ func TestAFailedReadOfThePullRequestHeadsRefusesTheRecord(t *testing.T) {
 	}
 }
 
-// otherRepositoryS is a commit both acme/app and acme/infra hold, as two repositories that share
-// history do.
 const otherRepositoryS = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
 
-// otherRepositoryStanding is where each result of a check stands, by result id, and the state of
-// each subject, by its commit, as the results read answers them.
 type otherRepositoryStanding struct {
 	results  map[string]otherRepositoryCommitStands
 	subjects map[string]string
 }
 
-// otherRepositoryCommitStands is one result's commit_stands, with only the members this test reads.
 type otherRepositoryCommitStands struct {
 	Answer string                `json:"answer"`
 	Basis  *otherRepositoryBasis `json:"basis"`
 }
 
-// otherRepositoryStandingOf is where each result of k1 of issue stands, and each subject's answer.
 func otherRepositoryStandingOf(t *testing.T, handler http.Handler, issue string) otherRepositoryStanding {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")

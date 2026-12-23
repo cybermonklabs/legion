@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// registerController records the project's controller the way the daemon does when
-// `legion controller start` mints a capability and its session registers with it: through the
-// store's own MintController and RegisterController, under the project token, never the Dispatch
-// key.
 func registerController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -193,7 +189,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		registerController(t, pool)
 		seedSlotted(t, pool, "LEGION-208", "A")
 		seedWaiting(t, pool, "LEGION-211", "B")
-		// A child of the running tree, held at admitted behind an issue still in progress.
 		putIssue(t, pool, record.Issue{
 			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C",
@@ -205,11 +200,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
 		tick(t, pool, admission, "tick-1")
 
-		// LEGION-301 has no mirror row of its own, which is no finished issue: the wait stands.
-		// The tick carries what the project holds beside what it waits on: the held child stands
-		// in neither the active set nor the line, and its tree's gate is what holds it there
-		// (TestTheTickNoticeCarriesTheHeldIssues), while the waiting root keeps its place in the
-		// line and takes a blocked row alone.
 		assertControllerNotices(t, pool, []effect{
 			{kind: record.OutboxKindControllerNotice, issue: "LEGION-1", payload: record.ControllerNotice{Kind: record.TodoNotice}},
 			{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
@@ -246,9 +236,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 	})
 }
 
-// tellOfProviderErrors is the supervisor telling the controller that one claim's turns keep
-// ending in a provider error, as internal/daemon's providerErrorRunReached does: outside any
-// fact, in a transaction of the caller's own (TellController).
 func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission, issue string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()

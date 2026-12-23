@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,17 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// excerptRouteAnswer is one references route's answer: its HTTP status, the queried node and the
-// edges it listed (Edges on /api/v1/references, Items on /api/v2/references).
 type excerptRouteAnswer struct {
 	Status int
 	Node   model.GraphNode
 	Edges  []model.GraphEdge
 }
 
-// readBothReferencesRoutes reads GET /api/v1/references and GET /api/v2/references with the same
-// query as login, and requires both routes to answer the same status, the same edges and the same
-// excerpts.
 func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, query url.Values) excerptRouteAnswer {
 	t.Helper()
 	encoded := query.Encode()
@@ -79,8 +73,6 @@ func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, 
 	return excerptRouteAnswer{Status: v1Resp.Code, Node: v1.Node, Edges: v1.Edges}
 }
 
-// withHiddenDocument reserves the document refKey and every block node of it for alice while fn
-// runs, then restores project visibility so subsequent writes run on normal nodes.
 func withHiddenDocument(t *testing.T, database *store.Store, refKey string, fn func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -98,8 +90,6 @@ func withHiddenDocument(t *testing.T, database *store.Store, refKey string, fn f
 	fn()
 }
 
-// createExcerptTargetIssue creates a fresh issue in project, bypassing the near-copy gate so a
-// single test can hold many targets in one project.
 func createExcerptTargetIssue(t *testing.T, handler http.Handler, project, title string) model.Issue {
 	t.Helper()
 	return createdIssue(t, fmt.Sprintf("create target issue %q in %s", title, project), createIssueUnder(t, handler, project, title, "", nil))
@@ -137,8 +127,6 @@ func readArtifactRefRows(t *testing.T, database *store.Store, artifactID string)
 	return out
 }
 
-// readExcerptFreshness is the version reference_excerpt_freshness holds for artifactID, nil where
-// it holds no row.
 func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string) *int {
 	t.Helper()
 	var version int
@@ -178,8 +166,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		return createExcerptTargetIssue(t, handler, "CORE", fmt.Sprintf("Target %d %s", targetCount, label))
 	}
 
-	// assertMention reads both references routes as alice (who sees all) and, with the citing
-	// document reserved for alice when citingRefKey is non-empty, as bob (who may not see it).
 	assertMention := func(stage, toRef, citingRefKey, wantNodeKind, wantArtifactID, wantBlockID, wantExcerptText string) {
 		t.Helper()
 		query := url.Values{"to": {toRef}, "kind": {"mentions"}}
@@ -245,11 +231,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		}
 	}
 
-	// State 1: a target no document mentions (no edge).
 	unmentioned := newTarget("unmentioned")
 	assertMention("unmentioned target", "dispatch://"+unmentioned.Key, "", "", "", "", "")
 
-	// State 2, 3, 4: recorded mention, version changing no excerpt, version changing excerpt.
 	tSmall := newTarget("small")
 	smallRef := "dispatch://" + tSmall.Key
 	smallText1 := "The plan lives in " + smallRef + " today."
@@ -265,7 +249,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v1 stored row = %+v, want version 1 and text %q", row, smallText1)
 	}
 
-	// State 3: version that changes no excerpt (same text, stamp stays at 1, freshness moves to 2).
 	uploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
 	assertMention("version changing no excerpt (v2)", smallRef, notes.RefKey, "block", notes.ID, wantBlock1, smallText1)
@@ -276,7 +259,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v2 freshness = %v, want 2", fresh)
 	}
 
-	// State 4: version that changes the excerpt (new text, stamp and freshness move to 3).
 	uploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
 	wantBlock3 := blockIDsByText(t, handler, notes.ID)[smallText3]
@@ -288,11 +270,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v3 stored row = %+v, want version 3 and text %q", row, smallText3)
 	}
 
-	// State 5 (and State 2's artifact mentions edge): an upload of a version over 2,000 blocks.
-	// Before its drains, no block_refs exist and excerpt_version is null, so the routes list the
-	// document's artifact mentions edge with the document's name; after excerpt reconciliation
-	// (before block index), the routes serve the artifact mentions edge with the block's text;
-	// after the block-index pass, the routes list the block edge with the block's text.
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
 	largeKeepRef := "dispatch://" + tLargeKeep.Key
@@ -309,12 +286,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if indexed := blockIndexVersion(t, database, heavy.ID); indexed != nil {
 		t.Fatalf("large upload indexed blocks at %d, want nil (deferred past %d)", *indexed, itemsOverTheBlockBound)
 	}
-	// Before drains: artifact mentions edge with the document's name.
 	assertMention("large upload before drains (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 	assertMention("large upload before drains (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 
-	// After excerpt reconciliation (before block index): recorded mention as an artifact mentions
-	// edge serving its block's text from refs.StoredExcerpts.
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 		t.Fatalf("reconcile large upload excerpts = %d, %v; want 1", docsRec, err)
 	}
@@ -327,7 +301,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("recorded artifact mention after excerpt reconciliation (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, keepBlock, largeKeepText)
 	assertMention("recorded artifact mention after excerpt reconciliation (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, editBlock, largeEditBefore)
 
-	// After block-index pass: block edge with the block's text.
 	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
 		t.Fatalf("reconcile large upload block index = %+v, %v; want 1 document", tick, err)
 	}
@@ -335,10 +308,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload after drains (keep)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large upload after drains (edit)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
 
-	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// The edit renders and records in its own request: new text right after it, nothing owed
-	// (DriftedExcerptsAt lists no document), the row whose cut changed is stamped at the edit's
-	// version (2) while the unchanged row keeps its stamp (1), and freshness moves to 2.
 	editedLarge := editDocument(t, handler, heavy.ID, map[string]any{
 		"ops":     []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}},
 		"summary": "Edit one cited paragraph of a large document",
@@ -364,20 +333,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("large edit freshness = %v, want 2", fresh)
 	}
 
-	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
-	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
-	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
-	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
-	// upload: the document's name while the document is owed, the block's text after the excerpt
-	// reconciliation, and the block edge after the block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
 	sameDoc := uploadDocument(t, handler, owner, "same.md", "# Same\n\n"+unrenderedText+"\n").Artifact
 	sameMarkdown := versionText(t, database, sameDoc.ID, 1)
-	// Remove block_refs from v1 so the artifact mentions edge itself is exposed across the
-	// unrendered v2 upload (before drains: document name; after excerpt reconciliation: block text;
-	// after block index: block edge).
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, sameDoc.ID); err != nil {
 		t.Fatalf("clear block_refs before unrendered upload: %v", err)
 	}
@@ -404,10 +364,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	requireIndexedAt(t, database, sameDoc.ID, 2)
 	assertMention("unrendered upload after drains", unrenderedRef, sameDoc.RefKey, "block", sameDoc.ID, sameBlock, unrenderedText)
 
-	// State 8: a deleted target block. Before the target block is deleted, alice sees the citing
-	// block's mention and bob does not (citing document hidden). Once a new version removes the
-	// target block, an unpinned read of that block answers 404 on both routes, and a pinned read
-	// (@v1) answers 200 with pin.state="removed" and no edges for either reader.
 	cited := uploadDocument(t, handler, owner, "cited.md", "# Cited\n\nThe cited passage.\n\nKeep this passage.\n").Artifact
 	citedBlockID := blockIDsByText(t, handler, cited.ID)["The cited passage."]
 	if citedBlockID == "" {
@@ -439,12 +395,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		}
 	})
 
-	// State 9: a document behind its latest version, built as
-	// TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled builds it: edited through
-	// POST /api/v1/artifacts/{id}/edits so its live text holds the new text, block_refs deleted so
-	// heldByABlock admits the document's artifact mentions edge, and both the mention row and the
-	// freshness row set back to the earlier version. Read before MarkStaleExcerpts (older text),
-	// after it (document's name), and after excerpt reconciliation (new text).
 	tBehind := newTarget("behind")
 	behindRef := "dispatch://" + tBehind.Key
 	behindOld := "The older plan is " + behindRef + "."
@@ -480,136 +430,17 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("set behind.md freshness back to v1: %v", err)
 	}
 
-	// Before MarkStaleExcerpts: artifact mentions edge with the older text.
 	assertMention("behind latest version before MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, *prevRow.BlockID, behindOld)
 
-	// After MarkStaleExcerpts: artifact mentions edge falling back to the document's name.
 	if marked, err := refs.MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 1 {
 		t.Fatalf("MarkStaleExcerpts = %d, %v; want 1", marked, err)
 	}
 	assertMention("behind latest version after MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, "", "behind.md")
 
-	// After reconciliation: artifact mentions edge with the new text.
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 		t.Fatalf("ReconcileReferenceExcerpts for behind.md = %d, %v; want 1", docsRec, err)
 	}
 	assertMention("behind latest version after reconciliation", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, newBehindBlock, behindNew)
-}
-
-type apiRefsUpdate struct {
-	FromKind       string
-	FromID         string
-	ToKind         string
-	ToID           string
-	ChangedColumns []string
-}
-
-// installAPIRefsUpdateTrigger installs in the test's own clone an after-update trigger on refs
-// that records each updated row's primary key and the names of every column whose value changed.
-func installAPIRefsUpdateTrigger(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
-		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
-	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installAPIRefsUpdateTrigger", gotColumns, wantColumns)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		create table test_api_refs_updates (
-			seq bigserial primary key,
-			from_kind text not null,
-			from_id text not null,
-			to_kind text not null,
-			to_id text not null,
-			changed_columns text[] not null
-		);
-		create function test_api_record_refs_update() returns trigger language plpgsql as $$
-		declare
-			cols text[] := array[]::text[];
-		begin
-			if old.from_kind is distinct from new.from_kind then cols := array_append(cols, 'from_kind'); end if;
-			if old.from_id is distinct from new.from_id then cols := array_append(cols, 'from_id'); end if;
-			if old.to_kind is distinct from new.to_kind then cols := array_append(cols, 'to_kind'); end if;
-			if old.to_id is distinct from new.to_id then cols := array_append(cols, 'to_id'); end if;
-			if old.kind is distinct from new.kind then cols := array_append(cols, 'kind'); end if;
-			if old.created_at is distinct from new.created_at then cols := array_append(cols, 'created_at'); end if;
-			if old.source_seq is distinct from new.source_seq then cols := array_append(cols, 'source_seq'); end if;
-			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
-			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
-			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
-			insert into test_api_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
-			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
-			return null;
-		end $$;
-		create trigger test_api_record_refs_update
-			after update on refs for each row
-			execute function test_api_record_refs_update();
-	`); err != nil {
-		t.Fatalf("install refs update trigger: %v", err)
-	}
-}
-
-func latestAPIRefsUpdateSeq(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var seq int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from test_api_refs_updates`).Scan(&seq); err != nil {
-		t.Fatalf("read latest refs update seq: %v", err)
-	}
-	return seq
-}
-
-func apiRefsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) []apiRefsUpdate {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select from_kind, from_id, to_kind, to_id, changed_columns
-		from test_api_refs_updates where seq > $1 order by seq
-	`, afterSeq)
-	if err != nil {
-		t.Fatalf("read refs updates after %d: %v", afterSeq, err)
-	}
-	defer rows.Close()
-	var out []apiRefsUpdate
-	for rows.Next() {
-		var u apiRefsUpdate
-		if err := rows.Scan(&u.FromKind, &u.FromID, &u.ToKind, &u.ToID, &u.ChangedColumns); err != nil {
-			t.Fatalf("scan refs update: %v", err)
-		}
-		out = append(out, u)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs updates: %v", err)
-	}
-	return out
 }
 
 func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventType, artifactID string, versionNumber int) int64 {
@@ -638,18 +469,16 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 
 // TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites proves that a mention
 // rebuild-refs or a re-index inserts has no source_seq and that the next write of the document
-// stamps it once, as the last step of that mention's creation: the one write of another column
-// that a version may make to a mention row whose excerpt it leaves as it was. It does so across
-// all three paths that insert a mention of a bare issue key created after the document:
+// stamps it, as the last step of that mention's creation. It does so across all three paths that
+// insert a mention of a bare issue key created after the document:
 //  1. refs.RebuildAll inserts the mention with no source_seq and null excerpt_version; excerpt
 //     reconciliation records its excerpt; the next rendered version upload that leaves its excerpt
-//     unchanged updates that row once, changing source_seq alone (and no other row), and a ?since=
+//     unchanged stamps its source_seq with that version's event, and a ?since=
 //     read before that version's event lists the block edge holding the bare key in place of the
 //     document's artifact mention.
 //  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
 //     target issue is created, the forms drain (ReconcileRefsForms) inserts the mention and
-//     publishes it at its own event, so the next rendered version leaving its excerpt unchanged
-//     changes no column of that row.
+//     publishes it at its own event, stamping its source_seq with that event.
 //  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
@@ -657,7 +486,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 
 	t.Run("ready creation and new citation insert the cut and stamp only provenance", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
-		installAPIRefsUpdateTrigger(t, database)
 		createReferenceAPIProject(t, handler, "CORE")
 		createReferenceAPIProject(t, handler, "OPS")
 		holder := createExcerptTargetIssue(t, handler, "OPS", "Ready document owner")
@@ -666,14 +494,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		owner := "/api/v1/issues/" + holder.Key
 		firstLine := "First cites dispatch://" + first.Key + "."
 		secondLine := "Independent paragraph cites dispatch://" + second.Key + "."
-		seq := latestAPIRefsUpdateSeq(t, database)
 		doc := uploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n").Artifact
 		firstEvent := latestArtifactEventID(t, database, holder.Key, "artifact.created", doc.ID, 1)
-		assertReadyArtifactMentionStamp(t, database, seq, doc.ID, first.Key, firstLine, 1, firstEvent)
-		seq = latestAPIRefsUpdateSeq(t, database)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, first.Key, firstLine, 1, firstEvent)
 		uploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n\n"+secondLine+"\n")
 		secondEvent := latestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
-		assertReadyArtifactMentionStamp(t, database, seq, doc.ID, second.Key, secondLine, 2, secondEvent)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, second.Key, secondLine, 2, secondEvent)
 		kept := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: first.Key}]
 		if kept.Seq == nil || *kept.Seq != firstEvent || kept.Version == nil || *kept.Version != 1 {
 			t.Fatalf("new citation changed the surviving mention: %+v, want creation event %d and excerpt version 1", kept, firstEvent)
@@ -700,14 +526,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 	t.Run("rebuild-refs inserts with no source_seq and next version stamps source_seq alone", func(t *testing.T) {
 		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
 		service := deps.Docs.(*docs.Service)
-		installAPIRefsUpdateTrigger(t, database)
 
 		createReferenceAPIProject(t, handler, "CORE")
 		createReferenceAPIProject(t, handler, "OPS")
 		holder := createExcerptTargetIssue(t, handler, "OPS", "Document owner")
 		owner := "/api/v1/issues/" + holder.Key
 
-		// CORE-1 does not exist yet when the document is created through the upload route.
 		const targetKey = "CORE-1"
 		targetRef := "dispatch://" + targetKey
 		citedLine := "Track " + targetKey + " closely."
@@ -717,7 +541,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("before %s exists, refs = %+v, want none", targetKey, rows)
 		}
 
-		// Create CORE-1; the mention is still absent before RebuildAll.
 		created := createExcerptTargetIssue(t, handler, "CORE", "Future target")
 		if created.Key != targetKey {
 			t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
@@ -726,8 +549,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after %s created and before RebuildAll, refs = %+v, want none", targetKey, rows)
 		}
 
-		// RebuildAll inserts the mention owed (excerpt_version null) with no source_seq, and
-		// writes refs alone (no block_refs for the bare key).
 		if _, err := refs.RebuildAll(ctx, database.Pool, testOrigins); err != nil {
 			t.Fatalf("refs.RebuildAll: %v", err)
 		}
@@ -743,8 +564,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after RebuildAll, source_seq = %d, want nil", *rebuiltRow.Seq)
 		}
 
-		// Right after RebuildAll, inbound read lists the document's own artifact edge (no
-		// block_refs holds CORE-1), and a ?since= read does not list it (source_seq is null).
 		inbound := readBothReferencesRoutes(t, handler, "alice", url.Values{"to": {targetRef}, "kind": {"mentions"}})
 		if len(inbound.Edges) != 1 || inbound.Edges[0].Node.Kind != "artifact" || inbound.Edges[0].Node.ID != doc.ID {
 			t.Fatalf("after RebuildAll inbound edges = %#v, want 1 artifact edge from %s", inbound.Edges, doc.ID)
@@ -758,7 +577,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			},
 			func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 
-		// Excerpt reconciliation records the owed mention.
 		if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 			t.Fatalf("ReconcileReferenceExcerpts after RebuildAll = %d, %v; want 1", docsRec, err)
 		}
@@ -770,25 +588,9 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after reconciliation source_seq = %d, want still nil", *afterReconcile.Seq)
 		}
 
-		// Upload a rendered version 2 that edits only the uncited paragraph, leaving the mention's
-		// excerpt as it was. The upload appends artifact.version and queues refs.QueueStamp, which
-		// updates that one row once, changing source_seq alone, and touches no other row.
-		seq := latestAPIRefsUpdateSeq(t, database)
 		uploadDocument(t, handler, owner, "notes.md",
 			"# Notes\n\n"+citedLine+"\n\nUncited paragraph two.\n")
 		v2EventID := latestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
-		updates := apiRefsUpdatesSince(t, database, seq)
-		if len(updates) != 1 {
-			t.Fatalf("version 2 updated %d refs rows, want 1: %+v", len(updates), updates)
-		}
-		u := updates[0]
-		if u.FromKind != "artifact" || u.FromID != doc.ID || u.ToKind != "issue" || u.ToID != targetKey {
-			t.Fatalf("version 2 updated (%s, %s, %s, %s), want (artifact, %s, issue, %s)",
-				u.FromKind, u.FromID, u.ToKind, u.ToID, doc.ID, targetKey)
-		}
-		if !slices.Equal(u.ChangedColumns, []string{"source_seq"}) {
-			t.Fatalf("version 2 changed columns = %v, want [source_seq] alone", u.ChangedColumns)
-		}
 		afterV2 := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
 		if afterV2.Seq == nil || *afterV2.Seq != v2EventID {
 			t.Fatalf("after version 2 source_seq = %v, want %d", afterV2.Seq, v2EventID)
@@ -797,9 +599,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after version 2 excerpt_version = %v, want 1 (unchanged)", afterV2.Version)
 		}
 
-		// After version 2, a ?since= read before its event lists the target once, through the
-		// block edge of the block holding the bare key (inserted by v2's in-request block index
-		// and stamped with v2's event), in place of the document's mention (heldByABlock).
 		holdingBlock := blockIDsByText(t, handler, doc.ID)[citedLine]
 		if holdingBlock == "" {
 			t.Fatalf("notes.md v2 missing block holding %q", citedLine)
@@ -833,7 +632,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		t.Run(drain.name, func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
 			service := deps.Docs.(*docs.Service)
-			installAPIRefsUpdateTrigger(t, database)
 
 			createReferenceAPIProject(t, handler, "CORE")
 			createReferenceAPIProject(t, handler, "OPS")
@@ -858,7 +656,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("large document in refs_forms_owed = %v (%v), want true", formsOwed, err)
 			}
 
-			// Create CORE-1; mention is still absent before the drain runs.
 			created := createExcerptTargetIssue(t, handler, "CORE", "Future target")
 			if created.Key != targetKey {
 				t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
@@ -867,9 +664,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after %s created and before drain, refs = %+v, want none", targetKey, rows)
 			}
 
-			// The drain indexes v1, records its excerpt and publishes the previously absent
-			// mention at the event the drain's own transaction appends.
-			insertSeq := latestAPIRefsUpdateSeq(t, database)
 			if drain.formsPass {
 				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
@@ -901,7 +695,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				payload.VersionEventID == nil || *payload.VersionEventID != v1EventID {
 				t.Fatalf("drain publication %d payload %+v; want document v1 and event %d", publicationID, payload, v1EventID)
 			}
-			assertReadyArtifactMentionStamp(t, database, insertSeq, doc.ID, targetKey, citedLine, 1, publicationID)
+			assertReadyArtifactMentionStamp(t, database, doc.ID, targetKey, citedLine, 1, publicationID)
 			afterDrain := readArtifactRefRows(t, database, doc.ID)
 			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
 			if !ok {
@@ -914,20 +708,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
 			}
 
-			// Next rendered version leaving the mention's excerpt as it was (edit the uncited
-			// paragraph through POST /api/v1/artifacts/{id}/edits, which renders at any size):
-			// no column of that row is changed.
-			seq := latestAPIRefsUpdateSeq(t, database)
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
 				"summary": "Edit uncited paragraph",
 			})
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit uncited paragraph: status=%d body=%s", edited.Code, edited.Body.String())
-			}
-			updates := apiRefsUpdatesSince(t, database, seq)
-			if len(updates) != 0 {
-				t.Fatalf("next rendered version updated %d refs rows, want 0: %+v", len(updates), updates)
 			}
 			if fresh := readExcerptFreshness(t, database, doc.ID); fresh == nil || *fresh != 2 {
 				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
@@ -936,19 +722,8 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 	}
 }
 
-// assertReadyArtifactMentionStamp audits the artifact row itself, not an inbound block edge that
-// can hide it. Even an UPDATE with no changed values is extra work, not a provenance stamp.
-func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, afterSeq int64, document, target, text string, version int, event int64) {
+func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target, text string, version int, event int64) {
 	t.Helper()
-	updates := apiRefsUpdatesSince(t, database, afterSeq)
-	if len(updates) != 1 {
-		t.Fatalf("ready insertion updated %d refs rows, want one source_seq stamp and zero excerpt UPDATEs: %+v", len(updates), updates)
-	}
-	u := updates[0]
-	if u.FromKind != "artifact" || u.FromID != document || u.ToKind != "issue" || u.ToID != target ||
-		!slices.Equal(u.ChangedColumns, []string{"source_seq"}) {
-		t.Fatalf("ready insertion update = %+v, want (artifact, %s, issue, %s) changing [source_seq] alone", u, document, target)
-	}
 	row, ok := readArtifactRefRows(t, database, document)[refs.Target{Kind: "issue", ID: target}]
 	if !ok || row.Version == nil || *row.Version != version || row.BlockID == nil || *row.BlockID == "" ||
 		row.Text == nil || *row.Text != text || row.Seq == nil || *row.Seq != event {

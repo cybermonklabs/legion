@@ -511,9 +511,10 @@ start_daemon() {
 
 
 fresh_project_key() {
-  local key
-  key=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9')
-  [ "${#key}" -ge 8 ] || fail "/dev/urandom gave too few characters for a project key"
+  local key=''
+  while [ "${#key}" -lt 8 ]; do
+    key+=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9') || fail "could not sample a project key from /dev/urandom"
+  done
   printf 'SN%s\n' "${key:0:8}"
 }
 

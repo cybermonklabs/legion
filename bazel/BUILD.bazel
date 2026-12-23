@@ -16,4 +16,9 @@ exports_files([
     "webkit-runtime.lock.json",
 ])
 
+exports_files(
+    ["change-base.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 all_files()

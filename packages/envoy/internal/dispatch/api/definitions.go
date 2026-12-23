@@ -31,32 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// definitions.go serves Define for a person: what
-// words the person selected mean where the text uses them. Each route is served at /api/v1 and
-// /api/v2 by one declaration.
-//
-//   - POST /definitions answers at once with the definition read from Dispatch's record (the
-//     component's Define, one model call), of every selection the person made. The selections
-//     an ask's own text holds (heldWords, definedText), a decision block's included, also send the
-//     session that asked it one side question, what it means by those words, when Envoy reads
-//     that session live and its host advertises btw: a listener frame from Dispatch whose message
-//     id is the definition's own id, with no stored message and no event. The session's answer
-//     comes to POST /api/v1/messages/{id}/reply under that id (answerDefinitionFrame), which keeps
-//     it with the definition, writes no message row and no event, and takes it for the side
-//     question's wait from the definition's time; a keyed repeat of that reply is answered as its
-//     key kept it (replayDefinitionAnswer). A selection the ask's own text does not hold, and
-//     words in a document of an issue or a project, get the record's definition alone. A keyed
-//     Define commits its definition as its key's recovery point, so a repeat whose answer was
-//     lost is answered that definition (replayDefinition).
-//   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
-//     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
-//     another's: a definition is kept for the person who asked for it.
-//
-// A definition changes nothing in the record: it appends no event on the issue or the document,
-// whose events any signed-in caller reads. Each Define use is that person's question about those
-// words (store.RecordDefineUse), which the reader's words read (reader_words.go).
-
-// The bounds of a Define request: how many selections it names, and how long each may be.
 const (
 	defineSelectionsMax = 20
 	defineSelectionMax  = 500
@@ -70,30 +44,17 @@ const (
 // it (Deps.DefineBound).
 const DefineBound = 150 * time.Second
 
-// defineBound is how long one of this server's Defines may run: Deps.DefineBound where a test
-// process set one, else DefineBound.
 func (s *server) defineBound() time.Duration {
 	return cmp.Or(s.deps.DefineBound, DefineBound)
 }
 
-// The states of a definition's side question (definitionAgent.State).
 const (
-	// definitionAgentNone is a definition that keeps no side question: words in a document,
-	// selections none of which the ask's own text holds (heldWords), an ask no session opened,
-	// a session Envoy did not read live with a host that takes btw, a side question whose send
-	// reported an error before any send of it succeeded and before an answer landed
-	// (recordSideQuestionNotSent), or one that a stopped process left owed until its wait ended
-	// (settleLapsedSideQuestions).
-	definitionAgentNone = "none"
-	// definitionAgentWaiting is a side question whose answer may still come, until Until.
-	definitionAgentWaiting = "waiting"
-	// definitionAgentAnswered is a side question the session answered in time.
-	definitionAgentAnswered = "answered"
-	// definitionAgentUnanswered is a side question no answer came to in time.
+	definitionAgentNone       = "none"
+	definitionAgentWaiting    = "waiting"
+	definitionAgentAnswered   = "answered"
 	definitionAgentUnanswered = "unanswered"
 )
 
-// The refusals of the definitions routes beside their callers' and their queries'.
 var (
 	defineModelRefusal       = apicode.Refusal{Condition: apicode.DefineModelUnconfigured, Code: apicode.DefineNoModel}
 	definitionInputRefusal   = apicode.Refusal{Condition: apicode.DefinitionInvalid, Code: apicode.DefinitionInput}
@@ -102,43 +63,22 @@ var (
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
 )
 
-// defineInput is POST /definitions's body: where the words are, an ask or a document, the version
-// of the document the page draws, and the words.
 type defineInput struct {
-	// AskID is the ask the words are in, a decision block's included.
-	AskID string `json:"ask_id"`
-	// Document is the document the words are in, of an issue or a project, read at Version, else
-	// at its latest version; set it or AskID, never both.
-	Document string `json:"document"`
-	// Version is the version of the document the page draws, a whole number from 1 to
-	// maxIntegerColumn (2147483647, the largest version number the store holds), set where the page
-	// draws a past one: of Document, or of the document of the decision block AskID names, whose
-	// own question and options are then read at that version. A version outside that range, or with
-	// an ask that is no decision block's, is 400 DEFINITION_INPUT.
-	Version *int `json:"version"`
-	// Words are the person's selections, each the words as the text holds them.
-	Words []string `json:"words" required:"true"`
+	AskID    string   `json:"ask_id"`
+	Document string   `json:"document"`
+	Version  *int     `json:"version"`
+	Words    []string `json:"words" required:"true"`
 }
 
-// definitionAgent is what the asking session answered to a definition's side question.
 type definitionAgent struct {
-	// State is none, waiting, answered or unanswered.
-	State string `json:"state"`
-	// Session is the session the side question went to, "" for none.
-	Session string `json:"session,omitempty"`
-	// Question is the side question Dispatch sent, and Answer the session's answer in its own
-	// words, at AnsweredAt.
+	State      string     `json:"state"`
+	Session    string     `json:"session,omitempty"`
 	Question   string     `json:"question,omitempty"`
 	Answer     string     `json:"answer,omitempty"`
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
-	// Until is when the side question's wait ends, for a side question sent.
-	Until *time.Time `json:"until,omitempty"`
+	Until      *time.Time `json:"until,omitempty"`
 }
 
-// definitionRead is one definition as its person reads it: where the words were (an ask, or a
-// document at a version), the words, the parts of Dispatch's record it read, what the record
-// says they mean (each {words, meaning, links}), why the model gave none where it gave none, the
-// asking session's answer, and each model call.
 type definitionRead struct {
 	ID          string                `json:"id"`
 	Person      string                `json:"person"`
@@ -154,30 +94,16 @@ type definitionRead struct {
 	CreatedAt   time.Time             `json:"created_at"`
 }
 
-// myDefinitionsQuery is GET /me/definitions's query: the page.
 type myDefinitionsQuery struct {
 	pageQuery
 }
 
-// definitionAnswerRead is what POST /api/v1/messages/{id}/reply answers a session's answer to a
-// definition's side question: the definition's id, the side question's state, and the answer the
-// definition keeps. Its id and body make it the row a deployed client's messageReply reads of a
-// reply's answer (WRITE_ROWS.messageReply, packages/envoy-client/src/dispatch-write-rows.ts). The
-// definition itself is its person's alone.
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
-	// Body is the answer the definition keeps: the first answer the session gave, whichever
-	// request it came with, and empty while the side question waits.
-	Body string `json:"body"`
+	Body  string `json:"body"`
 }
 
-// defineSubject is where a Define's words are: the record's subject, the agent text its record
-// names ("ask:<id>", "version:<document id>:<number>"), its project, and the ask or the document.
-// An ask's original is the wording before its rewrite, as the ask's read carries it
-// (readAskRewrites), nil where the ask carries no rewrite. A decision block's block is its own
-// question and options at the version of its document the page draws (blockWordingAt), nil where
-// the page draws the newest, whose wording the record reads.
 type defineSubject struct {
 	subject    reviewer.Subject
 	answers    string
@@ -189,11 +115,6 @@ type defineSubject struct {
 	version    *int
 }
 
-// createDefinition is POST /definitions: every selection is defined from Dispatch's record, and
-// the selections the ask's own text holds (heldWords) go to the asking session as one side
-// question, where its session takes one (sideQuestionSession). A Define of an ask whose own text
-// holds none of the selections, and a Define of a document, sends none: the definition then names
-// no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
@@ -204,8 +125,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The credential itself, whose projects decide which documents the Define reads
-	// (defineSubject, referenceNames): actingPerson's actor carries none.
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -248,12 +167,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		held = heldWords(own, words)
 	}
-	// From here the run calls the model, which no commit records and a repeat must not make
-	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{}, nil)
-	// Every way the Define ends from here logs its one run record: failed, with no words' time,
-	// unless its definition commits.
 	id := uuid.NewString()
 	run := s.modelAidRecord("define", id, started, defined.Calls)
 	run.Outcome = "failed"
@@ -293,26 +208,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inputs := recordInputs(record)
-	// The definition is the request's own write, so it commits in a transaction of the shared
-	// pool: the commit step marks the request's Idempotency-Key committed with it. The definition's
-	// id is bound in the same transaction as the key's recovery point (definitionRecovery), so a
-	// repeat whose answer was lost, its process stopped after the commit or its answer failed,
-	// is answered this definition (replayDefinition) rather than defining the words a second time.
-	// The Define use the definition records commits in the same transaction, so a process that
-	// stops leaves both or neither, and the repeat the key answers never finds a definition
-	// without its use. A definition that names a writer is written owed its side question
-	// (question_owed) in that transaction too: that is the side question's recovery point. The
-	// send comes after the commit, as every listener call comes outside a transaction, so a
-	// process that stops between the two leaves the definition owed, and the delivery sweep sends
-	// the side question under the same key while its wait is open (resumeSideQuestion) and clears
-	// it once the wait has ended (settleLapsedSideQuestions).
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// On the bounded context: a rollback once the bound has passed fails at once, and pgx then
-	// closes the connection, which ends the transaction in Postgres.
 	defer tx.Rollback(ctx)
 	if err := s.boundDefineStatements(ctx, tx, deadline); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -341,15 +241,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if failure == "" {
-		// The meaning shows whole, so its first words and the whole answer are one write.
 		run.Outcome, run.Whole = "defined", finished.Sub(started)
 		run.FirstText = run.Whole
 	}
 	if writer != "" {
-		// The side question reaches the writer session as a frame with no event, which no write's
-		// recipients are read from, so the answer cannot name who the write reaches. A send that
-		// reports an error leaves it so: the frame can have reached the session before the error,
-		// a receipt that timed out (recordSideQuestionNotSent).
 		partialWriteRecipients(ctx)
 		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
@@ -363,11 +258,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, read)
 }
 
-// defineFailure says why Define's model call gave no definition, as the definition keeps it and
-// its reader reads it. A call the provider answered with an error status is named by that status,
-// its number and its words in HTTP (429 Too Many Requests), never by the provider's body or the
-// endpoint's address, which ModelError.Detail may hold and which are kept for a log alone; any
-// other failure is named as a failed rewrite's reason names it (modelFailure).
 func defineFailure(failed *reviewer.ModelError) string {
 	if failed.Status == 0 {
 		return "the model gave no definition: " + modelFailure(failed)
@@ -379,13 +269,6 @@ func defineFailure(failed *reviewer.ModelError) string {
 	return "the model gave no definition: the model's provider answered " + answered
 }
 
-// boundDefineStatements has Postgres end each statement of tx, a Define's transaction, that runs
-// longer than what is left of the Define's bound (server.defineBound) as tx begins, up to
-// deadline on the server's clock. The bounded context ends the run at the deadline, but pgx
-// answers a context's end by closing the connection (pgconn's DeadlineContextWatcherHandler), and
-// Postgres runs a statement on until it next reads that connection: an insert a lock or a trigger
-// holds would go on holding what it took. The timeout is in whole milliseconds, rounded up, since
-// Postgres reads 0 as none.
 func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	left := deadline.Sub(s.clock().Now())
 	if left <= 0 {
@@ -395,21 +278,10 @@ func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	return err
 }
 
-// definitionRecovery is the recovery point a keyed Define commits with its definition
-// (bindRequestKeyRecovery): the definition, which a repeat whose answer the key did not keep is
-// answered (replayDefinition).
 type definitionRecovery struct {
 	DefinitionID string `json:"definition_id"`
 }
 
-// replayDefinition answers a repeat of a keyed Define that committed its definition and whose key
-// kept no success to replay: its process stopped or its answer failed after the commit, or it
-// answered a 5xx after the commit, which the key keeps (keepKeyedFailure). It answers the caller's
-// own definition the point names, read now (loadDefinition), under the Define's 201. It makes no
-// model call and writes nothing, so a lost or failed answer makes no second definition and no
-// second Define use. A side question the definition still owes is the delivery sweep's
-// (resumeSideQuestion), as it is for any definition a stopped process left owed. A kept success
-// is replayed as it was kept before this is reached (replayKeptOrRecovered).
 func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, _ []byte) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
@@ -423,25 +295,12 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	WriteJSON(w, http.StatusCreated, read)
 }
 
-// sideQuestionFrame is the frame of the definition id's side question to its writer session: the
-// question, sent btw and wanting a reply, under the definition's own idempotency key. Every send
-// of it carries that key, createDefinition's and the delivery sweep's resend of one a stopped
-// process left owed (resumeSideQuestion) alike, so the listener drops a frame that already landed
-// (contracts.DeliveryDuplicateWindow).
 func sideQuestionFrame(id, writer, question string) systemFrame {
 	return systemFrame{
 		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
 	}
 }
 
-// sendSideQuestion sends the definition id's side question (sideQuestionFrame) to writer and
-// records how the send ended: a send that succeeded settles the definition's owed mark and keeps
-// the writer and the question it sent (settleSideQuestion), and one that reported an error is
-// logged and clears the side question, unless a send of it succeeded or an answer landed first
-// (recordSideQuestionNotSent). It returns whether the frame's send succeeded and the error of that
-// settle or that record, never the send's: the record is what the definition keeps of the send.
-// createDefinition sends through it right after the definition commits, and the delivery sweep
-// through it for a side question a stopped process left owed (resumeSideQuestion).
 func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
 	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
@@ -456,27 +315,10 @@ func (s *server) sendSideQuestion(ctx context.Context, id, writer, question stri
 	return true, nil
 }
 
-// settleSideQuestionSQL records the writer and question a successful send carried and settles the
-// owed mark: $1 is the definition's id, $2 its writer session and $3 its question.
 const settleSideQuestionSQL = `
 		update definitions set question_owed = false, writer = $2, agent_question = $3
 		where id = $1 and (question_owed or agent_question is null)`
 
-// settleSideQuestion records that the listener took the frame of the definition id's side
-// question, question, for the session writer: it settles the owed mark (question_owed) the
-// definition's insert wrote, so the delivery sweep sends it no more, and keeps writer and question,
-// the strings that frame carried, as the definition's side question. Two sends of one side
-// question can be out at once, the Define's own and the delivery sweep's (resumeSideQuestion), and
-// either can end first: where the other's failure (recordSideQuestionNotSent), or the sweep's
-// clear of a wait that ended (settleLapsedSideQuestions), cleared the side question before this
-// success ended, the settle writes it back, so the session that holds the frame keeps a question
-// its answer is taken for. A side question no longer owed that still names its question, which
-// another success or an answer settled, is left as it is. It runs on the server's lifetime
-// (postContext) and commits in a transaction of the shared pool, as recordSideQuestionNotSent
-// does. A settle that fails leaves the row as the sends left it: a mark still owed is the sweep's,
-// which sends the side question again under the definition's key while its wait is open
-// (sideQuestionFrame), a frame the listener drops as a repeat of the one that landed, and clears
-// it once the wait has ended with no answer.
 func (s *server) settleSideQuestion(id, writer, question string) error {
 	ctx := s.postContext()
 	tx, err := s.begin(ctx)
@@ -490,26 +332,10 @@ func (s *server) settleSideQuestion(id, writer, question string) error {
 	return tx.Commit(ctx)
 }
 
-// settleUnsentSideQuestionSet settles the owed mark and clears the writer and question unless an
-// answer already landed. A failed send and the delivery sweep use the same assignments.
 const settleUnsentSideQuestionSet = `question_owed = false,
 			writer = case when agent_answer is null then null else writer end,
 			agent_question = case when agent_answer is null then null else agent_question end`
 
-// recordSideQuestionNotSent records that a send of the definition id's side question reported an
-// error. The error does not show that the frame never reached the session, since a receipt can
-// time out after it did, but no receipt confirms it either. While the owed mark (question_owed)
-// stands, no send of the side question has succeeded and no answer has settled it, so it settles
-// the mark, and the delivery sweep sends it no more, and clears the writer and the question, so
-// the definition reads none. Once a send that succeeded (settleSideQuestion) or an answer
-// (answerDefinitionFrame) has settled the mark, the error changes nothing: two sends of one side
-// question can be out at once, the Define's own and the delivery sweep's, and the success is what
-// the definition keeps whichever of the two ends first; a success that ends after this clear
-// writes the side question back. A definition still owed that keeps an answer, which the release
-// before this one takes without settling the mark, keeps its writer and its question, and only its
-// mark is settled. It runs on the server's lifetime (postContext), not the request's, so a client
-// that leaves once the definition committed leaves it recorded all the same. It commits in a
-// transaction of the shared pool, as the definition's insert did.
 func (s *server) recordSideQuestionNotSent(id string) error {
 	ctx := s.postContext()
 	tx, err := s.begin(ctx)
@@ -525,16 +351,6 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 	return tx.Commit(ctx)
 }
 
-// resumeSideQuestion is the delivery sweep's send of the definition id's side question, one a
-// process that stopped between the definition's commit and its send left owed (question_owed)
-// with no answer: it sends it as createDefinition does (sendSideQuestion), under the same key,
-// and logs at INFO "dispatch: sent a definition's side question a process left unsent" with the
-// definition and session when the send succeeds. The pass read what is owed (owedSideQuestions)
-// before this send's turn came behind the pass's other deliveries, so the send reads the row
-// again and sends only a side question still owed, unanswered and within its wait
-// (sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,
-// and one whose wait ended meanwhile is left owed for the next pass to clear
-// (settleLapsedSideQuestions), since no answer to it would be taken.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	var writer, question string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -554,18 +370,11 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	return err
 }
 
-// systemFrame is a delivery frame Dispatch sends a session as its system actor with no stored
-// message: the id the frame's message carries (a definition's), its body, the session, the send's
-// idempotency key, the delivery mode and what it wants back.
 type systemFrame struct {
 	id, body, writer, key, mode string
 	expects                     contracts.ExpectsReply
 }
 
-// sendSystemFrame sends frame through the listener: a message.created frame from Dispatch whose
-// message id is frame.id, with no message row and no event, so no person's read or feed can show
-// it. The session's reply comes to POST /api/v1/messages/{id}/reply under that id, which the
-// route takes as the frame's answer (answerDefinitionFrame).
 func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	if s.deps.Envoy == nil || frame.writer == "" {
 		return errors.New("no listener reaches the writer session")
@@ -593,10 +402,6 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	return err
 }
 
-// defineWords is a Define's selections, each trimmed, blank ones dropped, within the bounds. A
-// selection is free text the definition's row and the person's word question keep, so it is read
-// with line feeds alone (pmdoc.LineFeeds), as a run's words are (going_routes.go), before it is
-// trimmed and counted.
 func defineWords(selected []string) ([]string, error) {
 	words := make([]string, 0, len(selected))
 	for _, word := range selected {
@@ -618,10 +423,6 @@ func defineWords(selected []string) ([]string, error) {
 	return words, nil
 }
 
-// lineFeedDefinitions writes each string of definitions, the words, the meaning and each link a
-// model wrote, with line feeds alone (pmdoc.LineFeeds), in place, as a write stores free text. It
-// runs before the definitions are marshalled: the encoded JSON holds a carriage return as the
-// escape \r, which a replace of its bytes would not find.
 func lineFeedDefinitions(definitions []reviewer.Definition) {
 	for i := range definitions {
 		definition := &definitions[i]
@@ -632,10 +433,6 @@ func lineFeedDefinitions(definitions []reviewer.Definition) {
 	}
 }
 
-// heldWords is the selections of words that own, an ask's own text (definedText), holds, in their
-// order and as they were selected, each run of white space in a selection read as one space: the
-// words a Define's side question carries to the asking session as words of Dispatch's record. A
-// selection own does not hold is no words of the ask's, and is defined from the record alone.
 func heldWords(own string, words []string) []string {
 	var held []string
 	for _, word := range words {
@@ -646,16 +443,6 @@ func heldWords(own string, words []string) []string {
 	return held
 }
 
-// definedText is an ask's own text, the text a Define's side question takes selections of, each
-// run of white space one space: its question and its options' labels and descriptions, and the
-// original question and options a rewrite left (defineSubject.original). A decision block's
-// question and options are the block's own at the version of its document the page draws
-// (defineSubject.block), else as the record reads them at the newest (reviewer.Record.Text, whose
-// question is the block's as its document holds it), and never the rest of its document. The
-// issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
-// where it shows a `dispatch://` reference, as the card draws it (referenceNames,
-// drawnReferences), for person, who reads the card through caller, the request's credential: an
-// issue's reference as the issue's key, its title nowhere.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person, caller model.Actor) (string, error) {
 	wording := where.block
 	if wording == nil {
@@ -682,8 +469,6 @@ func (s *server) definedText(ctx context.Context, where defineSubject, record re
 	return collapsedSpace(strings.Join(parts, "\n")), nil
 }
 
-// wordingParts is parts with wording's question and its options' labels and descriptions after
-// them.
 func wordingParts(parts []string, wording model.TextWording) []string {
 	parts = append(parts, wording.Body)
 	for _, option := range wording.Options {
@@ -692,17 +477,6 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 	return parts
 }
 
-// referenceNames is the words a card draws in place of each `dispatch://` reference that shown
-// shows, by the reference as it is written, as the page's RefLink draws a bare reference: a
-// reference to an issue as the issue's key, after the issue's status mark, which has no words, and
-// with its title drawn nowhere; any other as the name the server reads for its target, which the
-// page's batched reference read answers too (referenceTargets, refs.TargetNames,
-// useReferenceLabel). The names are read for person, so a target person may not see is no name,
-// and a target of a project caller, the request's credential, does not read is none either. A
-// reference with no name keeps the words written: a party's, one the grammar reads as no target
-// (parseRequestRef), one whose target is gone or has no name, and each past the first
-// referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost
-// no query.
 func (s *server) referenceNames(ctx context.Context, person, caller model.Actor, shown []string) (map[string]string, error) {
 	var (
 		written []string
@@ -741,8 +515,6 @@ func (s *server) referenceNames(ctx context.Context, person, caller model.Actor,
 	return names, nil
 }
 
-// drawnReferences is shown with each `dispatch://` reference that names holds a name for drawn as
-// that name, as the card draws it, and whether it drew any.
 func drawnReferences(shown string, names map[string]string) (string, bool) {
 	if len(names) == 0 {
 		return "", false
@@ -765,8 +537,6 @@ func drawnReferences(shown string, names map[string]string) (string, bool) {
 	return drawn.String(), true
 }
 
-// shownText is the plain text markdown is shown as (pmdoc.ReadForDisplay): its text runs in their
-// order, with a line break where a block or an inline node that is no text stands.
 func shownText(markdown string) string {
 	var text strings.Builder
 	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
@@ -780,9 +550,6 @@ func shownText(markdown string) string {
 	return text.String()
 }
 
-// oneLineWords is words as a definition's side question lists them, each with its runs of white
-// space, line breaks included, one space, so each selection is one line of the question's list
-// whatever lines the text held it on. Define's own model call reads each as it was selected.
 func oneLineWords(words []string) []string {
 	lines := make([]string, len(words))
 	for i, word := range words {
@@ -791,16 +558,11 @@ func oneLineWords(words []string) []string {
 	return lines
 }
 
-// collapsedSpace is text with each run of white space, line breaks included, one space, and none
-// at either end.
 func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
 // refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
-// anchored to or owned by. documentID is reviewer.AskSubject's DocumentID, or refs.AskScopeOf
-// with no issue-spec fallback for an ask already read under its owner's lock.
-// A deleted document answers 410 ARTIFACT_DELETED, naming who deleted it and when.
 func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
 	if documentID == "" {
 		return nil
@@ -809,22 +571,8 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 	return err
 }
 
-// defineSubject reads where input's words are: an ask, whose record a rewrite reads too
-// (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
-// (readAskRewrites) and, for a decision block the page draws at a past version of its document,
-// the block's wording at that version (blockWordingAt); or a document of an issue or a project at
-// input's version, else its latest, whose record is the document and its issue or project. The
-// person reads the definition, so their recorded words are the record's reader's. A version the
-// document does not have is 404 VERSION_NOT_FOUND. The record reads a document's text: the
-// document's own, or the one the ask is held in, anchored to or owned by (reviewer.Subject's
-// DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
-// who deleted it and when, before any model call, so nothing of it is defined and no definition is
-// stored. A document named by its id whose project caller, the request's credential, does not read
-// now (unreadAsMissing) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
 // withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// ask (readAskSeen, which a caller that sees every row needs no statement for) is 404 NOT_FOUND,
 // the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
-// read: no model is called and nothing is stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -938,12 +686,6 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 	}, nil
 }
 
-// blockWordingAt is the question and the options of the decision block subject is, the ask askID,
-// as version of the block's document holds them (docs.AskBlockWording): what the page draws of
-// the block where it draws that version. An ask that is no decision block's has no version, 400
-// DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
-// that declares a schema version this build does not read, one that holds no such block, none that
-// reads as a decision, or markdown the parser cannot read, holds no words of it.
 func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
 		return nil, errorf(apicode.DefinitionInput,
@@ -974,8 +716,6 @@ func (s *server) blockWordingAt(ctx context.Context, askID string, subject revie
 	return &model.TextWording{Body: question, Options: options}, nil
 }
 
-// recordInputs names the parts of Dispatch's record a definition read: the text, and each other
-// part the record held.
 func recordInputs(record reviewer.Record) []string {
 	inputs := []string{"text"}
 	if len(record.Thread) > 0 {
@@ -1002,13 +742,6 @@ func recordInputs(record reviewer.Record) []string {
 	return inputs
 }
 
-// recordDefineUse records the Define use as person's question about words, in tx, the
-// definition's own transaction: one word_questions row with source define, the model that served
-// it named, dated by the server's clock (server.clock), whose UTC day its record is on. calls are
-// the definition's calls as its record keeps them (callsOf). The model named is the one the
-// provider says served the define call, else the configured deployment that call names.
-// The row's model is a reporting copy stored with line feeds alone (pmdoc.LineFeeds);
-// the calls keep the configured deployment as it is.
 func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewerCall) error {
 	served := ""
 	for _, call := range calls {
@@ -1025,14 +758,10 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 	})
 }
 
-// definitionColumns are the columns scanDefinition reads, in its order; $2 is the side
-// question's wait.
 const definitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
 	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now()`
 
-// scanDefinition reads one row of definitionColumns, and into after each column the select names
-// past them.
 func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	var (
 		read               definitionRead
@@ -1069,8 +798,6 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	return read, nil
 }
 
-// loadDefinition reads person's definition id; another person's, or none, is 404
-// DEFINITION_NOT_FOUND.
 func (s *server) loadDefinition(ctx context.Context, id, person string) (definitionRead, error) {
 	read, err := scanDefinition(s.deps.Store.Pool.QueryRow(ctx, `
 		select `+definitionColumns+` from definitions where id = $1::uuid and person = $3`,
@@ -1081,7 +808,6 @@ func (s *server) loadDefinition(ctx context.Context, id, person string) (definit
 	return read, err
 }
 
-// getDefinition is GET /definitions/{id}: one of the caller's own definitions.
 func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok || !requireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
@@ -1095,8 +821,6 @@ func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// listMyDefinitions is GET /me/definitions: one page of the caller's own definitions, the newest
-// first, and how many they have.
 func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
@@ -1104,9 +828,6 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[myDefinitionsQuery](r).pageQuery
 	ctx := r.Context()
-	// The count over every definition rides on each row of the page, so the page and its total
-	// are one reading. A page past the last definition holds no row to carry it, and is counted
-	// on its own.
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+definitionColumns+`, count(*) over () from definitions where person = $1
 		order by created_at desc, id desc limit $3 offset $4`,
@@ -1139,15 +860,6 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
-// answerDefinitionFrame takes a reply to a definition's side question (createDefinition), which
-// names the definition's id where a delivered message's id stands: the reply is the asking
-// session's answer, kept with the definition, and writes no message row and no event. It reports
-// whether id is a definition's, having answered the request. Only the session the side question
-// went to answers it, once, within the side question's wait, and only while the definition still
-// keeps the side question: one cleared before the answer's write, its send having failed or its
-// wait having ended (recordSideQuestionNotSent, settleLapsedSideQuestions), is refused as no side
-// question of that session's. An error report records nothing. Every 202 carries the answer the
-// definition keeps, the first one, empty while it waits.
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
 	if s.deps.Store == nil {
 		return false
@@ -1185,28 +897,15 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 			"the side question's wait has ended: a definition takes the agent's answer for "+sideQuestionWait.String())
 		return true
 	case input.Body == nil:
-		// An error report is no answer: the definition stays with the record's alone.
 		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentWaiting})
 		return true
 	}
-	// The answer is the request's own write: it commits in a transaction of the shared pool, whose
-	// commit step marks the request's key with it (keyed_write_guard_test.go).
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
 	defer tx.Rollback(ctx)
-	// The definition keeps the first answer, and takes one only while its side question still
-	// names this session. The read above is no lock: a clear of the side question that commits
-	// after it, of a send that failed or of a wait that ended, leaves no question to answer, and
-	// the update, which waits for that clear's row lock and then reads the row it left, changes no
-	// row. Where another request's answer committed first, the update changes no row either. The
-	// read after it, a statement of its own, sees what committed: an answer, which is the one the
-	// definition keeps, or none, where the side question was cleared, and the reply is then refused
-	// as the pre-read refuses a definition with no side question, with nothing written. An answer
-	// shows the session got the side question, so it settles the owed mark (question_owed) too, and
-	// the delivery sweep sends the side question no more.
 	var kept string
 	err = tx.QueryRow(ctx, `
 		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
@@ -1231,11 +930,6 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	return true
 }
 
-// replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
-// kept answer names the definition id where a reply's kept answer names the reply
-// (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
-// the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
-// definition's, having answered the request.
 func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
 	if _, err := uuid.Parse(id); err != nil {
 		return false

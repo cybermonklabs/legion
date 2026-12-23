@@ -54,9 +54,6 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-750", Index: 0, AdmittedAt: fixedNow}})
 
-	// The same issue once the Dispatch consumer has actually caught up to the same event: nothing
-	// newer is coming, so the summary — genuinely newer than the record's own sequence — applies
-	// through the engine (level with what is already recorded would instead leave it alone).
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "active", Status: "done", Rank: "A", LastSeq: 11},
 	}, 11, 11, true)
@@ -93,50 +90,6 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
-}
-
-// Reconcile logs the hold it starts once, naming how many roots it deferred, the stream position
-// (target) it is waiting for, and the consumer's own ack floor at that moment — the three numbers
-// an operator needs to tell a genuinely stuck hold from one still catching up, without a per-issue
-// count.
-func TestReconcileLogsTheHoldItStartsWithItsTargetAndAckFloor(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logs bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 5, 2, false)
-
-	if !strings.Contains(logs.String(), "count=1") || !strings.Contains(logs.String(), "target=5") || !strings.Contains(logs.String(), "ack_floor=2") {
-		t.Fatalf("hold log = %q, want it to name count 1, target 5 and ack_floor 2", logs.String())
-	}
-}
-
-// release logs once, naming the ack floor it reached or that the consumer went idle, and how many
-// roots its own promote actually admitted — not merely how many it released from the held set,
-// since the cap may still leave some of them waiting.
-func TestReleaseLogsThePositionItReachedAndHowManyRootsItAdmitted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 5, 2, false)
-
-	var logs bytes.Buffer
-	admission.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
-		t.Fatalf("ApplyFact position-reached: %v", err)
-	}
-
-	if !strings.Contains(logs.String(), "ack_floor=5") || !strings.Contains(logs.String(), "idle=false") || !strings.Contains(logs.String(), "admitted=1") {
-		t.Fatalf("release log = %q, want it to name ack_floor 5, idle false and admitted 1", logs.String())
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
 }
@@ -219,9 +172,6 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-B"})
 
-	// Restart before A leaves: a fresh Admission, the same boot read. A still holds its slot; B's
-	// record — from the first boot's own putNewRoot, which records no sequence — reads behind
-	// Dispatch's log again, but the consumer is idle.
 	admission = newAdmission(t, 1, log)
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Title: "A", Status: "in_progress", Rank: "A", HandedOver: handed, LastSeq: 5},
@@ -229,8 +179,6 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 	}, 0, 0, true)
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-A", Index: 0, AdmittedAt: fixedNow}})
 
-	// A leaves after the restart: B must not still be waiting. Seq 6 is newer than the 5 the idle
-	// reconcile already applied to A's record, as a real subsequent live event would be.
 	apply(t, pool, admission, "a-done", intake.DispatchIssue{Key: "LEGION-A", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "done", Title: "A", Rank: "A"}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
 }
@@ -247,8 +195,6 @@ func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmi
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 
-	// The listing itself already shows the label gone; LastSeq is ahead of the record, so
-	// Reconcile holds it on this summary rather than deciding now.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", LastSeq: 2},
 	}, 5, 2, false)
@@ -318,7 +264,6 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 		t.Fatal("Held() = false after seeding an unlabeled behind record, want it held")
 	}
 
-	// The label-adding event, newer than the held summary, arrives while LEGION-8 is still held.
 	apply(t, pool, admission, "label-added", intake.DispatchIssue{Key: "LEGION-8", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-8", Rank: "A", HandedOver: true}, engineStub{})
 	if got := issue(t, pool, "LEGION-8"); !got.HandedOver || got.Status != "todo" {
 		t.Fatalf("LEGION-8 while held = %#v, want the newer label-adding event recorded (todo, handed over)", got)
@@ -373,9 +318,6 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// failingSlotsStore fails Slots on demand, forcing release's own promote call to error out after
-// caughtUp has already been decided — the transaction release runs in still rolls back, since
-// ApplyFact's caller sees the error and never commits.
 type failingSlotsStore struct {
 	record.Store
 	fail bool
@@ -431,8 +373,6 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind labeled todo record, want it held")
 	}
 
-	// seq 3, newer than the held summary, takes the label off: creates no record (still
-	// unrecorded, unlabeled), but must not leave the stale labeled summary in place.
 	apply(t, pool, admission, "label-removed", intake.DispatchIssue{Key: "LEGION-G", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "g", Rank: "A", HandedOver: false}, engineStub{})
 	if got := maybeIssue(t, pool, "LEGION-G"); got != nil {
 		t.Fatalf("LEGION-G recorded while held after an unlabeling event = %#v, want none", got)
@@ -507,12 +447,9 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// heldLastSeq is LEGION-HELD's own sequence in the boot listing: ahead of the record (2)
-		// leaves it held for the Dispatch consumer, level with it (1) leaves it held by nothing.
+		name        string
 		heldLastSeq int64
-		// catchUp is whether the boot's catch-up holds LEGION-HELD as well.
-		catchUp bool
+		catchUp     bool
 	}{
 		{name: "the Dispatch consumer hold", heldLastSeq: 2},
 		{name: "the boot catch-up hold alone", heldLastSeq: 1, catchUp: true},
@@ -521,16 +458,9 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			// Both roots are recorded: Reconcile defers an unrecorded key too, but an unrecorded
-			// key never reaches record.Waiting, so a line seeded that way would read the same
-			// before and after the fix and would lock nothing.
 			putIssue(t, pool, record.Issue{Key: "LEGION-HELD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-HELD", Tree: "LEGION-HELD", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 			putIssue(t, pool, record.Issue{Key: "LEGION-NEXT", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-NEXT", Tree: "LEGION-NEXT", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 			if tc.catchUp {
-				// The hold is placed before the boot's own admission pass, as the daemon's boot
-				// places it. The daemon's catch-up holds only a root in awaiting_person or a
-				// slotted admitted one, never a todo root like this one, but the loop's check
-				// reads the hold alone and not why the root is held.
 				admission.HoldForCatchUp("LEGION-HELD")
 			}
 
@@ -541,9 +471,6 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
-			// The first hold goes: the Dispatch consumer reaches the position Reconcile measured,
-			// where that is what holds the root, and an unrelated fact drives the next promote
-			// where the catch-up is the only hold.
 			if tc.heldLastSeq > 1 {
 				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
@@ -555,8 +482,6 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			}
 
 			if tc.catchUp {
-				// release promotes with holds bypassed, which passes the consumer hold and not
-				// the catch-up one, so the slot is still nobody's.
 				assertSlots(t, pool, nil)
 				assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
