@@ -17,7 +17,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { READER_OUTCOME } from "../hooks/detached-reader"
+import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
   JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
@@ -294,6 +294,31 @@ test("the open-asks hook whose read uses the device login prints its summary lin
   }
 })
 
+const readerTimeoutDirectory = temporaryDirectories("claude-envoy-hook-reader-timeout")
+
+test("the open-asks hook reports when its detached read reaches the deadline", async () => {
+  const scratch = readerTimeoutDirectory("held-reader")
+  const state = join(scratch, "state")
+  const directory = join(state, "sessions", hookInput.session_id)
+  await mkdir(directory, { recursive: true })
+  // Keep the reader's lock without publishing an outcome, so the deadline, not an error, ends the wait.
+  await writeFile(join(directory, READER_LOCK), String(process.pid))
+  const origin = refusingOrigin()
+  const result = await runHook(hookInput, {
+    HOME: scratch,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: origin,
+    AGENT_SECRETS_URL: origin,
+    AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+    AGENT_SECRETS_DEVICE_LOGIN_FILE: join(scratch, "legion", "device-login.json"),
+    [OPEN_ASKS_TIMEOUT_VARIABLE]: "1",
+  })
+  expect(result.exitCode).toBe(0)
+  expect(result.stdout).toMatch(
+    /^Dispatch authored-ask summary unavailable: .* had not finished \d+ ms after the hook started/,
+  )
+})
+
 test("the open-asks hook takes no open asks a reader read before the hook started", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-stale-"))
   const state = join(scratch, "state")
@@ -362,14 +387,18 @@ test("the open-asks hook takes no open asks a reader read before the hook starte
       }),
       { mode: 0o600 },
     )
-    const result = await runHook(hookInput, {
-      HOME: scratch,
-      DISPATCH_STATE_DIR: state,
-      DISPATCH_URL: dispatchUrl,
-      AGENT_SECRETS_URL: broker.url,
-      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-      AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
-    })
+    const result = await runHook(
+      hookInput,
+      {
+        HOME: scratch,
+        DISPATCH_STATE_DIR: state,
+        DISPATCH_URL: dispatchUrl,
+        AGENT_SECRETS_URL: broker.url,
+        AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+        AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
+      },
+      { preload: join(import.meta.dir, "await-detached-reader.ts") },
+    )
     await readerDone(state, "s-1")
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain("Asked after the hook started?")
