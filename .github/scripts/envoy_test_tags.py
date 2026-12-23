@@ -146,7 +146,9 @@ another number than its count fails, as does a line that is no such exception.
 
 It does not read: a go command a variable it does not see assigned or another file names ("$GO"
 test; a script whose callers in other files give its directory), exec.Command("go", args...) and
-other argv built at run time, shell lines in JS, Go or Python string data that no bash -c argv
+other argv built at run time, a go command a Starlark function builds by % formatting (the
+generated Darwin vet of bazel/go/defs.bzl's _vet_each_tag_set, one go vet for each tag set that
+.github/scripts/go_build_tags.py prints), shell lines in JS, Go or Python string data that no bash -c argv
 holds, a cd in a shell function's body (which holds after each call of the function), Dockerfiles,
 .bazelrc, JSON other than package.json and the models manifest, a GOFLAGS exported by an earlier
 command or a job's env, a reassignment or guarded assignment of a flag variable whose words pass no
