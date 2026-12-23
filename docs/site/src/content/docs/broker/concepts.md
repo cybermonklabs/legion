@@ -128,17 +128,16 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-Any platform-identity trade but a job entry's or a result entry's may also ask for the OAuth scope
-`read` (`scope=read`), whatever its subject; a result entry's trade that asks for it is refused
-`invalid_scope`.
+A trade may also ask for the OAuth scope `read` (`scope=read`), whatever its subject, but for four
+the broker refuses: a job entry's, `invalid_request`, since a job's token is minted whole, with no
+OAuth scope; a result entry's, `invalid_scope`; one of a Dispatch sign-in's token,
+`invalid_request`, since that token is minted whole with the scopes its person approved; and one
+for the [approve capability](#the-airlock)'s placeholder, `invalid_request`, since a trade narrowed
+to reading approves nothing.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
-machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
-for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. So
-are such a trade of a Dispatch sign-in's token, which is minted whole with the scopes its person
-approved, and such a trade for the [approve capability](#the-airlock)'s placeholder, since a trade
-narrowed to reading approves nothing. The token keeps the session, the person or the service, and
+machine's Google identity, a person's sign-in and a machine login. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never

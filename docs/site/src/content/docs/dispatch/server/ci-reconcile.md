@@ -278,14 +278,16 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Before it, the App client looks the repository's installation up where its cache lacks it, and mints a token where it holds no live one for that installation (`githubapp.Client.RepositoryTokenWithStatuses`).
   It keeps a token until shortly before the token expires; how a mint reads and caches the installation's grant is described with commit statuses below.
 
-- Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, with three exceptions.
+- Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record, with four exceptions.
   First, the read restores the `app_id` and `started_at` an earlier writer dropped, and that write alone changes no generation, claim, quiet period or `settled_hash`.
   Second, where a check keeps no concluded run while its own run is skipped or unfinished, as a record written before that field or rewritten by an earlier release holds none, the read records the older concluded run it reads as that check's concluded run (`cistore.Check.Concluded`).
   Third, on a check of ci-ok's whose own run began at or after `contracts.CIOKEvidenceEnd`, the read keeps the newest completed run of that name that began before then (`cistore.Check.BeforeCIOKEnd`, `foldBeforeCIOKEnd`).
   A concluded run moves the snapshot, and a run of ci-ok's kept from before the end changes what the check states settler reads, so either re-arms the head and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   The one exception is a concluded run kept on a check whose own run the listener marked as the merge window's or the merge bot's: the snapshot leaves that check out, so the record keeps `settled_hash` and is re-armed only as a marked run re-arms it (CI record fields across releases, below).
+  Fourth, where a check name has runs of more than one App and an earlier writer dropped the record's `checks_by_app`, the read fills it again (`cistore.State.ChecksByApp`), which moves the snapshot, re-arms the head and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   The read itself publishes no settlement in any of these cases, since it only writes the record; where a case re-arms a settled head, the listener settles that head again, as it settles any re-armed head.
-  A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
+
+- A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
   A write that would take the record past its bound is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
