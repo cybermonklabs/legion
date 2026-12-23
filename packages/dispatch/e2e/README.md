@@ -141,7 +141,7 @@ It still expects the rows the spec's `ROWS` table writes out for the committed `
 Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
 The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
 A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.
-A merge base's own web runs the row from the head's copy of that spec and of `conversation-kinds.frames.json`:
+A merge base's own web runs the row from the head's copy of that spec, of `conversation-kinds.frames.json` and of each `e2e/` module the spec imports that the merge base lacks, such as `held-turns.ts`:
 
 ```bash
 cd packages/dispatch

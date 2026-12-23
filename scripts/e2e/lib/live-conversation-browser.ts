@@ -11,6 +11,7 @@ import {
   readAgentStreamImagePiece,
 } from "@legion/contracts";
 import type { Browser, BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { pickDeliveryMode } from "./delivery-mode";
 import { noteWatchedRows, type Report, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -432,7 +433,7 @@ export class ConversationPage {
     }: { mode?: SendMode; held?: HeldAnswer; picture?: ComposerPicture } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await pickDeliveryMode(this.page.getByRole("combobox", { name: "Delivery mode" }), mode);
     const box = composer.locator("textarea");
     await box.fill(message);
     const written =
@@ -1105,7 +1106,13 @@ export class ConversationPage {
                       form: [],
                     };
                   }
-                  const [name, title] = Array.from(header.querySelectorAll(":scope > span"));
+                  // The head draws the header as a design `Row`, whose title is the call's kind
+                  // word; a merge base's web draws the kind word and the title as its own spans.
+                  const kindWord = header.querySelector('[data-row-part="title"]');
+                  const [name, title] =
+                    kindWord === null
+                      ? Array.from(header.querySelectorAll(":scope > span"))
+                      : [kindWord, header.querySelector('[data-slot="tool-fallback-title"]')];
                   return {
                     callId: card.getAttribute("data-tool-call-id"),
                     args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
@@ -1178,7 +1185,12 @@ export class ConversationPage {
           const rows = new Map<string, Row>();
           const pending = new Set<string>();
           for (const { key, node } of opening) {
-            if (held(node) || runFolded(node) || closedFolds(node).all.length > 0) {
+            if (
+              held(node) ||
+              runFolded(node) ||
+              closedFolds(node).all.length > 0 ||
+              node.querySelector("[data-markdown-pending]") !== null
+            ) {
               pending.add(key);
             } else {
               rows.set(key, rowOf(node));
@@ -1223,6 +1235,10 @@ export class ConversationPage {
             Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
               (slot) => slot.querySelector(".sr-only") !== null
             );
+          // The view formats a part's words only once it nears the screen, and marks it
+          // `data-markdown-pending` until then: the read brings each such part near, as a reader's
+          // scroll does, and reads its turn once it has formatted.
+          const nearSince = new Map<Element, number>();
           const top = root.scrollTop;
           try {
             for (const key of order) {
@@ -1273,6 +1289,20 @@ export class ConversationPage {
                   const { event: eventClosed, all: closed } = closedFolds(node);
                   if (closed.length === 0) {
                     if (runFolded(node)) {
+                      opened = true;
+                      continue;
+                    }
+                    const unformatted = node.querySelector("[data-markdown-pending]");
+                    if (unformatted !== null) {
+                      if (drawnKey === key) {
+                        const since = nearSince.get(unformatted);
+                        if (since === undefined) {
+                          unformatted.scrollIntoView({ block: "center", inline: "nearest" });
+                          nearSince.set(unformatted, performance.now());
+                        } else if (performance.now() - since >= drawMs) {
+                          return { kind: "unformatted" as const, id };
+                        }
+                      }
                       opened = true;
                       continue;
                     }
@@ -1348,6 +1378,11 @@ export class ConversationPage {
       if (read.kind === "undrawn") {
         throw new Error(
           `The thread's turn ${read.id} was not drawn in full within ${HELD_TURN_DRAW_MS} ms of being scrolled into view`
+        );
+      }
+      if (read.kind === "unformatted") {
+        throw new Error(
+          `A part of the thread's turn ${read.id} was not formatted within ${HELD_TURN_DRAW_MS} ms of being scrolled into view`
         );
       }
       if (read.kind === "misplaced") {
