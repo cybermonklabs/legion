@@ -34,12 +34,12 @@
 # It exits 0 when every check passed, 1 when one failed and 3 when the stack could not start.
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
 if [ -z "${TEST_SRCDIR:-}" ]; then
-  cd "$(dirname "$0")/../.."
+  cd "$root"
   exec bazel test //scripts:pod_airlock_test
 fi
 
-root=$(cd "$(dirname "$0")/../.." && pwd -P)
 envoy_scripts=$root/packages/envoy/scripts
 work=$(mktemp -d "${TMPDIR:-/tmp}/pod-airlock.XXXXXX")
 evidence=${POD_AIRLOCK_EVIDENCE:-$work/evidence}
