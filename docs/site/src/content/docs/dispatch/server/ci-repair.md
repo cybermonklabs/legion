@@ -4,7 +4,7 @@ title: CI repair
 
 Dispatch's CI repair reads from GitHub the one CI object that a later event proves the record owes, and publishes GitHub's answer on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It runs in each pass of the delivery reconcile, before the pass reads the delivery settings, so it runs where no delivery is configured.
-It writes no CI facts. Fact and pull request writes mark their affected heads in the same database transaction. A pass refreshes a bounded set of those heads, then pages the indexed repair reasons in that snapshot. A visible pending mark blocks reads from stale rows, but does not block a head refreshed in the same snapshot.
+It writes no CI facts. Fact and pull request writes mark their affected heads in the same database transaction. A pass consumes an oldest-first prefix of marks and limits how many distinct heads it refreshes in one transaction. It commits completed batches and pages the indexed repair reasons in the final snapshot. A visible pending mark blocks reads from stale rows, but does not block a head refreshed in that same snapshot.
 
 ## What it reads
 
@@ -44,7 +44,7 @@ Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rat
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: each repair answer the intake applied, `changed`, `nothing_new` or `failed`; a listing counts `listed` for each run and its result once, on its last message.
 - `envoy_dispatch_ci_repair_gave_up_objects{can_hold, head_open}`: the count at the last complete give-up snapshot. No sample is available until the first complete snapshot. While marks remain, the pass logs and owes verified give-ups without replacing the gauge with a partial count.
 - `dispatch ci repair: gave up`, once an object at a head, with its need and origin. Give-up rows are kept outside the active indexes. A new give-up owes the check states (`check_states_owed`) of every pull request whose head or former head that is. On restart or lease change, the first pass logs and owes the previous 24 hours' give-ups again.
-- `dispatch ci repair: frontier selected`, with refresh, selection and pre-send times, marks consumed and whether marks remain; `dispatch ci repair: give-up snapshot`, with give-up reporting time and completeness; `dispatch ci repair: frontier finished`, with total pass time. The selected count is not the full due backlog.
+- `dispatch ci repair: frontier selected`, with refresh, selection and pre-send times, refresh batches, marks consumed and whether marks remain; `dispatch ci repair: give-up snapshot`, with give-up reporting time and completeness; `dispatch ci repair: frontier finished`, with total pass time. The selected count is not the full due backlog.
 
 The test build (`testhooks`) shortens every wait to `DISPATCH_TEST_CI_OVERDUE_AFTER` where it is set; the production build has no such setting.
 

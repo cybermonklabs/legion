@@ -146,21 +146,49 @@ func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Tim
 		s.log().Info("dispatch ci repair: frontier finished", "pass_id", passID, "finished_at", finished.Format(time.RFC3339Nano),
 			"elapsed_ms", float64(finished.Sub(began))/float64(time.Millisecond), "error", runErr)
 	}()
-	// Read broker pending before acquiring the database snapshot. Reading it after
-	// refresh could report zero pending against an older intake position.
-	pending, exists, cutoffErr := s.Publisher.Pending(ctx)
-	tx, err := beginFrontier(ctx, s.Pool)
-	if err != nil {
-		return fmt.Errorf("start repair snapshot: %w", err)
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}
+	}()
+	var (
+		pending              uint64
+		exists, pendingMarks bool
+		cutoffErr, err       error
+		marks                int64
+		batches              int
+	)
 	refreshStarted := time.Now().UTC()
-	if err := configureFrontier(ctx, tx, s.Waits, now); err != nil {
-		return fmt.Errorf("configure repair waits: %w", err)
-	}
-	marks, err := refreshFrontier(ctx, tx, frontierMarkLimit, now)
-	if err != nil {
-		return fmt.Errorf("refresh repair frontier: %w", err)
+	for {
+		// Read broker pending before the snapshot that can select. A report
+		// obtained after refresh could pair zero pending with an old position.
+		pending, exists, cutoffErr = s.Publisher.Pending(ctx)
+		tx, err = beginFrontier(ctx, s.Pool)
+		if err != nil {
+			return fmt.Errorf("start repair snapshot: %w", err)
+		}
+		if err := configureFrontier(ctx, tx, s.Waits, now); err != nil {
+			return fmt.Errorf("configure repair waits: %w", err)
+		}
+		consumed, err := refreshFrontier(ctx, tx, frontierMarkLimit-int(marks), now)
+		if err != nil {
+			return fmt.Errorf("refresh repair frontier after %d committed marks: %w", marks, err)
+		}
+		marks += consumed
+		batches++
+		if err := tx.QueryRow(ctx, `select exists (select 1 from ci_repair_dirty)`).Scan(&pendingMarks); err != nil {
+			return fmt.Errorf("test for pending repair marks: %w", err)
+		}
+		if !pendingMarks || marks >= frontierMarkLimit || consumed == 0 {
+			break // Select and read live predicates in this final refresh snapshot.
+		}
+		// The per-transaction distinct-head cap stopped the prefix. Commit
+		// its progress instead of spending the whole pass in one projection.
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit bounded repair refresh: %w", err)
+		}
+		tx = nil
 	}
 	refreshed := time.Now().UTC()
 	var cutoff time.Time
@@ -187,10 +215,6 @@ func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Tim
 			return fmt.Errorf("select repair frontier: %w", err)
 		}
 		selectedAt = time.Now().UTC()
-	}
-	var pendingMarks bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from ci_repair_dirty)`).Scan(&pendingMarks); err != nil {
-		return fmt.Errorf("test for pending repair marks: %w", err)
 	}
 	giveUpStarted := time.Now().UTC()
 	report, historyErr := s.frontierGiveUpReport(ctx, tx, now, !pendingMarks)
@@ -219,7 +243,7 @@ func (s *RepairStep) runFrontier(ctx, reads context.Context, began, now time.Tim
 		"refreshed_at", refreshed.Format(time.RFC3339Nano), "selection_started_at", selectionStarted.Format(time.RFC3339Nano),
 		"selected_at", selectedAt.Format(time.RFC3339Nano), "cutoff", cutoff.Format(time.RFC3339Nano),
 		"now", now.Format(time.RFC3339Nano), "selected", len(chosen), "pages", pages,
-		"marks", marks, "pending_marks_present", pendingMarks, "receipt_debts", len(debts),
+		"marks", marks, "refresh_batches", batches, "pending_marks_present", pendingMarks, "receipt_debts", len(debts),
 		"pre_send_at", preSend.Format(time.RFC3339Nano),
 		"pre_send_ms", float64(preSend.Sub(began))/float64(time.Millisecond))
 	for object, debt := range debts {

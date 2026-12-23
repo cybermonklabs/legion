@@ -283,3 +283,27 @@ func TestFrontierSQLPartialGiveUpsKeepSeenAndWithholdGauge(t *testing.T) {
 		t.Errorf("complete snapshot publishes both give-ups without re-owing: new=%v seen=%v gauge=%v", full.fresh, s.seen, s.gaveUp)
 	}
 }
+
+func TestFrontierSQLDistinctHeadCapKeepsAnExactPrefix(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`insert into ci_repair_dirty (repo_lower, head_sha)
+		select $1, g::text from generate_series(1, 8192) g order by g`, testRepo)
+	w.exec(`insert into ci_repair_dirty (repo_lower, head_sha) values ($1, '1')`, testRepo)
+	w.exec(`insert into ci_repair_dirty (repo_lower, head_sha) values ($1, '8193'), ($1, '1')`, testRepo)
+
+	tx := frontierSQLBegin(t, w, pgx.RepeatableRead)
+	at := mins(40)
+	if err := configureFrontier(t.Context(), tx, DefaultWaits, at); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := refreshFrontier(t.Context(), tx, frontierMarkLimit, at); err != nil || n != 8193 {
+		t.Fatalf("consume 8,192 heads and their earlier duplicate: marks=%d, error=%v", n, err)
+	}
+	frontierSQLCommit(t, tx)
+	if got := frontierSQLRows[string](t, w.pool, `select head_sha from ci_repair_dirty order by id`); !slices.Equal(got, []string{"8193", "1"}) {
+		t.Errorf("the new head and the duplicate after the fence both remain: got %v", got)
+	}
+	if got := frontierSQLRows[int64](t, w.pool, `select count(*) from ci_repair_frontier_refreshed`); !slices.Equal(got, []int64{8192}) {
+		t.Errorf("refreshed head count: got %v, want 8192", got)
+	}
+}

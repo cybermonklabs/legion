@@ -6,19 +6,30 @@ with keys as materialized (
     select distinct k.repo, k.sha from unnest(p_repos, p_heads) as k(repo, sha)
 ),
 runs as materialized (
-    select r.* from keys k join ci_check_runs r on lower(r.repo) = k.repo and r.head_sha = k.sha
+    select r.check_run_id, r.repo, r.head_sha, r.check_suite_id, r.app_id, r.status, r.stub, r.gone,
+        r.first_stored_at, r.first_delivery_at, r.last_delivery_at, r.read_at, r.read_status,
+        r.unresolved, r.unresolved_at, r.body_omitted
+    from keys k join ci_check_runs r on lower(r.repo) = k.repo and r.head_sha = k.sha
 ),
 suites as materialized (
-    select s.* from keys k join ci_check_suites s on lower(s.repo) = k.repo and s.head_sha = k.sha
+    select s.check_suite_id, s.repo, s.head_sha, s.app_id, s.status, s.stub, s.gone,
+        s.first_stored_at, s.last_delivery_at, s.ok_read_at, s.read_at, s.read_status,
+        s.latest_check_runs_count, s.body_omitted
+    from keys k join ci_check_suites s on lower(s.repo) = k.repo and s.head_sha = k.sha
 ),
 attempts as materialized (
-    select w.* from keys k join ci_workflow_runs w on lower(w.repo) = k.repo and w.head_sha = k.sha
+    select w.run_id, w.repo, w.head_sha, w.check_suite_id, w.run_attempt, w.status, w.stub, w.gone,
+        w.first_stored_at, w.first_delivery_at, w.last_delivery_at, w.read_at, w.read_status
+    from keys k join ci_workflow_runs w on lower(w.repo) = k.repo and w.head_sha = k.sha
 ),
 jobs as materialized (
-    select j.* from keys k join ci_workflow_jobs j on lower(j.repo) = k.repo and j.head_sha = k.sha
+    select j.job_id, j.repo, j.head_sha, j.run_id, j.run_attempt, j.status, j.first_stored_at, j.last_delivery_at
+    from keys k join ci_workflow_jobs j on lower(j.repo) = k.repo and j.head_sha = k.sha
 ),
 statuses as materialized (
-    select c.* from keys k join ci_commit_statuses c on lower(c.repo) = k.repo and c.head_sha = k.sha
+    select c.repo, c.head_sha, c.context, c.first_stored_at, c.last_delivery_at,
+        c.read_at, c.read_status, c.body_omitted
+    from keys k join ci_commit_statuses c on lower(c.repo) = k.repo and c.head_sha = k.sha
 ),
 last_deliveries as (
     select lower(d.repo) as repo, d.head_sha, max(d.last_delivery_at) as at
@@ -36,49 +47,110 @@ named_suites as materialized (
     from runs r where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
     order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
 ),
+-- Head-qualified rows tell us which suite IDs can contribute. The operands of the
+-- suite rules are global by ID, not limited to the refreshed head of a fact.
+suite_keys as materialized (
+    select s.check_suite_id as id from suites s where not s.stub and s.status = 'completed'
+    union select n.suite_id from named_suites n
+    union select r.check_suite_id from runs r
+        where not r.stub and r.status <> 'completed' and r.check_suite_id is not null
+    union select w.check_suite_id from attempts w
+        where not w.stub and w.status <> 'completed' and w.check_suite_id is not null
+),
+suite_inputs as materialized (
+    select k.id, s.check_suite_id is not null and not s.stub as present,
+        s.status, s.completed_attempt, s.updated_at, s.app_id, s.gone, s.read_at, s.read_status,
+        s.last_delivery_at, coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at) as proof_at,
+        coalesce(a.newest, 0) as newest, a.newest_started, a.completed_proofs,
+        a.newest is not null as has_workflow, coalesce(a.has_open, false) as has_open,
+        coalesce(held.status = 'completed' and not held.stub and not held.gone
+            and held.latest_check_runs_count > 0, false) as needs_count
+    from suite_keys k left join ci_check_suites s on s.check_suite_id = k.id
+    left join suites held on held.check_suite_id = k.id
+    cross join lateral (
+        select max(w.run_attempt) as newest, (array_agg(w.run_started_at order by w.run_attempt desc))[1] as newest_started,
+            array_agg(w.proof_at) filter (where w.run_attempt = w.newest and w.status = 'completed') as completed_proofs,
+            bool_or(w.status <> 'completed') as has_open
+        from (
+            select run_attempt, run_started_at, status, max(run_attempt) over () as newest,
+                coalesce(greatest(last_delivery_at, ok_read_at), first_stored_at) as proof_at
+            from ci_workflow_runs where check_suite_id = k.id and not stub
+        ) w
+    ) a
+),
+suite_facts as materialized (
+    select s.*, placed.n as placed_runs,
+        s.present and s.status = 'completed' and case
+            when s.newest <= 1 then true
+            when s.newest_started is not null and s.updated_at > s.newest_started then true
+            when s.newest_started is not null and s.updated_at < s.newest_started then false
+            else coalesce(s.completed_attempt, 0) >= s.newest
+                and coalesce(placed.latest_activity <= s.updated_at, true)
+        end as current_completion
+    from suite_inputs s cross join lateral (
+        -- Attempt 0 or 1 counts every whole run. Only a re-run needs job placement;
+        -- when a job exists, its attempt wins over a listing's attempt.
+        select count(*) as n, max(r.activity) as latest_activity from (
+            select null::timestamptz as activity
+            from ci_check_runs r where s.newest <= 1 and s.needs_count and r.check_suite_id = s.id and not r.stub
+            union all
+            select greatest(r.started_at, r.completed_at)
+            from ci_check_runs r left join ci_workflow_jobs j on j.job_id = r.check_run_id
+            where s.newest > 1 and r.check_suite_id = s.id and not r.stub
+                and (s.needs_count or s.present and s.status = 'completed'
+                    and coalesce(s.completed_attempt, 0) >= s.newest
+                    and (s.newest_started is null or s.updated_at = s.newest_started))
+                and coalesce(j.run_attempt, r.listed_attempt) = s.newest
+        ) r
+    ) placed
+),
+missing_jobs as materialized (
+    select j.*, coalesce(held.read_at, remote.read_at) as read_at,
+        coalesce(held.read_status, remote.read_status) as read_status,
+        coalesce(held.gone, remote.gone, false) as gone
+    from jobs j left join runs held on held.check_run_id = j.job_id
+    left join lateral (
+        select r.check_run_id, r.stub, r.status, r.read_at, r.read_status, r.gone
+        from ci_check_runs r where held.check_run_id is null and r.check_run_id = j.job_id
+        offset 0
+    ) remote on true
+    where j.status = 'completed' and (coalesce(held.check_run_id, remote.check_run_id) is null
+        or coalesce(held.stub, remote.stub) or coalesce(held.status, remote.status) <> 'completed')
+),
 needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin,
     read_at, read_status, gone, can_hold, requests) as (
     -- 1: open check run after a current completion of its suite or workflow run.
     select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 1,
         p.origin, r.read_at, r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
-    from runs r cross join lateral (
+    from runs r join suite_facts f on f.id = r.check_suite_id cross join lateral (
         select min(proof.at) as origin from (
-            select coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at) as at
-            from ci_check_suites s where s.check_suite_id = r.check_suite_id and not s.stub
-                and s.status = 'completed' and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+            select f.proof_at as at where f.current_completion
             union all
-            select coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at)
-            from ci_workflow_runs w where w.check_suite_id = r.check_suite_id and not w.stub
-                and w.status = 'completed' and w.run_attempt = ci_suite_newest_attempt(r.check_suite_id)
+            select unnest(f.completed_proofs)
         ) proof where proof.at > coalesce(r.first_delivery_at, r.first_stored_at)
     ) p where not r.stub and r.status <> 'completed' and p.origin is not null
     union all
     -- 2: a named suite missing its newest workflow run's completion.
     select 'check_suite', n.suite_id, '', n.repo, n.head_sha, n.suite_id, 0, 2,
-        coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at),
-        s.read_at, s.read_status, coalesce(s.gone, false), true, 1
-    from named_suites n left join ci_check_suites s on s.check_suite_id = n.suite_id
-    join ci_workflow_runs w on w.check_suite_id = n.suite_id and not w.stub and w.status = 'completed'
-        and w.run_attempt = ci_suite_newest_attempt(n.suite_id)
-    where s.check_suite_id is null or s.stub or s.status <> 'completed'
-        or not ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+        proof.at, f.read_at, f.read_status, coalesce(f.gone, false), true, 1
+    from named_suites n join suite_facts f on f.id = n.suite_id
+    cross join lateral unnest(f.completed_proofs) proof(at)
+    where not f.current_completion
     union all
     -- 3: a current completed suite short of its newest-attempt runs.
     select 'suite_runs', s.check_suite_id, '', s.repo, s.head_sha, s.check_suite_id,
-        greatest(ci_suite_newest_attempt(s.check_suite_id), 1), 3,
+        greatest(f.newest, 1), 3,
         coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         listing.read_at, listing.read_status, s.gone, coalesce(s.app_id, 0) in (0, 15368),
         greatest(1, (s.latest_check_runs_count + 99) / 100)
-    from suites s cross join lateral (
+    from suites s join suite_facts f on f.id = s.check_suite_id cross join lateral (
         select read.read_at, read.read_status from (
             select s.read_at, s.read_status
             union all
             select r.read_at, r.read_status from ci_check_runs r
             where r.check_suite_id = s.check_suite_id and not r.stub and r.listed_attempt is not null
         ) read order by read.read_at desc nulls last limit 1
-    ) listing where not s.stub and s.status = 'completed'
-        and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
-        and ci_suite_short(s.check_suite_id, s.latest_check_runs_count)
+    ) listing where f.current_completion and s.latest_check_runs_count > f.placed_runs
     union all
     -- 4: a run unsettled by a conflicting update.
     select 'check_run', r.check_run_id, '', r.repo, r.head_sha, r.check_suite_id, 0, 4,
@@ -103,10 +175,9 @@ needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, or
     -- 6: a completed job missing its check run's completion.
     select 'check_run', j.job_id, '', j.repo, j.head_sha,
         coalesce(w.check_suite_id, 0), 0, 6, coalesce(j.last_delivery_at, j.first_stored_at),
-        r.read_at, r.read_status, coalesce(r.gone, false), true, 1
-    from jobs j left join ci_check_runs r on r.check_run_id = j.job_id
+        j.read_at, j.read_status, j.gone, true, 1
+    from missing_jobs j
     left join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
-    where j.status = 'completed' and (r.check_run_id is null or r.stub or r.status <> 'completed')
     union all
     -- 7: a missing workflow run attempt among its newest 100 attempts.
     select 'workflow_run', newest.run_id, '', newest.repo, newest.head_sha, coalesce(above.check_suite_id, 0),
@@ -127,21 +198,20 @@ needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, or
     select 'workflow_run', n.run_id, '', s.repo, s.head_sha, s.check_suite_id, 0, 8,
         coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         stub.read_at, stub.read_status, coalesce(stub.gone, false), true, 1
-    from suites s cross join lateral (
+    from suites s join suite_facts f on f.id = s.check_suite_id cross join lateral (
         select substring(r.html_url from '/actions/runs/([0-9]+)')::bigint as run_id
         from ci_check_runs r where r.check_suite_id = s.check_suite_id and not r.stub and r.html_url ~ '/actions/runs/[0-9]+'
         order by r.check_run_id limit 1
     ) n left join ci_workflow_runs stub on stub.run_id = n.run_id and stub.run_attempt = 0 and stub.stub
-    where not s.stub and s.app_id = 15368 and s.status = 'completed'
-        and not exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and not w.stub)
+    where f.present and s.app_id = 15368 and s.status = 'completed' and not f.has_workflow
     union all
     -- 9: the quiet-head fallback. Membership and the quiet clock are checked at selection.
     select 'check_run', r.check_run_id, '', r.repo, r.head_sha, r.check_suite_id, 0, 9,
         coalesce(r.last_delivery_at, r.first_delivery_at, r.first_stored_at), r.read_at, r.read_status,
         r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
-    from runs r where not r.stub and r.status <> 'completed' and not (r.app_id = 15368 and (
-        exists (select 1 from ci_workflow_runs w where w.check_suite_id = r.check_suite_id and not w.stub
-            and w.status <> 'completed')
+    from runs r left join suite_facts f on f.id = r.check_suite_id
+    where not r.stub and r.status <> 'completed' and not (r.app_id = 15368 and (
+        coalesce(f.has_open, false)
         or exists (select 1 from ci_workflow_jobs j where j.job_id = r.check_run_id and j.status <> 'completed')))
     union all
     select 'workflow_run', w.run_id, '', w.repo, w.head_sha, w.check_suite_id, w.run_attempt, 9,
@@ -149,18 +219,16 @@ needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, or
         w.gone, true, 1 from attempts w where not w.stub and w.status <> 'completed'
     union all
     select 'check_suite', n.suite_id, '', n.repo, n.head_sha, n.suite_id, 0, 9,
-        coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status, coalesce(s.gone, false), true, 1
-    from named_suites n left join ci_check_suites s on s.check_suite_id = n.suite_id
-    where s.check_suite_id is null or s.stub
+        coalesce(f.last_delivery_at, n.named_at), f.read_at, f.read_status, coalesce(f.gone, false), true, 1
+    from named_suites n join suite_facts f on f.id = n.suite_id
+    where not f.present
     union all
     -- 10: the suite proves its newest workflow run has completed, on any head.
-    select 'workflow_run', w.run_id, '', w.repo, w.head_sha, s.check_suite_id, w.run_attempt, 10,
-        coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
-        w.read_at, w.read_status, w.gone, coalesce(s.app_id, 0) in (0, 15368), 1
-    from attempts w join ci_check_suites s on s.check_suite_id = w.check_suite_id and not s.stub
-    where not w.stub and w.status <> 'completed' and s.status = 'completed'
-        and s.completed_attempt = w.run_attempt and w.run_attempt = ci_suite_newest_attempt(s.check_suite_id)
-        and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+    select 'workflow_run', w.run_id, '', w.repo, w.head_sha, f.id, w.run_attempt, 10,
+        f.proof_at, w.read_at, w.read_status, w.gone, coalesce(f.app_id, 0) in (0, 15368), 1
+    from attempts w join suite_facts f on f.id = w.check_suite_id
+    where not w.stub and w.status <> 'completed' and f.current_completion
+        and f.completed_attempt = w.run_attempt and w.run_attempt = f.newest
 )
 select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
     d.at, n.read_at, n.read_status, n.can_hold,
@@ -360,18 +428,27 @@ begin
 end
 $$;
 
--- The caller's repeatable-read transaction also reads selection pages. Delete only IDs
--- visible and selected in that snapshot; neither a higher sequence nor head identity
--- proves a mark was selected. Do not run the fact projection at all for an empty batch.
+-- Consume a contiguous prefix of the exact visible IDs. The distinct-head cap
+-- bounds the cold projection independently of the mark budget: 8,192 heads leaves
+-- room for the measured 2,000-head active cohort, and a hot one-head prefix still
+-- spends the whole mark budget. Later transactions resume at the remaining IDs.
 create function ci_repair_frontier_refresh(p_limit integer, p_now timestamptz) returns bigint language plpgsql as $$
 declare
     repos text[];
     heads text[];
     marks bigint;
 begin
-    with picked as materialized (select id from ci_repair_dirty order by id limit p_limit),
+    with picked as materialized (select id, repo_lower, head_sha from ci_repair_dirty order by id limit p_limit),
+    fence as (
+        select min(first_id) as stop_before from (
+            select min(id) as first_id from picked group by repo_lower, head_sha
+            order by first_id offset 8192 limit 1
+        ) h
+    ),
     consumed as (
-        delete from ci_repair_dirty d using picked p where d.id = p.id returning d.repo_lower, d.head_sha
+        delete from ci_repair_dirty d using picked p cross join fence f
+            where d.id = p.id and (f.stop_before is null or p.id < f.stop_before)
+            returning d.repo_lower, d.head_sha
     ), keyed as (select repo_lower, head_sha, count(*) as n from consumed group by repo_lower, head_sha)
     select array_agg(k.repo_lower order by k.repo_lower, k.head_sha),
         array_agg(k.head_sha order by k.repo_lower, k.head_sha), coalesce(sum(k.n), 0)
