@@ -9,9 +9,11 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   Fragment,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
   type Ref,
   type RefObject,
+  Suspense,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -20,7 +22,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { projectsQuery, whoAmIQuery } from "../../api/queries";
+import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -50,8 +52,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
-import { AnswerPanel } from "../going/card/AnswerPanel";
-import { NO_MODEL_WORDS } from "../going/run-states";
+import { NO_MODEL_WORDS } from "../going/answer-status";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -86,11 +87,15 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultTitle,
+  snippetCut,
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
-import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
+
+// Mount the answer reader only when the typing pause asks for a card.
+const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
 const emptyProjects: Project[] = [];
@@ -195,6 +200,7 @@ function ResultOption({
     result.owner.kind === "issue" ? result.owner.key : undefined
   );
   const deleted = postDeletion(result);
+  const cut = snippetCut(result.snippet_tree);
 
   return (
     <PaletteOption
@@ -222,11 +228,14 @@ function ResultOption({
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
+          lead={cut.start ? "…" : undefined}
           lines={2}
+          linkLook="text"
           markdown={source}
           source={record}
           surface="search-result"
           taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+          trail={cut.end ? "…" : undefined}
           tree={result.snippet_tree}
           wholeText
         />
@@ -544,6 +553,7 @@ function PaletteDialog({
   const narrowings = searchFilterChips(filters);
   const {
     asked,
+    pausedAt,
     search,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
@@ -556,14 +566,20 @@ function PaletteDialog({
   const groups = groupResults(results);
   const keyOrTitle =
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
-    results.some((result) => (result.title ?? "").toLowerCase() === needle);
-  const answerCard = useGoingBar({
-    context: scope.context,
-    enabled: queryEnabled && !keyOrTitle,
-    login: whoAmI.data?.login,
-    project: filters.project ?? "",
-    words: searchText,
-  });
+    results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const configured = useQuery(goingCapabilityQuery()).data?.answer.configured;
+  const answerAllowed = queryEnabled && !keyOrTitle;
+  const login = whoAmI.data?.login;
+  const project = filters.project ?? "";
+  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
+  cardInput.current.context = scope.context;
+  cardInput.current.words = searchText;
+  const stopAnswer = useRef<() => boolean>(undefined);
+  // An action whose label the query starts (every action, while the query is empty) is the one
+  // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
+  // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
+  // listed below the hits and never highlighted for the reader, so a search and Enter opens a
+  // hit, and such an action runs only once the reader has arrowed to it.
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -687,8 +703,11 @@ function PaletteDialog({
   const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  if (shownId !== active.id || listedQuery !== active.hits) {
-    setActive({ hits: listedQuery, id: shownId });
+  // An empty keyword answer hasn't chosen a row yet; let the first hit from the whole search
+  // take the highlight. Once a row was highlighted, remember this query even if it drops out.
+  const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
+  if (shownId !== active.id || highlightedQuery !== active.hits) {
+    setActive({ hits: highlightedQuery, id: shownId });
   }
   useLayoutEffect(() => {
     if (shownId === null) {
@@ -744,10 +763,9 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
-    if (event.key === "Escape" && answerCard.stoppable) {
+    if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
-      answerCard.stopAnswer();
       return;
     }
     if (scope.handleKey(event)) {
@@ -813,21 +831,30 @@ function PaletteDialog({
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
-          {answerCard.answersOff ? (
+          {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}
             </p>
           ) : null}
-          {answerCard.answer !== undefined ? (
-            <AnswerPanel
-              answer={answerCard.answer}
-              onOpenInPanel={undefined}
-              onStop={answerCard.stoppable ? () => {
-                answerCard.stopAnswer();
-                inputRef.current?.focus();
-              } : undefined}
-              stale={false}
-            />
+          {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
+            <Suspense
+              fallback={
+                <p className={barNoteClassName} role="status">
+                  Answering…
+                </p>
+              }
+            >
+              <GoingCard
+                input={cardInput}
+                inputRef={inputRef}
+                key={`${project}\0${login}\0${searchText}`}
+                login={login}
+                project={project}
+                started={pausedAt}
+                stopRef={stopAnswer}
+                words={searchText}
+              />
+            </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
             <div

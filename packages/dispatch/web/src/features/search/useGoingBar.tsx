@@ -1,53 +1,53 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api, apiErrorMessage, isRefusal } from "../../api/client";
-import { goingCapabilityQuery } from "../../api/queries";
 import { rumMark } from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { answerSettled, freshAnswer, type GoingAnswer, streamGoingAnswer, withFrame } from "../going/card/useGoingAnswer";
+import {
+  answerSettled,
+  freshAnswer,
+  type GoingAnswer,
+  streamGoingAnswer,
+  withFrame,
+} from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
-import { MEANING_PAUSE_MS } from "./useTieredSearch";
 
-interface CardInput {
-  context: { path: string; project: string; issue: string; block: string };
-  enabled: boolean;
-  login: string | undefined;
-  project: string;
-  words: string;
+export interface CardInput {
+  readonly context: { path: string; project: string; issue: string; block: string };
+  readonly words: string;
+}
+
+export interface CardTrial {
+  readonly input: Readonly<{ current: CardInput }>;
+  readonly login: string;
+  readonly project: string;
+  readonly words: string;
+  readonly started: number;
+  stopped?: boolean;
 }
 
 type CancelReason = "stopped" | "superseded";
 
 interface Run {
   readonly controller: AbortController;
-  readonly wordStart: number;
   answer: GoingAnswer;
   cancel?: CancelReason;
   firstWord?: number;
   reported?: boolean;
 }
 
-export function useGoingBar(input: CardInput) {
-  const capability = useQuery(goingCapabilityQuery());
-  const configured = capability.data?.answer.configured;
-  const { enabled, login, project, words } = input;
-  const canAsk = enabled && configured === true && login !== undefined;
-  const latest = useRef(input);
-  latest.current = input;
+export function useGoingBar(trial: CardTrial) {
+  const { input, login, project, words } = trial;
   const run = useRef<Run | undefined>(undefined);
-  const [shown, setShown] = useState<GoingAnswer>();
+  const [answer, setShown] = useState(() => freshAnswer(words));
 
   useEffect(() => {
-    if (!canAsk) return;
-    let asked: Run | undefined;
     const timer = window.setTimeout(() => {
+      if (trial.stopped) return;
       const active: Run = {
-        answer: freshAnswer(words, false),
+        answer: freshAnswer(words),
         controller: new AbortController(),
-        wordStart: performance.now(),
       };
-      asked = active;
       run.current = active;
       const show = (answer: GoingAnswer) => {
         active.answer = answer;
@@ -56,75 +56,101 @@ export function useGoingBar(input: CardInput) {
       show(active.answer);
       void (async () => {
         try {
-          const request = await api.createGoingRequest({ context: latest.current.context, project, words }, goingBounds(login));
+          const request = await api.createGoingRequest(
+            { context: input.current.context, project, words },
+            goingBounds(login)
+          );
           active.answer = { ...active.answer, runId: request.id };
           if (active.cancel !== undefined) {
-            await cancelRun(active, login);
+            // Stop was pressed before creation returned the id. Only this cancellation
+            // request, not the aborted stream read, can report a failed stop.
+            await cancelRun(active, login).catch(() => {
+              if (active.cancel === "stopped") show({ ...active.answer, stopFailed: true });
+            });
             return;
           }
           show(active.answer);
-          await streamGoingAnswer(request.id, (frame) => {
-            if (active.controller.signal.aborted) return;
-            show(withFrame(active.answer, frame));
-          }, active.controller.signal);
+          await streamGoingAnswer(
+            request.id,
+            (frame) => {
+              if (active.controller.signal.aborted) return;
+              show(withFrame(active.answer, frame));
+            },
+            active.controller.signal
+          );
         } catch (error) {
           if (!active.controller.signal.aborted) {
-            show({ ...active.answer, state: "failed", unreachable: apiErrorMessage(error, "The connection to Dispatch ended.") });
-          } else if (active.cancel === "stopped" && !isRefusal(error)) {
+            show({
+              ...active.answer,
+              state: "failed",
+              unreachable: apiErrorMessage(error, "The connection to Dispatch ended."),
+            });
+          } else if (
+            active.cancel === "stopped" &&
+            active.answer.runId === undefined &&
+            !isRefusal(error)
+          ) {
+            // The server may have accepted the question before the connection dropped.
             show({ ...active.answer, stopFailed: true });
           }
         }
       })();
-    }, MEANING_PAUSE_MS);
+    }, 0);
     return () => {
       window.clearTimeout(timer);
+      const asked = run.current;
       if (asked === undefined) return;
       // Clear ownership before closing the read, including when the response to the POST is late.
       run.current = undefined;
-      const superseded = latest.current.words !== "" && latest.current.words !== words;
+      const superseded = input.current.words !== "" && input.current.words !== words;
       const outcome = superseded ? "replaced" : "abandoned";
       if (!asked.reported) rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome });
       void stop(asked, superseded ? "superseded" : "stopped", login)?.catch(() => undefined);
     };
-  }, [canAsk, login, project, words]);
+  }, [input, login, project, trial, words]);
 
-  const answer = canAsk && shown?.words === words ? shown : undefined;
-  useLayoutEffect(() => {
+  const recordPaintedAnswer = () => {
     const active = run.current;
-    if (answer === undefined || active === undefined || active.answer !== answer || active.reported) return;
-    const ms = Math.round(performance.now() - active.wordStart);
+    if (active === undefined || active.answer !== answer || active.reported) return;
+    const ms = Math.round(performance.now() - trial.started);
     if (answer.text !== "") active.firstWord ??= ms;
     if (!answerSettled(answer)) return;
     active.reported = true;
-    if (answer.replaced) {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "replaced" });
-    } else if (answer.state === "stopped") {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "stopped" });
-    } else if (answer.state === "ended" && active.firstWord !== undefined) {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", first_word_ms: active.firstWord, outcome: "shown", whole_ms: ms });
-    } else {
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-card", outcome: "failed" });
-    }
-  }, [answer]);
-
-  const stoppable = answer !== undefined && !answerSettled(answer);
-  return {
-    answer,
-    answersOff: enabled && configured === false,
-    stoppable,
-    stopAnswer: () => {
-      const active = run.current;
-      if (active === undefined || !stoppable) return;
-      void stop(active, "stopped", login)?.catch(() => {
-        if (run.current === active) {
-          active.answer = { ...active.answer, stopFailed: true };
-          setShown(active.answer);
-        }
-      });
-      active.answer = { ...active.answer, state: "stopped", waitingUntil: undefined };
-      setShown(active.answer);
-    },
+    const outcome = answer.replaced
+      ? "replaced"
+      : answer.state === "stopped"
+        ? "stopped"
+        : answer.state === "ended" && active.firstWord !== undefined
+          ? "shown"
+          : "failed";
+    rumMark(
+      TIMING_MARK.modelAid,
+      outcome === "shown" && active.firstWord !== undefined
+        ? { aid: "bar-card", first_word_ms: active.firstWord, outcome, whole_ms: ms }
+        : { aid: "bar-card", outcome: outcome === "shown" ? "failed" : outcome }
+    );
   };
+
+  const stoppable = !answerSettled(answer);
+  const stopAnswer = (): boolean => {
+    if (!stoppable || trial.stopped) return false;
+    trial.stopped = true;
+    const active = run.current;
+    if (active === undefined) {
+      setShown({ ...answer, state: "stopped" });
+      return true;
+    }
+    void stop(active, "stopped", login)?.catch(() => {
+      if (run.current === active) {
+        active.answer = { ...active.answer, stopFailed: true };
+        setShown(active.answer);
+      }
+    });
+    active.answer = { ...active.answer, state: "stopped", waitingUntil: undefined };
+    setShown(active.answer);
+    return true;
+  };
+  return { answer, recordPaintedAnswer, stoppable, stopAnswer };
 }
 
 async function cancelRun(run: Run, login: string | undefined): Promise<void> {
@@ -140,7 +166,11 @@ async function cancelRun(run: Run, login: string | undefined): Promise<void> {
   }
 }
 
-function stop(run: Run, reason: CancelReason, login: string | undefined): Promise<void> | undefined {
+function stop(
+  run: Run,
+  reason: CancelReason,
+  login: string | undefined
+): Promise<void> | undefined {
   if (run.cancel !== undefined || answerSettled(run.answer)) return;
   run.cancel = reason;
   run.controller.abort();

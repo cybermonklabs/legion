@@ -1,10 +1,41 @@
 import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOperator, SearchOwner, SearchResult, SearchResultKind } from "../../api/types";
+import type {
+  DisplayTree,
+  SearchOperator,
+  SearchOwner,
+  SearchResult,
+  SearchResultKind,
+} from "../../api/types";
 
 export function searchResultKind(value: string): SearchResultKind | undefined {
   return SEARCH_RESULT_KINDS.find((known) => known === value);
 }
 
+/** The hit's own title, not the name of the issue or document that holds a matching post. */
+export function searchResultTitle(hit: SearchResult): string | undefined {
+  if (hit.kind === "issue" && hit.owner.kind === "issue") return hit.owner.title;
+  if (hit.kind === "document") {
+    return hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title);
+  }
+  return undefined;
+}
+
+/** Only the server knows which edges of a snippet omit part of its source. */
+export function snippetCut(tree: DisplayTree | undefined): { start: boolean; end: boolean } {
+  const attrs = tree?.attrs;
+  if (typeof attrs !== "object" || attrs === null) return { start: false, end: false };
+  return {
+    start: "cutStart" in attrs && attrs.cutStart === true,
+    end: "cutEnd" in attrs && attrs.cutEnd === true,
+  };
+}
+
+/** The operator forms `read` names, as the forms this dashboard knows. An answer's reading of
+ *  the query carries each form as the plain string the route table declares, and
+ *  `SEARCH_OPERATORS` is the closed list that string is one of; a form this build has no word
+ *  for is left out, as is every form when a Dispatch that predates the field answers none. The
+ *  one reader asks only whether a form was used, so the answer keeps `SEARCH_OPERATORS`' own
+ *  order rather than the reading's. */
 export function searchOperators(read: readonly string[] | null | undefined): SearchOperator[] {
   return SEARCH_OPERATORS.filter((known) => read?.includes(known) === true);
 }

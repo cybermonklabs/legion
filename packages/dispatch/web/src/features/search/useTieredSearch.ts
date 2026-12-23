@@ -13,6 +13,10 @@ export interface TieredSearch {
   readonly asked: string;
   readonly search: UseQueryResult<SearchResponse>;
   readonly wholeError: Error | null;
+  /** When the words reached their typing pause, independent of either search result. */
+  readonly pausedAt: number | undefined;
+  /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
+   *  the list would show are of a query the reader has already typed past. */
   readonly waiting: boolean;
 }
 
@@ -31,6 +35,7 @@ export function useTieredSearch({
 }): TieredSearch {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
+  const pausedAt = useRef(0);
   const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
@@ -40,7 +45,10 @@ export function useTieredSearch({
       return;
     }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
+    const pause = window.setTimeout(() => {
+      pausedAt.current = performance.now();
+      setRestedQuery(words);
+    }, MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
@@ -85,6 +93,9 @@ export function useTieredSearch({
   });
   return {
     asked: debouncedQuery,
+    pausedAt: ready && restedQuery === words ? pausedAt.current : undefined,
+    // The fused order once the pause's search of the query in hand has answered, and the
+    // keyword order until then.
     search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
     waiting: enabled && debouncedQuery !== words,
     wholeError: restedQuery === words ? meaning.error : null,

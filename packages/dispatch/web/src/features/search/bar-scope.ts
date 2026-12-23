@@ -48,7 +48,9 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
   const inside = focused.contains(from) ? from : focused;
   const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
   const text = block === null ? "" : blockText(block.textContent ?? "");
-  return text === "" ? undefined : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
+  return text === ""
+    ? undefined
+    : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
 export function scopeOfProject(pathname: string, newPage = false): string | undefined {
