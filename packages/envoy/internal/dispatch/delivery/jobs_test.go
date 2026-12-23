@@ -400,7 +400,6 @@ func TestAJobsReadThatFailsIsLoggedAndTheRunIsReadAtItsEnd(t *testing.T) {
 	if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500); err != nil || len(stored) != 0 {
 		t.Fatalf("jobs after a failed read = %+v, %v, want none", stored, err)
 	}
-	// The run as a pass lists it once it has ended.
 	ended := time.Date(2026, 9, 3, 12, 15, 0, 0, time.UTC)
 	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 500, CompletedAt: &ended}})
 	if err != nil || skip[500] {
