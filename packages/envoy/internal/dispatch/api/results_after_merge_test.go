@@ -1,4 +1,3 @@
-// These HTTP tests check that a result stands only at a commit that contains the required merge.
 package api
 
 import (

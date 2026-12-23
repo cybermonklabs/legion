@@ -558,8 +558,8 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed)
 	}
-	own := c.mergesForCheck(ctx, check.IssueKey, *ownRepo, false, check.When)
-	linked := c.linkedMerged(ctx, check.IssueKey, check.When)
+	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
+	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
@@ -583,36 +583,13 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 }
 
 type linkedMergesAnswer struct {
-	repos  []string
-	read   bool
-	unread string
+	repos []string
+	read  bool
 }
 
-// linkedMerged includes eligible links whether or not any result names a commit there.
-func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey, when string) linkedMergesAnswer {
-	key := [2]string{issueKey, when}
-	if answer, held := c.linkedMerges[key]; held {
-		return answer
-	}
-	if when == checkWhenAfterMerge {
-		candidates := c.linkedMerged(ctx, issueKey, checkWhenDefaultBranch)
-		answer := linkedMergesAnswer{read: candidates.read}
-		for _, repo := range candidates.repos {
-			walked := c.spelledOnce(repo)
-			if set := c.mergesForCheck(ctx, issueKey, walked, true, when); len(set.pulls) == 0 {
-				continue
-			}
-			if c.defaults[walked].branch == noDefaultBranchNamed {
-				// A pull request into an unclassified branch proves neither a default-branch
-				// merge nor its absence. Keep that distinction if no repository can supply a merge.
-				if reason := c.branchNothingReason(ctx, walked); answer.unread == "" || reason == model.ReasonReadFailed {
-					answer.unread = reason
-				}
-				continue
-			}
-			answer.repos = append(answer.repos, repo)
-		}
-		c.linkedMerges[key] = answer
+// linkedMergeCandidates enumerates linked repositories with merged rows, regardless of eligibility.
+func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
+	if answer, held := c.linkedMerges[issueKey]; held {
 		return answer
 	}
 	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
@@ -627,6 +604,6 @@ func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey, when stri
 			answer.repos = append(answer.repos, link.repo)
 		}
 	}
-	c.linkedMerges[key] = answer
+	c.linkedMerges[issueKey] = answer
 	return answer
 }

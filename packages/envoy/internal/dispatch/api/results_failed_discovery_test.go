@@ -1179,6 +1179,27 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	})
 }
 
+func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiscoveryRig(t, appKey, "FDAU")
+		rig.upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+		rig.linksTools(t)
+		rig.recordLinked(t)
+		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "slice/one", mergeCommit)
+		ownRepositoryRead := parityRepository + " of " + parityRepo
+		rig.github.answer(ownRepositoryRead, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+		rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+		read, asked := rig.read(t, caller, "the default branch is unread and discovery failed in a linked repository")
+		wantAsked(t, asked, ownRepositoryRead, 1)
+		wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+		comparedNothing(t, read, "m1", model.ReasonReadFailed, model.PassStandsUnknown)
+		wantPass(t, read, "m1", notKnownPass)
+	})
+}
+
 // TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo holds TestAFailedDiscoveryLeavesTheCheckNotKnown's
 // rule for the checks whose Verification document names a ci_repo: a check CI proves whose heads
 // the failed discovery could add to reads unknown for read_failed, its subject keeping its runs'

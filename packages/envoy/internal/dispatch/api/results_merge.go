@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // results_merge.go holds what one results read knows of the merge of an issue's work: the merge on
@@ -224,29 +225,49 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	return set
 }
 
-func (c *comparisonReader) mergesForCheck(ctx context.Context, issueKey, repo string, linked bool, when string) mergeSet {
-	set := c.mergesIn(ctx, issueKey, repo, linked)
-	if when != checkWhenAfterMerge || len(set.pulls) == 0 {
-		return set
-	}
+type afterMergeSelection struct {
+	branch      string
+	merge       mergeAnswer
+	unread      string
+	storeFailed bool
+}
+
+func (c *comparisonReader) afterMergeIn(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
-	if cached, ok := c.defaultMerges[key]; ok {
-		return cached
+	if selection, ok := c.afterMerges[key]; ok {
+		return selection
 	}
-	branch, _ := c.defaultBranchIn(ctx, repo)
-	if branch != noDefaultBranchNamed {
-		var eligible []delivery.MergedPullRequest
-		for _, pull := range set.pulls {
-			// An old row with no base may be a default-branch merge. An unknown newer
-			// merge must not make an older one look current.
-			if strings.EqualFold(pull.Repo, repo) && (pull.BaseRef == branch || pull.BaseRef == noMergedBranch) {
-				eligible = append(eligible, pull)
-			}
+	selection := c.selectAfterMerge(ctx, issueKey, repo, linked)
+	c.afterMerges[key] = selection
+	return selection
+}
+
+func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
+	set := c.mergesIn(ctx, issueKey, repo, linked)
+	if !set.read {
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+	}
+	absent := mergeAnswer{state: mergeAbsent}
+	if len(set.pulls) == 0 {
+		return afterMergeSelection{merge: absent}
+	}
+	branch, read := c.defaultBranchIn(ctx, repo)
+	if branch == noDefaultBranchNamed {
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
+	}
+	var first [1]delivery.MergedPullRequest
+	eligible := first[:0]
+	for _, pull := range set.pulls {
+		// An unknown newer base may be the default branch. Do not guess that it was
+		// elsewhere and let an older merge count.
+		if strings.EqualFold(pull.Repo, repo) && (pull.BaseRef == branch || pull.BaseRef == noMergedBranch) {
+			eligible = append(eligible, pull)
 		}
-		set.pulls = eligible
 	}
-	c.defaultMerges[key] = set
-	return set
+	if len(eligible) == 0 {
+		return afterMergeSelection{branch: branch, merge: absent}
+	}
+	return afterMergeSelection{branch: branch, merge: c.afterMergeOnDefault(ctx, eligible)}
 }
 
 func (c *comparisonReader) afterMergeOnDefault(ctx context.Context, pulls []delivery.MergedPullRequest) mergeAnswer {
