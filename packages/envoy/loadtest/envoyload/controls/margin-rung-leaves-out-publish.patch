@@ -1,0 +1,23 @@
+Control margin-rung-leaves-out-publish of each rung's steady measures: no rung gets a span of the
+step's answers, so its sender latency is not in the record.
+It must fail TestEachRungsPublishHoldsTheSenderAnswersOfItsOwnWindow:
+  go -C packages/envoy test -count=1 -run '^TestEachRungsPublishHoldsTheSenderAnswersOfItsOwnWindow$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -543,13 +543,7 @@ func (l *marginLadder) rungLags(ctx context.Context) error {
+ // publishSpans gives each rung an empty publish summary and answers the spans that writeAnswers
+ // fills them from: each rung's measured window.
+ func (l *marginLadder) publishSpans() []answerSpan {
+-	spans := make([]answerSpan, len(l.record.Rungs))
+-	for i := range l.record.Rungs {
+-		r := &l.record.Rungs[i]
+-		r.Publish = &AnswerSummary{ByStatus: map[string]int{}}
+-		spans[i] = answerSpan{from: r.From, to: r.To, publish: r.Publish}
+-	}
+-	return spans
++	return nil
+ }
+ 
+ // marginSpec is a raise_partition event's parameters: each rung's span, its measured last part, the
