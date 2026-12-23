@@ -172,7 +172,8 @@ A gVisor pod's shape holds no `sandbox` member, so it reads byte for byte as a s
 The sweep compares each issue pod with the configured sandbox for the issue, using the live pod's workspace mode (`storedShapeKey`, `drift.go`).
 So a change of an issue's sandbox, through `canary_issues` or `type`, drifts each pod it moves, and no other pod.
 The drift reads `sandbox null, now {…}` for a pod that moves into a microVM, and `sandbox {…}, now null` for one that moves back.
-A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory`, `microvm.storage_class` or `microvm.metadata` drifts each microVM issue pod. A change of `microvm.keep_volume` drifts only a microVM issue pod with a checkout.
+A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory`, `microvm.storage_class` or `microvm.metadata` drifts each microVM issue pod.
+A change of `microvm.keep_volume` drifts only a microVM issue pod with a checkout.
 A shape with `keep_volume` off reads byte for byte as one recorded before the key existed, so the release that adds the key drifts no pod.
 Every microVM pod's shape records its guest memory, so the release that adds `runtime_class` and `default_memory` drifts each microVM pod built before it, which carries no Kata annotation: each such issue pod drains as below, and a microVM controller pod moves at its next launch that installs nothing, as for a change of either key.
 With `microvm.storage_class` left out, the microVM issue pods take `storage_class`, so a change of `storage_class` drifts each microVM issue pod, and still no gVisor pod.

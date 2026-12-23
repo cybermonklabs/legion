@@ -5,8 +5,14 @@ vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issu
 A new issue writes no file, and no checkout walks the repository's tree.
 See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 
-A project can set both `virtual` and `microvm.keep_volume: true`. A virtual pod does not keep a volume: its unsnapshotted edits are on `vws-disk`, which is deleted with the pod. Ordinary microVM pods still keep their volumes.
-Changing the selector does not change a live pod. The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true. The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim. Use an issue without a kept checkout volume to try virtual mode without risking existing work.
+A project can set both `virtual` and `microvm.keep_volume: true`.
+A virtual pod does not keep a volume:
+its unsnapshotted edits are on `vws-disk`, which is deleted with the pod.
+Ordinary microVM pods still keep their volumes.
+Changing the selector does not change a live pod.
+The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
+The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.
+Use an issue without a kept checkout volume to try virtual mode without risking existing work.
 
 The loader refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
 `/vws` itself, or a `state_dir` under `/vws/workspaces`.

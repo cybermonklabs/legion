@@ -16,8 +16,10 @@ runtime:
         keep_volume: true                      # the default is false
 ```
 
-Only a microVM issue pod with a checkout can keep its volume. This includes a microVM canary on a gVisor project ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
-Virtual and gVisor issue pods use ephemeral volumes. The key changes nothing for the controller, repository cache or image probe pods.
+Only a microVM issue pod with a checkout can keep its volume.
+This includes a microVM canary on a gVisor project ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Virtual and gVisor issue pods use ephemeral volumes.
+The key changes nothing for the controller, repository cache or image probe pods.
 When the virtual selector names an issue with a kept checkout volume, its next pod keeps using the checkout while `keep_volume` is true ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
 
 **The claim.**
