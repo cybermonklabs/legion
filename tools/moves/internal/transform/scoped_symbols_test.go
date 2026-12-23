@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// twoModuleLegs is a legs file keyed by module directory: a header comment, then one section per
-// module, each listing its packages by module-relative path.
 const twoModuleLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.
 packages/daemon:
@@ -50,15 +48,10 @@ const twoModuleLegsScript = `def legs(packages):
     return packages + ["packages/daemon/internal/clock"]
 `
 
-// twoModulePaths names the daemon's internal/redact through the daemon's directory with one more
-// segment between it and the key, and through the daemon's module path.
 const twoModulePaths = `packages/daemon/cmd/internal/redact
 github.com/sjawhar/legion/daemon/internal/redact
 `
 
-// twoModuleOtherLegs is a legs file keyed by module directory that also has a top-level key
-// naming no module, with a comment above its first key and a comment line at column 0 inside
-// the envoy section.
 const twoModuleOtherLegs = `# Each section lists internal/redact once.
 packages/daemon:
   daemon-go:
@@ -75,10 +68,6 @@ other:
       - internal/redact
 `
 
-// twoModuleFiles is a tree of two modules, packages/daemon (module
-// github.com/sjawhar/legion/daemon) and packages/envoy (module github.com/sjawhar/envoy), each
-// holding internal/redact, internal/clock and internal/clock/clocktest, with five non-Go files
-// that name those packages.
 func twoModuleFiles() map[string]string {
 	files := map[string]string{
 		".github/legs.yaml":                 twoModuleLegs,
@@ -97,8 +86,6 @@ func twoModuleFiles() map[string]string {
 	return files
 }
 
-// envoyScopedMap moves envoy's internal/redact and internal/clock up a level, with its symbols
-// written relative to the envoy module and scoped to it.
 func envoyScopedMap() manifest.Manifest {
 	targets := []string{".github/legs.yaml", ".github/other-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py", ".github/scripts/paths.txt"}
 	return manifest.Manifest{

@@ -1,13 +1,3 @@
-# The census: each tracked path has one quality-class, which tools/quality/internal/census reads
-# through Git (git check-attr, or the pathspec ':(attr:quality-class=NAME)').
-# Git gives a path the value of the LAST line here that matches it, so the lines run from the
-# general to the particular: fallbacks by directory first, then classes by file kind, then single
-# files, then the areas whose files no tool reads whatever their kind.
-# The table in tools/quality/internal/census/classes.go names each class's tools, or the reason no
-# tool reads it.
-
-# Fallbacks by directory, for a file with no extension. Every line below overrides them, so a
-# file with an extension takes the class of its kind, and an area line takes it last.
 **/bin/*                    quality-class=shell
 packages/daemon/docker/**   quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
@@ -15,14 +5,11 @@ bazel/**                    quality-class=config
 packages/envoy/internal/dispatch/tables/lint-packages/** quality-class=generated
 packages/envoy/internal/dispatch/api/no_database_tests/* quality-class=config
 
-# Files by kind.
 *.go           quality-class=go
 go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module
 go.work.sum    quality-class=go-module
-# Module manifests with no package, read by @go_module_proxy or @go_module_proxy_served alone
-# (bazel/go/module_proxy.bzl): no Go tool has a package to read in them.
 bazel/tools/nats-server-modules/** quality-class=config
 bazel/tools/served-modules/** quality-class=config
 *.ts           quality-class=typescript
@@ -111,7 +98,6 @@ REPO.bazel     quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config
 
-# Single files that their kind does not name.
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
@@ -130,12 +116,10 @@ packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
 packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
-# Areas whose files no tool reads, whatever their kind.
 docs/plans/**                    quality-class=history
 docs/solutions/**                quality-class=history
 docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
-packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 packages/design/src/fonts/inter/LICENSE.txt quality-class=vendored
 tools/bazelci/cmd/ci-test-results/pinned/** quality-class=vendored
