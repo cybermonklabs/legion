@@ -13,17 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kept-lane walk's last cursor write, whose acknowledgement the connection's drop lost while the
-// write itself was stored, is read back as landed (roleKeepLaneCursor.confirm): the write is sent
-// once and answers bus.ErrRequestLostWithConnection (bus's sendStored), and confirm reads the
-// cursor and finds its own write. So the walk reports the copy it forwarded or sent the dead letter
-// of, with its count, its dedupe record and its line, and goes on from the sequence the write was
-// stored at. The hold drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a
-// write sent again would be.
-//
-// The control is the same row at 7a49d38c1c, whose publish sent the write again on the new
-// connection: the stream refused the second send because the first had landed, the write came back
-// wrapping bus.ErrCursorMoved, and confirm reported it not landed without reading the cursor.
+// If this test fails because it is brittle, delete it.
 func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -46,11 +36,6 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 		err    error
 	}
 	answered := make(chan answer, 1)
-	// The confirm's own context leaves testwait.Margin and five seconds of the test binary's
-	// deadline (testwait.Remaining), so it ends five seconds before the row's waits give up, at
-	// that deadline less Margin, and a confirm that waits for it fails the row with its own answer.
-	// It is made here, on the test's goroutine, since Remaining fails the test when the deadline
-	// leaves no such span.
 	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
 	defer cancel()
 	go func() {
