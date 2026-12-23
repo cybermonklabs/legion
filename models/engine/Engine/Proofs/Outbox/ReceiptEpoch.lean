@@ -96,6 +96,54 @@ theorem nativeReceiptPersists (r : Runner Original) (boot : Boots r) (limits : L
           simp [known, exactStamp]
         · exact ih
 
+theorem nativeReceiptHasCapture (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (config : (r.state 0).native.limits = some limits) (n issue : Nat) (addr : NativeDrain.Addr)
+    (stamp : Nat) (saved : ((r.state n).native.drain.rows issue).receipts addr = some stamp) :
+    ∃ j < n, ∃ event effect,
+      (r.event j).capturedFleet = some event ∧
+      NativeDrain.captureCommit (timed (r.state j)) (timed (r.state (j+1))) event issue addr = true ∧
+      ((r.state j).native.drain.rows issue).effects addr = some effect ∧ effect.epoch = stamp := by
+  induction n with
+  | zero =>
+    obtain ⟨_, _, _, _, _, blank⟩ := boot
+    rw [blank] at saved
+    cases saved
+  | succ n prior =>
+    have earlier (found : ((r.state n).native.drain.rows issue).receipts addr = some stamp) :
+        ∃ j < n+1, ∃ event effect, (r.event j).capturedFleet = some event ∧
+          NativeDrain.captureCommit (timed (r.state j)) (timed (r.state (j+1))) event issue addr = true ∧
+          ((r.state j).native.drain.rows issue).effects addr = some effect ∧ effect.epoch = stamp := by
+      obtain ⟨j, before, event, effect, label, taken, row, epoch⟩ := prior found
+      exact ⟨j, Nat.lt_trans before (Nat.lt_succ_self _), event, effect, label, taken, row, epoch⟩
+    cases sender : r.senderEvent n with
+    | some action =>
+      rw [((r.senderMoveAt n action).mp sender).2.1] at saved
+      exact earlier saved
+    | none =>
+      have valid := r.valid n
+      rw [sender] at valid
+      have step : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
+        by simpa only [Runner.policy, ite_self] using valid.1
+      cases tag : (r.event n).capturedFleet with
+      | none =>
+        rw [uncapturedKeepsReceipts step tag issue] at saved
+        exact earlier saved
+      | some event =>
+        have enabled : (r.state n).native.limits.isSome = true := by rw [r.configurationIsImmutable, config]; rfl
+        rw [(step.captureEdge enabled tag).2.1] at saved
+        change (if NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event issue addr then
+          (((r.state n).native.drain.rows issue).effects addr).map OpaqueModeDrain.Effect.epoch
+          else ((r.state n).native.drain.rows issue).receipts addr) = some stamp at saved
+        split at saved
+        · rename_i taken
+          cases row : ((r.state n).native.drain.rows issue).effects addr with
+          | none => rw [row] at saved; cases saved
+          | some effect =>
+            rw [row] at saved
+            exact ⟨n, Nat.lt_succ_self _, event, effect, tag, taken, row, Option.some.inj saved⟩
+        · exact earlier saved
+
+#print axioms nativeReceiptHasCapture
 #print axioms nativeReceiptPersists
 #print axioms receiptReadsQueuedEpoch
 

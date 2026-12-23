@@ -9,3 +9,16 @@ import Engine.Proofs.R9A.SendOrigin
 import Engine.Proofs.R9A.SlotFrame
 import Engine.Proofs.R9A.StartSettlement
 import Engine.Proofs.R9A.WorkerEnable
+import Engine.Proofs.R9A.AttemptDebt
+import Engine.Proofs.R9A.ComposedPendingExit
+import Engine.Proofs.R9A.FailureFrame
+import Engine.Proofs.R9A.NativeLeaseFrame
+import Engine.Proofs.R9A.NativeStampFrame
+import Engine.Proofs.R9A.Reports
+import Engine.Proofs.R9A.RuntimeStartFrame
+import Engine.Proofs.R9A.StartCancellationHistory
+import Engine.Proofs.R9A.StartStampOrigin
+import Engine.Proofs.R9A.StopCausality
+import Engine.Proofs.R9A.WorkerClaimFrame
+import Engine.Proofs.R9A.StartProgressWitness
+import Engine.Proofs.R9AReady.Service
