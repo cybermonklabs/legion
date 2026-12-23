@@ -125,8 +125,8 @@ func TestAnUploadedConversationFileAndItsCopiesDoNotFollowALaterPersonTie(t *tes
 	seedMember(t, database, deps, sightOutsider, "full", "")
 	seedExec(t, database, "seed the private project's row", `insert into projects (key, name, default_assignee) values ('HIDDEN', 'Hidden', 'alice')`)
 	seedExec(t, database, "seed an unplaced session", `insert into agent_sessions (id) values ($1)`, session)
-	// The old request-sight rule reads the projects a session acted in, not the placement key.
-	// Its owner can read the session, while a full member outside HIDDEN cannot, even after a tie.
+	// The key-only slice does not change these routes' existing sightUntilPrivate
+	// behavior. Slice 4 checks denial after the request paths read under the policy.
 	seedExec(t, database, "record the project the session acted in", `insert into session_projects (session_id, project_key) values ($1, 'HIDDEN')`, session)
 	seedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	seedExec(t, database, "tie the session to its owner before the file exists", `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
@@ -168,10 +168,15 @@ func TestAnUploadedConversationFileAndItsCopiesDoNotFollowALaterPersonTie(t *tes
 		if data.Code != http.StatusOK || !bytes.Equal(data.Body.Bytes(), image) {
 			t.Errorf("%s: owner GET version %s: status=%d bytes=%d, want 200 with the uploaded bytes", phase, version, data.Code, data.Body.Len())
 		}
-		for _, target := range []string{path, versionPath} {
-			if denied := dispatchRequest(t, handler, http.MethodGet, target, nil, sightOutsider); denied.Code != http.StatusNotFound {
-				t.Errorf("%s: full outsider GET %s: status=%d, want 404", phase, target, denied.Code)
-			}
+		outsideMeta := dispatchRequest(t, handler, http.MethodGet, path, nil, sightOutsider)
+		if outsideMeta.Code != http.StatusOK {
+			t.Errorf("%s: full outsider GET file before the policy flip: status=%d, want the existing 200", phase, outsideMeta.Code)
+		} else if got := decodeBody[model.Artifact](t, outsideMeta); got.ID != file.ID || got.RefKey != address {
+			t.Errorf("%s: full outsider reads file %s at %q, want %s at %q before the policy flip", phase, got.ID, got.RefKey, file.ID, address)
+		}
+		outsideData := dispatchRequest(t, handler, http.MethodGet, versionPath, nil, sightOutsider)
+		if outsideData.Code != http.StatusOK || !bytes.Equal(outsideData.Body.Bytes(), image) {
+			t.Errorf("%s: full outsider GET version %s before the policy flip: status=%d bytes=%d, want the existing 200 with the uploaded bytes", phase, version, outsideData.Code, outsideData.Body.Len())
 		}
 	}
 	check := func(phase, firstKey, secondKey, countKey, searchKey, fileKey string) {
