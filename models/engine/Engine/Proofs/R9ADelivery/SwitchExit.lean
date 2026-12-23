@@ -142,15 +142,15 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
 
 #print axioms nativeFenceSnapshotsExactDuty
 
-private theorem a2ConclusionWritesExactDuties (r : Runner Original) {whereAt issue old : Nat}
-    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+private theorem conclusionWritesExactDuties (r : Runner Original) {whereAt issue old : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
     (configured : (r.state whereAt).native.limits = some limits)
-    (cutover : CutoverConclusion r whereAt issue (old + 1) .a2 target abort) :
+    (cutover : CutoverConclusion r whereAt issue (old + 1) owner target abort) :
     (r.state (whereAt + 1)).native.dutyDrain =
       let pre := (r.state whereAt).native.dutyDrain
       let generation := if abort then old + 2 else old + 1
-      let concluded := pre.conclude (timed (r.state whereAt)) issue .a2 old
-        (if abort then .a2 else target) generation
+      let concluded := pre.conclude (timed (r.state whereAt)) issue owner old
+        (if abort then owner else target) generation
       pre.installWorkerNudges concluded (timed (r.state whereAt)) issue (old + 1) generation := by
   obtain ⟨_, label, phase, stamp, _⟩ := cutover
   unfold IssueDrainPhase at phase
@@ -207,7 +207,7 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     cases abort
     · exact ⟨⟨stamp, target, phase⟩, Or.inl ⟨rfl, label⟩⟩
     · exact ⟨⟨stamp, target, phase⟩, Or.inr ⟨rfl, rfl, label⟩⟩
-  have actual := a2ConclusionWritesExactDuties r configured cutover
+  have actual := conclusionWritesExactDuties r configured cutover
   obtain ⟨recorded, successor⟩ := NativeDutyDrain.State.concludesTypedDuty
     (owner := if abort then .a2 else target) (installed := if abort then old + 2 else old + 1)
     unwritten uninstalled resolution
@@ -220,6 +220,36 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     exact successor
 
 #print axioms nativeCarrySettlesAtExactConclusion
+
+/-- A post-fence source without an old proposal or inherited legacy cut
+gets no final row or successor under the old fence at installation. -/
+theorem conclusionLeavesLateDutyUnrecorded (r : Runner Original) {m issue old : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (duty : NativeDuties.Duty) (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m issue (old + 1) owner target abort)
+    (noProposal : (r.state m).native.dutyDrain.proposals (issue, old, duty) = none)
+    (unwritten : (r.state m).native.dutyDrain.dispositions (issue, old, duty) = none)
+    (uninstalled : (r.state m).native.dutyDrain.successors (issue, old, duty) = none)
+    (noLegacyCut : (r.state m).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none) :
+    (r.state (m + 1)).native.dutyDrain.dispositions (issue, old, duty) = none ∧
+    (r.state (m + 1)).native.dutyDrain.successors (issue, old, duty) = none := by
+  rw [conclusionWritesExactDuties r configured cutover]
+  simp only [NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude,
+    true_and, ↓reduceIte, unwritten, uninstalled, Option.none_orElse]
+  cases owner with
+  | a2 => simp [NativeDutyDrain.State.resolveWithoutProposal unwritten noProposal]
+  | a1 =>
+    cases duty with
+    | parent id => exact ⟨rfl, rfl⟩
+    | refusal id => exact ⟨rfl, rfl⟩
+    | work id =>
+      constructor
+      · change ((r.state m).native.dutyDrain.legacyWorkerCuts (issue, old, .work id)).bind _ = none
+        simp only [noLegacyCut, Option.none_bind]
+      · change (((r.state m).native.dutyDrain.legacyWorkerCuts (issue, old, .work id)).bind _).bind _ = none
+        simp only [noLegacyCut, Option.none_bind]
+
+#print axioms conclusionLeavesLateDutyUnrecorded
 
 /-- The actual quiet A2 drain can propose a still-open frozen debt
 without advancing its original clock. The proposal is not discharging
