@@ -137,7 +137,6 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
@@ -173,7 +172,14 @@ func (state *startupState) prepareServer() {
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
-	postSystemMessage.Store(&background.PostSystemMessage)
+	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
+	// the document rooms' room sync and, in routes.New above, the API's handler for the relay's
+	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
+	// this line panics (pglisten.Hub). Nothing waits for its first connection: each subscriber
+	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
+	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
+	// Per-process worker for woken loops.
+	go state.listenerHub.Run(ctx)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
@@ -394,8 +400,7 @@ func (state *startupState) serve() {
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
-	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin.
+	// The process can serve: the outbox, keyword fill and coverage counts begin.
 	close(serving)
 	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
 	// optional indexes with every other migration before readiness let this process in.
