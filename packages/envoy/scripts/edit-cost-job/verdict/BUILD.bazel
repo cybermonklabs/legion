@@ -4,6 +4,7 @@ go_library(
     name = "verdict_lib",
     srcs = [
         "bench.go",
+        "linear.go",
         "main.go",
         "outcomes.go",
         "replay.go",
@@ -22,6 +23,7 @@ go_binary(
 go_test(
     name = "verdict_test",
     srcs = [
+        "linear_test.go",
         "outcomes_test.go",
         "replay_test.go",
         "verdict_test.go",
