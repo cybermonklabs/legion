@@ -1,0 +1,33 @@
+{
+  "pr": "W1-C0 (#10669)",
+  "subject": "notifications.ci.octo-org.octo-repo.workflow_run",
+  "headers": {
+    "Nats-Msg-Id": "a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b"
+  },
+  "envelope": {
+    "event_id": "9f2c4e1a7b3d4f60a1c2e3f405162738",
+    "source": "github",
+    "source_event_id": "a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b",
+    "topic": "notifications.ci.octo-org.octo-repo.workflow_run",
+    "dedupe_key": "github.a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b",
+    "issued_at": 1797651667500,
+    "payload_summary": "workflow_run completed octo-org/octo-repo run 12707651234: body omitted (1310720 bytes)",
+    "payload": "{\"body_omitted\":\"<bus.ErrTooLarge's error text; free text, readers test presence>\",\"body_bytes\":1310720,\"event\":\"workflow_run\",\"action\":\"completed\",\"delivery\":\"a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b\",\"repository\":\"octo-org/octo-repo\",\"repository_id\":\"1296269\",\"repository_node_id\":\"MDEwOlJlcG9zaXRvcnkxMjk2MjY5\",\"object_id\":\"12707651234\",\"run_attempt\":\"1\",\"head_sha\":\"6dcb09b5b57875f334f61aebed695e2e4193db5e\"}",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+  },
+  "payload": {
+    "body_omitted": "<bus.ErrTooLarge's error text; free text, readers test presence>",
+    "body_bytes": 1310720,
+    "event": "workflow_run",
+    "action": "completed",
+    "delivery": "a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b",
+    "repository": "octo-org/octo-repo",
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
+    "object_id": "12707651234",
+    "run_attempt": "1",
+    "head_sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+  },
+  "example_time": "2026-12-19T03:41:07.5Z",
+  "embedded_times": []
+}
