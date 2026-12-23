@@ -1,4 +1,5 @@
 import Engine.Proofs.Ownership.Train
+import Engine.NativeDrainControls
 
 namespace Engine.V7.Contracts.Ownership
 
@@ -140,6 +141,188 @@ theorem configuredBootWitness :
     all_goals intro _ found; cases found
   · simp [CausalInputs, FitsInputs, NativeInputsFit, nativeInputAt, r, tickRun, input, InputTrace.at,
       Seen, timedEvent, RuleRunner.Event.capturedFleet, boot, ticks]
+
+section ConfiguredTrain
+
+open NativeFinalization
+
+private def delivery : DeliveryKey := ⟨0, 7, 11⟩
+private def createdIssue : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def created : RuleRunner.State := RuleRunner.grantLaunchState merge 1
+private def ticketAuthored : NativeFinalization.State :=
+  ({} : NativeFinalization.State).addImplementer delivery 3 4
+private def candidate : NativeFinalization.State :=
+  { ticketAuthored with candidates := put ticketAuthored.candidates delivery (some 13) }
+private def passed : NativeFinalization.State := candidate.setPass delivery 3 5 (some ())
+private def approved : NativeFinalization.State :=
+  { passed with approvals := put passed.approvals delivery (some 13) }
+private def approvedFleet : TimedFleet.State :=
+  approveFleet created.fleet delivery createdIssue 13
+private def approvedIssue : Issue := { createdIssue with
+  closeBasis := { createdIssue.closeBasis with
+    results := put createdIssue.closeBasis.results ⟨13, 11⟩ (some .holds) } }
+private def selected : NativeFinalization.State :=
+  { approved with selected := put approved.selected (0, 7) (some 11) }
+private def selectedFleet : TimedFleet.State := withDelivery approvedFleet delivery approvedIssue none
+private def selectedIssue : Issue := { approvedIssue with
+  closeBasis := { approvedIssue.closeBasis with deliveryResults := put approvedIssue.closeBasis.deliveryResults 7 none } }
+private def landed : NativeFinalization.State :=
+  { selected with outcomes := put selected.outcomes delivery (some .landedProtected) }
+private def recorded : NativeFinalization.State :=
+  { landed with recorded := put landed.recorded delivery (some .landedProtected) }
+private def published : NativeFinalization.State :=
+  { recorded with published := put recorded.published delivery (some .landedProtected) }
+private def recordedFleet : TimedFleet.State :=
+  recordFleet landed selectedFleet delivery selectedIssue .landedProtected
+private def owedFleet : TimedFleet.State := NativeDuties.openOwed recordedFleet ⟨0, 0⟩ 24
+private def owed : NativeDuties.State :=
+  ({} : NativeDuties.State).markSource (.finalized delivery .landedProtected) ⟨0, 0⟩ 24
+
+private def frame (fleet : TimedFleet.State) (z : NativeFinalization.State)
+    (duties : NativeDuties.State := {}) : RuleRunner.State :=
+  { created with fleet, native := { created.native with finalization := z, duties } }
+
+private theorem frameKeeps (f : TimedFleet.State) (z : NativeFinalization.State) (d : NativeDuties.State) (next : TimedFleet.State) :
+    (frame f z d).keepsMode next := by
+  intro i absent
+  cases absent
+
+private theorem exactEvidence : passed.independentEvidence delivery := by
+  refine ⟨⟨3, 4, ?_⟩, ?_⟩
+  · simp [passed, candidate, ticketAuthored, NativeFinalization.State.isImplementer,
+      NativeFinalization.State.setPass, NativeFinalization.State.addImplementer, put, delivery]
+  · intro task required
+    by_cases same : task = 3
+    · subst task
+      exact ⟨5, rfl, by simp [passed, candidate, ticketAuthored, NativeFinalization.State.isImplementer,
+        NativeFinalization.State.setPass, NativeFinalization.State.addImplementer, put, delivery]⟩
+    · obtain ⟨author, found⟩ := required
+      simp [passed, candidate, ticketAuthored, NativeFinalization.State.isImplementer,
+        NativeFinalization.State.setPass, NativeFinalization.State.addImplementer, put, delivery, same] at found
+
+private def trainPrefix {s t f g} (e : NativeFinalization.Event)
+    (edge : NativeFinalization.Step s f e.inputOwner e t g) (raw : e.isInput)
+    (tail : Runner Original) (begins : tail.state 0 = frame g t)
+    (sender : tail.sender 0 = {}) : Runner Original :=
+  consRun (frame f s) e.inputOwner (.trainInput e) tail
+    (begins.symm ▸ RuleRunner.Step.trainInput _ (.accept raw edge) (frameKeeps _ _ _ _))
+    (Or.inr (Or.inl trivial)) sender
+
+private def configureTrainRun : Runner Original := by
+  let tail := tickRun (frame owedFleet published owed) rfl rfl (frameKeeps _ _ _ _)
+  have publishMove : NativeFinalization.Step recorded owedFleet .dispatch (.publish delivery .landedProtected)
+      published owedFleet := .publish _ _ _ _ rfl rfl
+  let publication := consRun (frame owedFleet recorded owed) .dispatch (.finalization (.publish delivery .landedProtected))
+    tail (.finalization _ trivial publishMove (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
+  have saveMove : NativeFinalization.Step landed selectedFleet .dispatch (.record delivery .landedProtected)
+      recorded recordedFleet := .record _ _ _ _ selectedIssue rfl rfl rfl
+  let recording := consRun (frame selectedFleet landed) .dispatch (.duties (.finalized delivery .landedProtected 24))
+    publication (.duties _ trivial (.finalized _ _ _ _ _ _ selectedIssue rfl saveMove ⟨rfl, rfl⟩)
+      (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
+  let result := trainPrefix (.outcome delivery .landedProtected) (.outcome _ _ _ _ rfl) trivial recording rfl rfl
+  let selection := trainPrefix (.select delivery)
+    (.select _ _ _ approvedIssue rfl (by intro bad; cases bad)) trivial result rfl rfl
+  have approveMove : NativeFinalization.Step passed created.fleet .dispatch (.approve delivery 13) approved approvedFleet :=
+    .approve _ _ _ _ createdIssue rfl rfl rfl rfl (by decide) exactEvidence
+  let approval := consRun (frame created.fleet passed) .dispatch (.finalization (.approve delivery 13))
+    selection (.finalization _ trivial approveMove (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
+  let verification := trainPrefix (.pass delivery 3 5)
+    (.pass _ _ _ _ _ ⟨4, by simp [ticketAuthored, candidate, NativeFinalization.State.isImplementer,
+      NativeFinalization.State.addImplementer, put, delivery]⟩ (by intro bad; cases bad))
+    trivial approval rfl rfl
+  let request := trainPrefix (.candidate delivery 13) (.candidate _ _ _ _ rfl) trivial verification rfl rfl
+  let authored := trainPrefix (.implementation delivery 3 4) (.implementation _ _ _ _ _ rfl (by simp [State.isImplementer]))
+    trivial request rfl rfl
+  exact consRun (RuleRunner.grantLaunchState merge 0) .dispatch
+    (.fleet (.base (.engine (.engine (.create 0))))) authored
+    (RuleRunner.grantLaunchStep merge 0 (by decide)) (Or.inr (Or.inl trivial)) rfl
+
+private def trainScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | n+1 => nativeInputAt (configureTrainRun.event (n+1))
+
+private def configuredInput : InputTrace :=
+  ⟨trainScript, fun n => (trainScript n).map (fun _ => n), {}⟩
+
+private def trainEvent : Nat → RuleRunner.Event
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .trainInput (.implementation delivery 3 4)
+  | 2 => .trainInput (.candidate delivery 13)
+  | 3 => .trainInput (.pass delivery 3 5)
+  | 4 => .finalization (.approve delivery 13)
+  | 5 => .trainInput (.select delivery)
+  | 6 => .trainInput (.outcome delivery .landedProtected)
+  | 7 => .duties (.finalized delivery .landedProtected 24)
+  | 8 => .finalization (.publish delivery .landedProtected)
+  | _ => .fleet .tick
+
+private theorem configuredTrainEvents : ∀ n, configureTrainRun.event n = trainEvent n
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _+9 => rfl
+
+private def trainOwner (n : Nat) : Part :=
+  if n = 6 then .agent else if n < 9 then .dispatch else .daemon
+
+private theorem configuredTrainOwners : ∀ n, configureTrainRun.owner n = trainOwner n
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => rfl
+  | n+9 => by change Part.daemon = trainOwner (n+9); simp [trainOwner, show n+9 ≠ 6 by omega, show ¬ n+9 < 9 by omega]
+
+private theorem configuredTrainNoSender : ∀ n, configureTrainRun.senderEvent n = none
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _+9 => rfl
+
+private theorem configuredInputAt (n : Nat) : configuredInput.at n = trainScript n := by
+  unfold configuredInput InputTrace.at
+  cases trainScript n <;> rfl
+
+private theorem configuredArrival (n index : Nat) :
+    configuredInput.arrival n = some index ↔ trainScript n ≠ none ∧ n = index := by
+  unfold configuredInput
+  cases trainScript n <;> simp
+
+private theorem causalTrainInput : CausalInputs configureTrainRun configuredInput := by
+  unfold CausalInputs FitsInputs NativeInputsFit
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?entries, ?defined, ?order, rfl⟩, ?_, ?_, ?_⟩
+  case entries =>
+    intro index item present _
+    exact ⟨index, (configuredArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
+  case defined =>
+    intro n index present
+    exact ((configuredArrival _ _).mp present).1
+  case order =>
+    intro n m i j earlier left right
+    have first := ((configuredArrival _ _).mp left).2
+    have second := ((configuredArrival _ _).mp right).2
+    omega
+  all_goals intro n
+  all_goals
+    match n with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | n+9 =>
+      simp [configuredTrainEvents, configuredTrainOwners, configuredTrainNoSender,
+        configuredInputAt, trainEvent, trainOwner, trainScript, nativeInputAt, Input.isNativeIntake,
+        Seen, timedEvent, DispatchCommand, RuleRunner.Event.capturedFleet]
+
+/-- A protected result enters via the external train, is atomically recorded
+with its obligation, and is published by a later Dispatch step. -/
+theorem configuredTrainWitness :
+    ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ CausalInputs r input ∧
+      (project r input).trainApproved 4 0 7 11 ∧
+      (project r input).trainOutcome 6 0 7 11 = some .landedProtected ∧
+      (project r input).finalizedRecorded 7 0 7 11 .landedProtected ∧
+      (project r input).finalizedPublished 8 0 7 11 .landedProtected ∧
+      (∃ x, (world (r.state 8)).dispatch.issues 0 = some x ∧
+        x.closeBasis.deliveryResults 7 = some .mergedIntoProtectedBase) := by
+  refine ⟨configureTrainRun, configuredInput, ?_, causalTrainInput, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+    all_goals intro _ found; cases found
+  · exact ⟨13, rfl, rfl, rfl⟩
+  · rfl
+  · exact ⟨24, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
+  · exact ⟨_, rfl, rfl⟩
+
+#print axioms configuredTrainWitness
+
+end ConfiguredTrain
 
 #print axioms configuredBootWitness
 
