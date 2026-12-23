@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
+import { useHttpFixture } from "../../test/http-fixture";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { tradeFailureReason } from "../nats-credential";
 import { createEnvoyClient } from "../transport";
+
+const serve = useHttpFixture();
 
 const secret = (prefix: string) => `${prefix}${randomBytes(24).toString("base64url")}`;
 const echoes = (held: string) =>
@@ -70,32 +73,28 @@ describe("a server that echoes what it was sent", () => {
 
   test("a listener echoing the Basic header Bun built from the URL's user info prints none of it", async () => {
     const pw = `pw-${randomBytes(12).toString("hex")}`;
-    const listener = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request) =>
-        new Response(`you sent ${request.headers.get("authorization") ?? "nothing"}`, {
-          status: 401,
-        }),
+    const origin = new URL(
+      serve({
+        fetch: (request) =>
+          new Response(`you sent ${request.headers.get("authorization") ?? "nothing"}`, {
+            status: 401,
+          }),
+      })
+    );
+    const client = createEnvoyClient({
+      baseUrl: `http://operator:${pw}@${origin.host}`,
+      fetch: ((input: string | URL | Request, init?: RequestInit) =>
+        fetch(input, init)) as unknown as Parameters<typeof createEnvoyClient>[0]["fetch"],
+      retry: false,
     });
-    try {
-      const client = createEnvoyClient({
-        baseUrl: `http://operator:${pw}@127.0.0.1:${listener.port}`,
-        fetch: ((input: string | URL | Request, init?: RequestInit) =>
-          fetch(input, init)) as unknown as Parameters<typeof createEnvoyClient>[0]["fetch"],
-        retry: false,
-      });
-      const line = await client.getInterest("ses_scrub").then(
-        () => "",
-        (error: unknown) => messageFor(error)
-      );
-      const basic = btoa(`operator:${pw}`);
-      expect(line).toContain("you sent Basic <withheld>");
-      expect(line).not.toContain(basic.slice(0, 12));
-      expect(line).not.toContain(pw);
-    } finally {
-      listener.stop(true);
-    }
+    const line = await client.getInterest("ses_scrub").then(
+      () => "",
+      (error: unknown) => messageFor(error)
+    );
+    const basic = btoa(`operator:${pw}`);
+    expect(line).toContain("you sent Basic <withheld>");
+    expect(line).not.toContain(basic.slice(0, 12));
+    expect(line).not.toContain(pw);
   });
 
   test.each(echoes(secret("eyJ")))(
@@ -103,9 +102,7 @@ describe("a server that echoes what it was sent", () => {
     async (part) => {
       const subject = secret("eyJ");
       const shown = part === "whole" ? subject : subject.slice(4, 18);
-      const broker = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
+      const brokerUrl = serve({
         fetch: () =>
           Response.json(
             {
@@ -115,28 +112,24 @@ describe("a server that echoes what it was sent", () => {
             { status: 400 }
           ),
       });
-      try {
-        const client = new BrokerTokenClient({
-          brokerUrl: `http://127.0.0.1:${broker.port}`,
-          key: await newDpopKey(),
-          subject: {
-            read: async () => ({
-              token: subject,
-              tokenType: "urn:ietf:params:oauth:token-type:jwt",
-            }),
-            describe: () => "probe",
-          },
-        });
-        const failure = await client.token().then(
-          () => undefined,
-          (error: unknown) => error
-        );
-        for (const line of [tradeFailureReason(failure), messageFor(failure)]) {
-          expect(line).toContain("the subject token was not minted for <withheld>");
-          expect(line).not.toContain(shown);
-        }
-      } finally {
-        broker.stop(true);
+      const client = new BrokerTokenClient({
+        brokerUrl,
+        key: await newDpopKey(),
+        subject: {
+          read: async () => ({
+            token: subject,
+            tokenType: "urn:ietf:params:oauth:token-type:jwt",
+          }),
+          describe: () => "probe",
+        },
+      });
+      const failure = await client.token().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      for (const line of [tradeFailureReason(failure), messageFor(failure)]) {
+        expect(line).toContain("the subject token was not minted for <withheld>");
+        expect(line).not.toContain(shown);
       }
     }
   );

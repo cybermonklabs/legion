@@ -6,11 +6,15 @@ import {
 } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { useHeldHttpResponses } from "../../test/held-http-responses";
+import { useHttpFixture } from "../../test/http-fixture";
 import { brokerCredential } from "../broker-credential";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 
-const { podEnvironment, servers, stubDispatch } = brokerStandIns("dispatch-credential-deadline");
+const { podEnvironment, stubDispatch } = brokerStandIns("dispatch-credential-deadline");
+const holdResponse = useHeldHttpResponses();
+const serveBroker = useHttpFixture();
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -42,14 +46,12 @@ async function stepUntil(what: string, done: () => boolean): Promise<number> {
 test("inside the renewal window, a broker that hangs leaves a Dispatch call its live token and the time to send it", async () => {
   let trades = 0;
   let renewing = false;
-  const broker = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const broker = serveBroker({
     fetch: async () => {
       trades += 1;
       if (trades > 1) {
         renewing = true;
-        return await new Promise<Response>(() => {});
+        return holdResponse();
       }
       return Response.json({
         access_token: fixtureSecret("live"),
@@ -59,12 +61,8 @@ test("inside the renewal window, a broker that hangs leaves a Dispatch call its 
       });
     },
   });
-  servers.push(broker);
   const dispatch = stubDispatch();
-  const credential = brokerCredential(
-    podEnvironment(`http://127.0.0.1:${broker.port}`, dispatch.url),
-    POD_SESSION
-  );
+  const credential = brokerCredential(podEnvironment(broker, dispatch.url), POD_SESSION);
   const sentAt: number[] = [];
   const timed = (async (input: string | URL | Request, init?: RequestInit) => {
     sentAt.push(performance.now());
@@ -117,14 +115,12 @@ test.each([
       if (String(line).includes("trading again")) read = true;
     });
     try {
-      const broker = Bun.serve({
-        port: 0,
-        hostname: "127.0.0.1",
+      const broker = serveBroker({
         fetch: async () => {
           if (mode === "503") return new Response("away", { status: 503 });
           if (mode === "silent") {
             read = true;
-            return await new Promise<Response>(() => {});
+            return holdResponse();
           }
           return Response.json(
             {
@@ -135,12 +131,8 @@ test.each([
           );
         },
       });
-      servers.push(broker);
       const dispatch = stubDispatch();
-      const credential = brokerCredential(
-        podEnvironment(`http://127.0.0.1:${broker.port}`, dispatch.url),
-        POD_SESSION
-      );
+      const credential = brokerCredential(podEnvironment(broker, dispatch.url), POD_SESSION);
       const deadlineMs = 2_500;
       let settled = false;
       const error = new DispatchClient(dispatch.url, credential, fetch, { deadlineMs })

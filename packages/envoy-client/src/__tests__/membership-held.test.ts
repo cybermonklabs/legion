@@ -8,6 +8,7 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { useHttpFixture } from "../../test/http-fixture";
 import { brokerCredential, forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient } from "../dispatch-http";
@@ -27,6 +28,8 @@ afterEach(() => {
 });
 
 const tempDir = temporaryDirectories("membership-held");
+const serveBroker = useHttpFixture();
+const serveDispatch = useHttpFixture();
 
 const PERSON = "ada@example.com";
 const CLIENT_ID = "example-device-client";
@@ -40,9 +43,7 @@ function holdingBroker(held: { now: boolean }): {
 } {
   const trades: URLSearchParams[] = [];
   const minted: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveBroker({
     fetch: async (request) => {
       trades.push(new URLSearchParams(await request.text()));
       if (held.now) {
@@ -61,22 +62,18 @@ function holdingBroker(held: { now: boolean }): {
       });
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades, minted };
+  return { url, trades, minted };
 }
 
 function stubDispatch(answer: () => Response): { url: string; asked: string[] } {
   const asked: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const url = serveDispatch({
     fetch: (request) => {
       asked.push(request.headers.get("Authorization") ?? "");
       return answer();
     },
   });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, asked };
+  return { url, asked };
 }
 
 function podEnvironment(brokerUrl: string, dispatchUrl: string): DispatchEnvironment {

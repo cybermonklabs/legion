@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { useHeldHttpResponses } from "../../test/held-http-responses";
+import { useHttpFixture } from "../../test/http-fixture";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient, type DispatchWriteRetry } from "../dispatch-http";
@@ -11,11 +13,8 @@ const KEYED_LAYER_HEALTH = { ok: true, db: true, nats: true, idempotency_keys: t
 
 const comment = { body: "Shipped.", actor: { kind: "session" as const, id: "session-1" } };
 
-const opened: { stop(): void }[] = [];
-
-afterEach(() => {
-  for (const made of opened.splice(0)) made.stop();
-});
+const hold = useHeldHttpResponses();
+const serve = useHttpFixture();
 
 type Comment = Record<string, unknown>;
 
@@ -58,16 +57,8 @@ function keyedStore() {
 
 function keyedDispatch() {
   const { comments, posts, take } = keyedStore();
-  const held: (() => void)[] = [];
   let served = 0;
-  const hold = (): Promise<Response> => {
-    const { promise, resolve } = Promise.withResolvers<Response>();
-    held.push(() => resolve(new Response(null, { status: 499 })));
-    return promise;
-  };
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
+  const url = serve({
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === "/healthz") served += 1;
@@ -83,13 +74,6 @@ function keyedDispatch() {
       });
     },
   });
-  opened.push({
-    stop: () => {
-      for (const release of held.splice(0)) release();
-      server.stop(true);
-    },
-  });
-  const url = `http://127.0.0.1:${server.port}`;
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname } = new URL(String(input));
@@ -158,9 +142,7 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
 
 function rollingDispatch() {
   const { comments, posts, take } = keyedStore();
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
+  const url = serve({
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === "/healthz") return Response.json(KEYED_LAYER_HEALTH);
@@ -189,8 +171,7 @@ function rollingDispatch() {
       });
     },
   });
-  opened.push({ stop: () => server.stop(true) });
-  return { url: `http://127.0.0.1:${server.port}`, comments, posts };
+  return { url, comments, posts };
 }
 
 describe("a keyed write stored, then answered 502, then answered with no route", () => {
@@ -226,9 +207,7 @@ function rollingUploads() {
   const posts: { key: string | null; stored: boolean; bytes: string }[] = [];
   const answers = new Map<string, unknown>();
   let uploads = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
+  const url = serve({
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname === "/healthz") return Response.json(KEYED_LAYER_HEALTH);
@@ -271,8 +250,7 @@ function rollingUploads() {
       });
     },
   });
-  opened.push({ stop: () => server.stop(true) });
-  return { url: `http://127.0.0.1:${server.port}`, posts, uploads: () => uploads };
+  return { url, posts, uploads: () => uploads };
 }
 
 describe("a multipart upload stored, then answered 502, then answered with no route", () => {

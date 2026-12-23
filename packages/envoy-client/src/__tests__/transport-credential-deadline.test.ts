@@ -3,12 +3,17 @@ import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { useHeldHttpResponses } from "../../test/held-http-responses";
+import { useHttpFixture } from "../../test/http-fixture";
 import { brokerCredential } from "../broker-credential";
 import { createEnvoyClient, EnvoySendUnconfirmedError } from "../transport";
 import { brokerStandIns } from "./broker-stand-ins";
 
-const { podEnvironment, servers } = brokerStandIns("transport-credential-deadline");
+const { podEnvironment } = brokerStandIns("transport-credential-deadline");
+const holdResponse = useHeldHttpResponses();
+const serveBroker = useHttpFixture();
 
 afterEach(() => {
   jest.useRealTimers();
@@ -107,19 +112,8 @@ test("a send the auth gate refused for want of the credential that could not be 
 });
 
 test.each([
-  ["refuses connections", (): string => "http://127.0.0.1:1"],
-  [
-    "answers 503",
-    (): string => {
-      const away = Bun.serve({
-        port: 0,
-        hostname: "127.0.0.1",
-        fetch: () => new Response("the broker is away", { status: 503 }),
-      });
-      servers.push(away);
-      return `http://127.0.0.1:${away.port}`;
-    },
-  ],
+  ["refuses connections", refusingOrigin],
+  ["answers 503", () => brokerAt(() => new Response("the broker is away", { status: 503 }))],
 ])(
   "a listener that asks for no credential keeps its calls while the broker %s",
   async (_, broker) => {
@@ -151,10 +145,8 @@ test.each([
   }
 );
 
-function brokerAt(answer: () => Promise<Response>): string {
-  const broker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: answer });
-  servers.push(broker);
-  return `http://127.0.0.1:${broker.port}`;
+function brokerAt(fetch: () => Response | Promise<Response>): string {
+  return serveBroker({ fetch });
 }
 
 function granted(): Response {
@@ -167,7 +159,7 @@ function granted(): Response {
 }
 
 test.each([
-  ["is silent", (): string => brokerAt(() => new Promise<Response>(() => {}))],
+  ["is silent", (): string => brokerAt(holdResponse)],
   [
     "holds no registration for the pod's session yet",
     (): string =>
@@ -282,7 +274,7 @@ test("a trade that never answers holds back every attempt but the call's last, w
   let trades = 0;
   const broker = brokerAt(() => {
     trades += 1;
-    return new Promise<Response>(() => {});
+    return holdResponse();
   });
   const { fetched, fetch } = listener("open");
   const { asked, told, withoutCredential } = notices();
@@ -364,7 +356,7 @@ test("a conditional role claim against a broker that never answers holds its rou
     let trading = false;
     const broker = brokerAt(() => {
       trading = true;
-      return new Promise<Response>(() => {});
+      return holdResponse();
     });
     const { claimed, fetch } = claimListener();
     const credential = brokerCredential(
@@ -498,12 +490,10 @@ test("a machine with no broker route sends the call's first attempt without a cr
 
 test("inside the renewal window, a broker that hangs leaves the call its live token and the time to send it", async () => {
   let trades = 0;
-  const broker = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const broker = serveBroker({
     fetch: async () => {
       trades += 1;
-      if (trades > 1) return await new Promise<Response>(() => {});
+      if (trades > 1) return holdResponse();
       return Response.json({
         access_token: fixtureSecret("live"),
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -512,7 +502,6 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
       });
     },
   });
-  servers.push(broker);
   const fetched: (string | null)[] = [];
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
@@ -528,10 +517,7 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
         state: "live",
       });
     },
-    credential: brokerCredential(
-      podEnvironment(`http://127.0.0.1:${broker.port}`, "http://dispatch.test"),
-      POD_SESSION
-    ),
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
   });
   await client.getRole("implementer");
   const live = fetched[0];
@@ -551,7 +537,7 @@ test("an open listener's 403 to a call that went without its credential stands a
   let trading = false;
   const broker = brokerAt(() => {
     trading = true;
-    return new Promise<Response>(() => {});
+    return holdResponse();
   });
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
@@ -588,10 +574,7 @@ test("a deregistration given a shutdown's remaining time goes out in it, without
       return Response.json({ kept: false });
     },
     credential: brokerCredential(
-      podEnvironment(
-        brokerAt(() => new Promise<Response>(() => {})),
-        "http://dispatch.test"
-      ),
+      podEnvironment(brokerAt(holdResponse), "http://dispatch.test"),
       POD_SESSION
     ),
   });
