@@ -170,8 +170,9 @@ go_module_proxy(
     )
     for shard, memory in [
         ("cipher", 6112),
-        ("dispatch", 11774),
-        ("infra", 12174),
+        ("dispatch-a-f", 11774),
+        ("dispatch-g-z", 11774),
+        ("infra", 13681),
         ("other", 5922),
     ]
 ]
