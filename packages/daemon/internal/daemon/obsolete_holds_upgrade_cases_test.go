@@ -141,8 +141,7 @@ const (
 //     reviewer_member_released_below_its_entry, reviewer_member_released_at_its_entry_in_another_tree,
 //     every_member_live, reviewer_member_released_at_its_entry,
 //     reviewer_member_released_above_its_entry and reviewer_member_suspended, and
-//     reviewer_member_failed_under_plan_sinks beneath the issue's hold for its plan's unrecorded
-//     needs.
+//     reviewer_member_failed_under_plan_sinks.
 //
 // Where the join took the reviewer's report, the migration reads the lead alone, and takes work
 // from it only where the hold stopped its claim: a failed claim, or one the idle rule released
@@ -161,17 +160,17 @@ const (
 //     <issue>/<task>/2/tester/agent-wait and its three points) and no queued start; the reviewer
 //     member, past the lead, gets no wait of its own.
 //
-// Beneath the issue's hold for its plan's unrecorded needs (hold reason plan-sinks), the issue keeps
-// that hold and its copy, and no start, obligation or point is written, whatever the lead's claim
-// (tester_lead_failed_under_plan_sinks and lead_suspended_under_plan_sinks): an open run under a
-// failed claim is the ordinary failed claim, which `legion claims retry` starts again once the
-// version that records the plan's needs ends the hold.
+// The issue's copy held for its plan's unrecorded needs (hold reason plan-sinks), a hold this
+// release no longer has, is released as a copy held for a failed claim, whatever the lead's claim:
+// the plan of one task records no needs and needs none (tester_lead_failed_under_plan_sinks,
+// reviewer_member_failed_under_plan_sinks and lead_suspended_under_plan_sinks, each as its case
+// without that hold).
 //
 // In each case the migration passes over, the task is released to running, the issue's copy stands
-// at testing, or stays held from testing for the plan's needs beneath that hold, and the runs, the
-// claims and the join's reports stay as they were. Before, the migration took no stop at a member
-// past the lead: it resent the reviewer's saved entry 5 where the hold stopped the reviewer's claim,
-// a run and an obligation the first settle ends at once.
+// at testing, and the runs, the claims and the join's reports stay as they were. Before, the
+// migration took no stop at a member past the lead: it resent the reviewer's saved entry 5 where
+// the hold stopped the reviewer's claim, a run and an obligation the first settle ends at once; and
+// it kept the copy held for the plan's unrecorded needs and wrote no start beneath it.
 func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 	t.Parallel()
 	working, failed := joinedClaim{state: supervise.StateWorking}, joinedClaim{state: supervise.StateFailed}
@@ -185,7 +184,7 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 		// strands says the migration stops at the reviewer, a member past the lead whose report the
 		// join has not taken.
 		strands bool
-		// sinks holds the issue for its plan's unrecorded needs (hold reason plan-sinks).
+		// sinks holds the issue's copy for its plan's unrecorded needs (hold reason plan-sinks).
 		sinks bool
 		// waiting seeds the group held before its start (seedHeldJoinedWait) in place of its runs.
 		waiting bool
@@ -206,7 +205,8 @@ func TestAHeldJoinedGroupThroughMigration(t *testing.T) {
 		{name: "reviewer_member_suspended", tester: working, reviewer: suspended, strands: true},
 		{name: "lead_suspended", tester: suspended, reviewer: working, reported: reported},
 		{name: "held_before_its_start", waiting: true},
-		{name: "tester_lead_failed_under_plan_sinks", tester: failed, reviewer: working, reported: reported, sinks: true},
+		{name: "tester_lead_failed_under_plan_sinks", tester: failed, reviewer: working, reported: reported, sinks: true,
+			recovered: claim.RoleTester},
 		{name: "reviewer_member_failed_under_plan_sinks", tester: working, reviewer: failed, sinks: true, strands: true},
 		{name: "lead_suspended_under_plan_sinks", tester: suspended, reviewer: working, reported: reported, sinks: true},
 	} {
@@ -276,9 +276,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	switch {
 	case issue == nil || issue.Generation != joinedGeneration:
 		t.Fatalf("after the migration, issue = %+v; want %s at generation %d", issue, joinedKey, joinedGeneration)
-	case sinks && (!record.HeldFor(*issue, record.HoldPlanSinks) || issue.Hold.From != phase.Testing):
-		t.Fatalf("after the migration, issue = %+v; want %s still held from testing for its plan's unrecorded needs", issue, joinedKey)
-	case !sinks && issue.Phase != phase.Testing:
+	case issue.Phase != phase.Testing:
 		t.Fatalf("after the migration, issue = %+v; want %s testing at generation %d, the phase of the group's lead", issue, joinedKey, joinedGeneration)
 	}
 	if got := obsoleteHoldRuns(t, pool, joinedKey); got != runs {
@@ -357,10 +355,11 @@ func releasedJoinedClaim(givenOffset int64, tree string) joinedClaim {
 }
 
 // joinedHoldReason is the hold reason of the joined group's issue copy as seedHeldJoinedGroup
-// writes it: its plan's unrecorded needs where sinks says so, and the failed claim's ("") else.
+// writes it: its plan's unrecorded needs (plan-sinks, which only an earlier release wrote) where
+// sinks says so, and the failed claim's ("") else.
 func joinedHoldReason(sinks bool) string {
 	if sinks {
-		return string(record.HoldPlanSinks)
+		return "plan-sinks"
 	}
 	return ""
 }

@@ -24,12 +24,14 @@ var obsoleteHoldsStops = regexp.MustCompile(`raise exception '([^':]+):`)
 // obsoleteHoldsStopIssue is the issue a stop of the migration names.
 var obsoleteHoldsStopIssue = regexp.MustCompile(`issue (LEGION-[0-9]+)`)
 
-// obsoleteHoldsStopsFixture holds one held issue for each stop of the migration, in the order the
-// migration raises them, LEGION-901 for the first to LEGION-914 for the fourteenth, and four
-// ordinary holds the migration releases, LEGION-921 to LEGION-924: a failed claim's open run, a
-// joined group whose member past its lead reported, a step no run reached and an issue held at
-// admitted with no plan. Each issue is held from its place with its hold time, at generation 1 of
-// project LEGION; each planned one holds task a of an implementer, a tester and a reviewer.
+// obsoleteHoldsStopsFixture holds one issue for each stop of the migration, in the order the
+// migration raises them, LEGION-901 for the first to LEGION-915 for the fifteenth, and five
+// ordinary holds the migration releases, LEGION-921 to LEGION-925: a failed claim's open run, a
+// joined group whose member past its lead reported, a step no run reached, an issue held at
+// admitted with no plan, and an issue held for its plan's unrecorded needs whose plan holds one
+// task. Each issue to LEGION-925 but LEGION-915 is held from its place with its hold time, at
+// generation 1 of project LEGION; each planned one to LEGION-924 holds task a of an implementer, a
+// tester and a reviewer.
 //   - LEGION-901: held from implementing, with no plan.
 //   - LEGION-902: held at step 5 of the three.
 //   - LEGION-903: held at the tester's step 2, whose latest run is the implementer's.
@@ -50,6 +52,7 @@ var obsoleteHoldsStopIssue = regexp.MustCompile(`issue (LEGION-[0-9]+)`)
 //     obligation holds.
 //   - LEGION-914: held at step 2 with no run, its start's subject spent at an episode above the
 //     issue's counter.
+//   - LEGION-915: not held, at implementing, its plan of two tasks a and b with no needs among them.
 const obsoleteHoldsStopsFixture = `
 insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,held_from,repo,github_repo,default_branch)
 select 'LEGION-' || n, 'LEGION-' || n, 'LEGION', 'held ' || n, 'held', 1, 'in_progress', 'A' || n, 1,
@@ -106,6 +109,19 @@ insert into outbox (kind,issue,payload,attempts,next_at,last_error)
 values ('supervise','LEGION-913', jsonb_build_object('op','start','tree','LEGION-913','role','tester','generation',1,'entry',3,
   'phase','testing','planTask','a','task','Test it.','owedEffect',9,'obligationGeneration',1,
   'obligation', jsonb_build_object('kind','step','subject','LEGION-913/a/2/tester/3','episode',9)), 0, now(), '');
+insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,held_from,hold_reason,repo,github_repo,default_branch)
+values ('LEGION-915','LEGION-915','LEGION','two sinks','implementing',1,'in_progress','A915',1,null,null,'acme/widgets','acme/widgets','main'),
+  ('LEGION-925','LEGION-925','LEGION','a stale hold of a plan of one task','held',1,'in_progress','A925',1,'implementing','plan-sinks',
+    'acme/widgets','acme/widgets','main');
+insert into issue_plans (issue,generation,version,source,artifact_id,given_by,given_at)
+select key, 1, 1, 'owner', 'plan-' || lower(key), 'legion-legion-' || lower(key) || '-architect', '2026-12-19T06:00:00Z'
+from issues where key in ('LEGION-915', 'LEGION-925');
+insert into plan_tasks (issue,generation,task,plan_version,block_text,state,hold_reason,running_kind,position,branch)
+values ('LEGION-915',1,'a',1,'Make a.','running','','step',1,'legion/LEGION-915-a'),
+  ('LEGION-915',1,'b',1,'Make b.','waiting','','',0,''),
+  ('LEGION-925',1,'a',1,'Make the change.','running','','step',1,'legion/LEGION-925');
+insert into plan_steps (issue,generation,task,position,role,type,agent)
+select issue, 1, task, 1, 'implementer', 'implementation', 'implementer' from plan_tasks where issue in ('LEGION-915', 'LEGION-925');
 `
 
 // obsoleteHoldsPrecheckRow is one row of the check: a stop of the migration by its message, how
@@ -184,25 +200,26 @@ func assertObsoleteHoldsPrecheck(t *testing.T, where string, got []obsoleteHolds
 }
 
 // The check before the upgrade (obsolete_holds_precheck.sql) counts each stop of
-// 20261223002503_obsolete_holds. Its rows name the migration's fourteen stops, each by the message
+// 20261223002503_obsolete_holds. Its rows name the migration's fifteen stops, each by the message
 // the migration raises, in the order the migration's text raises them; it reads in a read-only
 // transaction; and on the schema of the release before it counts 0 for each stop in an empty
-// store, and 1 for each on a fixture of one held issue per stop beside four ordinary holds
+// store, and 1 for each on a fixture of one issue per stop beside five ordinary holds
 // (obsoleteHoldsStopsFixture). The migration then stops once at each of those issues with that
 // stop's message: the test clears the issue it names, as an operator does (an issue the workflow
-// is done with is no hold of the migration's), and migrates again, fourteen times. With every stop
-// cleared the check counts 0 for each, and the migration applies over the four ordinary holds.
+// is done with is no hold of the migration's), and migrates again, fifteen times. With every stop
+// cleared the check counts 0 for each, and the migration applies over the five ordinary holds.
 //
 // Before, there was no check, and the migration had thirteen stops: it gave a joined member past
-// its lead its entry back (LEGION-904), which this release's first settle ends, and it passed over
-// a held merge whose pull request merged (LEGION-907) before its stops of a run's claim.
+// its lead its entry back (LEGION-904), which this release's first settle ends, it passed over a
+// held merge whose pull request merged (LEGION-907) before its stops of a run's claim, and it took
+// no plan of two or more tasks that records no needs (LEGION-915).
 func TestTheObsoleteHoldsPrecheckCountsEachStopOfItsMigration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	all, holds := obsoleteHoldsMigrations(t)
 	stops := obsoleteHoldsStopMessages(all[holds].SQL)
-	if len(stops) != 14 {
-		t.Fatalf("the migration raises %d stops, want fourteen: %q", len(stops), stops)
+	if len(stops) != 15 {
+		t.Fatalf("the migration raises %d stops, want fifteen: %q", len(stops), stops)
 	}
 	st := emptyStore(t)
 	if _, err := st.migrate(ctx, all[:holds]); err != nil {
@@ -328,6 +345,82 @@ select issue, 'acme/widgets', substr(issue, 8)::integer, 'legion/' || issue, '01
 	}
 	if got := rowsAsText(t, st, merges); !slices.Equal(got, want) {
 		t.Fatalf("after the migration, the held merges' tasks, merger starts and step obligations = %v; want %v", got, want)
+	}
+}
+
+// A plan of two or more tasks at its issue's generation with no needs among them stops
+// 20261223002503_obsolete_holds, naming the issue, its generation, the plan's version and its
+// tasks, and the check before the upgrade counts it: LEGION-951, at implementing, tasks a and b of
+// version 2. No writer of this release stores such a plan. The controls migrate once LEGION-951 is
+// cleared: LEGION-952, whose task a stands at its merge with b done (the one such plan whose merge
+// a release takes); LEGION-953, where b needs a; and LEGION-954, a done issue of two such tasks.
+// The issue's hold for its plan's unrecorded needs (hold reason plan-sinks), which this release no
+// longer has, is released as any other: LEGION-955, held so for a plan of one task running at its
+// implementer's step, stands at implementing with no hold. The marks the release before kept of
+// workers lost under that hold (processed_events source sinks-held-worker-lost) are deleted, and a
+// mark of another source stays.
+//
+// Before, the migration took no such plan, kept LEGION-955's hold, and kept the marks.
+func TestTheObsoleteHoldsMigrationStopsAtAPlanThatRecordsNoNeeds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	all, holds := obsoleteHoldsMigrations(t)
+	st := emptyStore(t)
+	if _, err := st.migrate(ctx, all[:holds]); err != nil {
+		t.Fatalf("migrate to the schema of the release before: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,issue_state,held_from,hold_reason,repo,github_repo,default_branch)
+values ('LEGION-951','LEGION-951','LEGION','two sinks','implementing',1,'in_progress','A951',1,'',null,null,'acme/widgets','acme/widgets','main'),
+  ('LEGION-952','LEGION-952','LEGION','one sink at its merge','merging',1,'in_progress','A952',1,'',null,null,'acme/widgets','acme/widgets','main'),
+  ('LEGION-953','LEGION-953','LEGION','needs recorded','implementing',1,'in_progress','A953',1,'',null,null,'acme/widgets','acme/widgets','main'),
+  ('LEGION-954','LEGION-954','LEGION','two sinks of a done issue','done',1,'done','A954',1,'done',null,null,'acme/widgets','acme/widgets','main'),
+  ('LEGION-955','LEGION-955','LEGION','a stale hold of a plan of one task','held',1,'in_progress','A955',1,'','implementing','plan-sinks',
+    'acme/widgets','acme/widgets','main');
+insert into issue_plans (issue,generation,version,source,artifact_id,given_by,given_at)
+select key, 1, v, 'owner', 'plan-' || lower(key), 'legion-legion-' || lower(key) || '-architect', '2026-12-19T06:00:00Z'
+from issues cross join (values (1), (2)) versions (v);
+insert into plan_tasks (issue,generation,task,plan_version,block_text,state,running_kind,position,needs,branch)
+values ('LEGION-951',1,'a',2,'Make a.','running','step',1,'{}','legion/LEGION-951-a'),
+  ('LEGION-951',1,'b',2,'Make b.','waiting','',0,'{}',''),
+  ('LEGION-952',1,'a',2,'Make a.','running','merge',0,'{}','legion/LEGION-952-a'),
+  ('LEGION-952',1,'b',2,'Make b.','done','',0,'{}','legion/LEGION-952-b'),
+  ('LEGION-953',1,'a',2,'Make a.','running','step',1,'{}','legion/LEGION-953-a'),
+  ('LEGION-953',1,'b',2,'Make b.','waiting','',0,'{a}',''),
+  ('LEGION-954',1,'a',2,'Make a.','done','',0,'{}','legion/LEGION-954-a'),
+  ('LEGION-954',1,'b',2,'Make b.','done','',0,'{}','legion/LEGION-954-b'),
+  ('LEGION-955',1,'a',2,'Make the change.','running','step',1,'{}','legion/LEGION-955');
+insert into plan_steps (issue,generation,task,position,role,type,agent)
+select issue, 1, task, 1, 'implementer', 'implementation', 'implementer' from plan_tasks;
+insert into processed_events (source,event_id,processed_at)
+values ('sinks-held-worker-lost','LEGION-955:1:implementer:legion-legion-legion-955-implementer:attempt-1','2026-12-20T09:00:00Z'),
+  ('dispatch','LEGION-955:kept','2026-12-20T09:00:00Z');
+`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("seed the plans: %v", err)
+	}
+	const stop = "plan of two or more tasks records no needs"
+	assertObsoleteHoldsPrecheck(t, "on a plan that records no needs", runObsoleteHoldsPrecheck(t, st),
+		obsoleteHoldsStopMessages(all[holds].SQL), map[string][]string{stop: {"LEGION-951"}})
+	if n, err := st.migrate(ctx, all[:holds+1]); err == nil || n != 0 ||
+		!strings.Contains(err.Error(), stop+": issue LEGION-951, generation 1, version 2, sinks a, b") {
+		t.Fatalf("the migration over a plan of two tasks that records no needs applied %d migrations: %v; want it stopped at %q naming LEGION-951, generation 1, version 2 and its tasks a and b",
+			n, err, stop)
+	}
+	execAll(t, st, `update issues set status = 'done' where key = 'LEGION-951'`)
+	if n, err := st.migrate(ctx, all[:holds+1]); err != nil || n != 1 {
+		t.Fatalf("the migration over the controls applied %d migrations: %v; want it applied", n, err)
+	}
+	if got, want := rowsAsText(t, st, `select jsonb_build_array(key, phase, held_from, hold_reason)::text from issues where key <> 'LEGION-951' order by key`), []string{
+		`["LEGION-952", "merging", null, null]`,
+		`["LEGION-953", "implementing", null, null]`,
+		`["LEGION-954", "done", null, null]`,
+		`["LEGION-955", "implementing", null, null]`,
+	}; !slices.Equal(got, want) {
+		t.Fatalf("after the migration, the controls stand %v; want %v", got, want)
+	}
+	if got, want := rowsAsText(t, st, `select source || ' ' || event_id from processed_events order by source, event_id`),
+		[]string{"dispatch LEGION-955:kept"}; !slices.Equal(got, want) {
+		t.Fatalf("after the migration, the marks are %v; want %v alone", got, want)
 	}
 }
 
