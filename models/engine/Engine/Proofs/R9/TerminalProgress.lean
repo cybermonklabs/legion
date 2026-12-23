@@ -121,6 +121,13 @@ private theorem quietWorkerClockFrame {limits spent sourceFor workers next f t p
   intro known
   cases move <;> exact ⟨known, Or.inl rfl⟩
 
+theorem afterWorkerClockTerminalRows (rules : Rules) (s : TimedFleet.State) (event : NativeWorker.Event) :
+    (rules.afterWorkerClock s event).fleet.finalRequests = s.fleet.finalRequests ∧
+      (rules.afterWorkerClock s event).fleet.finalReplies = s.fleet.finalReplies := by
+  cases event <;> try exact ⟨rfl, rfl⟩
+  unfold RuleRunner.Rules.afterWorkerClock
+  split <;> exact ⟨rfl, rfl⟩
+
 private theorem quietWorkerDueFrame {workers sources next f t p e}
     (move : WorkerDueSource.Step workers sources f p e next t) (id : Nat) (req : TerminalRequest) :
     TerminalFrame f.fleet t.fleet id req False := by
@@ -148,7 +155,17 @@ private theorem stepFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.Step
   case gap =>
     expose_names
     exact frameImp (gapFrame move id req) (fun eq => by cases eq; rfl)
-  case workerClock => exact frameImp (quietWorkerClockFrame (by assumption) id req) False.elim
+  case workerClock =>
+    expose_names
+    have rows := afterWorkerClockTerminalRows Original next event
+    intro known
+    obtain ⟨saved, result⟩ := quietWorkerClockFrame move id req known
+    exact ⟨(congrFun rows.1 id).trans saved, Or.inl ((congrFun rows.2 id).trans (result.resolve_right False.elim))⟩
+  case eligibility =>
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact frameImp (timedFrame (Audit.originalStep publish) id req) (congrArg some)
+    · exact fun known => ⟨known, Or.inl rfl⟩
   case workerDueSource => exact frameImp (quietWorkerDueFrame (by assumption) id req) False.elim
   case drain => exact frameImp (quietDrainFrame (by assumption) (by assumption) id req) False.elim
   case dutyInput => exact frameImp (quietDutyIntakeFrame (by assumption) id req) False.elim

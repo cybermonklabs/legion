@@ -77,6 +77,7 @@ private theorem stepMirror {rules : Rules} {s t : RuleRunner.State} {p e i limit
     expose_names
     cases event <;> exact mirrorOfSame rfl rfl rfl rfl source
   case acceptReady => exact mirrorOfSame (congrFun (fleetControlUnchanged _ _ _) _) rfl rfl rfl source
+  case eligibility => exact mirrorOfSame (congrFun (fleetControlUnchanged _ _ _) _) rfl rfl rfl source
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
     split <;> exact mirrorOfSame rfl rfl rfl rfl source
@@ -111,7 +112,7 @@ theorem bootedAttachmentCoherent {rules : Rules} (r : Runner rules) (boot : Boot
       obtain ⟨old, initial⟩ := boot.2.1
       have native := boot.2.2.2.2.2
       left
-      exact ⟨by rw [native]; rfl, ⟨old, by rw [initial]; rfl⟩, by rw [initial]; rfl⟩
+      exact ⟨by rw [native], ⟨old, by rw [initial]⟩, by rw [initial]⟩
     | succ k prior =>
       have valid := r.valid k
       cases tagged : r.senderEvent k with
@@ -142,7 +143,6 @@ private theorem reflectObservedKeepsFleet {f : TimedFleet.State} {i : IssueId} {
   have unchangedRow : sameFields x = x := by
     unfold sameFields
     rw [← epoch, ← mode]
-    rfl
   have unchangedTable : put rows i ((rows i).map sameFields) = rows := by
     change rows i = some x at found
     rw [found, Option.map_some, unchangedRow]
@@ -155,10 +155,9 @@ private theorem reflectObservedKeepsFleet {f : TimedFleet.State} {i : IssueId} {
     f.fleet.engine.world with dispatch := { f.fleet.engine.world.dispatch with
       issues := put rows i ((rows i).map sameFields) } } } } } = f
   rw [unchangedTable]
-  rfl
 
-private theorem attachedBootFrame {rules : Rules} {s t : RuleRunner.State} {limits : Limits} {i : IssueId}
-    (step : RuleRunner.Step rules s .dispatch (.mode .boot) t)
+private theorem attachedBootFrame {rules : Rules} {s t : RuleRunner.State} {limits : Limits}
+    {i : IssueId} {p : Part} (step : RuleRunner.Step rules s p (.mode .boot) t)
     (attached : s.modeIssue = some i) (configured : s.native.limits = some limits) :
     t.fleet = s.fleet ∧ t.native.pendingInput = s.native.pendingInput ∧
       t.native.drain.rows = s.native.drain.rows ∧ (t.native.drain.ledger t.fleet i).process = .recovered := by

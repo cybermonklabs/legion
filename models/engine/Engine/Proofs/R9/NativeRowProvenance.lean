@@ -14,9 +14,9 @@ private theorem queueCaptureKeepsProvenance (s : NativeDrain.State) (f t : Timed
   intro i address absent
   change (NativeDrain.captureQueue s f t event i address).orElse (fun _ => (s.rows i).effects address) = none at absent
   have previous : (s.rows i).effects address = none := by
-    cases NativeDrain.captureQueue s f t event i address with
-    | none => exact absent
-    | some effect => cases absent
+    cases queued : NativeDrain.captureQueue s f t event i address with
+    | none => simpa [queued] using absent
+    | some effect => simp [queued] at absent
   obtain ⟨receipt, disposition⟩ := prior i address previous
   exact ⟨by simp [NativeDrain.State.afterFleet, previous, receipt], disposition⟩
 

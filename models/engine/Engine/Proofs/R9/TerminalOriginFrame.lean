@@ -113,7 +113,15 @@ private theorem stepOriginFrame {s t : RuleRunner.State} {p e} (move : RuleRunne
   case gap =>
     expose_names
     exact (gapOriginFrame move id).imp (fun h => by cases h; rfl)
-  case workerClock => exact (workerOriginFrame (by assumption) id).imp False.elim
+  case workerClock =>
+    expose_names
+    have rows := afterWorkerClockTerminalRows Original next event
+    exact Or.inl ((congrFun rows.1 id).trans ((workerOriginFrame move id).resolve_right False.elim))
+  case eligibility =>
+    expose_names
+    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact (timedOriginFrame (Audit.originalStep publish) id).imp (congrArg some)
+    · exact Or.inl rfl
   case workerDueSource => exact (workerSourceOriginFrame (by assumption) id).imp False.elim
   case drain => exact (nativeOriginFrame (by assumption) (by assumption) id).imp False.elim
   case dutyInput => exact (dutyIntakeOriginFrame (by assumption) id).imp False.elim

@@ -124,6 +124,12 @@ private theorem gapEpoch {rules : Rules} {s : RuleRunner.State} {cursor : GapCon
       exact epochFrameEq (TimedFleet.writesOnlyOwnedFacts ‹TimedFleet.Step _ _ _ _›
         (.core .issue) (by decide : Part.daemon ≠ .dispatch))
   exact frame
+theorem afterWorkerClockIssueRows (rules : Rules) (f : TimedFleet.State) (event : NativeWorker.Event) :
+    (rules.afterWorkerClock f event).fleet.engine.world.dispatch.issues = f.fleet.engine.world.dispatch.issues := by
+  cases event <;> try rfl
+  unfold RuleRunner.Rules.afterWorkerClock
+  split <;> rfl
+
 
 private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}
     (configured : s.native.limits = some limits) (step : RuleRunner.Step rules s p e t) : EpochFrame s.fleet t.fleet := by
@@ -132,9 +138,15 @@ private theorem stepEpoch {rules : Rules} {s t : RuleRunner.State} {p e limits}
   case admission => exact permittedEpoch configured (by assumption)
   case parent => exact permittedEpoch configured (by assumption)
   case gap => exact gapEpoch configured (by assumption) (by assumption)
+  case eligibility => exact permittedEpoch configured (by assumption)
   case acceptReady => exact permittedEpoch configured (by assumption)
   case mode => exact reflectAttachedEpoch (by assumption) (opaqueEpochNeverBackwards (by assumption))
-  case workerClock => exact nativeWorkerEpoch (by assumption)
+  case workerClock =>
+    expose_names
+    have frame := nativeWorkerEpoch move
+    intro i x known
+    obtain ⟨y, saved, later⟩ := frame i x known
+    exact ⟨y, (congrFun (afterWorkerClockIssueRows rules next event) i).trans saved, later⟩
   case workerDueSource => exact nativeWorkerSourceEpoch (by assumption)
   case drain => exact nativeDrainEpoch (by assumption) (by assumption)
   case dutyInput => exact nativeIntakeEpoch (by assumption)

@@ -96,6 +96,11 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
   | exact ordinary (dutyIntakeModeFields (by assumption)) rfl rfl
   | exact ordinary (dutyModeFields (by assumption)) rfl rfl
   | exact ordinary (finalizationModeFields (by assumption)) rfl rfl
+  case workerClock =>
+    expose_names
+    refine ordinary (fun j old saved => ?_) rfl rfl
+    obtain ⟨row, found, epoch, stepless⟩ := workerModeFields move j old saved
+    exact ⟨row, (congrFun (afterWorkerClockIssueRows rules next event) j).trans found, epoch, stepless⟩
   case ingress =>
     expose_names
     cases event <;> exact ordinary (sameIssueTableModeFields rfl) rfl rfl

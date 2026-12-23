@@ -47,7 +47,8 @@ private theorem activePhaseAtSameOpaqueEpoch {v s t p e} {old : OpaqueModeDrain.
     have contradiction : s.epoch + 1 = s.epoch := epoch
     omega
   case finishSwitch =>
-    have phase : s.phase = .draining _ _ := by assumption
+    expose_names
+    have phase := draining
     rw [active] at phase
     cases phase
   case abortSwitch =>
