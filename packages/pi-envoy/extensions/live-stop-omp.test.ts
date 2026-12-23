@@ -50,7 +50,7 @@ const stopped: AgentStreamInterruptAnswer = {
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 const RpcState = z.object({
   isSettled: z.boolean(),

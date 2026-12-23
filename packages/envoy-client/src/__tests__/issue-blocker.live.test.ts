@@ -29,7 +29,6 @@ const PERSON = "ada@example.com";
 /** The session each command of a row that runs one acts as. */
 const SESSION = "ses-blocker";
 /** The row guard for a target that runs this file with Bun's default 5 s limit. */
-const ROW_GUARD_MS = 120_000;
 
 /** The links of an issue, in the member or members the server names them in. */
 interface Linked {
@@ -145,7 +144,7 @@ describe.skipIf(!dispatchStackEnabled)(
           expectPrinted(run, `${x}: blocked by ${printed([a, b, c])}; added ${c}`);
           expect(linksOf(`GET ${x}`, await read(x))).toEqual([a, b, c].sort());
         },
-        ROW_GUARD_MS
+        120_000
       );
     });
 
@@ -160,7 +159,7 @@ describe.skipIf(!dispatchStackEnabled)(
           expectPrinted(run, `${y}: blocked by ${printed([a, c])}; removed ${b}`);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([a, c].sort());
         },
-        ROW_GUARD_MS
+        120_000
       );
 
       test(
@@ -173,7 +172,7 @@ describe.skipIf(!dispatchStackEnabled)(
           expect(run.code, JSON.stringify(run)).toBe(0);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([]);
         },
-        ROW_GUARD_MS
+        120_000
       );
     });
   }

@@ -27,7 +27,7 @@ afterEach(() => {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
-});
+}, 200_000);
 async function sleeper(
   options: { cwd?: string; env?: Record<string, string>; argv?: string[] } = {}
 ) {

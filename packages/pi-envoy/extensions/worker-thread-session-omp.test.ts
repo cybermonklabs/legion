@@ -80,7 +80,7 @@ const Placement = z.object({ message: z.literal("Subagent run placed"), where: z
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 function text(reply: string): Block {
   return { type: "text", text: reply };

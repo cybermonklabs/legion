@@ -333,7 +333,7 @@ afterAll(async () => {
   await store.close();
   await admin.unsafe(`drop database if exists ${DATABASE} with (force)`);
   await admin.close();
-});
+}, 200_000);
 
 /** What one spawned run printed: its exit code, its stderr, and its stdout line by line. */
 interface Run {

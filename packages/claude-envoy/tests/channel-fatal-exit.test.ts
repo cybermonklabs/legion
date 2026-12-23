@@ -33,7 +33,7 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
-})
+}, 150_000)
 const moduleDirectory = temporaryDirectories("claude-envoy-dial-hold", { root: bunModuleRoot() })
 
 /** A NATS server that refuses every client: the INFO asking for a credential, then nats-server's

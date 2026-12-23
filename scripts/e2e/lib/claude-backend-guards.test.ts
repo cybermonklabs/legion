@@ -77,7 +77,7 @@ printf 'status %s: %s\\n' "$status" "$found"`;
     () => {
       expect(run(agent(rig)).out.trim()).toBe("status 1:");
     },
-    slow
+    60_000
   );
 
   test(
@@ -87,7 +87,7 @@ printf 'status %s: %s\\n' "$status" "$found"`;
         "status 0: CLAUDE_CODE_OAUTH_TOKEN set, want unset"
       );
     },
-    slow
+    60_000
   );
 
   test(
@@ -152,7 +152,7 @@ printf 'stderr: [%s]\\n' "$(cat "$err")"`,
       expect(lines[4]).toMatch(/^after: [RSD]$/);
       expect(lines[5]).toBe("stderr: []");
     },
-    slow
+    60_000
   );
 
   test(
@@ -163,6 +163,6 @@ printf 'stderr: [%s]\\n' "$(cat "$err")"`,
         /^status 2: its environment could not be read \(\/proc\/\d+\/environ\)$/
       );
     },
-    slow
+    60_000
   );
 });

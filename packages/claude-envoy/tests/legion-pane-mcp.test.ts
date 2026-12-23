@@ -26,9 +26,9 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
  * checkout's. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 setDefaultTimeout(ROW_GUARD_MS)
-beforeEach(() => useRowGuard(ROW_GUARD_MS))
+beforeEach(() => useRowGuard(ROW_GUARD_MS), 150_000)
 
 // The run's root holds the inbox socket, which stands in for the bridge's: Go binds that one
 // (packages/daemon/internal/claudebridge/inbox.go), so it holds to the 107 bytes a socket path holds

@@ -219,7 +219,7 @@ afterEach(async () => {
   listeners.clear();
   for (const scratch of scratches) rmSync(scratch, { recursive: true, force: true });
   scratches.clear();
-});
+}, 266_000);
 
 function startListener(options: { readonly releaseAnswers: boolean }): FakeListener {
   const listener = fakeListener(options);

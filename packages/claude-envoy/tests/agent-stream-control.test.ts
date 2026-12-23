@@ -62,7 +62,7 @@ const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
 
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const

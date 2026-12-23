@@ -321,7 +321,7 @@ test("an empty resolve result says unreadable rather than presenting a blank sou
 });
 
 test.each(["no frontmatter\n", "---\n[question, open]\n---\n"])(
-  "an unreadable record text is a packet error",
+  "an unreadable record text is a packet error (vector %#)",
   async (text) => {
     await expect(
       buildPacket(

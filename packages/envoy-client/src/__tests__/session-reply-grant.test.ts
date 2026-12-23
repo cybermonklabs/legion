@@ -209,6 +209,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       expect(answersOn(plainProbe)).toEqual([]);
       expect(heard.map(([to]) => to).sort()).toEqual([ownFrame, ownFrame, ownProbe].sort());
     },
-    ROW_MS
+    60_000
   );
 });

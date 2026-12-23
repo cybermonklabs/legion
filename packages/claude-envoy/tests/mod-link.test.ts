@@ -43,7 +43,7 @@ afterEach(async () => {
   jest.useRealTimers()
   for (const link of links.splice(0)) await link.close()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
-})
+}, 150_000)
 
 /** A scratch directory to put sockets in, made where a mod socket under it stays inside its bound
  *  (`modSocketScratch`). */

@@ -124,7 +124,7 @@ interface HeldAnswer<T> {
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** A Messages request's conversation, as one string to find texts and their order in. */
 function conversation(request: Request): string {

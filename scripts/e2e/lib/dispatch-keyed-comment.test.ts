@@ -19,7 +19,7 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
   for (const directory of scratchDirectories.splice(0))
     rmSync(directory, { force: true, recursive: true });
-});
+}, 200_000);
 
 function tokenFile(): string {
   const directory = mkdtempSync(join(tmpdir(), "dispatch-keyed-comment-test-"));

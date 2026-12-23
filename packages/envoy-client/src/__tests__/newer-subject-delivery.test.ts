@@ -1,3 +1,8 @@
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/envoy-client:bun_test_newer_subject_delivery": 320000
+});
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
@@ -70,10 +75,10 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: "true",
       },
     });
-  });
+  }, caseHookBudget1);
   afterAll(async () => {
     await stack?.stop();
-  });
+  }, caseHookBudget1);
 
   test("is registered by a client that compiles no subject capturing it, and is delivered", async () => {
     if (stack === undefined) throw new Error("the Envoy stack did not start");

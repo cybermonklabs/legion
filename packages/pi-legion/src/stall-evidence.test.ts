@@ -58,7 +58,7 @@ const spawned: Bun.Subprocess[] = [];
 
 afterEach(() => {
   for (const child of spawned.splice(0)) child.kill("SIGKILL");
-});
+}, 300_000);
 
 /** One real child of this process, with the environment the case needs, left running until the
  * case ends. `sh -c` is what makes a process of its own: a command Oh My Pi runs in its own shell

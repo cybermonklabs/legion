@@ -43,12 +43,11 @@ type Role = "architect" | "reviewer" | "merger";
 // Oh My Pi, therefore take that same 300000 ms as a guard of their own, as the cases of
 // `legion-stall-watchdog-omp.test.ts` do; the pane's waits here are the harness's own, not the
 // shared wait, so no case sets a row guard for it.
-const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /**
  * Runs one pane of `role` on the real Oh My Pi (`runLegionPane`). `root` makes the pane the
@@ -153,7 +152,7 @@ test.skipIf(skip)(
     // A cgroup line: `hierarchy:controllers:path`, under either cgroup version.
     expect(cgroup?.text).toMatch(/^\d+:.*:/m);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -162,7 +161,7 @@ test.skipIf(skip)(
     const pane = await toolsPane(setup(), { role: "reviewer", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -171,5 +170,5 @@ test.skipIf(skip)(
     const pane = await toolsPane(setup(), { role: "merger", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

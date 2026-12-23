@@ -28,11 +28,11 @@ let scratch = ""
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-release-repository-"))
-})
+}, 150_000)
 
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
-})
+}, 150_000)
 
 async function releaseRoot(name: string, texts: Record<string, string>): Promise<string> {
   const root = join(scratch, name)

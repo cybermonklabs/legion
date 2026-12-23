@@ -126,12 +126,12 @@ beforeAll(() => {
   writeTranscript(lane2.file, lane2.id, lane.file);
   writeTranscript(other.file, other.id, A.file);
   worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
-});
+}, 266_000);
 
 afterAll(async () => {
   await worker.terminate();
   resetEnvoySessionsForTests();
-});
+}, 266_000);
 
 /** A top-level session's entry in the host's roster, under the agent id the host gave it. */
 function mainEntry(agent: string, session: TopLevelSession): HostAgentRef {

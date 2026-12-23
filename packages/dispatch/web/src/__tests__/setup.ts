@@ -1,3 +1,8 @@
+import { caseHookTimeout } from "../../../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/dispatch:bun_test_web_sign_out": 410000
+});
+
 // The DOM this file's imports read is registered by `register-dom.ts`, the preload before this
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
@@ -175,8 +180,8 @@ configure({
 
 // A route a test answers - `answerRoute` above this seam, `answerRequests` at it - is that test's:
 // the next test answers its own.
-afterEach(resetRouteAnswers);
-afterEach(forgetTestAnswers);
+afterEach(resetRouteAnswers, caseHookBudget1);
+afterEach(forgetTestAnswers, caseHookBudget1);
 
 class WebSocketStub {
   binaryType = "arraybuffer";
@@ -215,7 +220,7 @@ function setStaticColorTokens(): void {
   }
 }
 setStaticColorTokens();
-beforeEach(setStaticColorTokens);
+beforeEach(setStaticColorTokens, caseHookBudget1);
 
 // A failing assertion prints the values it compared, and happy-dom's DOM nodes print as their
 // whole object graph - megabytes for one element, which buries or replaces the failure. Nodes
@@ -247,11 +252,11 @@ notifyManager.setScheduler((callback) => callback());
 // What every draft store kept in the tab's storage goes too, the composers' own with it: their
 // stores go with the test's query client, and the next test's sign-in would take it up. So do the
 // Send takes a live view kept for a reload (`send-takes.ts`).
-afterEach(resetReplyDrafts);
-afterEach(resetAnswerDrafts);
-afterEach(resetDraftStorage);
-afterEach(resetSendTakes);
-afterEach(resetFormRefusals);
+afterEach(resetReplyDrafts, caseHookBudget1);
+afterEach(resetAnswerDrafts, caseHookBudget1);
+afterEach(resetDraftStorage, caseHookBudget1);
+afterEach(resetSendTakes, caseHookBudget1);
+afterEach(resetFormRefusals, caseHookBudget1);
 
 // A write a test leaves out keeps writing what it keeps, and the next test's signed-in app would
 // take it up again (`Writes.resume`): each test's are let go, their trying stopped first, since a
@@ -266,52 +271,52 @@ watchWriteStores((store) => madeStores.add(store));
 afterEach(() => {
   for (const store of madeStores) store.clear();
   madeStores.clear();
-});
-afterEach(resetWriteStorage);
-afterEach(resetPinState);
+}, caseHookBudget1);
+afterEach(resetWriteStorage, caseHookBudget1);
+afterEach(resetPinState, caseHookBudget1);
 // Whether Dispatch could be reached is the page's to learn afresh: a request one test failed would
 // otherwise make the next test's first answer start every waiting write's backoff over.
-afterEach(resetReachability);
+afterEach(resetReachability, caseHookBudget1);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
-afterEach(resetPageGoing);
+afterEach(resetPageGoing, caseHookBudget1);
 // So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
 // and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
 // where nothing answers it.
-afterEach(resetOpenedHits);
+afterEach(resetOpenedHits, caseHookBudget1);
 // The origins a whoami answer named are the page's for every later read (`origins.ts`): a test
 // whose fake whoami named a second origin would otherwise have the next test read its links
 // against it.
-afterEach(() => setDispatchOrigins([]));
+afterEach(() => setDispatchOrigins([]), caseHookBudget1);
 // Every `<Timestamp>` shares one tick (`Timestamp.tsx`) that outlives the row that armed it, and a
 // tick a row did not start must not land in another row as an update outside act. One armed on a
 // fake clock the row put back never fires and would leave the tick marked as armed, so no later
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
-afterEach(resetTimestampTick);
+afterEach(resetTimestampTick, caseHookBudget1);
 // What a page records about itself outlives the test that drew the page, and is that test's
 // alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
 // row whose own scroll puts the window there would read as the page's. Each record that a part of
 // the page holds only while it is mounted - the reader's scroll and press - is let go by that part
 // as it unmounts, and needs nothing here.
-afterEach(resetWhereThePageLeftIt);
+afterEach(resetWhereThePageLeftIt, caseHookBudget1);
 // A quote no reply box has taken yet (`quote-reply.ts`) is kept by the name of the box's send,
 // which a thread's id names. Rows draw their threads under the same ids, so a quote one row handed
 // to a box that never mounted would land in the next row's box of that name.
-afterEach(resetQuotes);
+afterEach(resetQuotes, caseHookBudget1);
 // What the page received (`read-observation.ts`) and its first loads (`first-load.ts`) are kept at
 // module level: a row that counts reads in a window would count another row's, a press one row
 // made would start the next row's load, and a load one row left open would send into the next.
-afterEach(resetFirstLoads);
-afterEach(resetReadObservation);
+afterEach(resetFirstLoads, caseHookBudget1);
+afterEach(resetReadObservation, caseHookBudget1);
 // Each text a row reads is kept in one module-level cache (`row-references.ts`), and so is the id of
 // each list of keys it was read against. A rerun of the file keeps both with the module: a row that
 // counts the readings it makes found its texts read by the run before and counted fewer reads than
 // it made (19 of 20 reruns of one seed failed). Each row starts with neither. The reset runs before
 // each row as well as after it, because a file's own `afterEach` that throws skips every later
 // `afterEach` of that row, this preload's included (the hook order below).
-beforeEach(resetRowReferenceReadings);
-afterEach(resetRowReferenceReadings);
+beforeEach(resetRowReferenceReadings, caseHookBudget1);
+afterEach(resetRowReferenceReadings, caseHookBudget1);
 
 // A fake clock a test installed is put back here as well as in that test's own `finally` or its
 // file's `afterEach`, because Bun keeps it across files: a test that installs it and then fails
@@ -322,13 +327,13 @@ afterEach(resetRowReferenceReadings);
 // `useRealTimers` on a test that installed nothing does nothing.
 afterEach(() => {
   jest.useRealTimers();
-});
+}, caseHookBudget1);
 
 // A spy of `quietConsoleError` a row did not restore itself is put back here, as a fake clock is
 // just above: one left in place would keep `console.error` quiet for the hooks that run before
 // the next row. It runs before the network report and the act check below, either of whose throws
 // would otherwise skip it.
-afterEach(restoreQuietConsoleError);
+afterEach(restoreQuietConsoleError, caseHookBudget1);
 
 // A row in which React printed an act message fails with what React printed (`act-warnings.ts`).
 // The hook order this rests on, measured on Bun 1.4.4: after a row, its file's `afterEach` hooks
@@ -365,7 +370,7 @@ afterEach(restoreQuietConsoleError);
 // because one of that row's own `afterEach` hooks threw before the one beside the clock restore
 // ran.
 installActMessageRecorder();
-beforeEach(restoreQuietConsoleError);
+beforeEach(restoreQuietConsoleError, caseHookBudget1);
 
 // A request answered by nothing fails its test (`network.ts`), even one a page swallowed in a
 // `catch`, through the `afterEach` below; one made after the file's last test - a write loop's
@@ -390,5 +395,5 @@ function runChecks(where: string): void {
   if (failures.length > 1) throw new Error(failures.map((failure) => failure.message).join("\n"));
   if (failures.length === 1) throw failures[0];
 }
-afterEach(() => runChecks("in or before this row"));
-afterAll(() => runChecks("in or after this file's last row"));
+afterEach(() => runChecks("in or before this row"), caseHookBudget1);
+afterAll(() => runChecks("in or after this file's last row"), caseHookBudget1);

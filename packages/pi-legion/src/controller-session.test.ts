@@ -40,7 +40,7 @@ afterEach(() => {
   // A fake-clock row that its guard ended leaves no fake clock to the rows after it.
   jest.useRealTimers();
   resetEnvoyPluginInterfaceForTests();
-});
+}, 300_000);
 
 const CONTROLLER_SESSION = "ses_controller_stopping";
 const TRANSCRIPT = "/sessions/-legion-default/2026-08-30T03-47-40-329Z_controller.jsonl";

@@ -1,9 +1,13 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "bun_test")
 
 exports_files(
     [
         "build.sh",
+        "case-caps.ts",
+        "case-command.ts",
+        "case-hook.ts",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
@@ -53,6 +57,24 @@ bun_test(
     git_index = "ids",
     install = False,
     script = None,
+)
+
+# The case and hook clocks in this fixture use real Bun time, with under 2 s of deliberate work.
+harness_test(
+    name = "case_cap_test",
+    size = "small",
+    src = "case-cap.test.sh",
+    data = [
+        "case-caps.ts",
+        "case-command.ts",
+        "runner.sh",
+        "//bazel/casecap:check",
+        "@bun//:bun",
+    ],
+    env = {
+        "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
+        "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+    },
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

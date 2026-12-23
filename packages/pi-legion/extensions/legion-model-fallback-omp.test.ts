@@ -183,7 +183,7 @@ afterEach(async () => {
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
   }
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /** The gateway's answer to one turn: the blocks, as an Anthropic event stream. */
 function replies(blocks: readonly Block[], id: string): Response {
@@ -571,7 +571,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -608,7 +608,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -632,7 +632,7 @@ test.skipIf(skip)(
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -689,7 +689,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([STRONG]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // Sol's blocking finding on cybermonklabs/legion#6963 at caa2282a
@@ -718,7 +718,7 @@ test.skipIf(skip)(
     expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 /** How long the stronger model's overload asks the session to wait: the cooldown the router
@@ -967,7 +967,7 @@ test.skipIf(skip)(
       { sequence: 3, outcome: "clean", unprompted: undefined },
     ]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 /** The models a person's switch names in the rows below, each with the id its requests carry: the
@@ -1045,6 +1045,6 @@ for (const target of SWITCH_TARGETS) {
       // No new prompt: the daemon's one prompt has its one result, after the last turn.
       expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: 3 }]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }

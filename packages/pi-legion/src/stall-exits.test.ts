@@ -36,7 +36,7 @@ const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
-});
+}, 300_000);
 
 /** One pod's `LEGION_STATE_DIR`, removed when the case ends. */
 function stateDir(): string {

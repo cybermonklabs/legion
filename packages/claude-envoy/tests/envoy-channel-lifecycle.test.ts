@@ -17,7 +17,7 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 // the hang guard this file sets as its rows' default (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). A fixed 20 s decided it before: at a load near 1,000
 // the server, writing Bun's transpiler cache into its empty HOME first (`./transpiler-cache.ts`),
 // had not registered in 20 s.
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 setDefaultTimeout(ROW_GUARD_MS)
 
 test("a hangup from the Claude process group deregisters the session before the server exits", async () => {

@@ -952,7 +952,7 @@ describe("the sender of a row this plugin delivered", () => {
 describe("followTranscript", () => {
   afterEach(() => {
     jest.useRealTimers()
-  })
+  }, 150_000)
 
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")

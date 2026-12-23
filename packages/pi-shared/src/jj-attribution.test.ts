@@ -83,7 +83,7 @@ describe("exportJjSessionAttribution", () => {
     if (running !== undefined) {
       throw new Error(`${running.command} still ran when its row ended, killed here`);
     }
-  });
+  }, 520_000);
   /** The overlay the writer wrote under `dir`. */
   async function overlayText(dir: string): Promise<string> {
     return await readFile(path.join(dir, `omp-attribution-${ROOT_ID}.toml`), "utf8");
@@ -745,7 +745,7 @@ describe("resolvedWorkspace", () => {
   const dirs: string[] = [];
   afterEach(async () => {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-  });
+  }, 520_000);
   async function scratch(): Promise<string> {
     const dir = await mkdtemp(path.join(tmpdir(), "jj-attribution-resolve-"));
     dirs.push(dir);
@@ -790,7 +790,7 @@ describe("resolvedRepository", () => {
   const dirs: string[] = [];
   afterEach(async () => {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-  });
+  }, 520_000);
   /** A clone at `repos/widgets` whose own `.jj/repo` is a directory, under a scratch directory. */
   async function clone(): Promise<{ root: string; store: string }> {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "jj-attribution-repo-")));
@@ -907,7 +907,7 @@ describe("userConfigChain", () => {
     if (survivors.length > 0) {
       throw new Error(`the wrapper's child ${survivors.join(", ")} outlived its row, killed here`);
     }
-  });
+  }, 520_000);
   // The wrapper's pidfile and the kernel reaping its child are external OS state, which Bun's
   // fake timers cannot advance, so each helper reads that state until it holds, and fails at the
   // row's deadline naming what it waited for: a pidfile that is never written, or a child the

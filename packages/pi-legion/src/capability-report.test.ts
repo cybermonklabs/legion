@@ -94,16 +94,16 @@ const originalPath = process.env.PATH;
 
 beforeAll(async () => {
   workspace = await mkdtemp(path.join(os.tmpdir(), "legion-capability-"));
-});
+}, 300_000);
 afterAll(async () => {
   await rm(workspace, { recursive: true, force: true });
-});
+}, 300_000);
 afterEach(() => {
   process.env.PATH = originalPath;
   // A row that holds the clock hands it back here too, so a failure inside it leaves no later
   // row on a clock that does not move.
   jest.useRealTimers();
-});
+}, 300_000);
 
 /** The moment a row that holds the clock (Bun's fake timers) starts it at. */
 const CLOCK_START = 1_793_000_000_000;
@@ -698,7 +698,7 @@ describe("repository-extensions", () => {
     );
     await writeFile(path.join(repository, ".omp", "skills", "alpha", "SKILL.md"), "# alpha\n");
     await writeFile(path.join(repository, ".claude", "skills", "beta", "SKILL.md"), "# beta\n");
-  });
+  }, 300_000);
 
   test("passes when the repository carries nothing to load, asking the host to discover nothing", async () => {
     const empty = path.join(workspace, "empty");

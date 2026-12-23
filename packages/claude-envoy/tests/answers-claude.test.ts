@@ -89,7 +89,7 @@ const makeRoot = temporaryDirectories(ROOT_PREFIX, {
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
-})
+}, 150_000)
 /** What a case waits for at most: a process's exit, or a turn's result line. */
 const WAIT_MS = 60_000
 /** The assignment the stand-in's Agent call hands the subagent, which tells its requests apart. */
@@ -101,7 +101,7 @@ const DISPATCH_TOKEN = fixtureSecret("dsp")
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -579,7 +579,7 @@ test.skipIf(skipped)(
       `/api/v1/agents/${setup.session}/answers`,
     ])
   },
-  WAIT_MS * 2,
+  120_000,
 )
 
 test.skipIf(skipped)(
@@ -597,7 +597,7 @@ test.skipIf(skipped)(
     expect(carries(turnOf(setup.standin.messages, "Turn one."), "RESUME-ANSWER")).toBe(false)
     expect(carries(turnOf(setup.standin.messages, "Turn two."), rendered(items))).toBe(true)
   },
-  WAIT_MS * 3,
+  180_000,
 )
 
 test.skipIf(skipped)(
@@ -622,7 +622,7 @@ test.skipIf(skipped)(
     expect(carries(after, "SUMMARY-OF-THE-TURNS")).toBe(true)
     expect(carries(after, rendered(items))).toBe(true)
   },
-  WAIT_MS * 4,
+  240_000,
 )
 
 test.skipIf(skipped)(
@@ -657,7 +657,7 @@ test.skipIf(skipped)(
     ])
     expect(subagentReads[0]?.index ?? Number.POSITIVE_INFINITY).toBeLessThan(subagent.index)
   },
-  WAIT_MS * 2,
+  120_000,
 )
 
 interface RealClaudeSetup extends ClaudeSetup {

@@ -11,9 +11,10 @@
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
-#   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
-#                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command)
+#   --junit               run one capped `bun test` command and retain its JUnit report
+#   --case-cap-checker CHECK COMMAND PRELOAD
+#                         declared runfiles for measuring cases, resolving the command, and
+#                         applying the target's native case timeouts
 #   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
 #                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
 #                         with the command's environment; the test fails with the check's status
@@ -67,6 +68,10 @@ directory=$3
 shift 3
 junit=false
 check=
+case_checker=
+case_command=
+case_preload=
+caps=
 tmpdir_left_empty=false
 checkout=false
 git_index=
@@ -78,6 +83,13 @@ overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
+    --case-cap-checker)
+      [ "$#" -gt 3 ] || { echo "runner.sh: --case-cap-checker needs three runfiles" >&2; exit 2; }
+      case_checker=$TEST_SRCDIR/$2
+      case_command=$TEST_SRCDIR/$3
+      case_preload=$TEST_SRCDIR/$4
+      shift 3
+      ;;
     --check)
       [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --check needs a runfiles path" >&2; exit 2; }
       shift
@@ -126,6 +138,16 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
   exit 2
 fi
+if [ "$junit" = true ]; then
+  [[ -x "$case_checker" && -f "$case_command" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
+    { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
+  case ${LEGION_CASE_CAPS:-} in
+    default) caps=default ;;
+    ''|/*|../*|*/../*|*/..) echo "runner.sh: invalid case-cap fragment runfile" >&2; exit 2 ;;
+    *) caps=$TEST_SRCDIR/$LEGION_CASE_CAPS
+       [ -f "$caps" ] || { echo "runner.sh: missing case-cap fragment $caps" >&2; exit 2; } ;;
+  esac
+fi
 if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
   echo "runner.sh: --git-index-ids says how --git-index indexes the copy, so it takes --git-index" >&2
   exit 2
@@ -151,6 +173,16 @@ else
   # action wrote, by the kind Bazel gave it (--runfile-kinds), whatever the runfiles tree makes of
   # it: a source file, which leaving it out would hide from the copy, is refused.
   excludes=()
+  if [ "$junit" = true ]; then
+    for path in "$case_checker" "$case_command" "$case_preload" "$caps"; do
+      if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
+        excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
+      fi
+    done
+  fi
+  for path in "${LEGION_GO_RIG_CASE_CAPS:-}" "${LEGION_GO_RIG_CASE_CHECK:-}"; do
+    [[ "$path" != _main/* ]] || excludes+=("--exclude=./${path#_main/}")
+  done
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
   declare -A kind_of=()
@@ -253,7 +285,8 @@ export HOME="$TEST_TMPDIR/home"
 # runner ends.
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
-trap 'rm -rf -- "$TMPDIR"' EXIT
+report_dir=
+trap 'rm -rf -- "$TMPDIR"; if [ -n "$report_dir" ]; then rm -rf -- "$report_dir"; fi' EXIT
 export TMPDIR
 # Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, whatever
 # TMPDIR says, and each write there first deletes its path's entries; the targets Bazel runs at
@@ -285,15 +318,33 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
+cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
 if [ "$junit" = true ]; then
-  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
+  report_dir=$(mktemp -d "$TEST_TMPDIR/bun-report.XXXXXX")
+  report=$report_dir/test.xml
+  "$bun" "$case_command" "$@" > "$report_dir/command" || exit 2
+  mapfile -d '' -t resolved < "$report_dir/command"
+  default=${resolved[0]}
+  command=("${resolved[@]:1}" --preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
+  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
-cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+if [ "$junit" = true ]; then
+  XML_OUTPUT_FILE="$report" "${command[@]}" || status=$?
+  if [ "$status" -eq 0 ]; then
+    "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
+      --bun-directory "$directory" --bun-default "$default" --records "$report" || status=$?
+  fi
+  if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
+    echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2
+    [ "$status" -ne 0 ] || status=2
+  fi
+else
+  "${command[@]}" || status=$?
+fi
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?

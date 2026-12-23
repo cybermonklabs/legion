@@ -35,7 +35,7 @@ interface State {
 const stops: (() => void)[] = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
-});
+}, 200_000);
 
 // The pull request of the run's project as GitHub's single read answers it.
 function detail({ state, merged, head = "abc" }: State): Record<string, unknown> {

@@ -17,7 +17,7 @@ afterEach(() => {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
-});
+}, 200_000);
 const failureOf = async (wait: Promise<void>) => {
   try {
     await wait;

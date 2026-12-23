@@ -646,7 +646,7 @@ test(
     }
     expect(readFileSync(taken, "utf-8")).toBe("kept\n");
   },
-  LONG_ROW_GUARD_MS
+  120_000
 );
 
 test(
@@ -698,5 +698,5 @@ test(
       }
     }
   },
-  LONG_ROW_GUARD_MS
+  120_000
 );

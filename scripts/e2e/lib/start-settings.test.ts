@@ -59,8 +59,8 @@ rowWaits(libRowBoundMs);
 // no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
 // tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => fetchShfmtIn(shfmtHome));
-afterAll(() => fetchShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome), 200_000);
+afterAll(() => fetchShfmtIn(undefined), 200_000);
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */

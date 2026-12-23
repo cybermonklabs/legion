@@ -51,7 +51,7 @@ const DISPATCH_TOKEN = fixtureSecret("dsp")
 // before it, counted from the row's start, which `rowStarted` marks. Unmarked, the count runs
 // from the file's load, so once this file has run for that limit, as it does under load, the
 // scan's kill deadline is past before the scan starts and the row fails at once.
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 
 /** The pidfile directories of the fake jjs that never answer (`hangingJjDirectory`), one per jj,
  * each recorded before its row runs the hook. The hook spawns jj in a process group of its own
@@ -78,7 +78,7 @@ afterEach(() => {
     }
     rmSync(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 const moduleDirectory = temporaryDirectories("claude-envoy-hook-module", { root: bunModuleRoot() })
 
 /** `child`'s exit code once it exits, or a failure naming `what` and what `wrote` reports at the
@@ -2691,5 +2691,5 @@ test(
       `wait sites with no bound the census sees, of ${sites.length} in ${modules.length} modules`,
     ).toEqual({ unreviewed: [], miscounted: [] })
   },
-  SCAN_ROW_LIMIT_MS,
+  240_000,
 )

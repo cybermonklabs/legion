@@ -127,7 +127,7 @@ function codexTests(group: "exec" | "terminal"): void {
   afterEach(async () => {
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
+  }, 150_000)
   /** Settles once the running row has put its line in the inbox: the stand-in holds its call of
    *  the row's command until then. */
   let published: Promise<void> | undefined
@@ -300,7 +300,7 @@ function codexTests(group: "exec" | "terminal"): void {
 
   afterAll(() => {
     model?.stop(true)
-  })
+  }, 150_000)
 
   /** Codex's environment: this test's Codex home and a home with no envoy.json, so the plugin's
    *  MCP server finds Envoy off and touches no listener. */

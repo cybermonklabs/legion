@@ -107,7 +107,7 @@ describe("the built Codex plugin", () => {
       process.umask(umask)
     }
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
-  })
+  }, 150_000)
 
   // The pack keeps each entry's mode, so a build's umask would be the published modes.
   test("no entry is writable by group or others, though the build ran under umask 0002", () => {

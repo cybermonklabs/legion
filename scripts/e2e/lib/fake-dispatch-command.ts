@@ -61,7 +61,7 @@ export function fakeDispatchRead(
 ) => ReadRun {
   beforeAll(() => {
     writeFileSync(join(dir, "dispatch"), fakeDispatch, { mode: 0o755 });
-  });
+  }, 200_000);
   let runs = 0;
   return (out, args = defaults, exit = 0, path = `${dir}:/usr/bin:/bin`, err = "") => {
     const log = join(dir, `calls-${++runs}`);

@@ -37,7 +37,7 @@ const server = Bun.serve({
 });
 afterAll(() => {
   server.stop(true);
-});
+}, 200_000);
 
 test("the preflight names the key's alias from a LiteLLM proxy's /key/info", async () => {
   const keyFile = join(dir, "key");

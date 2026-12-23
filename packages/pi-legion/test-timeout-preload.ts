@@ -11,8 +11,8 @@ import { declareGuard, isParallelWorker } from "@legion/test-fixtures/deadline";
 // `bun test` (or a --parallel run of a single file) keeps Bun's 5000 ms default, as on main.
 // setDefaultTimeout arms Bun's per-test kill; declareGuard gives the shared wait
 // (@legion/test-fixtures/wait) the same length, winning over the command line.
-const GUARD_MS = 300_000;
+const GUARD_MS = 60_000;
 if (isParallelWorker()) {
-  setDefaultTimeout(GUARD_MS);
+  setDefaultTimeout(60_000);
   declareGuard(GUARD_MS);
 }

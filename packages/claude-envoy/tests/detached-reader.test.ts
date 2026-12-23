@@ -10,7 +10,7 @@ const stateBefore = process.env["DISPATCH_STATE_DIR"]
 afterEach(() => {
   if (stateBefore === undefined) delete process.env["DISPATCH_STATE_DIR"]
   else process.env["DISPATCH_STATE_DIR"] = stateBefore
-})
+}, 150_000)
 
 /** `awaitReader` for session `s-1` under a fresh state directory, with `start` in place of the
  *  starter, waiting `waitMs` from now. */

@@ -130,7 +130,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /** A Messages request's whole conversation, as one string to find texts in. */
 function conversation(request: Request): string {
@@ -557,5 +557,5 @@ test.skipIf(skip)(
         `across ${pane.reports.length} reports`
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

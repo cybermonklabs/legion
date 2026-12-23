@@ -32,11 +32,11 @@ let staged: string;
 
 beforeAll(() => {
   staged = stageSkills("@sjawhar/pi-envoy");
-});
+}, 266_000);
 
 afterAll(() => {
   rmSync(path.dirname(staged), { recursive: true, force: true });
-});
+}, 266_000);
 
 test("every staged file is under Oh My Pi's spill threshold, so a skill:// read arrives whole", () => {
   expect(oversizedFiles(staged)).toEqual([]);

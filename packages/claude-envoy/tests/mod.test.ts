@@ -619,14 +619,14 @@ beforeAll(async () => {
   // The mod probes the socket off the hook, so the link is up a moment after `session.start`
   // returns; the server says when, rather than this file guessing a delay.
   while (!server.connected()) await Bun.sleep(5)
-})
+}, 150_000)
 
 afterAll(async () => {
   hostClock.release()
   await session?.server.close()
   session = undefined
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
-})
+}, 150_000)
 
 // One server serves one mod: it keeps the first instance that names itself in a post and refuses
 // every other, so two Claude Code processes booted on one session id do not share a live view or

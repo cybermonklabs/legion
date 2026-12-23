@@ -407,7 +407,7 @@ const TWO_LIFE_GUARD_MS = 360_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /** The text of every user message in a Messages request, joined. */
 function userText(request: Request): string {
@@ -883,7 +883,7 @@ test.skipIf(skip)(
     expect(stallCounts(entries)).toEqual([0, 1, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -944,7 +944,7 @@ test.skipIf(skip)(
     // on a quiet window.
     expect(wakesAfter(pane, 5)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -1036,7 +1036,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers().at(-1)).toEqual(OWES_NOTHING);
     expect(wakeReportsAfter(pane, 7).at(-1)).toBeNull();
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -1083,7 +1083,7 @@ test.skipIf(skip)(
     // The seventh turn's settle asked the daemon, which answered that nothing is owed.
     expect(pane.owedAnswers().at(-1)).toEqual(OWES_NOTHING);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -1123,7 +1123,7 @@ test.skipIf(skip)(
     // And no timer carries one: the report the turn's settle sent names no live wake.
     expect(wakesAfter(pane, 1)).toEqual([]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -1175,7 +1175,7 @@ test.skipIf(skip)(
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(500);
     expect(wakeReportsAfter(pane, 2).at(-1)).toBeNull();
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // Where the daemon's answer does not arrive the worker is reminded of nothing (`UNREAD_CHECK` in
@@ -1228,7 +1228,7 @@ test.skipIf(skip)(
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(500);
     expect(wakeReportsAfter(pane, 2).at(-1)).toBeNull();
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // Both sides on a real Oh My Pi (dispatch://INFRA-2746/spec#b-r3, #b-r5, #b-r8): a role that owes
@@ -1396,7 +1396,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // INFRA-3082's tester and reviewer: a role's completion was taken, STALL-2 moved on to testing,
@@ -1450,7 +1450,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // INFRA-4337's tester: the daemon moves STALL-2 back to implementing while the tester's turn runs
@@ -1503,7 +1503,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // OSSV-732's reviewer: the reviewer reads the change, finds it wrong and sends STALL-2 back to
@@ -1558,7 +1558,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // INFRA-1253's planner, and INFRA-4567's implementer on the other side of the same cause: a role
@@ -1607,7 +1607,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  360_000
 );
 
 // A role whose completion was taken answers the daemon's update round in testing, a phase it does
@@ -1661,7 +1661,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  360_000
 );
 
 // INFRA-4567's implementer: its completion is taken and moves STALL-2 on to testing, and just
@@ -1699,7 +1699,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // INFRA-4011's planner: STALL-2 stands in implementing, long past its planning. The planner is
@@ -1746,7 +1746,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 /** The both-sides limits with the resume reminder every phase worker's boot arms
@@ -1845,7 +1845,7 @@ test.skipIf(skip)(
       .map((request) => request.body);
     expect(reports.at(-1)).toMatchObject({ activity: { phase: { nextReminderAt: null } } });
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // L12's control: the same fresh implementer session while the stand-in's record stands in
@@ -1894,7 +1894,7 @@ test.skipIf(skip)(
     // The architect was told at the second reminder, the threshold these limits set.
     expect(pane.publishes()).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The run-end ask nudge (extensions/envoy.ts) is a hidden side-turn self-check whose
@@ -1954,7 +1954,7 @@ test.skipIf(skip)(
     // run-end self-check's read (carrying since) right before the hidden side turn.
     expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check"]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -2004,7 +2004,7 @@ test.skipIf(skip)(
     // self-check read: one nudge per period, and no loop.
     expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 /** Where a case keeps the file whose existence ends its pane's background job. */
@@ -2113,7 +2113,7 @@ test.skipIf(skip)(
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -2211,5 +2211,5 @@ test.skipIf(skip)(
     ).toBe(true);
     expect(pane.completions()).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

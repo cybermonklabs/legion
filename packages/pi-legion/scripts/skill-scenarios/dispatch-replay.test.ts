@@ -10,7 +10,7 @@ const fresh = temporaryDirectories("skill-dispatch-replay");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-});
+}, 300_000);
 
 const at = "2026-01-01T00:00:00Z";
 const asOf = `as_of=${encodeURIComponent(at)}`;

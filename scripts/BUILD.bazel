@@ -231,7 +231,7 @@ bun_test(
 bun_test(
     name = "bun_test_e2e_drivers",
     srcs = glob(["e2e/*.test.ts"]),
-    bun_args = ["--timeout=120000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
+    bun_args = ["--timeout=60000"] + ["scripts/" + test for test in glob(["e2e/*.test.ts"])],
     data = [
         ":e2e_files",
         "//packages/test-fixtures:srcs",

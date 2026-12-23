@@ -1,3 +1,11 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/pi-legion:bun_test": 300000,
+  "//packages/pi-legion:bun_test_plugin": 300000,
+  "//packages/pi-legion:bun_test_replay": 300000,
+  "//packages/pi-legion:bun_test_score": 1000000
+});
+
 import { afterAll } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +41,7 @@ const state = mkdtempSync(path.join(tmpdir(), "pi-legion-omp-state-"));
 // filter selects no row (measured on Bun 1.4.4), while an `exit` handler never runs under
 // `bun test`. The logger never throws, so a record it writes after that is only lost.
 const removeState = () => rmSync(state, { recursive: true, force: true });
-afterAll(removeState);
+afterAll(removeState, caseHookBudget1);
 mkdirSync(path.join(state, "omp"));
 for (const name of ownedNames) delete process.env[name];
 process.env.XDG_STATE_HOME = state;

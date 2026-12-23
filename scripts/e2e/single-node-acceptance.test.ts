@@ -30,8 +30,8 @@ exit 0
 `,
     { mode: 0o755 }
   );
-});
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+}, 120_000);
+afterAll(() => rmSync(dir, { recursive: true, force: true }), 120_000);
 
 function teardownPart(call: string, settings: Record<string, string>) {
   const records = mkdtempSync(join(dir, "records-"));

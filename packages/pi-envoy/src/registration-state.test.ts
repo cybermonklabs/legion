@@ -29,7 +29,7 @@ import { taskWasAbandoned } from "./task-queue";
 // the fake clock on for the next.
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 266_000);
 
 /** The deadline rejection the queue answers with, which the module names through its predicate:
  *  the error class itself is private to it. */

@@ -64,7 +64,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 // ends the moment its fact holds, or at the row's guard (`useRowGuard`), naming the step that is
 // stuck.
 setDefaultTimeout(ROW_TIMEOUT_MS)
-beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS), 150_000)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -78,7 +78,7 @@ afterEach(async () => {
   // the shared wait (`waitFor`) ends by this hook's own 60 s, naming what it waited for.
   useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 150_000)
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })

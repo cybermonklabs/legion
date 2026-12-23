@@ -228,7 +228,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 
 /** The reminders stay far away: nothing in these cases waits for a timer, and the architect is
  * never told. The `Stop` continuation is immediate, so only the delays a case must not reach are
@@ -242,7 +242,7 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 function backgroundCommand() {
   const finished = Promise.withResolvers<void>()

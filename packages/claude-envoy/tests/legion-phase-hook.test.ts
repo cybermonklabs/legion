@@ -301,7 +301,7 @@ async function harness(
 // whose `harness()` threw before its `try`, so no later case starts on a held clock.
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 test("the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events", () => {
   const definition = phaseHookToolDefinition()

@@ -20,7 +20,6 @@ const CHILD = path.join(import.meta.dir, "..", "test", "host-stop-pane.ts");
 const SCRATCH = temporaryDirectory("host-stop-pane");
 
 /** How long one row may take: a process start, which loads the claim modules, and its stop. */
-const ROW_TIMEOUT_MS = 30_000;
 
 const children = new Set<Subprocess>();
 
@@ -30,7 +29,7 @@ afterEach(async () => {
     await child.exited;
   }
   children.clear();
-});
+}, 300_000);
 
 type Kind = "pane" | "controller";
 
@@ -98,7 +97,7 @@ describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
       // Oh My Pi ends the process itself once its stop has ended, before the claim's own exit runs.
       expect(status).toBe(143);
     },
-    ROW_TIMEOUT_MS
+    30_000
   );
 
   test.each(["pane", "controller"] as const)(
@@ -112,6 +111,6 @@ describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
       expect(await claim.lines).toEqual(["ready", "exit 1", "release"]);
       expect(status).toBe(1);
     },
-    ROW_TIMEOUT_MS
+    30_000
   );
 });

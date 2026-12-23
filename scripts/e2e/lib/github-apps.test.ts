@@ -109,7 +109,7 @@ exec ${hostAwk} "$@"
 `,
     { mode: 0o755 }
   );
-});
+}, 200_000);
 const appInputs = {
   LEGION_E2E_IMPLEMENT_APP_ID: "101",
   LEGION_E2E_IMPLEMENT_APP_SECRET: "IMPLEMENT_APP",

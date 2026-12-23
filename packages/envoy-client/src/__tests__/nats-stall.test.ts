@@ -1,3 +1,8 @@
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/envoy-client:bun_test_nats_stall": 320000
+});
+
 // Run this file from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`.
 // That script is the command this package's target bun_test_nats_stall runs in the test-arm64
 // leg, with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's
@@ -40,11 +45,11 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
     // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
     // listener to serve: the start the live describes of pi-envoy and claude-envoy make.
     stack = await settled("the Envoy stack's start", start.started);
-  });
+  }, caseHookBudget1);
   afterAll(async () => {
     // What can hang is the stop of natsd or the listener, which a start cut off makes too.
     if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
-  });
+  }, caseHookBudget1);
 
   // The row running: its signal, which each of its waits checks on every poll, and the close of
   // each thing it opened, held from the moment the open starts. The `afterEach` below aborts the
@@ -63,14 +68,14 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   };
   beforeEach(() => {
     rowEnd = new AbortController();
-  });
+  }, caseHookBudget1);
   afterEach(async () => {
     rowEnd.abort(new Error("the row ended"));
     // What can hang is a close, or a connect the row's end cut off, which its own dial timeout
     // ends: nats.js's 20 s default for the publisher, `NATS_DIAL_TIMEOUT_MS`'s 10 s for the
     // client. The opens run one after another, so at most one is pending.
     await settled("the row's closes", releaseAll(closes, "the row's closes"));
-  });
+  }, caseHookBudget1);
 
   for (const { row, slug, stalledRedials, unackedBytes } of [
     {

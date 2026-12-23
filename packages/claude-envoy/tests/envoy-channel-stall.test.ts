@@ -1,3 +1,9 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/claude-envoy:bun_test": 150000,
+  "//packages/claude-envoy:bun_test_stall": 730000
+});
+
 // Run this file from packages/claude-envoy with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall`.
 // That script is the command this package's target bun_test_stall runs in the test-arm64 leg,
 // with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's prepare
@@ -244,11 +250,11 @@ describe.skipIf(!envoyStackEnabled)(
       // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
       // listener to serve.
       stack = await settled("the Envoy stack's start", start.started)
-    })
+    }, caseHookBudget1)
     afterAll(async () => {
       // What can hang is the stop of natsd or the listener, which a start cut off makes too.
       if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack())
-    })
+    }, caseHookBudget1)
     afterEach(async () => {
       // A row its guard cut off never reaches its own `finally`: its host is stopped here, so
       // its waits throw and its server, home and proxy go with the row. A row whose guard fired
@@ -263,7 +269,7 @@ describe.skipIf(!envoyStackEnabled)(
         openHosts.delete(stop)
         await settled("the stop of a host its row left open", stop())
       }
-    })
+    }, caseHookBudget1)
 
     test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
       if (stack === undefined) throw new Error("the Envoy stack did not start")

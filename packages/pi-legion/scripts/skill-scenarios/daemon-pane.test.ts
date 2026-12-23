@@ -51,7 +51,7 @@ beforeAll(() => {
   writeFileSync(path.join(outerBin, "gh"), "\x7fELF\x02\x01\x01\x00", { mode: 0o700 });
   mkdirSync(scriptBin);
   writeFileSync(path.join(scriptBin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-});
+}, 300_000);
 /** The caller's model keys: random, as real ones are. None reaches the pane: each is
  * credential-shaped, and a key reaches a pane as a file (`provider_keys`), never by inheritance. */
 const ANTHROPIC_KEY = fixtureSecret("anthro");
@@ -84,14 +84,13 @@ const inherited = {
 // 30 s. Under //packages/pi-legion:bun_test every row runs Bazel's builds of the program
 // (daemon_pane_programs, daemon-pane.ts prebuiltFor) and compiles nothing. No row waits through the
 // shared wait, so none sets a row guard for it.
-const DAEMON_PANE_GUARD_MS = 1_215_000;
 
 test.skipIf(skip)(
   "the phase command gives a merger merging with no handoff word",
   () => {
     expect(runDaemonPane(DAEMON_MODULE, ["phase", "merger"])).toBe("merging\n\n");
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 test.skipIf(skip)(
@@ -99,7 +98,7 @@ test.skipIf(skip)(
   () => {
     expect(runDaemonPane(DAEMON_MODULE, ["phase", "architect"])).toBe("admitted\n\n");
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 test.skipIf(skip)(
@@ -160,7 +159,7 @@ test.skipIf(skip)(
     );
     expect(readFileSync(path.join(ghConfigDir, "config.yml"), "utf8")).toBe('version: "1"\n');
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // The pane's own Envoy extension reads the profile's envoy.json, so the daemon is asked to name the
@@ -196,7 +195,7 @@ test.skipIf(skip)(
       ENVOY_NATS_URL: "nats://rig-nats.internal.example:4222",
     });
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // A seed the profile's envoy.json pairs with other servers than ENVOY_NATS_URL leaves Envoy on with
@@ -230,7 +229,7 @@ test.skipIf(skip)(
       `envoy: ENVOY_NATS_URL names other servers than ${file}'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`
     );
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // An Envoy that is on with no NATS server takes no inbound messages either, and the pane's Legion
@@ -254,7 +253,7 @@ test.skipIf(skip)(
       )
     ).rejects.toThrow("envoy: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)");
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // The daemon refuses a script as the first gh on its PATH past its launcher directory (a gh
@@ -280,7 +279,7 @@ test.skipIf(skip)(
     ).env;
     expect(named.LEGION_GH_PATH).toBe(path.join(scriptBin, "gh"));
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // The prompt a launch of a role starts with includes its addressing, and a tree's root architect
@@ -306,7 +305,7 @@ test.skipIf(skip)(
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
-  DAEMON_PANE_GUARD_MS
+  1_215_000
 );
 
 // The marker that ends a line of a part written for one review alone, the review a project's

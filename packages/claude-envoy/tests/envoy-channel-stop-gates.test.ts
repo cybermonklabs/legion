@@ -55,7 +55,7 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 reportReleaseFailures(releases)
 
 /** Holds a call on the wire until the row resolves what this answers. */

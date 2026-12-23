@@ -11,7 +11,7 @@ const dir = temporaryDirectory("install-key-file-test");
 const operatorHome = join(dir, "operator-home");
 beforeAll(() => {
   mkdirSync(operatorHome);
-});
+}, 200_000);
 // Every --dest and --key-dir this file hands the installer: it refuses any character in them but
 // letters, digits and `_ . / -`, since the profile's `!exec` word carries them, so they come from
 // a base that holds no other (plainPathDirectories). The rest of each run, --home and --key-file

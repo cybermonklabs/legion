@@ -213,7 +213,7 @@ describe("createCodexDelivery", () => {
 
   // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
   // does not run after a timeout, and a spy left in place would wrap the next test's writes.
-  afterEach(() => mock.restore())
+  afterEach(() => mock.restore(), 150_000)
 
   /**
    * Runs `between` once inside the next inbox write a delivery makes, before that write returns:

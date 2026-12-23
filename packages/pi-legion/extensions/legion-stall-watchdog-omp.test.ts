@@ -107,7 +107,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /** A directory of one case's own: the claim's state directory, or where a cell writes the pid of
  * the child it started. The maker is made here rather than in `stall-watchdog-pane.ts`, because
@@ -200,7 +200,7 @@ test.skipIf(skip)(
     expect(await pane.restarts()).toEqual([]);
     expect(pane.running()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -272,7 +272,7 @@ test.skipIf(skip)(
     expect(ofKind(records, "stopped")).toEqual([]);
     await expect(readFile(exitsFile(state), "utf8")).rejects.toThrow();
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -356,7 +356,7 @@ test.skipIf(skip)(
       exits: STALL_EXIT_CAP,
     });
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -400,7 +400,7 @@ test.skipIf(skip)(
     );
     expect(pane.running()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -451,7 +451,7 @@ test.skipIf(skip)(
     expect(pane.running()).toBe(true);
     await expect(readFile(exitsFile(state), "utf8")).rejects.toThrow();
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -512,7 +512,7 @@ test.skipIf(skip)(
     ]);
     expect(pane.running()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -576,7 +576,7 @@ test.skipIf(skip)(
     expect(ends.map((end) => end.pendingMessages)).toEqual([true, false]);
     expect(pane.running()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -658,5 +658,5 @@ test.skipIf(skip)(
     expect(pane.publishes()).toEqual([]);
     expect(pane.running()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

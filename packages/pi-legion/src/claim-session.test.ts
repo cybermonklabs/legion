@@ -22,7 +22,7 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
 const { attributionInputs, createClaimSession } = await import("./claim-session");
 
 restoreEnvironment(["LEGION_BOOT_TOKEN", "LEGION_STATE_DIR", "LEGION_CLAIM_FIRST_TURN_BOUND_MS"]);
-afterEach(() => resetEnvoyPluginInterfaceForTests());
+afterEach(() => resetEnvoyPluginInterfaceForTests(), 300_000);
 
 const ROOT_TRANSCRIPT =
   "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
@@ -41,7 +41,7 @@ const REPOSITORY = path.join(REAL_WORKSPACE, ".jj", "repo");
 beforeAll(() => {
   mkdirSync(REPOSITORY, { recursive: true });
   symlinkSync(REAL_WORKSPACE, WORKSPACE);
-});
+}, 300_000);
 
 describe("attributionInputs", () => {
   it("reads the session id, the state directory, the trailer key, the workspace's repository and the pane's identity", () => {

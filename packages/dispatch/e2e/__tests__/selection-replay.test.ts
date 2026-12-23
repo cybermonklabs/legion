@@ -594,7 +594,7 @@ describe("each change's patch, against the base", () => {
       expect(prepared.patch).toContain("-two\n+one\n");
       expect(prepared.patch).not.toContain("b.txt");
     },
-    gitRows
+    60_000
   );
 
   test(
@@ -609,7 +609,7 @@ describe("each change's patch, against the base", () => {
       expect(prepared).toMatchObject({ mode: "revert" });
       expect(prepared.patch).toContain("-changed again\n+middle\n");
     },
-    gitRows
+    60_000
   );
 
   test(
@@ -625,7 +625,7 @@ describe("each change's patch, against the base", () => {
       expect(prepared.patch).toContain("deleted file mode");
       expect(prepared.patch).toContain("new.txt");
     },
-    gitRows
+    60_000
   );
 
   // A later commit deleted a file the change only edited: the revert leaves it deleted, where
@@ -644,7 +644,7 @@ describe("each change's patch, against the base", () => {
       expect(prepared.patch).toContain("-two\n+one\n");
       expect(prepared.patch).not.toContain("spec.e2e.ts");
     },
-    gitRows
+    60_000
   );
 
   test(
@@ -678,7 +678,7 @@ describe("each change's patch, against the base", () => {
       expect(conflict.patch).toBeUndefined();
       expect(conflict.error).toMatch(/does not apply/);
     },
-    gitRows
+    60_000
   );
 
   test(
@@ -693,7 +693,7 @@ describe("each change's patch, against the base", () => {
         "export const x = 1;\n"
       );
     },
-    gitRows
+    60_000
   );
 });
 

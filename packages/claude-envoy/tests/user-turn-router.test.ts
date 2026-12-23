@@ -75,10 +75,10 @@ const DIRECT = `notifications.agent.${SESSION}`
 let admissionHome: string | undefined
 beforeAll(async () => {
   admissionHome = await modSocketScratch("admission-")
-})
+}, 150_000)
 afterAll(async () => {
   if (admissionHome !== undefined) await rm(admissionHome, { recursive: true, force: true })
-})
+}, 150_000)
 /** Each row's state directory, removed after the row; a row ends by waiting for the router's writes
  *  (`close`), so none lands after the removal. */
 const turnDirectory = temporaryDirectories("claude-envoy-turns")

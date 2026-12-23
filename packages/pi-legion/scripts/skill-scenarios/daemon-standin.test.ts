@@ -32,7 +32,6 @@ import { worldIssueKey } from "./rig-world";
 
 // Each row starts a Bun process; the phase worker also uses Go to read its role's phase.
 setDefaultTimeout(60_000);
-const GO_BOUND = 600_000;
 const skipGo = skipWithout("go");
 
 const freshDir = temporaryDirectories("daemon-standin");
@@ -366,5 +365,5 @@ test.skipIf(skipGo)(
       }
     );
   },
-  GO_BOUND
+  600_000
 );

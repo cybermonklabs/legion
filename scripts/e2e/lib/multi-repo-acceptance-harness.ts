@@ -53,7 +53,7 @@ export function useScratchDirectory(): void {
   beforeAll(() => {
     writeFileSync(tokenFile, "dispatch-bearer\n");
     writeFileSync(daemonTokenFile, `${daemonBearer}\n`);
-  });
+  }, 200_000);
 }
 
 let runs = 0;

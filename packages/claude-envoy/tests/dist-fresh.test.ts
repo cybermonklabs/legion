@@ -23,7 +23,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await rm(distDirectory, { recursive: true, force: true })
-})
+}, 150_000)
 
 async function findExternalDependencySpecifiers(source: string): Promise<string[]> {
   const resolverRoot = await mkdtemp(join(tmpdir(), "claude-envoy-module-resolution-"))

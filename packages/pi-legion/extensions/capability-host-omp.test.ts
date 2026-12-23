@@ -25,7 +25,7 @@ const onActions = process.env.GITHUB_ACTIONS === "true";
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 300_000);
 
 /** Starts the binary with the probe loaded, after `prepare` has written into the session's
  *  workspace, and answers the report the probe wrote. */

@@ -160,7 +160,7 @@ const ASSIGNMENT = "SUBAGENT-ASSIGNMENT: report what you were told.";
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** Whether a Messages request is one of a compaction's summary calls, sent under their own system prompt. */
 function isSummarization(request: Request): boolean {

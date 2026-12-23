@@ -130,13 +130,13 @@ beforeAll(async () => {
     kindOf: async () => undefined,
     run: async () => ({ code: 1, stdout: "", stderr: "no command runs in this test" }),
   }));
-});
+}, 300_000);
 
 afterAll(() => {
   restoreEntryEnvironment?.();
   // The next file of this `bun test` run gets nats.js's own `connect` back.
   resetNatsConnectForTests?.();
-});
+}, 300_000);
 type Context = {
   readonly cwd: string;
   readonly sessionManager: {
@@ -181,7 +181,7 @@ beforeEach(() => {
   delete process.env.DISPATCH_TOKEN;
   dispatchState = mkdtempSync(join(tmpdir(), "legion-role-claim-dispatch-"));
   process.env.DISPATCH_STATE_DIR = dispatchState;
-});
+}, 300_000);
 afterEach(() => {
   rmSync(dispatchState, { recursive: true, force: true });
   globalThis.fetch = originalFetch;
@@ -189,7 +189,7 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-});
+}, 300_000);
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
   const intervals: (() => void)[] = [];

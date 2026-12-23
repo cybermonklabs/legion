@@ -112,7 +112,7 @@ teeHost.describe("transcript_close", () => {
       `#!/bin/sh\nsleep 1\nexec ${JSON.stringify(realTee)} "$@"\n`
     );
     chmodSync(join(slowTee, "tee"), 0o755);
-  });
+  }, 200_000);
 
   test("left out, the subshell's line reaches the reader after the parent's, so the output's last line is the subshell's", () => {
     const file = join(dir, "without-close.log");

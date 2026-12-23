@@ -38,7 +38,7 @@ afterEach(() => {
   jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
-})
+}, 150_000)
 
 /** A broker whose token exchange mints a random token that lives two seconds, kept in `minted`.
  *  Each broker of this file listens at an address of its own, out of reach on Linux of a client of

@@ -1,3 +1,8 @@
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/pi-legion:bun_test": 300000
+});
+
 import { beforeAll } from "bun:test";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -146,7 +151,7 @@ export function useRigChildren(file: string): RigChildren {
     mkdirSync(path.join(operatorHome, ".ssh"));
     writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
     mkdirSync(childCwd);
-  });
+  }, caseHookBudget1);
   const callerPath = process.env.PATH ?? "";
   const miseData =
     process.env.MISE_DATA_DIR ??

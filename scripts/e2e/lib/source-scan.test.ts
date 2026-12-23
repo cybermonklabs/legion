@@ -27,8 +27,8 @@ const trees = temporaryDirectories("source-scan");
 // no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
 // tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => fetchShfmtIn(shfmtHome));
-afterAll(() => fetchShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome), 200_000);
+afterAll(() => fetchShfmtIn(undefined), 200_000);
 
 interface Plant {
   readonly path: string;

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Under 2 s of deliberate wall-clock work. Fake clocks cannot exercise Bun's real timeout.
+set -euo pipefail
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+runfiles=$scratch/runfiles
+mkdir -p "$runfiles/_main/bazel/bun" "$runfiles/_main/pkg"
+ln -s "$TEST_SRCDIR/$BUN_CAP_TEST_BUN" "$runfiles/bun"
+ln -s "$TEST_SRCDIR/$BUN_CAP_TEST_CHECKER" "$runfiles/check"
+for helper in case-command.ts case-caps.ts; do
+  ln -s "$TEST_SRCDIR/_main/bazel/bun/$helper" "$runfiles/_main/bazel/bun/$helper"
+done
+runner="$TEST_SRCDIR/_main/bazel/bun/runner.sh"
+printf '["pkg/mixed.test.ts","nested","seeded"]\t2\n' > "$runfiles/_main/fragment.tsv"
+cat > "$runfiles/_main/pkg/mixed.test.ts" <<'EOF'
+import { beforeAll, describe, test } from 'bun:test';
+let ready = false;
+beforeAll(async () => { await Bun.sleep(180); ready = true; }, 2000);
+describe('nested', () => {
+  test.each(['seeded'])('%s', async () => {
+    if (!ready) throw new Error('the retained hook never completed');
+    await Bun.sleep(180);
+  });
+  test('new native timeout', () => Bun.sleep(180));
+  test('new reported timeout', () => Bun.sleep(180), 2000);
+});
+EOF
+
+run() (
+  export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
+  export LEGION_CASE_CAPS=_main/fragment.tsv LEGION_CASE_CAP_TARGET=//pkg:mixed
+  mkdir "$TEST_TMPDIR"
+  shift
+  bash "$runner" bun - pkg --junit --case-cap-checker check _main/bazel/bun/case-command.ts _main/bazel/bun/case-caps.ts -- bun test --timeout=100 "$@"
+)
+run seeded --test-name-pattern '^nested seeded$'
+if run native --test-name-pattern 'new native timeout' > "$scratch/native.log" 2>&1; then
+  echo 'native Bun accepted an unlisted case that crossed its default' >&2
+  exit 1
+fi
+if run reported --test-name-pattern 'new reported timeout' > "$scratch/reported.log" 2>&1; then
+  echo 'the Bazel runner suppressed a case-cap checker failure' >&2
+  exit 1
+fi
+grep -F 'timed out after 100ms' "$scratch/native.log"
+grep -F 'Bun command default' "$scratch/reported.log"
+grep -F 'new reported timeout' "$scratch/reported.xml"

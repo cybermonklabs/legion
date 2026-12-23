@@ -45,10 +45,10 @@ const directory = process.cwd()
 afterAll(() => {
   process.chdir(directory)
   mock.restore()
-})
+}, 150_000)
 // Each row leaves this process's working directory in its scratch directory; the maker's removal
 // after the row would leave it in a deleted one.
-beforeEach(() => process.chdir(directory))
+beforeEach(() => process.chdir(directory), 150_000)
 
 const makeDirectory = temporaryDirectories("codex-runtime-race")
 

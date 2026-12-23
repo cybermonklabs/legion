@@ -36,7 +36,7 @@ beforeAll(() => {
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
   legionSkills.push(...readdirSync(legion).sort());
-});
+}, 210_000);
 
 test("the two partitions together are every skill directory", () => {
   expect([...envoySkills, ...legionSkills].sort()).toEqual(skillDirectories);

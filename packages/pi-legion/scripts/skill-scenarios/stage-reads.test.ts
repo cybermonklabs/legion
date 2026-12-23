@@ -24,14 +24,14 @@ let parser: DispatchBlocks;
 beforeAll(
   ...rowWithLimit(() => {
     parser = repositoryParser();
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 300_000
 );
 
 const fresh = temporaryDirectories("skill-stage-reads");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-});
+}, 300_000);
 const at = "2026-01-01T00:00:00Z";
 const input = RebuildCase.parse({
   id: "planning-capture",

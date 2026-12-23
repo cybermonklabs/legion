@@ -1,3 +1,8 @@
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/envoy-client:bun_test_long": 120000
+});
+
 // packages/envoy-client/src/__tests__/broker-stand-ins.ts
 //
 // The stand-ins the broker credential's tests trade against, with the cleanup they need: a
@@ -39,11 +44,11 @@ interface Stoppable {
  * directory `tempDir` makes, in that order; and returns `servers` and `tempDir`.
  */
 function standInScope(prefix: string) {
-  afterEach(forgetBrokerClients);
+  afterEach(forgetBrokerClients, caseHookBudget1);
   const servers: Stoppable[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop(true);
-  });
+  }, caseHookBudget1);
   const tempDir = temporaryDirectories(prefix);
   return { servers, tempDir };
 }

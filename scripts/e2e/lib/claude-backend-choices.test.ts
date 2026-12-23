@@ -204,7 +204,7 @@ exec "$@"`
     `[ "$*" = +%s ] || { echo "the clock stand-in reads only +%s, not $*" >&2; exit 2; }
 printf '%s\\n' "$CLOCK"`
   );
-});
+}, 200_000);
 
 interface Run {
   code: number | null;
@@ -435,7 +435,7 @@ fact path "$PATH"`;
       expect(r.facts.get("tmpdir")).toBe(dir);
       expect(r.facts.get("path")).toBe(hostBin);
     },
-    slow
+    60_000
   );
 
   test(
@@ -458,7 +458,7 @@ fact path "$PATH"`;
       for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"])
         expect(left).toContain(name);
     },
-    slow
+    60_000
   );
 });
 
@@ -558,7 +558,7 @@ fact rig_path "$rig_path"`;
         expect((r.facts.get(`${service}_path`) ?? "").split(":")).not.toContain(bin);
       }
     },
-    slow
+    60_000
   );
 
   test(
@@ -589,7 +589,7 @@ fact rig_path "$rig_path"`;
       expect(r.code).toBe(0);
       expect(r.facts.get("proof_human_bin")).toBe(join(r.run, "work", "proof-human", "bin"));
     },
-    slow
+    60_000
   );
 });
 
@@ -707,7 +707,7 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
       expect(JSON.parse(other.out)).toEqual({ installations: {} });
       expect(other.runs).toEqual([]);
     },
-    slow
+    60_000
   );
 
   test(
@@ -760,7 +760,7 @@ fact grant "$(cat "$work/airlock-grant")"`;
       }
       expect(first * 3600 + 3599 + (lifetimes[0] ?? Number.NaN)).toBeLessThan((first + 8) * 3600);
     },
-    slow
+    60_000
   );
 
   test(
@@ -781,6 +781,6 @@ fact grant "$(cat "$work/airlock-grant")"`;
         expect(existsSync(join(r.run, "work", "github-apps.yaml"))).toBe(false);
       }
     },
-    slow
+    60_000
   );
 });

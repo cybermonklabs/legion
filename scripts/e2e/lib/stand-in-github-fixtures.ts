@@ -287,6 +287,6 @@ export function standInGitHub(prefix: string): StandInGitHub {
   });
   afterAll(() => {
     github.stop(true);
-  });
+  }, 200_000);
   return { url: `http://127.0.0.1:${github.port}/`, seen, verified, mintBodies, dir };
 }

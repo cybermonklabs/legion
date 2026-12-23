@@ -539,7 +539,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     await childStart.started;
     nats = await connect({ servers: [started.natsUrl], name: "session-stall-observer" });
     claims = await nats.jetstream().views.kv(ROLE_CLAIM_BUCKET, { bindOnly: true });
-  });
+  }, 390_000);
 
   afterAll(async () => {
     // What can hang is the wait for the child's exit, the observer's NATS close, or the stop of
@@ -547,17 +547,17 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     if (child !== undefined) await settled("the stalled session's exit", child.kill());
     if (nats !== undefined) await settled("the observer's NATS close", nats.close());
     if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
-  });
+  }, 390_000);
 
   beforeEach(() => {
     rowEnd = new AbortController();
-  });
+  }, 390_000);
   // It aborts the row's signal and continues the child, and waits on nothing. A row that ended
   // between its freeze and its thaw leaves the child running again for the row after it.
   afterEach(() => {
     rowEnd.abort(new Error("the row ended"));
     child?.thaw();
-  });
+  }, 390_000);
 
   // Properties 1, 2 and 3. A listener that read a missed heartbeat as death answers this session
   // nothing at all: no state to read, no last_seen to date the stall by, and an `include` that

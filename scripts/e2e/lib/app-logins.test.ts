@@ -39,7 +39,7 @@ beforeAll(() => {
   for (const id of keyIDs) {
     writeFileSync(join(dir, `key-${id}.pem`), appPrivateKey(id), { mode: 0o600 });
   }
-});
+}, 200_000);
 
 let configs = 0;
 function config(implement: string, review: string): string {

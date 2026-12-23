@@ -50,6 +50,9 @@ not parse; a script name the package.json does not have; or a script with a line
 other form that is not one `bun test` command (bun gives the reporter flags to a script's last
 command alone). The wrapper also refuses to run outside a runner (no RUNNER_TEMP or
 GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
+
+Set LEGION_WORKFLOW_CASE_CHECKER to the absolute path of the built Bazel case-cap checker.
+The report name and working directory identify direct workflow runs (`workflow:<dir>:<name>`).
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
 real bun.
@@ -83,6 +86,30 @@ NULL = None
 NOT_A_BLOCK = object()
 TAIL_BYTES = 64 * 1024
 DRAIN_SECONDS = 5
+MAX_TIMEOUT_MS = 60_000
+
+
+def timeout_command(words):
+    capped, timeout, at = words[:2], 5_000, None
+    args = iter(words[2:])
+    for word in args:
+        flag, equals, value = word.partition("=")
+        if flag in ("--retry", "--rerun-each", "--config", "-c", "--cwd", "--test-worker", "--dots", "--"):
+            raise ValueError(f"{flag} is not allowed in a capped Bun run")
+        if flag != "--timeout":
+            capped.append(word)
+            if flag in ("-t", "--test-name-pattern", "--preload", "--path-ignore-patterns", "--timings") and not equals:
+                capped.append(next(args, ""))
+            continue
+        value = value if equals else next(args, "")
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 2**32:
+            raise ValueError(f"--timeout must be a positive integer literal, got {value!r}")
+        timeout = min(int(value), MAX_TIMEOUT_MS)
+        if at is not None:
+            capped.pop(at)
+        at = len(capped)
+        capped.append(f"--timeout={timeout}")
+    return capped, timeout
 
 
 def refuse(message: str) -> int:
@@ -159,6 +186,10 @@ def main(argv: list) -> int:
         fault = literal_fault(patterns[0])
         if fault:
             return refuse(f"the -t pattern {patterns[0]!r} is not a literal name: {fault}")
+    try:
+        capped_command, timeout = timeout_command(words)
+    except ValueError as error:
+        return refuse(str(error))
     temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
     if not temp or not workspace:
         return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
@@ -167,6 +198,9 @@ def main(argv: list) -> int:
         return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
     directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
     report = report_of(directory, name)
+    checker = Path(os.environ.get("LEGION_WORKFLOW_CASE_CHECKER", ""))
+    if not checker.is_absolute() or not checker.is_file() or not os.access(checker, os.X_OK):
+        return refuse("LEGION_WORKFLOW_CASE_CHECKER must name the absolute path of the built case-cap checker")
     marker, ended, selection = (beside(report, suffix) for suffix in (MARKER, EXIT, PATTERN))
     directory.mkdir(parents=True, exist_ok=True)
     try:
@@ -174,11 +208,13 @@ def main(argv: list) -> int:
             file.write(shlex.join(command) + "\n")
     except FileExistsError:
         return refuse(f"another run of this job already wrote {marker}: give this run a name of its own")
+    if report.is_file() or report.is_symlink():
+        return refuse(f"a report already exists at {report}, so this run could not prove its origin")
     if patterns:
         selection.write_text(patterns[0])
 
     try:
-        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
+        bun = subprocess.Popen([*capped_command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
     except OSError as error:
         write_exit(ended, 127, None, start=str(error))
         print(f"::error::bun_test_run.py: bun could not start: {error}", file=sys.stderr)
@@ -225,6 +261,11 @@ def main(argv: list) -> int:
             print(f"::error::bun exited 0 and its run {report} breaks {reason}", file=sys.stderr)
         if reasons:
             return 1
+        return subprocess.run(
+            [checker, "--runner", "bun", "--target", f"workflow:{where}:{name}", "--caps", "default",
+             "--bun-directory", where, "--bun-default", str(timeout / 1000), "--records", report],
+            check=False,
+        ).returncode
     return status
 
 
