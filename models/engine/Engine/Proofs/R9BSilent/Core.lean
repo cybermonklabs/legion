@@ -34,3 +34,4 @@ import Engine.Proofs.R9BSilent.RefusalDutyCoverage
 import Engine.Proofs.R9BSilent.ParentDutyCoverage
 import Engine.Proofs.R9BSilent.AdmittedConclusion
 import Engine.Proofs.R9BSilent.DispositionWriter
+import Engine.Proofs.R9BSilent.SilentProgress
