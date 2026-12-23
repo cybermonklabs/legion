@@ -64,7 +64,7 @@ A cookie beside a broker token is not read.
 The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
 A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
 A request that presents no broker token and whose sign-in does not resolve is `401 DOC_SOCKET_CREDENTIAL_REFUSED` when it carries an `Authorization` header that is not blank.
-With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` for a sign-in whose lapsed confirmation the issuer cannot renew.
+With no such header, the socket answers `401 NO_IDENTITY` for an ended sign-in, `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a confirmation, or `503 MEMBERSHIP_UNREADABLE` if Dispatch cannot read the passkey listing. A `503` does not end the sign-in; try connecting again.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
@@ -462,7 +462,7 @@ The sight gate holds every route, read or write, to what its caller sees (`inter
 Every route states a sight class, and the server refuses to start with a route that states none.
 It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
-`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+`GET /ws/doc/{room}` refuses an ended sign-in with `401` and an unavailable sign-in check with `503`.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
 The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.

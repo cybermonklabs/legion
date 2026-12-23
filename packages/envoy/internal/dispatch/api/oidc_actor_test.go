@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -201,6 +202,31 @@ func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *test
 	handler.ServeHTTP(person, httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil))
 	if person.Code != http.StatusServiceUnavailable || !strings.Contains(person.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) {
 		t.Errorf("a person while the sign-in issuer is down: status=%d body=%s, want 503 SIGNIN_UNAVAILABLE", person.Code, person.Body.String())
+	}
+}
+
+func TestAuthenticationErrorWireRefusals(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{identity.ErrNoIdentity, http.StatusUnauthorized, "NO_IDENTITY"},
+		{identity.ErrSignInUnavailable, http.StatusServiceUnavailable, "SIGNIN_UNAVAILABLE"},
+		{identity.ErrInvitationsUnreadable, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE"},
+		{errors.New("identity store read failed"), http.StatusInternalServerError, "INTERNAL"},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version+"/"+row.code, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodGet, "/api/"+version+"/me", nil)
+				answer := httptest.NewRecorder()
+				(&server{}).writeAuthenticationError(answer, request, fmt.Errorf("fixture: %w", row.err))
+				if answer.Code != row.status || !strings.Contains(answer.Body.String(), `"code":"`+row.code+`"`) {
+					t.Fatalf("HTTP %d %s, want %d %s", answer.Code, answer.Body.String(), row.status, row.code)
+				}
+			})
+		}
 	}
 }
 

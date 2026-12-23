@@ -2600,19 +2600,15 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	return &actor
 }
 
-// writeAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
-// SIGNIN_UNAVAILABLE for a person whose lapsed confirmation the sign-in issuer could not renew,
-// with the code and message identity.Refusal gives each, as identity.WriteError renders them;
-// anything else as writeHandlerError does. Only identity's own sentinels reach identity.Refusal,
-// so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
-// reads as the sign-in issuer's.
+// writeAuthenticationError uses identity's refusal classification for sign-in errors.
+// Other errors go through the normal handler writer, including typed service-account errors.
 func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) || errors.Is(err, identity.ErrInvitationsUnreadable) {
-		code, message := identity.Refusal(err)
-		writeError(w, r, code, message)
+	code, message := identity.Refusal(err)
+	if code == apicode.IdentityError {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeHandlerError(w, r, err)
+	writeError(w, r, code, message)
 }
 
 func (s *server) requireAuthenticated(w http.ResponseWriter, r *http.Request) bool {

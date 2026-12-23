@@ -181,10 +181,9 @@ func PersonCaller(login string) SocketCaller {
 // ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
 // api package decided and handed on the request (SocketCaller), and with none handed the person
 // the identity service resolves (requestCaller). A request the identity service resolves to nobody
-// is refused 401, except a person whose lapsed confirmation the sign-in issuer could not renew
-// (identity.ErrSignInUnavailable), who is still signed in and is refused 503 SIGNIN_UNAVAILABLE as
-// every other route refuses them (identity.WriteError). A socket's admission takes the caller and
-// reads the document's issue once each, here, and hands both to ygo's authorization of the same
+// is refused 401 unless the sign-in cannot be checked now. A temporary issuer or passkey
+// listing failure returns the identity service's 503 refusal (identity.WriteError). Admission
+// reads the caller and document's issue once each and hands both to ygo's authorization of the same
 // request (authorize) on the connection's state; a warm room's schema verdict is the one its
 // commit note recorded (residentVerdict), so admitting a socket to a warm room walks no rooms and
 // renders nothing, and a cold one renders its document once (admitDocument).
@@ -351,7 +350,8 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 }
 
 func refuseSignIn(w http.ResponseWriter, err error) {
-	if errors.Is(err, identity.ErrSignInUnavailable) {
+	code, _ := identity.Refusal(err)
+	if code.V1Status() == http.StatusServiceUnavailable {
 		identity.WriteError(w, err)
 		return
 	}

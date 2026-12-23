@@ -234,7 +234,7 @@ var passkeyRefusals = []struct {
 	{store.ErrInvitationExpired, "INVITATION_EXPIRED", http.StatusGone},
 	{store.ErrEnrollmentSuperseded, codeCeremonyExpired, http.StatusBadRequest},
 	{identity.ErrWorkspaceAddress, "WORKSPACE_ADDRESS", http.StatusForbidden},
-	{identity.ErrInvitationsUnreadable, "MEMBERSHIP_UNREADABLE", http.StatusServiceUnavailable},
+	{identity.ErrInvitationsUnreadable, apicode.MembershipUnreadable.V1Name(), apicode.MembershipUnreadable.V1Status()},
 	{identity.ErrPasskeyMemberOwns, "PASSKEY_MEMBER_OWNS", http.StatusConflict},
 	{store.ErrPasskeyUnknown, "PASSKEY_UNKNOWN", http.StatusUnauthorized},
 	{store.ErrPasskeySignCount, "PASSKEY_SIGN_COUNT", http.StatusUnauthorized},

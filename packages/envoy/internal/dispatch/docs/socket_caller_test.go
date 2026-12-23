@@ -53,6 +53,35 @@ func (c *countedLogins) Login(r *http.Request) (string, error) {
 	return c.Identity.Login(r)
 }
 
+type refusedSocketIdentity struct{ err error }
+
+func (i refusedSocketIdentity) Login(*http.Request) (string, error) { return "", i.err }
+
+func TestDocumentSocketDistinguishesAnUnreadableListingFromAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+		body   string
+	}{
+		{"unreadable listing", identity.ErrInvitationsUnreadable, http.StatusServiceUnavailable, `"code":"MEMBERSHIP_UNREADABLE"`},
+		{"ended sign-in", identity.ErrNoIdentity, http.StatusUnauthorized, "unauthorized\n"},
+		{"issuer unavailable", identity.ErrSignInUnavailable, http.StatusServiceUnavailable, `"code":"SIGNIN_UNAVAILABLE"`},
+		{"unexpected lookup error", errors.New("identity store read failed"), http.StatusUnauthorized, "unauthorized\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// Identity is checked before looking up a room or attempting an upgrade.
+			service := &Service{identity: refusedSocketIdentity{err: row.err}}
+			response := httptest.NewRecorder()
+			service.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ws/doc/room", nil))
+			if response.Code != row.status || !strings.Contains(response.Body.String(), row.body) {
+				t.Fatalf("HTTP %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.body)
+			}
+		})
+	}
+}
+
 // A document socket the api package hands a caller (WithSocketCaller) is that caller, on a request
 // whose header names bob, a person the service's header identity would resolve, and the identity
 // is asked nothing. A broker-issued token's session, with its owner, Proven and Act, is registered

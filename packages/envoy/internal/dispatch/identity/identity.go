@@ -197,8 +197,8 @@ const signInUnavailableMessage = "the sign-in issuer cannot be reached; try agai
 // checked; and 500 IDENTITY_ERROR for anything else. The API answers the 401 and
 // 503 refusals through its own error writer, in its version, and any other identity
 // error as their 500 INTERNAL (writeAuthenticationError); WriteError answers each on the
-// /auth routes and the GitHub proxy, and a document socket answers SIGNIN_UNAVAILABLE through it
-// and every other identity error as a plain 401.
+// /auth routes and the GitHub proxy. A document socket uses WriteError for the 503 refusals
+// and plain 401 for other identity errors.
 func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
