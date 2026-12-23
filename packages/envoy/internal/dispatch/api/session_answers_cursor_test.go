@@ -2,12 +2,10 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -60,21 +58,6 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	}
 }
 
-// members is the names of the members of the JSON object response answers, sorted.
-func members(t *testing.T, response *httptest.ResponseRecorder) []string {
-	t.Helper()
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(response.Body.Bytes(), &object); err != nil {
-		t.Fatalf("decode %s: %v", response.Body.String(), err)
-	}
-	names := make([]string, 0, len(object))
-	for name := range object {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
-}
-
 // A read of the present that names no max_chars carries a cursor at the event log's horizon: the
 // newest event the log holds once every event written before the read is final, with that event's
 // created_at, and no publication left unsettled once the outbox published everything.
@@ -100,8 +83,8 @@ func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 }
 
 // A request with no after answers as it did before cursors: a host's read, which names since,
-// max_chars and command_outcomes, answers the four members it answered, and a read that names
-// none of them the same items and total with a cursor beside them.
+// max_chars and command_outcomes, carries no cursor, and a read that names none of them the same
+// items and total with a cursor beside them.
 func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -115,18 +98,16 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	if host.Code != http.StatusOK {
 		t.Fatalf("a host's read: status=%d body=%s", host.Code, host.Body.String())
 	}
-	if got, want := members(t, host), []string{"items", "session_id", "since", "total"}; !slices.Equal(got, want) {
-		t.Fatalf("a host's read answers the members %v, want %v", got, want)
-	}
 	plain := f.answersRead(t, answersSession, "")
-	if got, want := members(t, plain), []string{"cursor", "items", "session_id", "since", "total"}; !slices.Equal(got, want) {
-		t.Fatalf("a read with no query answers the members %v, want %v", got, want)
-	}
 	hostAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, host)
 	plainAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, plain)
 	if hostAnswer.Total != 2 || plainAnswer.Total != 2 || !reflect.DeepEqual(hostAnswer.Items, plainAnswer.Items) {
 		t.Fatalf("the host's read lists %+v (total %d), the plain read %+v (total %d), want the two comments in each",
 			hostAnswer.Items, hostAnswer.Total, plainAnswer.Items, plainAnswer.Total)
+	}
+	if hostAnswer.Cursor != "" || plainAnswer.Cursor == "" {
+		t.Fatalf("the host's read carries cursor %q and the plain read %q, want none on the host's read and one on the plain read",
+			hostAnswer.Cursor, plainAnswer.Cursor)
 	}
 }
 

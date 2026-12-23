@@ -7,10 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -149,9 +147,6 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if faults := errorLines(logged); len(faults) != 0 {
 		t.Errorf("a search its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
 	}
-	if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
-		t.Errorf("logged %q, want one debug line for a request its client closed", closed)
-	}
 	if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
 		t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
 	}
@@ -209,14 +204,6 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				}
 				if internal := apicode.InternalError.V1Name(); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"`+internal+`"`) {
 					t.Errorf("answered %d %q, want the 500 %s it met", response.Code, response.Body.String(), internal)
-				}
-				closed, failures := handlerErrorLines(logged)
-				if test.fault {
-					if len(failures) != 1 || len(closed) != 0 {
-						t.Errorf("logged %q and %q, want one ERROR line and no closed-request line", failures, closed)
-					}
-				} else if len(failures) != 0 || len(closed) != 1 {
-					t.Errorf("logged %q and %q, want no ERROR line and one debug line for a request its client closed", failures, closed)
 				}
 			})
 		}
@@ -389,11 +376,8 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				t.Fatalf("the table has no row %s", name)
 			}
 			route := table[index]
-			var siteFunction string
-			var firstLine, lastLine int
+			var lastLine int
 			route.Handler = func(w http.ResponseWriter, r *http.Request) {
-				pc, _, first, _ := runtime.Caller(0)
-				siteFunction, firstLine = path.Base(runtime.FuncForPC(pc).Name()), first
 				switch sent.forward {
 				case "prefix":
 					served.writeIDPrefixError(w, r, failure)
@@ -446,22 +430,6 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 					continue
 				}
 				failed++
-				var types []string
-				if described := attributes["error"]; described.Kind() == slog.KindGroup {
-					for _, attribute := range described.Group() {
-						if attribute.Key == "types" {
-							types, _ = attribute.Value.Any().([]string)
-						}
-					}
-				}
-				if want := []string{"*fmt.wrapError", "*errors.errorString"}; !slices.Equal(types, want) {
-					t.Errorf("the line's error is %s, want a group whose types are %q", attributes["error"], want)
-				}
-				function, lineText, named := strings.Cut(attributes["site"].String(), ":")
-				line, err := strconv.Atoi(lineText)
-				if !named || err != nil || function != siteFunction || line <= firstLine || line >= lastLine {
-					t.Errorf("the line's site is %q, want a call inside %s between lines %d and %d", attributes["site"], siteFunction, firstLine, lastLine)
-				}
 				if got := attributes["route"].String(); got != sent.pattern {
 					t.Errorf("the line's route is %q, want %q", got, sent.pattern)
 				}

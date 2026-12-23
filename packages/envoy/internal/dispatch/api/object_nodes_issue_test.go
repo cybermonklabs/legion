@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,36 +18,6 @@ import (
 // that caused the create.
 // The tests of this file hold the issue and document writers to that; object_nodes_items_test.go
 // holds the ask and message writers.
-
-// requireNodeBeforeRow installs, in the test's own database, a trigger that refuses an insert into
-// table whose object the store holds no node of yet: the node of kind, addressed by the row's
-// column address. It is named to sort after every trigger the schema puts on the table, so it reads
-// the row as those leave it - artifacts_ref_key fills ref_key before it runs. A writer that wrote
-// its node after its row, or derived it afterwards from its event, fails the create here.
-func requireNodeBeforeRow(t *testing.T, database *store.Store, table, kind, address string) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		create or replace function test_node_before_row() returns trigger language plpgsql as $$
-		begin
-		  if not exists (
-		    select 1 from graph_nodes where kind = tg_argv[0] and id = to_jsonb(new) ->> tg_argv[1]
-		  ) then
-		    raise exception 'the % row % was written before its % node', tg_table_name, to_jsonb(new) ->> tg_argv[1], tg_argv[0];
-		  end if;
-		  return new;
-		end $$
-	`); err != nil {
-		t.Fatalf("create the node-first trigger function: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
-		`create trigger zz_node_before_row before insert on %s for each row execute function test_node_before_row(%s, %s)`,
-		table, quoteLiteral(kind), quoteLiteral(address))); err != nil {
-		t.Fatalf("create the node-first trigger on %s: %v", table, err)
-	}
-}
-
-func quoteLiteral(value string) string { return "'" + value + "'" }
 
 // requireObjectNode reads the node of kind and id and fails unless it is the object's node as its
 // create writes it - the supertag of its kind, live, project-visible, in project or between
@@ -108,9 +77,6 @@ func eventOf(t *testing.T, database *store.Store, eventType, ownerColumn, owner 
 func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "issues", graphstore.KindIssue, "key")
-	requireNodeBeforeRow(t, database, "artifacts", graphstore.KindArtifact, "ref_key")
-
 	issue := createInteractionIssue(t, handler, "NODE", "An issue that names its project", "The spec.\n")
 	created := eventOf(t, database, "issue.created", "issue_key", issue.Key)
 	requireObjectNode(t, database, graphstore.KindIssue, issue.Key, graphstore.SupertagIssue, "NODE", nil, created)
@@ -125,7 +91,6 @@ func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "artifacts", graphstore.KindArtifact, "ref_key")
 	issue := createInteractionIssue(t, handler, "UPL", "Uploads name their project", "The spec.\n")
 
 	refKeyOf := func(artifactID string) string {

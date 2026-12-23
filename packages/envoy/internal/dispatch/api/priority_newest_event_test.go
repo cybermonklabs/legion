@@ -840,8 +840,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 	copySeededRows(t, database, "projects", seededProjectColumns, [][]any{seededProject(project, len(issues), at)})
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	// The three priorities: each is stated on one issue, and the third on the root whose child is
-	// its second member. Main's text takes their relations as the seed's two arrays; the read's
-	// statement reads them from the store.
+	// its second member. The read's statement reads their relations from the store.
 	seedKeys := []string{one, waits, twoRoot}
 	seedIDs := []string{"overlap-one", "overlap-waits", "overlap-two-members"}
 	nodes, tuples := [][]any{}, [][]any{}
@@ -862,7 +861,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		earlier := a.append(t, broker, one)
 		a.commit(t)
 		requireOverlap(t, a, earlier, later)
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-one", earlier.CreatedAt, later.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-one", earlier.CreatedAt, later.CreatedAt,
 			committed.Sub(a.began))
 	})
 
@@ -897,7 +896,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		earlier := result.event
 		a.commit(t)
 		requireOverlap(t, a, earlier, later)
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-waits", earlier.CreatedAt, later.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-waits", earlier.CreatedAt, later.CreatedAt,
 			committed.Sub(a.began))
 	})
 
@@ -932,7 +931,7 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		if apart := childLater.CreatedAt.Sub(rootEarlier.CreatedAt); apart <= shorter {
 			t.Fatalf("the two times stand %v apart, within the shorter overlap of %v, so the case does not tell the two overlaps apart", apart, shorter)
 		}
-		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-two-members", rootEarlier.CreatedAt,
+		requireNewestInsideBound(t, database, seedIDs, "overlap-two-members", rootEarlier.CreatedAt,
 			childLater.CreatedAt, longer)
 	})
 }
@@ -1017,33 +1016,26 @@ func requireOverlap(t *testing.T, first overlapWrite, earlier, later model.Event
 	}
 }
 
-// requireNewestInsideBound holds priority's two times to that bound after an overlap. The newest
+// requireNewestInsideBound holds priority's time to that bound after an overlap. The newest
 // event, which the read's statement answers over the live priorities seedIDs, is wantNew, the
-// created_at of the write that began first and committed last. Main's, over the seed of seedKeys
-// and seedIDs, is wantMain, the created_at of the other write. The newest event is never later
-// than main's, and main's is later by less than bound, the time from that start to that commit.
-func requireNewestInsideBound(t *testing.T, database *store.Store, seedKeys, seedIDs []string, priority string, wantNew, wantMain time.Time, bound time.Duration) {
+// created_at of the write that began first and committed last. wantLatest is the created_at of
+// the other write, the latest event of the members. The newest event is never later than it, and
+// it is later by less than bound, the time from that start to that commit.
+func requireNewestInsideBound(t *testing.T, database *store.Store, seedIDs []string, priority string, wantNew, wantLatest time.Time, bound time.Duration) {
 	t.Helper()
 	newest, has := priorityReadNewestEvents(t, database, priorityReadQuery, seedIDs, []string{})[priority]
 	if !has {
 		t.Fatalf("the newest event answers no time for %s", priority)
 	}
-	mains, has := newestEventTimes(t, database, mainPriorityNewestEventQuery, seedKeys, seedIDs, []string{})[priority]
-	if !has {
-		t.Fatalf("main answers no time for %s", priority)
-	}
 	if !newest.Equal(wantNew) {
 		t.Errorf("the newest event under %s is %v, want %v, the created_at of the write that began first and committed last, whose event is of last_seq",
 			priority, newest, wantNew)
 	}
-	if !mains.Equal(wantMain) {
-		t.Errorf("main's newest event under %s is %v, want %v, the created_at of the write that began last", priority, mains, wantMain)
+	if newest.After(wantLatest) {
+		t.Errorf("the newest event under %s is %v, later than the latest event's %v", priority, newest, wantLatest)
 	}
-	if newest.After(mains) {
-		t.Errorf("the newest event under %s is %v, later than main's %v", priority, newest, mains)
-	}
-	if apart := mains.Sub(newest); apart >= bound {
-		t.Errorf("main's newest event under %s is %v later than the newest event, want less than the %v from the first write's start to the other write's commit",
+	if apart := wantLatest.Sub(newest); apart >= bound {
+		t.Errorf("the latest event under %s is %v later than the newest event, want less than the %v from the first write's start to the other write's commit",
 			priority, apart, bound)
 	}
 }

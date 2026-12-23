@@ -83,16 +83,7 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 			left++
 		}
 	}
-
-	// The board still judges no freshness: the worker reads classes.reads for that
-	// (delivery_live_hub_worker.go), this change moves no delivery row, and the board reads the
-	// Legion source and not the delivery rows, so the verdict stays the one the delivery views'
-	// own reads set.
-	if reads := deliveryLiveKinds[legionBoardView].reads; reads != viewReadsLegion {
-		t.Errorf("the Legion board reads %d, want viewReadsLegion: it reads no delivery row, so it must judge no freshness", reads)
-	}
-	t.Logf("a change of %s in %s: %d of %d views woken, %d left, Legion board reads %d",
-		change.Ref, change.Repo, woken, len(tests), left, deliveryLiveKinds[legionBoardView].reads)
+	t.Logf("a change of %s in %s: %d of %d views woken, %d left", change.Ref, change.Repo, woken, len(tests), left)
 }
 
 func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {

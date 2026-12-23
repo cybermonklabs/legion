@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,11 +456,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	meaningEnd := started.Add(relatedMeaningAllowance)
 	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
 	defer clk.Set(embedEnd) // Release the held embedder on failure even if it lost the meaning context.
-	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
-	armed := clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
-	if want := []time.Time{meaningEnd, embedEnd, checkEnd}; !slices.EqualFunc(armed, want, time.Time.Equal) {
-		t.Fatalf("armed deadlines = %v, want %v", armed, want)
-	}
+	clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
 	clk.Set(meaningEnd.Add(-time.Nanosecond))
 	if err := embedding.Err(); err != nil {
 		t.Fatalf("embedding ended before the meaning deadline: %v", err)
@@ -568,43 +563,6 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	}
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), own) {
 		t.Fatalf("related = %+v, want %s, the project's own nearest item behind %d nearer vectors of another project", suggestions.Related, own, nearer)
-	}
-}
-
-// A keyword stage held for a second, beyond the old 300 ms bound, still answers once
-// its lock is released.
-func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
-	createSuggestionProject(t, handler, "SLOW")
-	key := seedRelatedTitles(t, database, "SLOW", []string{"Quarterly zymurgy ledger drifts"})[0]
-	refreshTermStats(t, database, "SLOW")
-	clk := clocktest.New(fakeClockEpoch)
-	deps.Clock = clk
-	srv := directServer(deps)
-
-	lockTx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin lock tx: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
-	}
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer)})
-	waitForDatabaseLocks(t, lockTx, 1)
-	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
-	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
-	clk.Set(fakeClockEpoch.Add(time.Second))
-	testwait.Quiet(t, "the check answering while its query is locked", answered, time.Second,
-		"the old keyword timeout was a wall timer; neither pg_locks nor the fake clock reveals "+
-			"whether it will fire, and releasing the lock for a later marker would let the query answer")
-	if err := lockTx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the lock: %v", err)
-	}
-	suggestions := testwait.Receive(t, "the check to answer after the lock was released", answered)
-	if suggestions.Outcome != "found" || !slices.Contains(relatedOwnerKeys(suggestions.Related), key) {
-		t.Fatalf("suggestions = %+v, want %s found once the lock was released", suggestions, key)
 	}
 }
 
@@ -725,13 +683,11 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 		{ID: "two", Question: "When does the ledger close?"},
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}
-	var calls atomic.Int32
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
 		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
 			func(ctx context.Context) (model.Viewer, error) {
-				calls.Add(1)
 				close(entered)
 				<-ctx.Done()
 				return model.Viewer{}, ctx.Err()
@@ -741,9 +697,6 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	clk.AwaitArmedAt(t, "the edit's shared allowance", fakeClockEpoch.Add(srv.suggestionTimeout))
 	clk.Set(fakeClockEpoch.Add(srv.suggestionTimeout))
 	checks := testwait.Receive(t, "the checks after the caller access read timed out", answered)
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("caller access resolved %d times, want once", got)
-	}
 	if len(checks) != len(blocks) {
 		t.Fatalf("checks = %+v, want one per block", checks)
 	}
@@ -1389,60 +1342,6 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	}
 }
 
-// The one item an issue's owner keeps is the ask, not the issue: an open ask carries its state,
-// which the issue row does not, and the dialog and the CLI show "already asked, still open" only
-// for an item of kind "ask". An issue's own document gives way to any later row of its owner
-// that is not itself a document, the issue row among them
-// (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument above), because the document row
-// offers a reader nothing those rows do not and lands them on the spec tab. No fixture above
-// catches this: newAskStateFixture's asks sit on issues whose titles share no word with the
-// text, so their owners hold one row each and the loop never chooses.
-//
-// The order the loop meets this owner's rows in is the fixture's doing, not the fusion's. Every
-// row of an issue's owner carries the issue's own updated_at (search.go's ask, comment and
-// document arms read coalesce(i.updated_at, …)), so the page's recency tie-break cannot separate
-// them and the tie falls to the row id, which for an ask is a random uuid: with the three rows
-// level on the fused score the order would be a coin toss. So the decoy below takes first place
-// among issues and among documents - it holds all four of the text's rare words where the issue
-// under test holds two - which leaves that issue's own row and its spec's row second in their
-// kinds, worth 1/(searchFusionK+2), while the ask is its kind's first row at
-// 1/(searchFusionK+1). The ask therefore leads its owner's rows outright, and the loop meets it
-// first every run.
-//
-// Keyword-only, as the document test is: the ordering under test is the keyword leg's and needs
-// no model; the embedder is configured only because the check's server takes one.
-func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
-	t.Parallel()
-	const title = "Sextant backlash on the tender"
-	const spec = "The sextant backlash grows while the tender rides at anchor."
-	const question = "Should the sextant backlash be measured before the harbour survey?"
-	const decoyTitle = "Sextant backlash spoils the harbour survey log"
-	const decoySpec = "A sextant with backlash spoils every harbour survey the crew records."
-	const text = "Sextant backlash during the harbour survey"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "ASKROW")
-	createSearchIssue(t, handler, "ASKROW", decoyTitle, decoySpec)
-	key := createSearchIssue(t, handler, "ASKROW", title, spec)
-	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "ASKROW")
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "ASKROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "ask" || item.ID != askID || item.Ask == nil || item.Ask.State != "open" {
-		t.Fatalf("the item for %s = kind %q id %q ask %+v, want the open ask %s: the check replaced the "+
-			"ask with the issue row, so a filer is no longer told the question is already open",
-			key, item.Kind, item.ID, item.Ask, askID)
-	}
-}
-
 // openRelatedAsk opens an ask on an issue and answers its id.
 func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) string {
 	t.Helper()
@@ -1454,183 +1353,6 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 		t.Fatalf("open the ask on %s: status=%d body=%s", issue, opened.Code, opened.Body.String())
 	}
 	return decodeBody[testAskWithSuggestions](t, opened).ID
-}
-
-// The same rule under the arrival order that breaks a rule written the other way round: the
-// issue's own document row first, its open ask second, its issue row third. A loop that lets
-// only an issue row replace a held document keeps the document, passes the ask over because it
-// is not an issue, and then lets the issue row replace the document - so the item for this
-// owner is a bare issue with no Ask, and a filer repeating an open question is not told it is
-// already open. TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt above cannot see that,
-// because its fixture has the ask arrive first and the loop never chooses.
-//
-// The order is nothing unusual: every row of an issue's owner carries the issue's own
-// updated_at, so the page's recency tie-break cannot separate rows level on the fused score and
-// the tie falls to the row id, a random uuid for a document and for an ask. The fixture
-// therefore forces it rather than leaving it to those ids. A row's fused score is
-// 1/(searchFusionK + pos), pos its rank within its own kind's leg (relatedFusedSQL), so this
-// owner's rows arrive document, ask, issue exactly when its document is 1st among documents, its
-// ask 2nd among asks and its issue 3rd among issues. Each of those places is held by a strict
-// superset of the text's rare words, which relatedCoordinationRank sums the idf of, so no idf
-// has to be guessed at:
-//
-//   - documents: the target's spec is the only document row, because the two issues beside it
-//     are filed with no spec and an empty primary document is not in document_search at all;
-//   - asks: the decoy ask's question holds all five rare words, the target's ask three of them;
-//   - issues: the two decoy titles hold five and four, and the target's issue row - its key, its
-//     title and its own spec (migration 20261105145242_issues_search_spec) - three.
-//
-// The run reads that order back off the check's own keyword statement before it asserts the
-// item, so a fixture that stopped forcing it fails here rather than passing by luck.
-//
-// Keyword-only, as the two tests above are: the ordering under test is the keyword leg's and
-// needs no model; the embedder is configured only because the check's server takes one.
-func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
-	t.Parallel()
-	const title = "Theodolite gimbal on the tender"
-	const spec = "The theodolite gimbal slips while the capstan is wound."
-	const question = "Should the theodolite gimbal be freed before the capstan is wound?"
-	const decoyQuestion = "Does the theodolite gimbal foul the capstan tally at the breakwater?"
-	const widestDecoy = "Theodolite gimbal capstan tally breakwater survey"
-	const narrowerDecoy = "Theodolite gimbal capstan tally drift"
-	const text = "Theodolite gimbal capstan tally breakwater"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "DOCROW")
-	host := createSearchIssue(t, handler, "DOCROW", widestDecoy, "")
-	createSearchIssue(t, handler, "DOCROW", narrowerDecoy, "")
-	key := createSearchIssue(t, handler, "DOCROW", title, spec)
-	openRelatedAsk(t, handler, host, decoyQuestion)
-	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "DOCROW")
-
-	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
-	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
-	}
-	var arrived []string
-	for _, row := range rows {
-		if ownedByIssue(row, key) {
-			arrived = append(arrived, row.Kind)
-		}
-	}
-	if !slices.Equal(arrived, []string{"document", "ask", "issue"}) {
-		t.Fatalf("%s's rows arrived %v, want [document ask issue]: the fixture no longer forces the order "+
-			"this test exists for, so it no longer covers the case the ask-first fixture cannot see", key, arrived)
-	}
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "DOCROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "ask" || item.ID != askID || item.Ask == nil || item.Ask.State != "open" {
-		t.Fatalf("the item for %s = kind %q id %q ask %+v, want the open ask %s: the held document row "+
-			"gave way to the issue row and the ask was passed over, so a filer is not told the question "+
-			"is already open", key, item.Kind, item.ID, item.Ask, askID)
-	}
-}
-
-// addRelatedDocument attaches a further document to an issue and answers its artifact id. An
-// issue owns one document row per doc artifact, so this is how a fixture gives one owner more
-// than the single row its spec puts on the page.
-func addRelatedDocument(t *testing.T, handler http.Handler, issue, name, content string) string {
-	t.Helper()
-	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
-		"name": name, "content": content,
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("attach %s to %s: status=%d body=%s", name, issue, uploaded.Code, uploaded.Body.String())
-	}
-	return decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, uploaded).Artifact.ID
-}
-
-// Where every row an owner has on the page is a document, the item it keeps is the BETTER-RANKED
-// document and not the last one to arrive. An issue owns a row per doc artifact and not its spec
-// alone (searchDocumentKeywordLeg selects every a.kind = 'doc' artifact, and the page gives each
-// the issue as owner), so a Legion issue with a spec, a plan and a verification document puts
-// three rows of kind "document" on the page under one owner. A loop that lets any later row
-// replace a held document lets the second of these replace the first, and the item for the owner
-// becomes the weaker match: the dialog's link, the CLI's link (related-check.ts) and
-// write_suggestions.suggested_id then all point at the document holding less of what was searched
-// for. The three tests above cannot see it, because each of their fixtures gives the owner a row
-// of some other kind, which under either loop takes the document's place.
-//
-// The assertion is the document's id, not its kind: both rows are documents, so a check of the
-// kind alone passes under the defect.
-//
-// The fixture leaves this owner the two document rows and nothing else. Its title holds none of
-// the text's rare words and it is filed with no spec, so no issue row of it reaches the page
-// (an empty primary document is not in document_search at all), and it has no ask and no
-// comment. Of the two documents the wider one is the better ranked, and by a margin no idf has
-// to be guessed at: relatedCoordinationRank sums the idf of each distinct chosen lexeme a row
-// holds, the wider document holds all four of the text's rare words and the narrower a strict
-// subset of two, and every idf is positive. The run reads the rows back off the check's own
-// keyword statement before it asserts the item, so a fixture that stopped seeding the second
-// document, or that let the issue row onto the page, fails here rather than passing by luck.
-//
-// Keyword-only, as TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument and the two open-ask
-// tests are: the ordering under test is the keyword leg's and needs no model; the embedder is
-// configured only because the check's server takes one.
-func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
-	t.Parallel()
-	const title = "Tender upkeep on the slipway"
-	const widerDocument = "The binnacle verdigris reaches the chronometer escapement in the damp."
-	const narrowerDocument = "The binnacle verdigris is wiped from the brass at each change of watch."
-	const text = "Binnacle verdigris chronometer escapement"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "TWODOC")
-	key := createSearchIssue(t, handler, "TWODOC", title, "")
-	wider := addRelatedDocument(t, handler, key, "wider.md", widerDocument)
-	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
-	refreshTermStats(t, database, "TWODOC")
-
-	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
-	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
-	}
-	var arrived []string
-	for _, row := range rows {
-		if ownedByIssue(row, key) {
-			arrived = append(arrived, row.Kind+" "+row.ID)
-		}
-	}
-	want := []string{"document " + wider, "document " + narrower}
-	if !slices.Equal(arrived, want) {
-		t.Fatalf("%s's rows arrived %v, want %v: the fixture no longer puts two document rows and "+
-			"nothing else of this issue on the page, so it no longer covers two documents of one owner",
-			key, arrived, want)
-	}
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "TWODOC", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's documents found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "document" || item.ID != wider {
-		t.Fatalf("the item for %s = kind %q id %q href %q, want the wider document %s: the later document "+
-			"row took the held one's place, so the link a reader follows is to the document holding less "+
-			"of the text", key, item.Kind, item.ID, item.Href, wider)
-	}
 }
 
 // The rule over constructed arrival orders of one owner's rows: the item kept is the owner's

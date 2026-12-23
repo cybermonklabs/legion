@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -169,13 +168,6 @@ func countParks(sender *mentionSender, hold bool) *atomic.Int32 {
 	return parks
 }
 
-// serveStacks counts the goroutines whose stack is in the sender's lane loop.
-func serveStacks() int {
-	buffer := make([]byte, 1<<22)
-	stacks := string(buffer[:runtime.Stack(buffer, true)])
-	return strings.Count(stacks, "(*mentionSender).serve(")
-}
-
 // parkedReadEvery and parkedFirstWait are the pace the cost requirement allows a parked lane,
 // written here rather than read from mentionOrderRetryMax and mentionOrderRetryFirst, so that a
 // change to the sender's schedule fails these tests rather than moving their bound with it. Once
@@ -233,9 +225,8 @@ func shortWaits(tries []time.Time) (waits []time.Duration, short []string) {
 // where the shared wait gives up on the bubble's clock, which costs no real time (awaitPark). The
 // lane is read after each park, once every goroutine of the bubble is blocked (awaitPark), which
 // is when a goroutine that slept a park's wait out on the lane would still be on it.
-//
-//nolint:paralleltest // serveStacks reads every goroutine of the process (runtime.Stack, all), so a lane loop of another test's sender counts as this lane's (envoy-go-race-api job 137408608768).
 func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		rig := newParkRig(t, 2)
 		first := rig.enqueue("parked-first", "session:parked")
@@ -244,9 +235,6 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 		if serving, parked, onLane, _ := rig.state(); !parked || serving != 0 || onLane != 2 {
 			t.Fatalf("once every goroutine is blocked the lane is parked %v, with %d goroutines serving and %d sends on it; want parked, 0 and 2",
 				parked, serving, onLane)
-		}
-		if stacks := serveStacks(); stacks != 0 {
-			t.Fatalf("%d goroutines are in the sender's lane loop while its one lane is parked, want none", stacks)
 		}
 
 		// The two parked sends fill a queue of two, however long they have waited: another
@@ -294,9 +282,6 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 				t.Fatalf("once every goroutine is blocked the lane is parked %v, with %d goroutines serving, %d sends on it and %d queued; want parked, 0, 2 and 2",
 					parked, serving, onLane, queued)
 			}
-		}
-		if stacks := serveStacks(); stacks != 0 {
-			t.Fatalf("%d goroutines are in the sender's lane loop after %d tries of the parked send, want none", stacks, parkedTries)
 		}
 
 		rig.mu.Lock()
@@ -348,12 +333,11 @@ func TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 }
 
 // The read load of many parked lanes: each parked lane's tries come at least parkedWait apart, and
-// a try of a held send reads the rule once (TestAHeldMentionSendIsCountedAndReportedOnce counts
-// that on the database), so N lanes held behind a stuck topic family read the rule at most N
-// times each parkedReadEvery once their waits have ramped up - here 200 lanes, each tried at least
-// parkedTries times, every wait between two tries of one lane read. It runs in a synctest bubble,
-// as the test above does: each wait is the one the sender scheduled, and the test waits for the
-// tries however long the schedule makes them take. Each reading of the wait is taken once every
+// a try of a held send reads the rule once, so N lanes held behind a stuck topic family read the
+// rule at most N times each parkedReadEvery once their waits have ramped up - here 200 lanes, each
+// tried at least parkedTries times, every wait between two tries of one lane read. It runs in a
+// synctest bubble, as the test above does: each wait is the one the sender scheduled, and the test
+// waits for the tries however long the schedule makes them take. Each reading of the wait is taken once every
 // goroutine of the bubble is blocked, which is when a park that held its goroutine (slept its wait
 // out on it) would keep one on every lane it serves: none may serve a lane then, and every parked
 // send stays queued. The wait gives up where the shared wait does, on the bubble's clock

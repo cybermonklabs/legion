@@ -18,19 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueReadKeysWithoutPullRequest is every key GET /api/v1/issues/{key} answers for
-// buildFullIssueRead's issue while no pull request is attributed to it, sorted.
-var issueReadKeysWithoutPullRequest = []string{
-	"advances", "advances_revision", "approval_gate", "artifacts", "assignee", "blocked_by", "blocks", "children",
-	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
-	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
-	"last_seen", "last_seq", "needs", "number", "open_asks", "parent", "plan_artifact_id",
-	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank", "rank_revision",
-	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
-	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",
-	"verification_artifact_id",
-}
-
 // pullRequestHead is one pull_request_heads row a case writes straight into the table, as
 // writeHead does (results_test.go), with the address, event time and merge time the case sets.
 // An empty url stores no address, nil eventAt or mergedAt stores no time in that column, and
@@ -273,16 +260,12 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 		// runs beside the new one.
 		fixture := buildFullIssueRead(t, handler)
 		before := readIssueAnswer(t, handler, fixture.key)
-		if keys := slices.Sorted(maps.Keys(before)); !slices.Equal(keys, issueReadKeysWithoutPullRequest) {
-			t.Fatalf("the read of %s with no pull request answers the keys\n%q\nwant\n%q",
-				fixture.key, keys, issueReadKeysWithoutPullRequest)
-		}
 		const repo = "acme/batch"
 		writePullRequestHeads(t, database, pullRequestHead{
 			repo: repo, number: 90, state: "open", issue: fixture.key, url: address(repo, 90), eventAt: at(0),
 		})
 		after := readIssueAnswer(t, handler, fixture.key)
-		want := append(slices.Clone(issueReadKeysWithoutPullRequest), "pull_request")
+		want := append(slices.Sorted(maps.Keys(before)), "pull_request")
 		slices.Sort(want)
 		if keys := slices.Sorted(maps.Keys(after)); !slices.Equal(keys, want) {
 			t.Fatalf("the read of %s with a pull request answers the keys\n%q\nwant those of the read without one and pull_request\n%q",

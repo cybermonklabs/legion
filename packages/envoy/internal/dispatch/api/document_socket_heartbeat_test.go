@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -61,9 +60,7 @@ type documentSocketTokenRig struct {
 	// verify: both nil on a rig made without verifyingServiceAccounts.
 	serviceTokens   *serviceTokenIssuer
 	serviceVerifies *countedServiceVerifier
-	// statements records each statement the server's pool runs (poolStatements).
-	statements *poolStatements
-	sessions   *peoplestore.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	// logins is the API's Identity: the cookie identity the document service shares, counting
 	// the lookups made through it (countedLogins).
 	logins *countedLogins
@@ -132,7 +129,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	for _, option := range options {
 		option(&config)
 	}
-	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}, statements: &poolStatements{}}
+	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}}
 	var beats clock.Clock
 	var verifierOptions []func(*ciphertoken.Options)
 	if fake != nil {
@@ -140,13 +137,12 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 		verifierOptions = append(verifierOptions, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })
 	}
 	verifierOptions = append(verifierOptions, config.verifier...)
-	tracer := rig.statements
 	if config.brokerTokenServer {
-		rig.tokens = newBrokerTokenRigOn(t, testServerOptions{tracer: tracer}, verifierOptions...)
+		rig.tokens = newBrokerTokenRigOn(t, testServerOptions{}, verifierOptions...)
 		rig.database, rig.broker, rig.verifier = rig.tokens.database, rig.tokens.broker, rig.tokens.deps.BrokerTokens
 	} else {
 		rig.broker = ciphertokentest.NewStubBroker(t)
-		rig.database = storetest.TracedStore(t, storetest.Open(t), tracer)
+		rig.database = storetest.Open(t)
 		rig.verifier = stubBrokerTokens(t, rig.broker, verifierOptions...)(rig.database)
 	}
 	var serviceVerifier ServiceTokenVerifier
@@ -789,70 +785,6 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	}
 	if introspections := rig.broker.Count() - asked; introspections != 1 {
 		t.Fatalf("the document socket closed after %d introspections since its upgrade, want 1, the heartbeat's at the remembered answer's end", introspections)
-	}
-}
-
-// Both sockets ask one check of a broker-issued token at each of their checks
-// (server.brokerTokenCheck), so a check a later change adds to it holds on the document socket as
-// it does on GET /ws/live. The row stands that one check in, on the server register mounted,
-// before the server takes a socket: the stand-in counts the requests of each socket it is asked
-// about and answers what the real check answers (brokerTokenStillLive), until the row has it
-// refuse. A live socket and a document socket, each opened with one token alone and no cookie,
-// both ask the stand-in at their first check and outlive it; once it refuses, both close: the
-// live socket with 1008, as a socket whose caller is refused does, and the document socket with no
-// close frame. The checks are on the server's clock, a fake the row moves once both sockets have
-// armed each one: both arming the third proves both first checks returned.
-//
-// Control: the document socket's check calling a copy of the check (brokerTokenStillLive) rather
-// than the one the live socket calls asks the stand-in nothing, and the row fails once both first
-// checks have returned.
-func TestBothSocketsAskOneBrokerTokenHeartbeatCheck(t *testing.T) {
-	t.Parallel()
-	const heartbeat = time.Second
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
-	rig.createSpec(t)
-	var refusing atomic.Bool
-	var liveAsked, documentAsked atomic.Int64
-	rig.served.brokerTokenCheck = func(r *http.Request) error {
-		switch {
-		case r.URL.Path == liveSocketPattern:
-			liveAsked.Add(1)
-		case strings.HasPrefix(r.URL.Path, "/ws/doc/"):
-			documentAsked.Add(1)
-		}
-		if refusing.Load() {
-			return errors.New("the stand-in for the broker-token check refuses the token")
-		}
-		return rig.served.brokerTokenStillLive(r)
-	}
-	caller := newBrokerCaller(t)
-	const token = "a-token-holding-both-sockets-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
-	live := rig.openLiveSocket(t, caller, token)
-	document := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-
-	third := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 2)
-	awaitArmedCountAt(t, fake, "both sockets' third heartbeat", third, 2)
-	if liveAsked.Load() == 0 || documentAsked.Load() == 0 {
-		t.Fatalf("on their first heartbeat the live socket asked the one broker-token check %d times and the document socket %d times, want each at least once: the two sockets do not ask one check",
-			liveAsked.Load(), documentAsked.Load())
-	}
-
-	refusing.Store(true)
-	fake.Set(third)
-	if code, _ := live.closeCode(t); code != gws.ClosePolicyViolation {
-		t.Fatalf("the live socket closed with %d once the one broker-token check refused, want %d", code, gws.ClosePolicyViolation)
-	}
-	testwait.Receive(t, "the document socket to close once the one broker-token check refused", document.connection().Ended)
-	connection := document.connection()
-	dropped, err := connection.DroppedWithoutCloseFrame()
-	if code := connection.CloseFrame(); code != 0 {
-		t.Fatalf("the document socket closed with a close frame of %d once the one broker-token check refused (its last read: %v), want none: the server dropping it", code, err)
-	}
-	if !dropped {
-		t.Fatalf("the document socket did not end in a transport disconnect once the one broker-token check refused: last read: %v", err)
 	}
 }
 

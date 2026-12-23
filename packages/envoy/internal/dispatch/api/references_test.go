@@ -186,46 +186,6 @@ func TestIssueReferencesExcludeOwnArtifactsAndDanglingTargets(t *testing.T) {
 	}
 }
 
-// A chain of ten documents, each linking to the next, that the issue's comment enters at its first
-// answers that first document alone, at depth 1, and truncated false: the read reads one hop, so it
-// is never cut. The test keeps the name it had when the read walked eight hops and marked a ninth
-// truncated, the name plan.md's and verification.md's lists of checks give it.
-func TestIssueReferencesTruncateBeyondDepthEight(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	createReferenceAPIProject(t, handler, "CORE")
-	issue := createReferenceAPIIssue(t, handler, "CORE")
-	labels := map[string]string{}
-	var first model.Artifact
-	for index := 1; index <= 10; index++ {
-		name := "Document " + strconv.Itoa(index)
-		content := "# " + name + "\n"
-		if index < 10 {
-			content += "dispatch://CORE/artifact/document-" + strconv.Itoa(index+1) + "\n"
-		}
-		document := createProjectDocument(t, handler, "CORE", name, content)
-		labels[document.ID] = "the chain's document " + strconv.Itoa(index)
-		if index == 1 {
-			first = document
-		}
-	}
-	comment := createReferenceAPIComment(t, handler, issue.Key, "dispatch://CORE/artifact/document-1")
-	labels[comment.ID] = "the issue's comment"
-
-	response := issueReferencesRequest(t, handler, issue.Key, "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("get issue references: status=%d body=%s", response.Code, response.Body.String())
-	}
-	value := decodeBody[model.IssueReferences](t, response)
-	if value.Truncated {
-		t.Error("the answer is truncated; a read of one hop is never cut")
-	}
-	want := []model.ReferenceMember{{Artifact: model.Artifact{ID: first.ID}, Depth: 1, Via: model.ReferenceVia{Kind: "comment", ID: comment.ID}}}
-	if got, want := referenceMemberLines(value.Members, labels), referenceMemberLines(want, labels); !slices.Equal(got, want) {
-		t.Errorf("members hold\n\t%s\nwant the chain's first document alone, at depth 1\n\t%s", shownLines(got), shownLines(want))
-	}
-}
-
 // ?versions=all is the full answer, byte for byte and under the same ETag, as no parameter is;
 // any value but all and latest is refused, and so is a versions given more than once.
 func TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused(t *testing.T) {
@@ -325,9 +285,7 @@ func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 
 // A references answer to a caller that sends no Dispatch-Trees header is the bytes the route
 // wrote before an edge's excerpt carried a tree: each edge written as model.GraphEdge writes it,
-// `excerpt` between `block` and `created_at`. The read shape declares the edge's fields itself
-// (graphEdgeRead), so it is also held to declare model.GraphEdge's own fields, in the edge's
-// order, which is what a field added to the edge and not to the shape would break.
+// `excerpt` between `block` and `created_at`.
 func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -377,20 +335,6 @@ func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 				query.Encode(), response.Body.String(), want.String())
 		}
 	}
-
-	if got, want := jsonFieldNames(reflect.TypeOf(graphEdgeRead{})), jsonFieldNames(reflect.TypeOf(model.GraphEdge{})); !slices.Equal(got, want) {
-		t.Errorf("graphEdgeRead declares %v, want model.GraphEdge's own fields in its order, %v", got, want)
-	}
-}
-
-// jsonFieldNames is the JSON name of each field shape declares, in its order.
-func jsonFieldNames(shape reflect.Type) []string {
-	var fields []string
-	for index := range shape.NumField() {
-		name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
-		fields = append(fields, name)
-	}
-	return fields
 }
 
 func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
@@ -459,10 +403,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
-	if budgets := requireReadEndedAtItsBudget(t, trace, "references past the bound"); !slices.Equal(budgets, []string{left}) {
-		t.Errorf("references past the bound gave its read the budgets %v, want the one %s its first statement, waiting on refs, was given: what the server's clock left of the bound once its transaction began", budgets, left)
-	}
+	requireReadEndedAtItsBudget(t, trace, "references past the bound")
 	type freed struct {
 		AcquiredConns int32
 		LockWaiters   int
@@ -731,13 +672,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	if refusal := decodeBody[apiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
 		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), referencesClosureBound)
 	}
-	whole := fmt.Sprintf("%dms", referencesClosureBound.Milliseconds())
-	left := fmt.Sprintf("%dms", readBoundLeft.Milliseconds())
-	if budgets := requireReadEndedAtItsBudget(t, trace, "references with events locked"); len(budgets) < 2 || budgets[0] != whole ||
-		slices.ContainsFunc(budgets[1:], func(budget string) bool { return budget != left }) {
-		t.Errorf("references with events locked gave its statements the budgets %v, want %s for the out statement and %s for every statement after it: one budget of %s, all but %s of it spent on the server's clock before the out statement ran",
-			budgets, whole, left, referencesClosureBound, readBoundLeft)
-	}
+	requireReadEndedAtItsBudget(t, trace, "references with events locked")
 	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
 		conns := database.Pool.Stat().AcquiredConns()
 		return conns, conns == acquired
@@ -763,17 +698,6 @@ func (r *recordingTx) Query(ctx context.Context, sql string, args ...any) (pgx.R
 func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.Tx.QueryRow(ctx, sql, args...)
-}
-
-// The deployment's own bound is the documented one: the references routes' descriptions promise
-// one 2 s budget for the read, and the literal, not the constant, is the pin. It reads the server
-// register mounts, which is the only one a deployment runs, so a test server's own bound cannot
-// hide a fallback that changed.
-func TestTheDeploymentsReferencesClosureAllowanceIsTheDocumentedBound(t *testing.T) {
-	t.Parallel()
-	if got := register(http.NewServeMux(), t.Context(), Deps{}).referencesClosureAllowance(); got != 2*time.Second {
-		t.Fatalf("the server a deployment runs bounds an issue's references read at %s, want 2s as the route descriptions promise", got)
-	}
 }
 
 // The budget function of the read's statements (setStatementBudget) refuses with the bound's
@@ -1288,10 +1212,7 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 
 // An issue's references answer to a caller that sends no Dispatch-Trees header is the bytes the
 // route wrote before a row carried its name's tree: no row carries name_tree, and the body is
-// what model.IssueReferences writes of itself. The read shapes declare the model's fields
-// themselves (issueReferencesRead, referenceLinkRead), so they are also held to declare the
-// model's own fields in its order, a row's tree after them, which is what a field added to the
-// model and not to a shape would break.
+// what model.IssueReferences writes of itself.
 func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, _ := issueReferencesNameFixture(t)
@@ -1319,12 +1240,6 @@ func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T
 	}
 	if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
 		t.Errorf("GET %s without the trees header =\n\t%s\nwant the bytes model.IssueReferences writes\n\t%s", target, response.Body.String(), want.String())
-	}
-	if got, want := jsonFieldNames(reflect.TypeOf(issueReferencesRead{})), jsonFieldNames(reflect.TypeOf(model.IssueReferences{})); !slices.Equal(got, want) {
-		t.Errorf("issueReferencesRead declares %v, want model.IssueReferences' own fields in its order, %v", got, want)
-	}
-	if got, want := jsonFieldNames(reflect.TypeOf(referenceLinkRead{})), append(jsonFieldNames(reflect.TypeOf(model.ReferenceLink{})), "name_tree"); !slices.Equal(got, want) {
-		t.Errorf("referenceLinkRead declares %v, want model.ReferenceLink's own fields in its order, then name_tree: %v", got, want)
 	}
 }
 

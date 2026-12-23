@@ -282,19 +282,28 @@ func TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt(t *testing.
 	}
 }
 
-// No version stored, no report. The request already stands above the version it asks about - one
-// edit has moved it - and the next edit's operations leave the document as it was, so no version
-// is stored. Nothing moved, and the writer hears nothing: the report is of the move this write
-// made, not of the state the document is in.
+// No version stored, no report, before and after a move. The edit's operations leave the document
+// as it was, so no version is stored: first while the request still stands at the version its
+// agent handed over, where the request is still the person's to answer, and again once one edit
+// has moved it above that version. Nothing moved either time, and the writer hears nothing: the
+// report is of the move this write made, not of the state the document is in.
 func TestMovedApprovalRequestIsAbsentWhenTheEditStoredNoVersion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	state := openMovedApprovalRequest(t, handler, "NOVERSION", "Moved, then an edit that changes nothing")
+	advice, result := unchangedEdit(t, handler, state.verification, "One.")
+	if result.Changed || result.Version != nil {
+		t.Fatalf("unchanged edit before any move = %#v, want changed=false and no version", result)
+	}
+	if advice.MovedApprovalRequest != nil {
+		t.Fatalf("moved_approval_request before any move = %#v, want none: the request still waits on the person",
+			advice.MovedApprovalRequest)
+	}
 	if moved := editAdviceDocument(t, handler, state.verification, "A line the agent added.").MovedApprovalRequest; moved == nil {
 		t.Fatal("the first edit reported no moved request, so the state this row needs was never reached")
 	}
 
-	advice, result := unchangedEdit(t, handler, state.verification, "One.")
+	advice, result = unchangedEdit(t, handler, state.verification, "One.")
 	if result.Changed || result.Version != nil {
 		t.Fatalf("unchanged edit = %#v, want changed=false and no version", result)
 	}
@@ -327,26 +336,6 @@ func TestMovedApprovalRequestComesAgainOnTheNextVersion(t *testing.T) {
 	verification := moved.Documents[1]
 	if verification.ArtifactID != state.verification || verification.RequestedVersion != 1 || verification.Version != 3 {
 		t.Fatalf("moved_approval_request = %#v, want %s at version 3, requested at 1", moved, state.verification)
-	}
-}
-
-// An open request still at the version it asks about reports nothing. The request stands at the
-// version its agent handed over, and the edit's operations change nothing, so no document of it
-// stands above that version: the request is still the person's to answer and the write took
-// nothing back. (The row above is a write with no version while the request has already moved;
-// this one is a write with no version while it has not.)
-func TestMovedApprovalRequestIsAbsentWhileTheRequestStandsWhereItWasHandedOver(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	state := openMovedApprovalRequest(t, handler, "HANDEDOVER", "Still with the person")
-
-	advice, result := unchangedEdit(t, handler, state.verification, "One.")
-	if result.Changed || result.Version != nil {
-		t.Fatalf("unchanged edit = %#v, want changed=false and no version", result)
-	}
-	if advice.MovedApprovalRequest != nil {
-		t.Fatalf("moved_approval_request = %#v, want none: the request still waits on the person",
-			advice.MovedApprovalRequest)
 	}
 }
 

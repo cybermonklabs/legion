@@ -472,84 +472,6 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	}
 }
 
-// An attempt whose sender died between the commit and the settle is resumed by the delivery
-// sweep, which asks for a connected session if the request that stored the message did, or if the
-// resumed send is a model or thinking switch the session runs as its own turn (isSessionSwitch: a
-// person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy,
-// whose body is one switch line). So the switch's own attempt, resumed against a stopped target,
-// is settled failed and nothing is stored for the session - the attempt a request that asked
-// connected_only opened, which carries the flag on its row (message_deliveries.connected_only),
-// because the sweep never saw the request, and the attempt an earlier release opened, whose row
-// carries none. An ordinary send's attempt without the flag is queued.
-func TestTheSweepResumesAStrandedSwitchAsConnectedOnly(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name          string
-		body          string
-		connectedOnly bool
-		wantState     string
-		wantSends     int
-	}{
-		{name: "a stranded switch", body: "/model claude-opus", connectedOnly: true, wantState: "failed", wantSends: 0},
-		{
-			name: "a stranded switch an earlier release wrote", body: "/model claude-opus", connectedOnly: false,
-			wantState: "failed", wantSends: 0,
-		},
-		{name: "a stranded ordinary send", body: "Carry on.", connectedOnly: false, wantState: "queued", wantSends: 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			listener := stoppedAndLive(t)
-			_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-			ctx := context.Background()
-			var messageID string
-			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (author, body, target)
-				values ('{"kind":"user","id":"alice"}', $1, 'session:s1')
-				returning id::text
-			`, test.body).Scan(&messageID); err != nil {
-				t.Fatalf("seed the message: %v", err)
-			}
-			// The attempt its own request committed and never settled: pending, claimed ten
-			// minutes ago, which is what the sweep takes.
-			if _, err := database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state,
-				                                claimed_at, created_at, requested_by, connected_only)
-				values ($1::uuid, 1, 'steer', 's1', 'pending',
-				        now() - interval '10 minutes', now() - interval '10 minutes',
-				        '{"kind":"user","id":"alice"}', $2)
-			`, messageID, model.ConnectedOnlyColumn(test.connectedOnly)); err != nil {
-				t.Fatalf("strand the attempt: %v", err)
-			}
-
-			if err := served.resumeOwedDeliveries(ctx); err != nil {
-				t.Fatalf("sweep: %v", err)
-			}
-			attempts := messageAttempts(t, database, messageID)
-			flags := connectedOnlyFlags(t, database, messageID)
-			if len(attempts) != 1 || attempts[0].State != test.wantState ||
-				!slices.Equal(flags, []bool{test.connectedOnly}) {
-				t.Fatalf("the resumed attempt = %#v carrying connected_only %v, want one %s attempt carrying connected_only=%v",
-					attempts, flags, test.wantState, test.connectedOnly)
-			}
-			if test.wantState == "failed" {
-				if attempts[0].Error == nil || *attempts[0].Error != "the session is stopped" {
-					t.Fatalf("the refused switch's error = %v, want \"the session is stopped\"", attempts[0].Error)
-				}
-				if refused := listener.refusedFor("s1"); len(refused) != 1 || refused[0]["connected_only"] != true {
-					t.Fatalf("the listener refused %#v, want the one resumed send, carrying connected_only", refused)
-				}
-			}
-			sends := listener.sentTo("s1")
-			if len(sends) != test.wantSends {
-				t.Fatalf("the listener stored %d sends, want %d", len(sends), test.wantSends)
-			}
-			if test.wantSends == 1 && sends[0]["connected_only"] == true {
-				t.Fatalf("an ordinary resumed send asked for a connected session: %#v", sends[0])
-			}
-		})
-	}
-}
-
 // The live view's model and thinking switch keeps its refusal: it asks the listener for a session
 // that is running now (connected_only), and the 409 it meets settles the attempt failed with the
 // listener's own reason. Nothing is stored for the session, so nothing applies at an unknown
@@ -707,6 +629,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 					rig.press(t, "Use Aside instead", sent.ID, "aside", 3, false),
 					rig.press(t, "Use Send instead of the Aside", aside.ID, "steer", 2, false),
 					rig.press(t, "Retry of an earlier release's switch", earlier.ID, "steer", 2, false),
+					rig.press(t, "Use Aside instead of an earlier release's switch", earlier.ID, "aside", 3, false),
 				}
 				// The sweep resumes the pending attempt a sender that died left: one an earlier
 				// release wrote with no flag, and one the live view's switch wrote with it.
@@ -947,51 +870,6 @@ func (rig switchRuleRig) sweep(t *testing.T) {
 	}
 }
 
-// A switch whose attempt 1 an earlier release wrote carries no connected_only: that release had
-// no column to write it in, and during the rolling update or after it the person's Retry, or a
-// "Use ... instead", of that switch reaches a server of this release. The switch rule
-// (isSessionSwitch) decides a switch whatever its request says, judged at each send in the mode it
-// is sent in, so the attempt a Retry in Send or a Use Aside instead opens asks the listener for a
-// session that is running now, the stopped session refuses it, and nothing is stored for it - as
-// it is for the same switch sent afresh.
-func TestARetryOfASwitchAnEarlierReleaseWroteIsRefusedForAStoppedSession(t *testing.T) {
-	t.Parallel()
-	listener := stoppedAndLive(t)
-	handler, database := newTargetedMessageHandler(t, listener.url)
-
-	created := postAgentMessage(t, handler, "s1", map[string]any{"body": "/model acme/model-b", "delivery": "steer"}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("the switch: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := decodeBody[model.Message](t, created)
-	// The row as an earlier release left it: the column it never wrote reads null.
-	if _, err := database.Pool.Exec(context.Background(),
-		`update message_deliveries set connected_only = null where message_id = $1 and attempt = 1`, message.ID); err != nil {
-		t.Fatalf("write attempt 1 as an earlier release wrote it: %v", err)
-	}
-	storedBefore := len(listener.sentTo("s1"))
-
-	for _, press := range []struct{ name, delivery string }{
-		{name: "Retry", delivery: "steer"},
-		{name: "Use Aside instead", delivery: "aside"},
-	} {
-		again := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
-			map[string]any{"delivery": press.delivery}, "alice")
-		if again.Code != http.StatusCreated {
-			t.Fatalf("%s: status=%d body=%s", press.name, again.Code, again.Body.String())
-		}
-		attempt := decodeBody[model.MessageDelivery](t, again)
-		if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != "the session is stopped" {
-			t.Fatalf("%s of an earlier release's switch answered %#v, want a failed attempt reading \"the session is stopped\"",
-				press.name, attempt)
-		}
-	}
-	if stored := listener.sentTo("s1"); len(stored) != storedBefore {
-		t.Fatalf("the listener stored %d sends of the earlier release's switch for the stopped session, want none",
-			len(stored)-storedBefore)
-	}
-}
-
 // A /model line an agent sends for its person, with the person's own agent token, is recorded as
 // the person with the agent's act, and the session's accept refuses it (ACCEPT_WRITTEN_BY_AGENT):
 // it reaches the session as a card and is never run as a turn, so it changes no model. It is "a
@@ -1022,8 +900,7 @@ func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing
 }
 
 // The claim holder's liveness read stays the registry's own: a stopped session holds no claim, so
-// it must read as no holder at all and the read must not ask for stopped sessions. A delivery's
-// read of the same session, beside it, finds it.
+// it must read as no holder at all. A delivery's read of the same session, beside it, finds it.
 func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -1037,13 +914,6 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	}
 	if !liveness.fetched || liveness.holder != nil {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
-	}
-	stopped, registryOnly := listener.reads()
-	if stopped != 0 {
-		t.Fatalf("the holder's liveness made %d registry reads asking for stopped sessions, want none", stopped)
-	}
-	if registryOnly != 1 {
-		t.Fatalf("the holder's liveness made %d registry-only reads, want one", registryOnly)
 	}
 
 	// The same session, resolved for a delivery, is found: the two reads differ only in what

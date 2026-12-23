@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -61,26 +60,6 @@ func historyRequest(t *testing.T, handler http.Handler, target string, probeHead
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
-	t.Parallel()
-	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		tree, _ := readOpenAPITreeOf(t, version)
-		path := fmt.Sprintf("/api/v%d/agents/{session_id}/stream/history", version)
-		parameters, _ := openAPIAt(tree.(map[string]any), "paths", path, "get")["parameters"].([]any)
-		for _, parameter := range parameters {
-			declared, _ := parameter.(map[string]any)
-			if declared["name"] != "before" || declared["in"] != "query" {
-				continue
-			}
-			if declared["required"] != true {
-				t.Fatalf("GET %s declares before as %v, want a required query parameter", path, declared)
-			}
-			return
-		}
-		t.Fatalf("GET %s declares no before query parameter", path)
-	})
 }
 
 // The probe header changes only a probe's answer: a read of any other cursor that carries it

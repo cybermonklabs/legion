@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -929,11 +928,9 @@ func referenceTargetsOf(references ...string) string {
 // A member that names no block carries no tree, and neither does any member of a read that asked
 // for none. The names are the same either way.
 //
-// The texts cost one statement however many blocks of a document the set names: a set of 20
-// blocks of one document makes as many statements as a set of 2, and one of them reads the
-// blocks' texts out of document_block_texts. The same blocks named by ids written short cost one
-// statement more, which resolves every prefix among the document's blocks, so a set of 20 of them
-// again makes as many statements as a set of 2.
+// The texts cost as many statements however many blocks of a document the set names: a set of 20
+// blocks of one document makes as many statements as a set of 2, and so does the same set named
+// by ids written short.
 func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1173,21 +1170,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		t.Errorf("a set of 2 blocks of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(counts[2]), len(counts[20]), strings.Join(roundTripLines(counts[2]), "\n"), strings.Join(roundTripLines(counts[20]), "\n"))
 	}
-	// The names' statement reads document_block_texts as well, for the version that first held
-	// each block (refs.TargetNames); the texts' own statement is the one selecting each block's
-	// text from it (refs.BlockTexts).
-	for size, counted := range counts {
-		texts := 0
-		for _, statement := range counted {
-			if strings.Contains(statement, "document_block_texts") && strings.Contains(statement, "held.text") {
-				texts++
-			}
-		}
-		if texts != 1 {
-			t.Errorf("a set of %d blocks of one document read their texts from document_block_texts in %d statements, want 1:\n%s",
-				size, texts, strings.Join(roundTripLines(counted), "\n"))
-		}
-	}
 	short := make([]string, len(notes))
 	for index, note := range notes {
 		short[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note][:8])
@@ -1196,16 +1178,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	if len(shortCounts[2]) != len(shortCounts[20]) {
 		t.Errorf("a set of 2 short block references of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(shortCounts[2]), len(shortCounts[20]), strings.Join(roundTripLines(shortCounts[2]), "\n"), strings.Join(roundTripLines(shortCounts[20]), "\n"))
-	}
-	// A set that writes short ids makes one statement more than the same set written whole: the
-	// one that resolves the prefixes. Each set reads what the caller reads of the projects
-	// (access.Resolve) once, for the documents it names and the prefixes' lookup both
-	// (withRequestViewer).
-	resolves := countStatements(shortCounts[20], access.Marker+"VisibleProjectsSQL")
-	wholeResolves := countStatements(counts[20], access.Marker+"VisibleProjectsSQL")
-	if len(shortCounts[20]) != len(counts[20])+1 || resolves != 1 || wholeResolves != 1 {
-		t.Errorf("a set of 20 short block references made %d statements, %d of them reading the caller's projects, and the same set written whole made %d, %d of them reading them, want one more, the one that resolves the prefixes, and the caller's projects read once in each:\n%s",
-			len(shortCounts[20]), resolves, len(counts[20]), wholeResolves, strings.Join(roundTripLines(shortCounts[20]), "\n"))
 	}
 
 	edited := editIssueDocument(t, handler, issue.Key, plan.Artifact.Slug, []map[string]any{

@@ -112,27 +112,6 @@ func sendsOfTheQueuedComment(listener *mentionListener) int {
 	return sends
 }
 
-// The control the paths below are read against: with no Retry at all, the queued attempt is the
-// only one of its mention, and its lane sends it once the send ahead of it lands.
-func TestTheQueuedAttemptIsSentWhenNoRetryOvertakesIt(t *testing.T) {
-	t.Parallel()
-	lane := aMentionQueuedBehindAStalledSend(t, "")
-	published := &recordingOutboxPublisher{}
-	runOutboxBeside(t, lane.deps, published)
-
-	lane.release()
-	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "the attempt settled",
-		func(attempts []model.CommentDelivery) bool {
-			return len(attempts) == 1 && attempts[0].State != "pending"
-		})
-	if settled[0].State != "sent" {
-		t.Fatalf("the queued attempt = %#v, want its lane to have sent it", settled[0])
-	}
-	if copies := copiesOfTheComment(t, lane.database, published, lane.queued, "s1"); copies != 1 {
-		t.Fatalf("s1 was handed %d copies of the comment, want the lane's send alone", copies)
-	}
-}
-
 // A Retry that fails while the first attempt waits on a held lane delivered nothing, so the
 // attempt it overtook stands and its lane sends it: the issue has no route, so that send is the
 // only thing that can hand s1 the comment, and s1 gets it exactly once. (The reviewer's

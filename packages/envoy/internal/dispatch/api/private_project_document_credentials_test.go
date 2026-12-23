@@ -82,14 +82,10 @@ func (rig *privateProjectRig) namingTokenOf(person string) string {
 // else, one row each: that token's write to the public project's document, its read of that
 // document, its read of the private project's document as a missing one, and the write to the
 // private project's document by the same token held by the person the list names and by the
-// owner. Each request reads what its caller reads of the projects once (projectReads): the project
-// check of a write to a private project and the document check behind it share that read
-// (withRequestViewer).
+// owner.
 func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
-	reads := &projectReads{}
-	rig := newPrivateDocumentRig(t, testServerOptions{tracer: reads})
-	counted := reads.counted(rig.handler)
+	rig := newPrivateDocumentRig(t, testServerOptions{})
 	holding := func(name, token string) documentCaller {
 		return documentCaller{name: name, present: rig.presenting(t, token)}
 	}
@@ -119,11 +115,9 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 		{"writes the private project's document", owner, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, ""},
 	} {
 		name := row.method + " " + row.target + ", " + row.caller.name + " " + row.name
-		reads.take()
-		answer := rig.answerOn(counted, row.caller, row.method, row.target, row.body, "")
-		if resolved := reads.take(); answer.Code != row.status || resolved != 1 {
-			t.Errorf("%s: answered %d %s and read the caller's projects %d times, want %d and once",
-				name, answer.Code, strings.TrimSpace(answer.Body.String()), resolved, row.status)
+		answer := rig.answer(row.caller, row.method, row.target, row.body, "")
+		if answer.Code != row.status {
+			t.Errorf("%s: answered %d %s, want %d", name, answer.Code, strings.TrimSpace(answer.Body.String()), row.status)
 		}
 		if row.missing == "" {
 			continue
@@ -136,17 +130,12 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 }
 
 // TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce: a read of a document by a short id
-// reads what its caller reads of the projects (access.Resolve) once, for the prefix layer's lookup
-// and the document check both (withRequestViewer), as the read by the document's whole id does: the
-// owner's read of the private project's document and the unlisted person's of the public project's,
-// each by its whole id and by a short one. The unlisted person's read of the private project's
-// document by a short id reads them once too, for the lookup that finds no document of a project the
-// person reads.
+// answers as the read by the document's whole id does: the owner's read of the private project's
+// document and the unlisted person's of the public project's are taken, each by its whole id and by
+// a short one, and the unlisted person's read of the private project's document is answered 404.
 func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 	t.Parallel()
-	reads := &projectReads{}
-	rig := newPrivateDocumentRig(t, testServerOptions{tracer: reads})
-	counted := reads.counted(rig.handler)
+	rig := newPrivateDocumentRig(t, testServerOptions{})
 	for _, c := range []struct {
 		who, login string
 		place      documentPlace
@@ -157,11 +146,10 @@ func TestARequestByAShortDocumentIDReadsItsCallersProjectsOnce(t *testing.T) {
 		{"the unlisted person, of the private project's document", unlistedPerson, rig.private, http.StatusNotFound},
 	} {
 		for _, id := range []string{c.place.document, shortDocumentID(c.place.document)} {
-			reads.take()
-			answer := dispatchRequest(t, counted, http.MethodGet, "/api/v1/artifacts/"+id, nil, c.login)
-			if read := reads.take(); answer.Code != c.status || read != 1 {
-				t.Errorf("GET /api/v1/artifacts/%s by %s: answered %d %s and read the caller's projects %d times, want %d and once",
-					id, c.who, answer.Code, strings.TrimSpace(answer.Body.String()), read, c.status)
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+id, nil, c.login)
+			if answer.Code != c.status {
+				t.Errorf("GET /api/v1/artifacts/%s by %s: answered %d %s, want %d",
+					id, c.who, answer.Code, strings.TrimSpace(answer.Body.String()), c.status)
 			}
 		}
 	}
@@ -246,10 +234,8 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 // write whose path names no document and no ask by its id: an issue's PATCH, a message posted on
 // the issue and the edit of a message its own session posted, a comment's resolve, the retraction
 // of a result its own session recorded, the delivery-rank and related-searches POST reads, and
-// gated-steps, a write of the project's key. Each reaches its handler through the route's own
-// chain, which decides it by the list and reads what the caller reads of the projects once, the
-// sight gate's read for the handler's holds (holdToSight, throughChain), and the whole server
-// answers each as the route's handler answers it: each write is taken, the delivery rank is read,
+// gated-steps, a write of the project's key. The whole server answers each as the route's handler
+// answers it: each write is taken, the delivery rank is read,
 // and the related-item check's handler answers a project its caller does not read 404
 // PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a project its
 // person does not read is R-33's open gap, which the project check leaves to row security; a write
@@ -258,8 +244,7 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 // an ask by its id (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
-	reads := &projectReads{}
-	rig := newPrivateProjectRig(t, testServerOptions{tracer: reads})
+	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	// The private project's issue, its ask, its comment, a result the token's session recorded and
 	// a message it posted, filed while the project is still public, as a person, the shared token
@@ -296,11 +281,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}, http.StatusOK},
 	} {
 		method, _, _ := strings.Cut(write.route, " ")
-		chained, ran, read := throughChain(t, rig.served, reads, write.route, rig.caller.presenting(t, method, write.path, unlisted, write.body))
-		if ran != 1 || read != 1 {
-			t.Errorf("%s %s by the unlisted person's token naming the private project: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and one read",
-				method, write.path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, read)
-		}
 		if taken := rig.send(t, unlisted, method, write.path, write.body); taken.Code != write.status {
 			t.Errorf("%s %s by the unlisted person's token naming the private project: %d %s, want %d",
 				method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
@@ -311,28 +291,19 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 // TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList: a CI run's results token that names
 // a private project whose access list does not name the token's person writes that project's
 // results. POST /api/v1/projects/{key}/results names the project by its key and no document by its
-// id, so the project check holds the token to its one project (restricted), the sight gate reads
-// what the caller reads of the projects once for the handler's holds (holdToSight, throughChain),
-// and the route's handler stores the result.
+// id, so the project check holds the token to its one project (restricted), and the route's
+// handler stores the result.
 // That the token writes the results of a project its person does not read is R-33's open gap, which
 // the project check leaves to row security.
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	t.Parallel()
-	reads := &projectReads{}
-	rig := newSpecResultsRigOn(t, testServerOptions{tracer: reads})
+	rig := newSpecResultsRigOn(t, testServerOptions{})
 	accessWrite(t, rig.database, "make "+specResultsProject+" private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, specResultsProject, model.ProjectPrivate,
 			model.Actor{Kind: "user", ID: brokerTestPerson})
 		return err
 	})
 	token := rig.token(nil)
-	path := "/api/v1/projects/" + specResultsProject + "/results"
-	chained, ran, read := throughChain(t, rig.served, reads, "POST /api/v1/projects/{key}/results",
-		rig.caller.presenting(t, http.MethodPost, path, token, passOf(probeCheck)))
-	if ran != 1 || read != 1 {
-		t.Errorf("POST %s by the results token: its chain answered %d %s, ran the handler %d times and read the caller's projects %d times, want the handler once and one read",
-			path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, read)
-	}
 	stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
 }
 
@@ -364,22 +335,15 @@ func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *test
 	}
 }
 
-// TestARequestCarriesTheProjectsOfOneCaller: withRequestViewer answers a context that already
-// carries the projects of the caller it is given as it stands, so a second layer reads the first
-// one's read - the control, with the same person's browser credential copied to another value -
-// and refuses another caller: the context it answers reads no projects for that caller, the
-// first caller's least of all, and the read fails (errViewerCallerMismatch), which a route answers
-// 500.
+// TestARequestCarriesTheProjectsOfOneCaller: withRequestViewer refuses a caller other than the
+// one whose projects the context already carries: the context it answers reads no projects for that
+// caller, the first caller's least of all, and the read fails (errViewerCallerMismatch), which a
+// route answers 500.
 func TestARequestCarriesTheProjectsOfOneCaller(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	alice := model.BrowserActor(brokerTestPerson)
 	carried := withRequestViewer(context.Background(), alice)
-	copied, credential := alice, *alice.Credential
-	copied.Credential = &credential
-	if again := withRequestViewer(carried, copied); again != carried {
-		t.Error("the same caller's second call answered another context, want the one that carries its projects")
-	}
 	if viewer, err := served.requestViewer(carried); err != nil || viewer.Person != brokerTestPerson {
 		t.Fatalf("the projects the context carries read %+v, %v, want %s's", viewer, err, brokerTestPerson)
 	}

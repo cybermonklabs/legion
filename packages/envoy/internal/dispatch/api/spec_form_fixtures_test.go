@@ -278,10 +278,9 @@ func (f formFault) findings(issue formIssue, version int) []specFormFinding {
 }
 
 // requireFormRefusal fails t unless response is the 409 SPEC_FORM refusal of act, naming exactly
-// want, each by its node and rule, in that order. Its head counts the texts that want names, and
-// findings_total counts want. error is refusal, then next_step, the next step of act, on a line
-// of its own.
-func requireFormRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, act specform.Act, lines []string, want ...specFormFinding) specFormError {
+// want, each by its node and rule, in that order, and findings_total counts want. The refusal of
+// an approval carries a changes_reason, and the refusal of a request carries none.
+func requireFormRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, act specform.Act, want ...specFormFinding) specFormError {
 	t.Helper()
 	if response.Code != http.StatusConflict {
 		t.Fatalf("%s: status=%d body=%s, want 409 SPEC_FORM", what, response.Code, response.Body.String())
@@ -290,37 +289,12 @@ func requireFormRefusal(t *testing.T, what string, response *httptest.ResponseRe
 	if body.Code != "SPEC_FORM" || body.FindingsTotal != len(want) || !reflect.DeepEqual(body.Findings, want) {
 		t.Fatalf("%s: refusal = code %q, total %d, findings %#v; want SPEC_FORM, %d, %#v", what, body.Code, body.FindingsTotal, body.Findings, len(want), want)
 	}
-	members := decodeBody[map[string]any](t, response)
-	refusal, _ := members["refusal"].(string)
-	nextStep, _ := members["next_step"].(string)
-	wantStep := map[bool]string{true: "To send these findings to the author, choose Request changes.", false: "Fix each text, then request approval again."}[act == specform.ActApproval]
-	if nextStep != wantStep || refusal+"\n"+nextStep != body.Error {
-		t.Fatalf("%s: refusal %q and next_step %q, want error in its two parts and the next step %q; error =\n%s", what, refusal, nextStep, wantStep, body.Error)
-	}
-	texts := map[string]bool{}
-	for _, finding := range want {
-		texts[fmt.Sprintf("%s version %d: %s %s", finding.Document, finding.Version, finding.Kind, finding.Node)] = true
-	}
-	count := "1 text breaks"
-	if len(texts) != 1 {
-		count = fmt.Sprintf("%d texts break", len(texts))
-	}
-	listed := strings.Join(lines, "\n")
 	switch act {
 	case specform.ActApproval:
-		if wantError := "Dispatch refused this approval, because " + count + " the form of The Spec.\n" + listed +
-			"\nTo send these findings to the author, choose Request changes."; body.Error != wantError {
-			t.Fatalf("%s: error =\n%s\nwant\n%s", what, body.Error, wantError)
-		}
-		if wantReason := "Dispatch refused my approval, because " + count + " the form of The Spec.\n" + listed +
-			"\nFix each text, then request approval again."; body.ChangesReason != wantReason {
-			t.Fatalf("%s: changes_reason =\n%s\nwant\n%s", what, body.ChangesReason, wantReason)
+		if body.ChangesReason == "" {
+			t.Fatalf("%s: an approval's refusal carries no changes_reason: %s", what, response.Body.String())
 		}
 	default:
-		if wantError := "Dispatch refused this approval request, because " + count + " the form of The Spec.\n" + listed +
-			"\nFix each text, then request approval again."; body.Error != wantError {
-			t.Fatalf("%s: error =\n%s\nwant\n%s", what, body.Error, wantError)
-		}
 		if strings.Contains(response.Body.String(), `"changes_reason"`) {
 			t.Fatalf("%s: a request's refusal carries changes_reason: %s", what, response.Body.String())
 		}

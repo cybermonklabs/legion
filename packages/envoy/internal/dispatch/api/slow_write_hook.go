@@ -134,16 +134,3 @@ func (s *server) waitSlowWrite(ctx context.Context, route string, arm *slowWrite
 	record.waited.Add(int64(clock.Now().Sub(entered)))
 	return goesOn
 }
-
-// slowWriteRunsOn answers what the hook did on route: how many runs entered its delay branch and
-// what they waited there altogether. A route the hook never delayed answers no runs and no time,
-// so a caller reads the same thing whether the route was never armed or was armed and the hook
-// never reached.
-func (s *server) slowWriteRunsOn(route string) (runs int64, waited time.Duration) {
-	held, kept := s.slowWriteRuns.Load(route)
-	if !kept {
-		return 0, 0
-	}
-	record := held.(*slowWriteRecord)
-	return record.runs.Load(), time.Duration(record.waited.Load())
-}

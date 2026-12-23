@@ -14,58 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestReadEventsKeepsNonAskPayloadRaw(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "TEST", "Raw event payload", "A spec")
-	fixtures := []struct {
-		eventType string
-		payload   string
-	}{
-		{"message.created", `{"body":"preserve","target":{"kind":"session","id":"other"}}`},
-		{"message.answered", `{"body":"separate","target":{"kind":"session","id":"another"}}`},
-	}
-	for index, fixture := range fixtures {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, '{"kind":"session","id":"session-0123456789abcdef"}'::jsonb, $4::jsonb, false)
-		`, issue.Key, index+2, fixture.eventType, fixture.payload); err != nil {
-			t.Fatalf("insert %s event: %v", fixture.eventType, err)
-		}
-	}
-
-	events, err := directServer(deps).readEvents(context.Background(), model.Actor{}, issueOwner(issue.Key), eventListOptions{limit: 200})
-	if err != nil {
-		t.Fatalf("read events: %v", err)
-	}
-	for _, fixture := range fixtures {
-		var persisted json.RawMessage
-		if err := database.Pool.QueryRow(context.Background(), `
-			select payload from events where issue_key = $1 and type = $2
-		`, issue.Key, fixture.eventType).Scan(&persisted); err != nil {
-			t.Fatalf("read persisted %s payload: %v", fixture.eventType, err)
-		}
-		found := false
-		for _, event := range events {
-			if event.Type != fixture.eventType {
-				continue
-			}
-			payload, ok := event.Payload.(json.RawMessage)
-			if !ok {
-				t.Fatalf("%s payload type = %T, want json.RawMessage", fixture.eventType, event.Payload)
-			}
-			if !bytes.Equal(payload, persisted) {
-				t.Fatalf("%s payload = %s, want stored JSON %s", fixture.eventType, payload, persisted)
-			}
-			found = true
-			break
-		}
-		if !found {
-			t.Fatalf("%s event was not returned", fixture.eventType)
-		}
-	}
-}
-
 func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)

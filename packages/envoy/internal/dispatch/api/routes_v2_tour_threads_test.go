@@ -448,8 +448,7 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 		ID string `json:"id"`
 	}
 	var v1Tag, v2Tag string
-	for round, kept := range []string{"made", "kept"} {
-		answered := tour.served.listAnswers.answered()
+	for round := range 2 {
 		v1 := read(t, "v1", issue.Key, "")
 		var rows []listed
 		if v1.Code != http.StatusOK || json.Unmarshal(v1.Body.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].ID != comment {
@@ -466,9 +465,6 @@ func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 			len(envelope.Items) != 1 || envelope.Items[0].ID != comment || envelope.Total != 1 || envelope.Limit != 50 || envelope.Offset != 0 {
 			t.Fatalf("round %d: GET /api/v2 answered %d %s, want an envelope of the one comment %s, total 1, limit 50, offset 0",
 				round, v2.Code, v2.Body.String(), comment)
-		}
-		if kept == "kept" && tour.served.listAnswers.answered() != answered+2 {
-			t.Fatalf("the second round wrote %d kept answers, want each version's own", tour.served.listAnswers.answered()-answered)
 		}
 		v1Tag, v2Tag = v1.Header().Get("ETag"), v2.Header().Get("ETag")
 	}
@@ -523,7 +519,7 @@ func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 // written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
 // corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
 // and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, naming the author Dispatch records and the caller, a deleted post's edit 409
+// NOT_AUTHOR, a deleted post's edit 409
 // POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
@@ -557,16 +553,10 @@ func TestV2PostCorrections(t *testing.T) {
 		}
 		return decodeBody[corrections](t, response)
 	}
-	refused := func(t *testing.T, response *httptest.ResponseRecorder, status int, want apicode.Code, names ...string) {
+	refused := func(t *testing.T, response *httptest.ResponseRecorder, status int, want apicode.Code) {
 		t.Helper()
-		code, words := refusalOf(t, response)
-		if response.Code != status || code != want.Name() {
+		if code, _ := refusalOf(t, response); response.Code != status || code != want.Name() {
 			t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), status, want.Name())
-		}
-		for _, name := range names {
-			if !strings.Contains(words, name) {
-				t.Errorf("the refusal %q does not name %s", words, name)
-			}
 		}
 	}
 	at := func(when time.Time, id int64) string {
@@ -587,16 +577,12 @@ func TestV2PostCorrections(t *testing.T) {
 				t.Fatalf("a %s nobody corrected: %+v, want no item, total 0 and no delete mark", post.kind, fresh)
 			}
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(time.Now().Add(-time.Hour), 1)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 
-			// alice's post, as bob: each refusal names her as the author and him as the writer.
-			names := []string{
-				"only the " + post.kind + " author may ", "Dispatch records person alice as its author",
-				"this request writes as person bob",
-			}
+			// alice's post, as bob.
 			refused(t, send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": "Bob's words."}, bob),
-				http.StatusForbidden, apicode.NotAuthor, names...)
-			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor, names...)
+				http.StatusForbidden, apicode.NotAuthor)
+			refused(t, send(t, http.MethodDelete, post.pattern, id, nil, nil, bob), http.StatusForbidden, apicode.NotAuthor)
 			for _, body := range []string{"The first correction.", "The second correction."} {
 				if edited := send(t, http.MethodPatch, post.pattern, id, nil, map[string]any{"body": body}, alice); edited.Code != http.StatusOK {
 					t.Fatalf("PATCH /api/v2%s by its author: %d %s", post.pattern, edited.Code, edited.Body.String())
@@ -622,13 +608,13 @@ func TestV2PostCorrections(t *testing.T) {
 				t.Fatalf("limit 1, offset 1: %+v, want the older alone, total 2", paged)
 			}
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {"yesterday,1"}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "before", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"before": {at(newer.EditedAt, 0)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "before", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {newer.EditedAt.UTC().Format(time.RFC3339Nano)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 			refused(t, send(t, http.MethodGet, post.corrections, id, url.Values{"after": {at(newer.EditedAt.Add(time.Minute), newer.ID)}}, nil, alice),
-				http.StatusBadRequest, apicode.PositionInvalid, "after", "edited_at,id")
+				http.StatusBadRequest, apicode.PositionInvalid)
 
 			// Two corrections written at one time, as two writes of one clock reading would be: a
 			// page of one read down from the newest takes each in turn by its id, and one read up

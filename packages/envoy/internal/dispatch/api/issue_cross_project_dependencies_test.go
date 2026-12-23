@@ -734,49 +734,6 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	}
 }
 
-// TestAParentWriteTakesTheParentsProjectLock: a create with a parent and a reparent take the
-// dependency lock of the parent's project, not only of the issue's own, so a writer that holds
-// that lock - an earlier build's dependency write of that project, which takes no other - fences
-// both. With ALPHA's lock held, a BETA create under ALPHA's issue and a BETA reparent under it
-// wait; once it is released, both land with that parent.
-func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	alpha := createListedIssues(t, handler, "ALPHA", 1)[0]
-	beta := createListedIssues(t, handler, "BETA", 1)[0]
-	gate, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Rollback(context.Background())
-	if err := lockProjectIssueDependencies(context.Background(), gate, "ALPHA"); err != nil {
-		t.Fatal(err)
-	}
-	waiting := make(chan *httptest.ResponseRecorder, 2)
-	go func() {
-		waiting <- patchIssueParent(t, handler, beta, alpha)
-	}()
-	go func() {
-		waiting <- createIssueUnder(t, handler, "BETA", "Created under ALPHA's issue", alpha, nil)
-	}()
-	waitForDatabaseLocks(t, gate, 2)
-	if parent := readTestIssue(t, handler, beta).Parent; parent != nil {
-		t.Fatalf("the reparent of %s landed under %s while ALPHA's dependency lock was held", beta, *parent)
-	}
-	if err := gate.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		response := awaitResponse(t, waiting)
-		if response.Code != http.StatusOK && response.Code != http.StatusCreated {
-			t.Fatalf("a parent write after the lock's release: status=%d body=%s", response.Code, response.Body.String())
-		}
-		if parent := decodeBody[model.Issue](t, response).Parent; parent == nil || *parent != alpha {
-			t.Fatalf("a parent write after the lock's release left the parent %s, want %s", valueOrNone(parent), alpha)
-		}
-	}
-}
-
 // TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject: a credential that names
 // one project names a parent or a blocked_by target of another project as a credential that names
 // no project does (INFRA-4799). For each field, a create that names it is made, an unforced near

@@ -2,21 +2,9 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 )
-
-// How a14's three shapes are built: the seeding statements, the counts every shape is held to
-// before anything is timed, and the rows the measurement names - the 120 a dismissal takes, the
-// unread ones a Mark all read marks, and the cursor a page 50,000 deep resumes from. The counts,
-// the ages and the bodies these write are api/inbox_dismissed_scale_test.go's, with the
-// measurement itself; the plans are api/inbox_dismissed_scale_plan_test.go's.
-//
-// It is a file of its own because none of it is the measurement: a reader checking what a14
-// measures and what it holds each number to reads the one file, and a reader asking what was in
-// the database when it did reads this one. Both run only under LEGION_SCALE_TEST, since nothing
-// here is called unless TestDismissedScaleHoldsTheInboxsReads runs.
 
 // seedDismissedScale builds one shape: a server on a database of its own, whose every connection
 // records what a marked request sends (dismissedScaleTrace), the pile it was asked for, the 600 undismissed threads with 300 unread among them, and the 1,000 unread threads the
@@ -64,12 +52,6 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	}
 
 	assertDismissedScaleSeed(t, shape)
-	shape.dismissRows = dismissedScaleDismissTargets(t, shape)
-	shape.unreadThreads = dismissedScaleUnreadThreads(t, shape)
-	shape.unreadReplies = dismissedScaleUnreadAgentReplies(t, shape)
-	if replies+agents > dismissedScaleCursorDepth {
-		shape.deepCursor = dismissedScaleDeepCursor(t, shape)
-	}
 	t.Logf("seeded %s in %s: %d dismissed Reply threads, %d dismissed Agent threads, %d in the Inbox (%d unread)",
 		name, time.Since(started).Round(time.Millisecond), replies, agents,
 		dismissedScaleInboxRows(), dismissedScaleUnreadRows())
@@ -284,77 +266,6 @@ func assertDismissedScaleSeed(t *testing.T, shape *dismissedScaleShape) {
 			t.Fatalf("%s on %s answered total=%d, want %d", state.query, shape.name, page.Total, state.total)
 		}
 	}
-}
-
-// dismissedScaleDismissTargets is the 120 rows one dismissal names: threads the seed marked read
-// and left in the Inbox, so dismissing and restoring them 20 times moves no read mark and leaves
-// every other operation's answer the same.
-func dismissedScaleDismissTargets(t *testing.T, shape *dismissedScaleShape) []string {
-	t.Helper()
-	threads := dismissedScaleStrings(t, shape, `
-		select thread_id::text from user_threads
-		where login = $1 and dismissed_at is null and not unread
-		order by thread_id
-		limit `+fmt.Sprint(dismissedScaleDismissRows), dismissedScaleLogin)
-	if len(threads) != dismissedScaleDismissRows {
-		t.Fatalf("found %d read threads to dismiss on %s, want %d", len(threads), shape.name, dismissedScaleDismissRows)
-	}
-	return threads
-}
-
-// dismissedScaleUnreadThreads and dismissedScaleUnreadAgentReplies are what one Mark all read
-// marks, which the run after it puts back.
-func dismissedScaleUnreadThreads(t *testing.T, shape *dismissedScaleShape) []string {
-	t.Helper()
-	threads := dismissedScaleStrings(t, shape, `
-		select thread_id::text from user_threads where login = $1 and unread order by thread_id
-	`, dismissedScaleLogin)
-	want := dismissedScaleInboxReplies - dismissedScaleReadReplies + dismissedScaleMarkAll
-	if len(threads) != want {
-		t.Fatalf("found %d unread threads on %s, want %d", len(threads), shape.name, want)
-	}
-	return threads
-}
-
-func dismissedScaleUnreadAgentReplies(t *testing.T, shape *dismissedScaleShape) []string {
-	t.Helper()
-	replies := dismissedScaleStrings(t, shape, `
-		select reply.id::text
-		from messages reply
-		join messages root on root.id = reply.in_reply_to
-		where root.body like $2
-		  and not exists (
-			select 1 from user_agent_reply_read r where r.login = $1 and r.reply_id = reply.id
-		  )
-		order by reply.id
-	`, dismissedScaleLogin, dismissedScaleAgentInboxLabel+" ask %")
-	want := dismissedScaleInboxAgents - dismissedScaleReadAgents
-	if len(replies) != want {
-		t.Fatalf("found %d unread agent replies on %s, want %d", len(replies), shape.name, want)
-	}
-	return replies
-}
-
-// dismissedScaleDeepCursor is the cursor a page 50,000 rows deep resumes from: the row at that
-// depth of the merged order both halves answer in, read the way the route merges them - newest
-// dismissal first, ties by id descending.
-func dismissedScaleDeepCursor(t *testing.T, shape *dismissedScaleShape) string {
-	t.Helper()
-	var at time.Time
-	var id string
-	if err := shape.database.Pool.QueryRow(context.Background(), `
-		select at, id from (
-			select dismissed_at as at, thread_id::text as id from user_threads
-			where login = $1 and dismissed_at is not null
-			union all
-			select dismissed_at, message_id::text from user_agent_thread_dismissed where login = $1
-		) dismissed
-		order by at desc, id desc
-		offset $2::int limit 1
-	`, dismissedScaleLogin, dismissedScaleCursorDepth-1).Scan(&at, &id); err != nil {
-		t.Fatalf("read the cursor %d deep: %v", dismissedScaleCursorDepth, err)
-	}
-	return at.UTC().Format(time.RFC3339Nano) + "," + id
 }
 
 func dismissedScaleStrings(t *testing.T, shape *dismissedScaleShape, statement string, args ...any) []string {

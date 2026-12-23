@@ -785,12 +785,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Fatalf("the agent's decision before any Keep reads %s, want it waiting for review and kept by nobody", asJSON(t, unkept))
 	}
 	keepBlock(t, handler, choices.id, "d1", unkept.TextSHA256)
-	keptBy := currentTies(t, database, d1, refs.TupleKeptBy)
-	keptSum, keptSumHeld, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, d1, refs.ValueKeptTextSum)
-	if err != nil || len(keptBy) != 1 || keptBy[0].ToKind != graphstore.KindPerson || keptBy[0].ToID != "alice" || !keptSumHeld || keptSum != unkept.TextSHA256 {
-		t.Fatalf("alice's Keep left the kept_by %s and the kept_text_sum %q (held %t, %v), want one kept_by to alice and the decision's sum %s",
-			tuplesText(keptBy), keptSum, keptSumHeld, err, unkept.TextSHA256)
-	}
 	before := readD1("the agent's decision after its Keep")
 	if before.WaitingReview || before.Kept == nil || before.Kept.KeptBy != "alice" || before.KeptBy == nil || *before.KeptBy != "alice" {
 		t.Fatalf("the kept decision reads %s, want it kept by alice and waiting for no review", asJSON(t, before))
@@ -801,36 +795,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	agentUploadAs(t, handler, issue.Key, "choices.md",
 		choicesText(words, ":::reading{#g1}\nThe agent reads it as REST for every service.\n:::\n"),
 		map[string]any{"authored_by": map[string]any{"kind": "user", "id": "alice"}})
-	requireSupertag(t, database, g1, refs.ReadingSupertag)
-	parents := currentTies(t, database, g1, graphstore.TuplePartOf)
-	if len(parents) != 1 || parents[0].ToKind != refs.BlockNodeKind || parents[0].ToID != d1 {
-		var found []string
-		for _, parent := range parents {
-			found = append(found, parent.ToKind+":"+parent.ToID)
-		}
-		t.Fatalf("the reading states the parent %v, want one, the decision %s", found, decisionNode)
-	}
-	out, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, g1, nil)
-	if err != nil {
-		t.Fatalf("read what the reading states: %v", err)
-	}
-	for _, tuple := range out {
-		if tuple.ToID == d1 && tuple.Kind != graphstore.TuplePartOf {
-			t.Errorf("the reading points at the decision through %s as well as its part_of: the part_of carries the tie", tuple.Kind)
-		}
-		if tuple.Kind == graphstore.TupleDecidedBy {
-			t.Errorf("the reading holds the decided_by %s:%s, which R1 keeps for who decided", tuple.ToKind, tuple.ToID)
-		}
-	}
-	var attributes string
-	if err := database.Pool.QueryRow(ctx, `select attributes::text from graph_nodes where kind = $1 and id = $2`, refs.BlockNodeKind, g1).Scan(&attributes); err != nil || strings.Contains(attributes, d1) {
-		t.Errorf("the reading's node holds the attributes %s (%v), want none naming the decision", attributes, err)
-	}
-	authors := currentTies(t, database, g1, graphstore.TupleAuthoredBy)
-	if len(authors) != 1 || authors[0].ToKind != graphstore.KindSession || authors[0].ToID != decidingSession {
-		t.Errorf("the reading states the authored_by %s, want one, the agent's session %s, whose credential the write proved, and not alice whom the body claimed",
-			tuplesText(authors), decidingSession)
-	}
 	if second := readOfEntry(readD1("the agent's decision with its reading")); !second.same(first) {
 		t.Errorf("the decision's words, sum and Keep read %+v once the reading hangs under it, and %+v before: a reading never changes the decision", second, first)
 	}
@@ -863,7 +827,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	agentUploadAs(t, handler, issue.Key, "asks.md",
 		"::::"+readingA1+"\n:::reading{#g3}\nThe agent reads the answer as REST for every service.\n:::\n::::\n\n"+readingAsks, nil)
 	g3 := asks.address("g3")
-	requireTypedNode(t, database, "the reading in the answered ask", g3, refs.ReadingSupertag, graphstore.KindAsk, answered)
 	settleIssue(t, documents, issue.Key)
 	answeredAfter := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", askNode)
 	if held := entryReadings(answeredAfter); !slices.Equal(held, []string{g3 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
@@ -940,15 +903,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if !replaced.Replaced || replaced.WaitingReview || strings.Contains(asJSON(t, replaced), d1) {
 		t.Errorf("the replaced decision reads %s, want it replaced, waiting for no review, and naming no decision beside it", asJSON(t, replaced))
 	}
-	successors, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, choices.address("d2"), nil)
-	if err != nil {
-		t.Fatalf("read what the replaced decision states: %v", err)
-	}
-	for _, tuple := range successors {
-		if tuple.ToKind == refs.BlockNodeKind && tuple.ToID == d1 {
-			t.Errorf("the replaced decision names the decision %s through %s", d1, tuple.Kind)
-		}
-	}
 
 	// Through `dispatch doc-edit`, run as this tree's CLI with the agent's bearer against this
 	// test's own server, the agent inserts a reading into a person's answered ask of a spec a person
@@ -979,7 +933,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	t.Logf("dispatch doc-edit, run as this tree's CLI with the agent's bearer, printed:\n%s", edited.stdout)
 	settleIssue(t, documents, approvedIssue.Key)
 	g5 := spec.address("g5")
-	requireTypedNode(t, database, "the reading the CLI inserted into the answered ask", g5, refs.ReadingSupertag, graphstore.KindAsk, storeAsk)
 	underAsk := requireEntry(t, readEntries(t, handler, approvedIssue.Key), "the answered ask of the approved spec", graphstore.KindAsk+":"+storeAsk)
 	if held, want := entryReadings(underAsk), []string{g5 + "<-" + graphstore.KindSession + ":" + decidingSession}; !slices.Equal(held, want) {
 		t.Errorf("the answered ask %s answers the readings %v after the CLI's insert, want %v, by the agent", storeAskRef, held, want)

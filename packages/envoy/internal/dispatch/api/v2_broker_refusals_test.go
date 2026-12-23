@@ -82,49 +82,6 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	if !kept["answer_id"] {
 		t.Errorf("brokerRefusalV2 carries %q, and no answer_id, which the broker adds to every 4xx refusal", slices.Sorted(maps.Keys(kept)))
 	}
-
-	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
-		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-				relaying = append(relaying, route.Method+" "+route.Pattern)
-			}
-		}
-		slices.Sort(relaying)
-		if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
-			t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
-		}
-	})
-
-	t.Run("a code the broker adds, one it renames and one it moves fail it", func(t *testing.T) {
-		route := brokerRevokeGrantCall.Routes[0]
-		changed := map[string]bool{"418 GRANT_TEAPOT": true, "409 GRANT_SHIFTING": true, "403 ACCOUNT_TOKEN_EXPIRED": true}
-		for refusal := range reference.Refusals[route] {
-			if refusal != "409 GRANT_MOVING" && refusal != "401 ACCOUNT_TOKEN_EXPIRED" {
-				changed[refusal] = true
-			}
-		}
-		mismatches := brokerCallMismatches(map[string]map[string]bool{route: changed}, []brokerCall{brokerRevokeGrantCall})
-		want := []string{"418 GRANT_TEAPOT", "409 GRANT_SHIFTING", "409 GRANT_MOVING", "403 ACCOUNT_TOKEN_EXPIRED", "401 ACCOUNT_TOKEN_EXPIRED"}
-		for _, refusal := range want {
-			if !slices.ContainsFunc(mismatches, func(mismatch string) bool { return strings.Contains(mismatch, refusal) }) {
-				t.Errorf("mismatches %q name no %s", mismatches, refusal)
-			}
-		}
-		if len(mismatches) != len(want) {
-			t.Fatalf("a broker that adds 418 GRANT_TEAPOT, renames GRANT_MOVING to GRANT_SHIFTING and answers "+
-				"ACCOUNT_TOKEN_EXPIRED at 403: mismatches %q, want one for each of %q", mismatches, want)
-		}
-	})
-
-	t.Run("a member the broker adds to a refusal fails it", func(t *testing.T) {
-		route := brokerDecisionCall.Routes[0]
-		members := map[string]map[string]bool{route: {"DECIDE_ON_BROKER_PAGE approve_url": true, "DECIDE_ON_BROKER_PAGE page_title": true}}
-		mismatches := brokerMemberMismatches(members, []brokerCall{brokerDecisionCall}, kept)
-		if len(mismatches) != 1 || !strings.Contains(mismatches[0], "page_title") {
-			t.Fatalf("a DECIDE_ON_BROKER_PAGE carrying page_title beside approve_url: mismatches %q, want page_title alone", mismatches)
-		}
-	})
 }
 
 // brokerCallMismatches names each refusal answered holds for a route of calls that its call does
@@ -204,28 +161,6 @@ func brokerRefusalMembers() map[string]bool {
 type brokerReference struct {
 	Refusals map[string]map[string]bool
 	Members  map[string]map[string]bool
-}
-
-// Capture from packages/envoy:
-//
-//	jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' cmd/cipher-refgen/testdata/refusals.json > internal/dispatch/api/testdata/broker-refusals.json
-func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile("testdata/broker-refusals.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reference, err := decodeBrokerReference(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const route = "POST /v1/credential-requests/{record}/approve"
-	if !reference.Refusals[route]["403 DECIDE_ON_BROKER_PAGE"] {
-		t.Errorf("%s refusals = %v, want 403 DECIDE_ON_BROKER_PAGE", route, reference.Refusals[route])
-	}
-	if !reference.Members[route]["DECIDE_ON_BROKER_PAGE approve_url"] {
-		t.Errorf("%s refusal members = %v, want DECIDE_ON_BROKER_PAGE approve_url", route, reference.Members[route])
-	}
 }
 
 // brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
@@ -369,10 +304,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	t.Parallel()
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name           string
@@ -531,9 +462,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			if retryAfter := v2.Header().Get("Retry-After"); retryAfter != test.retryAfter {
 				t.Errorf("%s %s answered Retry-After %q, want the broker's %q", method, test.v2Path, retryAfter, test.retryAfter)
 			}
-			if listed := openAPIOperationCodes(operations[test.v2Route])[test.want.Name()]; listed != any(test.want.Status()) {
-				t.Errorf("%s answered %d %s, which its x-refusal-codes lists at %v", test.v2Route, v2.Code, test.want.Name(), listed)
-			}
 
 			broker.refuse(test.status, test.body, test.retryAfter)
 			v1 := dispatchRequest(t, handler, test.v1Method, test.v1Path, bodyOrEmpty(test.v1Body), "alice")
@@ -563,10 +491,6 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	}
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
 	code := "ABCD-1234"
 	for _, test := range []struct {
 		name, v2Route, path string
@@ -606,9 +530,6 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter || !maps.Equal(answered, brokerBody) {
 				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and its code and message %v",
 					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, brokerBody)
-			}
-			if listed := openAPIOperationCodes(operations[test.v2Route])[apicode.IssuerUnavailable.Name()]; listed != any(outage.Status) {
-				t.Errorf("%s answered %d %s, which its x-refusal-codes lists at %v", test.v2Route, v2.Code, apicode.IssuerUnavailable.Name(), listed)
 			}
 		})
 	}

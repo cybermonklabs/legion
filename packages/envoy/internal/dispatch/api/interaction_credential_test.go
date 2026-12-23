@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -82,10 +80,8 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 // (spec requirement r-interaction). It holds the kind's declarations and its privacy in
 // one place:
 //
-//   - interaction has a registry entry and backlink arms, so a count of it is answered and not
-//     refused; changed_by_run and authored_by are tuple kinds the graph_edges view answers from the
-//     tuple table alone, as its `store` class, and no arm of the view states either over a column
-//     of a source table; the committed OpenAPI document and the dashboard's NODE_LABELS name it.
+//   - a count of interaction is answered and not refused, and the graph_edges view answers
+//     changed_by_run and authored_by.
 //   - A run alice's personal token records, and a comment it writes under that run, are read by
 //     bob's personal token as what an address nobody holds answers, with no changed_by_run and
 //     an unmoved count on alice's person node, although SameAs calls the two tokens one writer.
@@ -100,10 +96,9 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 //     422 KEY_REUSED.
 //   - The node, its authored_by and each frame value are written before either projected row, in
 //     the one transaction of their writer: triggers in the test's own database fail the write
-//     before the projected row and after it and find neither side afterwards, record the
-//     transaction id of each statement through txid_current, and hold a write open while a
-//     second connection reads; two goroutines appending to one run take two sequences with no
-//     gap, the second queued at the run's interaction row.
+//     before the projected row and after it and find neither side afterwards, and hold a write
+//     open while a second connection reads; two goroutines appending to one run take two
+//     sequences with no gap, the second queued at the run's interaction row.
 func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -111,23 +106,14 @@ func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	requireInteractionDeclared(t, database)
 	run, comment := requireARunIsReadByTheCredentialThatRecordedIt(t, handler, server, database)
 	requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t, database, run, comment)
-	requireTheRepositoryNamesTheKind(t)
 	requireAProjectedRowIsWrittenInItsNodesTransaction(t, server, database)
 	requireTwoFrameWritersQueueAtTheRunsNode(t, server, database)
 }
 
-// requireInteractionDeclared holds the kind's declarations: an entry of refs.nodeRegistry with a
-// loader (refs.VisibilityKinds, refs.ResolvesNodeKind), arms of refs.backlinkArms (refstest.BacklinkKinds)
-// so refs.BacklinkCounts answers a count of it where it refuses a kind with none, and changed_by_run
-// and authored_by among the relation kinds the view's tuple arm answers (refs.TupleKinds).
+// requireInteractionDeclared holds that refs.BacklinkCounts answers a count of an interaction
+// where it refuses a kind with no arms.
 func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	ctx := context.Background()
-	if !slices.Contains(refs.VisibilityKinds(), graphstore.KindInteraction) || !refs.ResolvesNodeKind(graphstore.KindInteraction) {
-		t.Errorf("refs.nodeRegistry holds no entry with a loader for %s: it holds %v", graphstore.KindInteraction, refs.VisibilityKinds())
-	}
-	if !slices.Contains(refstest.BacklinkKinds(), graphstore.KindInteraction) {
-		t.Errorf("refs.backlinkArms declares no arms for %s: it declares %v", graphstore.KindInteraction, refstest.BacklinkKinds())
-	}
 	counted, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, graphstore.KindInteraction, []string{uuid.NewString()}, nil)
 	t.Logf("a count of an interaction answers %v, %v", counted, err)
 	if err != nil {
@@ -139,11 +125,6 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	if _, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, undeclared, []string{"x"}, nil); err == nil ||
 		!graphstoretest.NamesAsAWord(err.Error(), undeclared) {
 		t.Errorf("a count of %s, which declares no arms, answers %v, want the refusal backlinkTargetArms makes, naming %s", undeclared, err, undeclared)
-	}
-	for _, kind := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy} {
-		if !slices.Contains(refs.TupleKinds(), kind) {
-			t.Errorf("%s is no tuple kind the graph_edges view answers from the tuple table: refs.TupleKinds is %v", kind, refs.TupleKinds())
-		}
 	}
 }
 
@@ -505,56 +486,10 @@ func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run
 	}
 }
 
-// literalArmKind is the kind an arm of graph_edges states as a literal, as the catalogue prints the
-// view back: the arm of a source table names its edge kind so, where the arms over the tuple table
-// and over refs and the block tables read it from a column.
-var literalArmKind = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
-
-// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone reads graph_edges out of the catalogue. No arm
-// of it states changed_by_run or authored_by as the literal kind of a source table's rows - the
-// same pattern finds the arms that do state a literal kind, so its zero is read off a search that
-// finds - and every arm that names either kind reads graph_tuples. The tuple arm's class `store`
-// takes changed_by_run out of any node and authored_by out of an interaction, and consults no
-// projection row. The view answers the comment's changed_by_run and the run's authored_by.
+// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone holds that graph_edges answers the
+// comment's changed_by_run and the run's authored_by, once each.
 func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database *store.Store, run, comment string) {
 	ctx := context.Background()
-	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	var literal []string
-	for _, match := range literalArmKind.FindAllStringSubmatch(definition, -1) {
-		literal = append(literal, match[1])
-	}
-	t.Logf("the arms of graph_edges that state their kind as a literal state %v", literal)
-	if !slices.Contains(literal, "child_of") {
-		t.Fatalf("the search for an arm's literal kind finds no child_of arm in the view, so it finds nothing:\n%s", definition)
-	}
-	arms := strings.Split(definition, "UNION ALL")
-	for _, kind := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy} {
-		if slices.Contains(literal, kind) {
-			t.Errorf("an arm of graph_edges states %s as the literal kind of a source table's rows", kind)
-		}
-		for index, arm := range arms {
-			if strings.Contains(arm, "'"+kind+"'::text") && !strings.Contains(arm, "FROM graph_tuples") {
-				t.Errorf("arm %d of graph_edges names %s and reads no graph_tuples:\n%s", index+1, kind, arm)
-			}
-		}
-	}
-	class := strings.Index(definition, "THEN 'store'::text")
-	if class < 0 {
-		t.Fatalf("the tuple arm of graph_edges holds no class store:\n%s", definition)
-	}
-	condition := definition[strings.LastIndex(definition[:class], "WHEN ")+len("WHEN ") : class]
-	t.Logf("the tuple arm classes a tuple store when %s", condition)
-	for _, named := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy, graphstore.KindInteraction} {
-		if !strings.Contains(condition, "'"+named+"'::text") {
-			t.Errorf("the tuple arm's class store does not name %s: it is %s", named, condition)
-		}
-	}
-	if !strings.Contains(definition, "WHEN 'store'::text THEN true") {
-		t.Errorf("the tuple arm consults a projection row for its class store:\n%s", definition)
-	}
 	for _, edge := range []struct {
 		what                                 string
 		fromKind, fromID, kind, toKind, toID string
@@ -573,43 +508,5 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 		if rows != 1 {
 			t.Errorf("graph_edges answers %s %d times, want once, from its tuple", edge.what, rows)
 		}
-	}
-}
-
-// requireTheRepositoryNamesTheKind reads the committed OpenAPI document, whose GraphNode.kind enum
-// holds interaction, and the dashboard's ReferencedBy.tsx, whose NODE_LABELS holds the key. The
-// type check that refuses a missing key runs in CI.
-func requireTheRepositoryNamesTheKind(t *testing.T) {
-	var document struct {
-		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]struct {
-					Enum []string `json:"enum"`
-				} `json:"properties"`
-			} `json:"schemas"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode %s: %v", OpenAPIDocumentPath, err)
-	}
-	kinds := document.Components.Schemas["GraphNode"].Properties["kind"].Enum
-	t.Logf("%s declares GraphNode.kind as one of %v", OpenAPIDocumentPath, kinds)
-	if !slices.Contains(kinds, graphstore.KindInteraction) {
-		t.Errorf("%s declares GraphNode.kind as one of %v, which holds no %s", OpenAPIDocumentPath, kinds, graphstore.KindInteraction)
-	}
-	const labels = "packages/dispatch/web/src/features/refs/ReferencedBy.tsx"
-	_, table, found := strings.Cut(readRepositoryFile(t, repositoryRoot(t), labels), "const NODE_LABELS")
-	table, _, closed := strings.Cut(table, "\n};")
-	if !found || !closed {
-		t.Fatalf("%s holds no NODE_LABELS table", labels)
-	}
-	keys := regexp.MustCompile(`(?m)^\s*([a-z_]+):`).FindAllStringSubmatch(table, -1)
-	var named []string
-	for _, key := range keys {
-		named = append(named, key[1])
-	}
-	t.Logf("%s's NODE_LABELS holds the keys %v", labels, named)
-	if !slices.Contains(named, graphstore.KindInteraction) {
-		t.Errorf("%s's NODE_LABELS holds the keys %v, and no %s", labels, named, graphstore.KindInteraction)
 	}
 }

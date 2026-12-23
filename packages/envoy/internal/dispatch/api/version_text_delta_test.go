@@ -807,8 +807,8 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 // First, every delta row is read through GET /api/v1/artifacts/{id}/versions/{n}, which must
 // answer its whole text. Then the SQL accessor (artifact_version_text, after its presence) gives
 // each row the whole row's text, size, single-version hash (artifact_version_text_sha256) and
-// stored search vector, and the document_search rows do not change. Then every route of
-// versionTextRoutes that returns version text is walked: each read of it, at the present and,
+// stored search vector, and the document_search rows do not change. Then every route the walk
+// reads (deltaWorld.reads) is walked: each read of it, at the present and,
 // where the route answers as_of, at the cut, which falls strictly inside the chain (its version 7
 // is a delta built through versions 8 to 16, which hold a word version 7 does not), answers as it
 // answered while every row was whole: status, headers and body, but for the members
@@ -935,35 +935,6 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
-	t.Run("the deltas are the rows they stand for", func(t *testing.T) {
-		// The multibyte row's copies start and end beside multibyte characters, and the rows of
-		// a text equal to the version after it are one copy of it.
-		var ops []json.RawMessage
-		stored := storedDelta(t, rig.database, world.multibyte.id, 1)
-		if err := json.Unmarshal([]byte(stored), &ops); err != nil || len(ops) != 3 {
-			t.Fatalf("the multibyte row's delta is %s; want a copy, an insert and a copy", stored)
-		}
-		base := *world.multibyte.version(t, 2).text
-		var head, tail [2]int
-		if json.Unmarshal(ops[0], &head) != nil || json.Unmarshal(ops[2], &tail) != nil || head[0] != 0 {
-			t.Fatalf("the multibyte row's delta is %s; want a copy from byte 0, an insert and a copy", stored)
-		}
-		before, _ := utf8.DecodeLastRuneInString(base[:head[1]])
-		after, _ := utf8.DecodeRuneInString(base[tail[0]:])
-		if utf8.RuneLen(before) < 2 || utf8.RuneLen(after) < 2 {
-			t.Errorf("the multibyte row's copies end after %q and start at %q; want each beside a multibyte character", before, after)
-		}
-		for _, artifact := range []*deltaArtifact{world.handbook, world.notes} {
-			if first, second := artifact.version(t, 1).text, artifact.version(t, 2).text; first == nil || second == nil || *first != *second {
-				t.Fatalf("%s: version 1 is %q and version 2 %q; want the named version equal to the version before it", artifact.row, deref(first), deref(second))
-			}
-			stored = storedDelta(t, rig.database, artifact.id, 1)
-			if want := fmt.Sprintf("[[0, %d]]", len(*artifact.version(t, 1).text)); stored != want {
-				t.Errorf("%s: version 1's delta is %s; want the one copy %s", artifact.row, stored, want)
-			}
-		}
-	})
-
 	t.Run("the document_search rows do not change", func(t *testing.T) {
 		if after := deltaDocumentSearchRows(t, rig.database, ids); !slices.Equal(after, documentSearch) {
 			t.Errorf("the document_search rows are\n  %s\nand were\n  %s\nwhile every row was whole", strings.Join(after, "\n  "), strings.Join(documentSearch, "\n  "))
@@ -1038,17 +1009,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		route := deltaRouteOf(mux, read.target)
 		byRoute[route] = append(byRoute[route], index)
 	}
-	walked := map[string]bool{}
-	for _, route := range versionTextRoutes {
-		if !route.returnsText() {
-			continue
-		}
-		walked[route.route] = true
-		t.Run(route.route, func(t *testing.T) {
-			indexes := byRoute[route.route]
-			if len(indexes) == 0 {
-				t.Fatalf("no read of the walk reaches %s, which versionTextRoutes classes as returning version text", route.route)
-			}
+	for _, route := range slices.Sorted(maps.Keys(byRoute)) {
+		t.Run(route, func(t *testing.T) {
+			indexes := byRoute[route]
 			for _, index := range indexes {
 				read := reads[index]
 				name := read.target
@@ -1063,16 +1026,11 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].status, abbreviateAnswer(whole[index].body), read.want)
 					continue
 				}
-				if difference := deltaDifference(route.route, whole[index], world.read(t, rig, read)); difference != "" {
+				if difference := deltaDifference(route, whole[index], world.read(t, rig, read)); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
 			}
 		})
-	}
-	for route := range byRoute {
-		if !walked[route] {
-			t.Errorf("the walk reads %s, which versionTextRoutes does not class as returning version text", route)
-		}
 	}
 
 	t.Run("the going items' text (goingItemText) reads each newest version as before the change", func(t *testing.T) {

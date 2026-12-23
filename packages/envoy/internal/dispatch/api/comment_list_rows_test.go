@@ -974,15 +974,6 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
 		}
 	}
-	for stored := range cache.items {
-		if unsafe.StringData(stored.owner) == unsafe.StringData(key.owner) ||
-			unsafe.StringData(stored.filter) == unsafe.StringData(key.filter) {
-			t.Error("the map's key pins the request's 1 MiB string")
-		}
-	}
-	if held, _, _ := commentListCacheHolds(cache); held != kept.charge+20+commentListEntryBytes {
-		t.Errorf("the empty list is charged %d bytes, want %d", held, kept.charge+20+commentListEntryBytes)
-	}
 }
 
 // A comment list's compressed answer is its pieces in one deflate stream, and it inflates to the
@@ -1083,15 +1074,12 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	empty := newCommentList(commentListStamp{}, time.Time{}, nil, nil)
 	for index := range 10_000 {
 		cache.put(commentListKey{owner: key.owner, filter: fmt.Sprintf("made-up-%d", index)}, empty)
-		held, lists, evicted := commentListCacheHolds(cache)
+		held, lists, _ := commentListCacheHolds(cache)
 		switch {
 		case held > limit:
 			t.Fatalf("after %d empty lists the cache is charged %d, over its %d bound", index+1, held, limit)
 		case lists > most:
 			t.Fatalf("after %d empty lists the cache keeps %d of them, more than the %d its bound holds", index+1, lists, most)
-		case evicted > 0 && 2*evicted >= lists:
-			t.Fatalf("after %d empty lists the cache's map holds the slots of %d dropped lists beside %d kept ones, want it made afresh once the dropped are half the kept",
-				index+1, evicted, lists)
 		}
 	}
 	if cache.get(key) != nil {

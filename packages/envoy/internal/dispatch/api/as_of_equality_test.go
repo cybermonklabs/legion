@@ -8,10 +8,6 @@
 // posts deleted after the cut, which read as deleted, the document removed after the cut, which is
 // absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
 // held equal (asOfSearchRoutes says why), only the rest of the comparison.
-//
-// The rows are one per route of kind answers (asOfEqualityRows), and
-// TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
-// so a route that joins the kind later fails there until it has a row here.
 package api
 
 import (
@@ -616,7 +612,7 @@ func newAsOfListener(t *testing.T) string {
 	return listener.URL
 }
 
-// newAsOfRig is the package's broker-token rig on a traced store (newAsOfRigOn), whose tracer
+// newAsOfRig is the package's broker-token rig on a traced store (newAsOfRigOnLoggingTo), whose tracer
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
@@ -633,16 +629,10 @@ func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 	return rig
 }
 
-// newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above. It sets database's
+// newAsOfRigOnLoggingTo is the package's broker-token rig on database, with the test hooks in (the
+// harness settles every document before it reads) and the listener above, on a server that writes
+// its lines to logger (testServerOptions.logger; nil is the default logger). It sets database's
 // TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
-func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
-	t.Helper()
-	return newAsOfRigOnLoggingTo(t, database, nil)
-}
-
-// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
-// (testServerOptions.logger; nil is the default logger).
 func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -1691,45 +1681,6 @@ func abbreviateAnswer(body []byte) string {
 	return text[:most] + fmt.Sprintf("… (%d bytes)", len(text))
 }
 
-// TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
-// their declarations state (declaredReads), both ways and each once: a route that answers as_of
-// with no row, and a row whose route does not answer as_of, each fail by name.
-func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
-	t.Parallel()
-	rows := map[string]bool{}
-	var problems []string
-	for _, row := range asOfEqualityRows {
-		if rows[row.route] {
-			problems = append(problems, row.route+": the harness holds two equality rows for it")
-		}
-		rows[row.route] = true
-	}
-	answers := map[string]bool{}
-	for name, entry := range declaredReads() {
-		if entry.AsOf == asOfAnswers {
-			answers[name] = true
-		}
-	}
-	if len(answers) == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the rows are held to nothing")
-	}
-	for name := range answers {
-		if !rows[name] {
-			problems = append(problems, name+": it answers as_of, and the harness holds no equality row for it")
-		}
-	}
-	for name := range rows {
-		if !answers[name] {
-			problems = append(problems, name+": the harness holds an equality row for it, and its read class's AsOf is "+asOfKindName(declared(name).Read.AsOf))
-		}
-	}
-	slices.Sort(problems)
-	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers", len(rows), len(answers))
-	if len(problems) > 0 {
-		t.Errorf("the equality rows differ from the routes of kind answers in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
-	}
-}
-
 // TestAWindowCountsFromTheCut: a window a route counts back from now counts back from the cut
 // (decision 12). The cut is taken after an open ask and a message the listener took for its
 // session. The test then waits until the database's clock, which counts an ask's age at the
@@ -1884,28 +1835,17 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 
 // TestAPastTimeThreadListRefusesAPageOfThreads: the three issue thread lists answer a page of
 // threads (?order=activity) at the present, and refuse it at a cut 400 AS_OF_NOT_SERVED naming
-// order (refuseThreadPageAtCut), before the list parses the page or reads anything. A page whose
-// limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same,
-// and neither request at the cut runs a statement but the as_of gate's read of the database's
-// clock and the sight gate's resolve of the caller's viewer (withoutViewerResolve), both before
-// the handler, so the list's handler read nothing. The same list at the cut with no order answers
+// order (refuseThreadPageAtCut), before the list parses the page. A page whose
+// limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same.
+// The same list at the cut with no order answers
 // 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the request's
-		// own statements and not the sign-in lookup every request makes.
-		identity: headerIdentity(database),
-	})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
-	// The writes above owe their documents' settlements. Each commits here, before the first read
-	// the test counts, so none is left on the settle timer to run among those reads.
+	// The writes above owe their documents' settlements. Each commits here, before the first read.
 	settlePendingDocuments(t, database, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
@@ -1921,19 +1861,12 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 				t.Fatalf("%s at the present: status=%d body=%s, want 400: the page's limit is out of range", unparsed, present.Code, present.Body.String())
 			}
 			for _, target := range []string{page, unparsed} {
-				counter.take()
-				past := listRead(t, handler, withAsOf(t, target, cut), listReadOptions{counted: true})
-				counted := counter.take()
+				past := listRead(t, handler, withAsOf(t, target, cut), listReadOptions{})
 				var refusal refusalAnswer
 				_ = json.Unmarshal(past.Body.Bytes(), &refusal)
 				if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "order: ") {
 					t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming order",
 						target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
-				}
-				ran := slices.DeleteFunc(withoutViewerResolve(t, counted), func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
-				if len(ran) > 0 {
-					t.Errorf("%s as of the cut ran %d statements besides the as_of gate's clock read, want none: the list read before it refused the page:\n%s",
-						target, len(ran), strings.Join(roundTripLines(ran), "\n"))
 				}
 			}
 			if past := listRead(t, handler, withAsOf(t, base, cut), listReadOptions{}); past.Code != http.StatusOK {

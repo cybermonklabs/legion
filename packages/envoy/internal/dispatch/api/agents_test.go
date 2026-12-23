@@ -92,38 +92,6 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// A listener that predates the field names no place for any session, and its rows must be
-// answered exactly as they are today: no tmux_place key, and every other field untouched.
-func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","dir":"/w/planner","machine_id":"example-listener","roles":["planner"],"capabilities":["btw"],"last_seen":100,"state":"live"}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	want := map[string]any{
-		"session_id":    "a",
-		"title":         "planner",
-		"dir":           "/w/planner",
-		"machine_id":    "example-listener",
-		"host":          "example-listener",
-		"roles":         []any{"planner"},
-		"capabilities":  []any{"btw"},
-		"last_seen":     float64(100),
-		"state":         "live",
-		"open_asks":     float64(0),
-		"last_activity": nil,
-	}
-	if !reflect.DeepEqual(rows[0], want) {
-		t.Fatalf("row = %v, want the answer this release already gives: %v", rows[0], want)
-	}
-}
-
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

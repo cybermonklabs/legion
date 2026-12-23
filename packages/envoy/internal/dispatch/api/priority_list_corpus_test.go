@@ -272,26 +272,6 @@ func seedListCorpus(t *testing.T) listCorpus {
 	return corpus
 }
 
-// buildListCorpus migrates the empty database databaseURL names, builds its search indexes as a
-// boot does after its migrations on a table this small (store.BuildSearchIndexes), and writes the
-// corpus into it (writeListCorpus).
-func buildListCorpus(t *testing.T, databaseURL string) error {
-	t.Helper()
-	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("open the list corpus template: %w", err)
-	}
-	defer database.Pool.Close()
-	if err := database.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate the list corpus template: %w", err)
-	}
-	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		return fmt.Errorf("build the search indexes on the list corpus template: %w", err)
-	}
-	return writeListCorpus(t, database)
-}
-
 // listCorpusAnalyzedAfter is how many issues the corpus copies before it analyzes embeddings.
 const listCorpusAnalyzedAfter = 1000
 

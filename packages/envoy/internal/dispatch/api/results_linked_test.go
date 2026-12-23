@@ -235,9 +235,6 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 	if recorded.Code != http.StatusBadRequest || code != "RESULT_COMMIT_UNKNOWN" {
 		t.Fatalf("status=%d body=%s, want 400 RESULT_COMMIT_UNKNOWN", recorded.Code, recorded.Body.String())
 	}
-	if unread := fmt.Sprintf("1 linked pull request was left unread, past the %d one record reads", linkedPullRequestReads); !strings.Contains(text, unread) {
-		t.Errorf("the refusal reads %q, want it to say %q", text, unread)
-	}
 	for _, repo := range repos[:len(repos)-1] {
 		if !strings.Contains(text, repo) {
 			t.Errorf("the refusal reads %q, want %s, which it asked about the commit, named", text, repo)

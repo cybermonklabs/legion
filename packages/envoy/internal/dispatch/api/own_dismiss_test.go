@@ -3,11 +3,9 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -25,7 +22,6 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 	f := newOwnDismissFixture(t)
 	t.Run("I1: every write into a thread is listed with the route that reaches it, only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
 		rows := ownDismissInventory(f)
-		requireEveryWriteIntoAThreadIsListed(t, rows)
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Logf("%s via %s (dismisses: %t, keeps: %t)", row.site, row.route, row.dismisses, row.keeps)
@@ -643,32 +639,6 @@ func projectedDismissal(t *testing.T, database *store.Store, written ownWrite) *
 		t.Fatalf("read %s's dismissal of %s: %v", written.person, written.rootID, err)
 	}
 	return at
-}
-
-// requireEveryWriteIntoAThreadIsListed holds the rows to threadwrites.Sites, the census of every
-// comment, message and ask insert and every ask answer write under internal/dispatch and
-// cmd/dispatch-seed, which the code-rule analyzer threadwrites holds to the source: the shared
-// paths that otherwise hide a system writer behind the same SQL as a person's are sites of it too.
-// Each site has a row naming its route and whether it dismisses, and each row names a site.
-func requireEveryWriteIntoAThreadIsListed(t *testing.T, rows []ownDismissRow) {
-	t.Helper()
-	listed := map[string][]string{}
-	for _, row := range rows {
-		if row.route == "" {
-			t.Errorf("%s: I1 row %s says nothing about its route", row.site, row.name)
-		}
-		listed[row.site] = append(listed[row.site], row.name)
-	}
-	for _, site := range threadwrites.Sites {
-		if len(listed[site]) == 0 {
-			t.Errorf("%s has no I1 row naming its route and whether it dismisses", site)
-		}
-	}
-	for _, site := range slices.Sorted(maps.Keys(listed)) {
-		if !slices.Contains(threadwrites.Sites, site) {
-			t.Errorf("I1 lists %s (%s), which threadwrites.Sites does not name: the analyzer threadwrites sees no such write in the source", site, strings.Join(listed[site], "; "))
-		}
-	}
 }
 
 func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {

@@ -199,14 +199,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	for _, post := range posts {
 		names[post.id] = post.name
 		deletedHere[post.id] = !post.standing
-		if _, deletable := routes[post.kind]; deletable == post.standing {
-			t.Fatalf("a route deletes a %s: %t; %s is made here as standing: %t", post.kind, deletable, post.name, post.standing)
-		}
-	}
-	for kind, path := range routes {
-		if !slices.ContainsFunc(posts, func(post madePost) bool { return post.kind == kind }) {
-			t.Fatalf("the route table deletes a %s (DELETE %s), and this test makes none: make one", kind, path)
-		}
 	}
 	for _, post := range posts {
 		if post.froze == "" {

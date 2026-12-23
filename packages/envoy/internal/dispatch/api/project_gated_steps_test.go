@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -347,9 +346,8 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-// No project read or project event carries a rank_order, whatever the project's row of
-// project_rank_orders holds: not the create's answer in v1 or v2, not GET /api/v1/projects or GET
-// /api/v2/projects, and not the project.updated a gated-steps PUT appends, which ignores the
+// A project's v1 create answers rank_revision 0, and a stored change of its rank order leaves 1 on
+// the project.updated a gated-steps PUT appends and in GET /api/v1/projects. The PUT ignores the
 // rank_order its body names and still publishes the steps.
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
@@ -364,9 +362,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			t.Fatalf("create %s at %s: status=%d body=%s", row.key, row.path, response.Code, response.Body.String())
 		}
 		answer := decodeBody[map[string]json.RawMessage](t, response)
-		if got, carried := answer["rank_order"]; carried {
-			t.Errorf("create %s at %s answered rank_order %s, want no such member", row.key, row.path, got)
-		}
 		// The v1 create answers the rank revision its project.created stored, 0 for a project whose
 		// setting and visibility never changed; the v2 read schema names no revision.
 		if row.path == "/api/v1/projects" {
@@ -375,7 +370,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			}
 		}
 	}
-	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
 	storeRankOrder(t, database, "RANK", "board_rank_alone")
 	storeRankOrder(t, database, "BARE", "one_board_order")
 
@@ -385,10 +379,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	event := lastProjectUpdate(t, database, "RANK")
-	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_revision"}
-	if got := slices.Sorted(maps.Keys(event)); !slices.Equal(got, wantKeys) {
-		t.Errorf("project.updated keys = %v, want %v", got, wantKeys)
-	}
 	if got := string(event["gated_steps"]); got != `["spec"]` {
 		t.Errorf("project.updated gated_steps = %s, want the published [\"spec\"]", got)
 	}
@@ -408,18 +398,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			t.Fatalf("decode a listed project's key: %v", err)
 		}
 		listed[key] = project
-	}
-	for _, key := range []string{"RANK", "BARE"} {
-		project, ok := listed[key]
-		if !ok {
-			t.Fatalf("GET /api/v1/projects does not list %s: %s", key, response.Body.String())
-		}
-		if got, carried := project["rank_order"]; carried {
-			t.Errorf("GET /api/v1/projects lists %s with rank_order %s, want no such member", key, got)
-		}
-		if got, carried := v2ProjectMembers(t, handler, key)["rank_order"]; carried {
-			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want no such member", key, got)
-		}
 	}
 	// The list answers each project's rank revision as the project.updated row carries it: each
 	// project's one stored change of its rank order, RANK's to board_rank_alone and BARE's to

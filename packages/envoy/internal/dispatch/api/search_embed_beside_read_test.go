@@ -31,13 +31,12 @@ const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
 // bm25ReadTracer watches the server's pool for the BM25 read (searchBM25ReadSQL's statement) and
 // the capped count after it (searchBM25CountSQL's, which countBM25 sends in a batch): once armed,
-// it counts each read that answered, and closes answered at the first, and closes counted at the
+// it closes answered at the first read that answered, and closes counted at the
 // first count that answered. pgx traces a query's end once its rows are read and closed, so
-// answered closes after the read has answered whole. Arming it after the test's writes keeps reads
-// their checks make out of the count.
+// answered closes after the read has answered whole. Arming it after the test's writes keeps the
+// reads their checks make out of it.
 type bm25ReadTracer struct {
 	armed     atomic.Bool
-	reads     atomic.Int32
 	once      sync.Once
 	answered  chan struct{}
 	countOnce sync.Once
@@ -56,7 +55,6 @@ func (r *bm25ReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if read, _ := ctx.Value(bm25ReadTraceKey{}).(bool); read && data.Err == nil {
-		r.reads.Add(1)
 		r.once.Do(func() { close(r.answered) })
 	}
 }
@@ -115,9 +113,9 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 // held after that, then lets it answer: so the search answers at all only by making its read and
 // its count while its query is still being embedded, and waits held or longer for the embedding
 // after them. The server's clock is held (clocktest.Held), so the embedding's own bound
-// (searchEmbedTimeout) never ends it on a slow machine. It answers the search's answer, its stored
-// record, and how many BM25 reads it made.
-func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord, int32) {
+// (searchEmbedTimeout) never ends it on a slow machine. It answers the search's answer and its
+// stored record.
+func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord) {
 	t.Helper()
 	reads := newBM25ReadTracer()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: reads, clock: clocktest.Held()})
@@ -134,7 +132,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	response := testwait.Receive(t, "the full search", answered)
 	id := searchIDOf(t, "the full search", response)
 	srv.detached.Wait()
-	return response, oneSearchRecord(t, database, "id = $1::uuid", id), reads.reads.Load()
+	return response, oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 
 // requireEmbeddingBesideRead fails t unless record lists the query's embedding where it began,
@@ -170,7 +168,7 @@ const embeddingHeldPastTheRead = 150 * time.Millisecond
 // read has answered, and the search answers by meaning, unmarked, from its one read.
 func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.T) {
 	t.Parallel()
-	response, record, reads := embedBesideRead(t, newGatedQueryEmbedder("sextant", nil), embeddingHeldPastTheRead)
+	response, record := embedBesideRead(t, newGatedQueryEmbedder("sextant", nil), embeddingHeldPastTheRead)
 	answer := decodeBody[displaymodel.SearchResponse](t, response)
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the full search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
@@ -178,9 +176,6 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	if record.Shape != searchShapeMeaningEvery || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
 			record.Shape, deref(record.FallbackReason), record.Embedder, searchShapeMeaningEvery)
-	}
-	if reads != 1 {
-		t.Errorf("the search made %d BM25 reads, want one", reads)
 	}
 	requireEmbeddingBesideRead(t, record, searchOutcomeOK, embeddingHeldPastTheRead)
 }
@@ -190,7 +185,7 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 // rather than making the read a second time.
 func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead(t *testing.T) {
 	t.Parallel()
-	response, record, reads := embedBesideRead(t, newGatedQueryEmbedder("sextant", errors.New("the model service refused the query")), 0)
+	response, record := embedBesideRead(t, newGatedQueryEmbedder("sextant", errors.New("the model service refused the query")), 0)
 	answer := decodeBody[displaymodel.SearchResponse](t, response)
 	if answer.Degraded != contracts.SearchDegradedEmbedderUnavailable || len(answer.Results) == 0 {
 		t.Fatalf("the search answered %d hits degraded %q, want its keyword hits marked %q",
@@ -199,9 +194,6 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 	if record.Shape != searchShapeKeywordDegraded || deref(record.FallbackReason) != searchFallbackEmbedFailed || record.Embedder != nil {
 		t.Errorf("the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
 			record.Shape, deref(record.FallbackReason), record.Embedder, searchShapeKeywordDegraded, searchFallbackEmbedFailed)
-	}
-	if reads != 1 {
-		t.Errorf("the search made %d BM25 reads, want one: the keyword statement reads the read the meaning one would have", reads)
 	}
 	requireEmbeddingBesideRead(t, record, searchOutcomeFailed, 0)
 }

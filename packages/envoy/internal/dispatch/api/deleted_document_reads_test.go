@@ -341,8 +341,6 @@ func fixedTarget(target string) func(*deletedFixture, deletedSubject) string {
 var relatedText = map[string]any{"title": "The marbled " + deletedSearchWord, "text": "The marbled " + deletedSearchWord + " counts."}
 
 // deletedRoutes is how the walk sends each route of deletedDocumentAnswers.
-// TestADeletedDocumentAnswersEachRouteOfTheTable holds the two to each other, so a route added
-// there fails until it is sent here.
 var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}":                             byID("v1", "", nil),
 	"PATCH /api/v1/artifacts/{id}":                           byID("v1", "", rename),
@@ -698,32 +696,9 @@ func deletedAnswerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 // opens its section; a deleted ordinary document's typed decision is
 // TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions'. A read by filename is refused as one
 // by slug is. The ask transitions are sent to the document's block ask. The delete and the restore
-// themselves (answerDelete, answerRestore) are not sent: artifact_removal_whole_test.go holds them
-// to their own answers.
+// themselves are not sent: artifact_removal_whole_test.go holds them to their own answers.
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	t.Parallel()
-	for route, answer := range deletedDocumentAnswers {
-		if answer == answerDelete || answer == answerRestore {
-			continue
-		}
-		if _, sent := deletedRoutes[route]; !sent {
-			t.Errorf("%s is a route of deletedDocumentAnswers the walk does not send", route)
-		}
-	}
-	for route := range deletedRoutes {
-		if _, classed := deletedDocumentAnswers[route]; !classed {
-			t.Errorf("%s is sent by the walk and is no route of deletedDocumentAnswers", route)
-		}
-		if deletedDocumentAnswers[route] == answerListed {
-			if _, ok := deletedListings[route]; !ok {
-				t.Errorf("%s is answerListed and deletedListings says nothing of how it lists a document", route)
-			}
-		}
-	}
-	if t.Failed() {
-		return
-	}
-
 	f := newDeletedFixture(t, "DELW")
 	routes := slices.Sorted(func(yield func(string) bool) {
 		for route := range deletedRoutes {

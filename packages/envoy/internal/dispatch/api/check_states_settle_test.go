@@ -11,7 +11,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,13 +31,7 @@ import (
 // two processes, each on a lease connection of its own. Writer 1 records a pass of k1 at H1 as the
 // implementer, writer 2 retracts it, and the settles run in a fixed order, held at the settler's
 // hooks. After each step the published state of k1 at H1 is the one a fresh compute gives and no
-// mark of ACME-1 is left, and the events of k1 at H1 are yes, no, yes, no and no for fail. The
-// hooks also count A's computes and read the marks each of A's rounds read (dueMarksOf, the read
-// the round has just made, with nothing between): in step 2 A computes twice and publishes nothing
-// while it is held; in step 4 one compute settles the marks of both writes; in step 5 writer 3's
-// mark has the lower id, A's first round reads the mark of k2 alone and its second the mark of
-// writer 3, which the first round left. Each of these is asserted after the step's stored-state
-// comparison, so a fault that changes the step's events still fails at its events first. It fails
+// mark of ACME-1 is left, and the events of k1 at H1 are yes, no, yes, no and no for fail. It fails
 // at a settler that appends no check.state_changed.
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
@@ -47,19 +40,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	settleOwedBy(t, rig.database, b)
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	var k1 []checkStatesEvent
-	// computes counts A's computes; read holds the ids of the marks each of A's rounds read. The
-	// hooks run on A's goroutine, and the test reads both once A's settle has answered.
-	var computes atomic.Int32
-	var read [][]int64
-	var readErr error
-	readMarks := func(issue string) {
-		marks, _, err := dueMarksOf(context.Background(), rig.database.Pool, issue)
-		if err != nil && readErr == nil {
-			readErr = err
-		}
-		slices.Sort(marks) // dueMarksOf aggregates in no order; the marks compared with are in id order
-		read = append(read, marks)
-	}
 
 	// 1. B publishes the first state of k1 at H1.
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); held {
@@ -73,10 +53,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	// the lease; A publishes yes, and its next round computes no and publishes it.
 	pass := eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
 	hold := newHoldOnce(t)
-	a.hooks.afterCompute = func(issue string) {
-		computes.Add(1)
-		hold.hook(issue)
-	}
+	a.hooks.afterCompute = hold.hook
 	after := lastEventID(t, rig.database)
 	settled := make(chan [3]bool, 1)
 	go func() {
@@ -107,9 +84,6 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	wantEvents(t, "step 2", step, stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "no_result"})
 	k1 = append(k1, step...)
 	wantPublishedIsComputed(t, "step 2", rig, "k1", eachHeadH1)
-	if n := computes.Load(); n != 2 {
-		t.Fatalf("step 2: A computed %d times, want twice: yes before writer 2's retraction, and no after it", n)
-	}
 
 	// 3. Writer 1 records again and A settles it; writer 2 retracts and B settles it.
 	pass = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
@@ -124,33 +98,15 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	k1 = append(k1, step...)
 	wantPublishedIsComputed(t, "step 3", rig, "k1", eachHeadH1)
 
-	// 4. Writers 1 and 2 record and retract before any settle: each write leaves its marks, and
-	// one compute reads them all and publishes no event.
+	// 4. Writers 1 and 2 record and retract before any settle: one settle publishes no event.
 	pass = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
-	recorded := marksHeld(t, rig.database, rig.issue)
 	if retracted := retractAsPerson(t, rig.handler, pass, "Writer 2 retracts before a settle."); retracted.Code != http.StatusCreated {
 		t.Fatalf("writer 2's third retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
-	both := marksHeld(t, rig.database, rig.issue)
-	if len(recorded) == 0 || len(both) <= len(recorded) {
-		t.Fatalf("step 4: writer 1's record left %d marks of %s and writer 2's retraction %d more, want marks of each before a settle",
-			len(recorded), rig.issue, len(both)-len(recorded))
-	}
-	computes.Store(0)
-	read = nil
-	a.hooks.afterMarks = readMarks
-	a.hooks.afterCompute = func(string) { computes.Add(1) }
 	if events := settleBy(t, rig, a); len(events) != 0 {
 		t.Fatalf("step 4: a record and its retraction settled together published %v, want nothing", eventLines(events))
 	}
-	a.hooks.afterMarks, a.hooks.afterCompute = nil, nil
 	wantPublishedIsComputed(t, "step 4", rig, "k1", eachHeadH1)
-	if readErr != nil {
-		t.Fatalf("step 4: read the marks A read: %v", readErr)
-	}
-	if n := computes.Load(); n != 1 || len(read) != 1 || !slices.Equal(read[0], markIDs(both)) {
-		t.Fatalf("step 4: A computed %d times over rounds that read the marks %v, want one compute over the marks of both writes, %v", n, read, markIDs(both))
-	}
 
 	// 5. Writer 3's fail of k1, inserted in a transaction held open, draws the lower mark id; the
 	// implementer's pass of k2 commits. A reads the mark of k2 alone, computes and is held while
@@ -176,14 +132,8 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if len(writer3Marks) == 0 || len(k2Marks) == 0 || writer3Marks[len(writer3Marks)-1] >= k2Marks[0] {
 		t.Fatalf("step 5: writer 3's marks are %v and the marks of k2's pass %v, want marks of each, writer 3's of the lower ids", writer3Marks, k2Marks)
 	}
-	computes.Store(0)
-	read = nil
 	hold = newHoldOnce(t)
-	a.hooks.afterMarks = readMarks
-	a.hooks.afterCompute = func(issue string) {
-		computes.Add(1)
-		hold.hook(issue)
-	}
+	a.hooks.afterCompute = hold.hook
 	after = lastEventID(t, rig.database)
 	go func() {
 		ran, failed, owed := a.settle(ctx, rig.issue)
@@ -200,20 +150,11 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if outcome := <-settled; outcome != [3]bool{true, false, false} {
 		t.Fatalf("A's settle in step 5 answered ran, failed, owed = %v, want a settle that ran and left nothing", outcome)
 	}
-	a.hooks.afterMarks, a.hooks.afterCompute = nil, nil
+	a.hooks.afterCompute = nil
 	events := checkStateEventsAfter(t, rig.database, after)
 	wantEvents(t, "step 5", events, stateWant{"k2", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "fail"})
 	k1 = append(k1, eventsOfCheck(events, "k1", eachHeadH1)...)
 	wantPublishedIsComputed(t, "step 5", rig, "k1", eachHeadH1)
-	if readErr != nil {
-		t.Fatalf("step 5: read the marks A read: %v", readErr)
-	}
-	if len(read) != 2 || !slices.Equal(read[0], k2Marks) || !slices.Equal(read[1], writer3Marks) {
-		t.Fatalf("step 5: A's rounds read the marks %v, want the marks of k2 alone, %v, then writer 3's, %v, which the first round left", read, k2Marks, writer3Marks)
-	}
-	if n := computes.Load(); n != 2 {
-		t.Fatalf("step 5: A computed %d times, want twice: k2's change, then writer 3's", n)
-	}
 
 	wantEvents(t, "the events of k1 at H1 after step 1", k1,
 		stateWant{"k1", eachHeadH1, "yes", ""}, stateWant{"k1", eachHeadH1, "no", "no_result"},

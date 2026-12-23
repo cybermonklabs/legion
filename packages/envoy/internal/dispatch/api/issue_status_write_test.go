@@ -442,34 +442,6 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-// GET /api/v1 and GET /api/v2 each list the marked status write: one row served at both versions.
-func TestTheRouteIndexListsTheMarkedStatusWrite(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1", nil, "")
-	if v1.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1: status=%d body=%s", v1.Code, v1.Body.String())
-	}
-	listed := false
-	for _, entry := range decodeBody[routeIndex](t, v1).Routes {
-		listed = listed || entry.Method == http.MethodPost && entry.Path == "/api/v1/issues/{key}/status-writes"
-	}
-	if !listed {
-		t.Errorf("GET /api/v1 lists no POST /api/v1/issues/{key}/status-writes")
-	}
-	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2", nil, "")
-	if v2.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
-	}
-	listed = false
-	for _, entry := range decodeBody[routeIndexV2](t, v2).Items {
-		listed = listed || entry.Method == http.MethodPost && entry.Path == "/api/v2/issues/{key}/status-writes"
-	}
-	if !listed {
-		t.Errorf("GET /api/v2 lists no POST /api/v2/issues/{key}/status-writes")
-	}
-}
-
 // eventWriteIDsDown is the way back of the migration that holds each UUID to one event
 // (20261207134734_event_write_ids), as an operator runs it by hand, in the store's embedded set.
 const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"

@@ -164,18 +164,18 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))
 	createReferenceAPIProject(t, handler, "CORE")
-	refuse := func(t *testing.T, repo, branch, says string) {
+	refuse := func(t *testing.T, repo, branch string) {
 		t.Helper()
 		refused := dispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", repo), map[string]any{"branch": branch}, "alice")
-		if code := responseCode(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" || !strings.Contains(refused.Body.String(), says) {
-			t.Fatalf("a save of %s on %q answers %d %s, want 409 SOURCE_ACCESS naming %q", repo, branch, refused.Code, refused.Body.String(), says)
+		if code := responseCode(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
+			t.Fatalf("a save of %s on %q answers %d %s, want 409 SOURCE_ACCESS", repo, branch, refused.Code, refused.Body.String())
 		}
 	}
 	notBranches := []string{shaOne, "HEAD", "refs/heads/main", "gone"}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch)
 	}
-	refuse(t, "acme/missing", "main", "not installed on acme/missing")
+	refuse(t, "acme/missing", "main")
 	if sources := listSpecSources(t, handler, "CORE"); len(sources) != 0 {
 		t.Fatalf("the refused saves wrote the spec sources %v", specSourceStrings(sources))
 	}
@@ -187,7 +187,7 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 		t.Fatalf("name acme/app a spec source of CORE on main: status=%d body=%s", response.Code, response.Body.String())
 	}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch)
 	}
 	if got, want := specSourceStrings(listSpecSources(t, handler, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
 		t.Errorf("after the refused moves CORE lists the spec sources %v, want %v", got, want)

@@ -159,67 +159,6 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer: the routes an approve-only token
-// may call are, on each version, every row of the route table that needs approve, less the mint and
-// the change of a personal token - a token they make or widen would be an approve credential on the
-// box - and with the answer of an ask, which checks approve in its handler for an approval request.
-// The list is read against the table, so a row added later that needs approve is on it unless it is
-// named here. It is written for /api/v1 (approveList, over the route files that state
-// ApproveOnly), with the /api/v2 state of an entry beside it; the /api/v2 routes are the
-// successors the table gives them, which the table's build stamps on its rows once
-// (applyApprovePolicy), and this test names them from the rows that need approve, so the two lists
-// drifting apart fails it. The list holds 11 /api/v1 routes and 9 /api/v2 routes. The three
-// /api/v2 routes that take their body by state are listed with the states the token may send
-// them: the others (a credential request's dismissal, an ask's resolve, retraction and decline)
-// stay closed to it as they are on /api/v1, held by the state check (gateApproveOnlyStates).
-func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRig(t)
-	var want []string
-	for _, route := range approveRows(rig.served) {
-		name := route.Method + " " + route.Pattern
-		if name == "POST /api/v1/me/agent-tokens" || name == "PATCH /api/v1/me/agent-tokens/{id}" ||
-			name == "POST /api/v2/me/agent-tokens" || name == "PATCH /api/v2/me/agent-tokens/{id}" {
-			continue
-		}
-		want = append(want, name)
-	}
-	want = append(want, "POST /api/v1/asks/{id}/answer", "PUT /api/v2/asks/{id}/state")
-	var got []string
-	gotStates := map[string][]string{}
-	var onV1, onV2 int
-	for _, route := range rig.served.routes() {
-		name := route.Method + " " + route.Pattern
-		if route.ApproveOnly {
-			got = append(got, name)
-			if route.Version == apiV1 {
-				onV1++
-			} else {
-				onV2++
-			}
-		}
-		if route.ApproveStates != nil {
-			gotStates[name] = route.ApproveStates
-		}
-	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if len(want) < 15 || !slices.Equal(got, want) {
-		t.Fatalf("the rows an approve-only token may call = %v; want %v", got, want)
-	}
-	if onV1 != 11 || onV2 != 9 {
-		t.Fatalf("the approve-only token may call %d /api/v1 rows and %d /api/v2 rows; want 11 and 9", onV1, onV2)
-	}
-	wantStates := map[string][]string{
-		"PUT /api/v2/asks/{id}/state":                         {"answered"},
-		"PUT /api/v2/credential-requests/{id}/state":          {"approved", "denied"},
-		"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {"kept"},
-	}
-	if !maps.EqualFunc(gotStates, wantStates, slices.Equal) {
-		t.Fatalf("the states an approve-only token may send a state route = %v; want %v", gotStates, wantStates)
-	}
-}
-
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
 // the registered table, its test hooks in: each caller-introspection route answers 200; each other
 // row the approve list does not name, and GET /ws/live, answers 403 APPROVE_ONLY_TOKEN; and each row

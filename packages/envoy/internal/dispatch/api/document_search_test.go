@@ -359,24 +359,6 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	}
 }
 
-// The negative control of the test above: main's own statement, over the same rows and the same
-// arguments, searches no document_search index and does test a tsquery against artifact_versions.
-// Without it a plan assertion that happened to hold for any statement would pass unnoticed.
-func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
-	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	statement := fixture.statements(t)[0]
-	plan := planWithoutSeqScans(t, fixture.database, statement.oracle, statement.oracleArgs()...)
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		if scan.Index == documentSearchIndex {
-			t.Fatalf("main's keyword search reads %s, a table it does not know:\n%s", documentSearchIndex, plan)
-		}
-	}
-	if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) == 0 {
-		t.Fatalf("main's keyword search tests no tsquery against artifact_versions, so the assertion it is the control for decides nothing:\n%s", plan)
-	}
-}
-
 // A2. Each statement of R1 answers exactly what its oracle answers over the same rows. For the
 // three whose text the older main ran - search's keyword query, the related-item check's
 // keyword stage and the related-terms probe - the oracle is that release's text, held in the

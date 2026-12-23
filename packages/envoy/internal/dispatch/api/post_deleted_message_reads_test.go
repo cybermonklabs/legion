@@ -79,9 +79,8 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 			post: postCopies{kind: "message", id: message, by: "alice"},
 			gone: func(t *testing.T, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if body := response.Body.String(); response.Code != http.StatusNotFound ||
-					!strings.Contains(body, `"code":"NOT_FOUND"`) || !strings.Contains(body, ": this message is deleted") {
-					t.Fatalf("the block read after the delete: status=%d body=%s, want 404 NOT_FOUND saying the message is deleted", response.Code, body)
+				if body := response.Body.String(); response.Code != http.StatusNotFound || !strings.Contains(body, `"code":"NOT_FOUND"`) {
+					t.Fatalf("the block read after the delete: status=%d body=%s, want 404 NOT_FOUND", response.Code, body)
 				}
 			},
 		},

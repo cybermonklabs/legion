@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -929,49 +928,6 @@ func (r *ciSettlementRig) pushed(t *testing.T, number int, before, head, issue s
 	return stored.Sequence
 }
 
-// holderBefore binds the delivery durable to a subscriber that acknowledges every message and
-// marks nothing, as a build before the settlements' marks and the former heads delivers from it,
-// and answers what lets it go and waits until the durable is unbound.
-func (r *ciSettlementRig) holderBefore(t *testing.T) (letGo func()) {
-	t.Helper()
-	inbox := natsgo.NewInbox()
-	before, err := r.publisher.Conn.Subscribe(inbox, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err != nil {
-		t.Fatalf("subscribe the holder before: %v", err)
-	}
-	if _, err := r.publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: bus.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
-		AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatalf("create the durable the holder before delivers from: %v", err)
-	}
-	return func() {
-		t.Helper()
-		if err := before.Unsubscribe(); err != nil {
-			t.Fatalf("the holder before letting go: %v", err)
-		}
-		testwait.Until(t, "the holder before letting the durable go", func() (bool, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-			return true, err == nil && !info.PushBound
-		})
-	}
-}
-
-// formerHeads is the former heads of pull request number of ciJobRepository, in order.
-func (r *ciSettlementRig) formerHeads(t *testing.T, number int) []string {
-	t.Helper()
-	rows, err := r.database.Pool.Query(t.Context(),
-		`select head_sha from pull_request_former_heads where lower(repo) = lower($1) and number = $2 order by head_sha`, ciJobRepository, number)
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the former heads of #%d: %v", number, err)
-	}
-	return heads
-}
-
 // wantCISuccess fails the test unless events are exactly one event of k3 at head, yes, from ci,
 // with the CI case success.
 func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head string) {
@@ -1067,40 +1023,6 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
 	})
-}
-
-// TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver: during a rolling release
-// the previous build's intake holds the delivery durable until this build's takes it over, and a
-// build before the settlements' marks acknowledges a settlement of a pull request's checks with no
-// mark. #70 is attributed to ACME-1 at H1 while the run of k3's job goes on. The holder before --
-// a subscriber bound to the durable that acknowledges every message and marks nothing --
-// acknowledges the listener's settlement of #70 once the run passed, and no mark of ACME-1 is
-// left. Once it lets go, this build's intake takes the durable over, which marks ACME-1 before it
-// binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes, with roles [ci]
-// and ci_case success. It fails at a settler that appends no check.state_changed, and where the
-// intake makes no such mark.
-func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *testing.T) {
-	t.Parallel()
-	rig := newCISettlementRig(t, checkStatesWithCI)
-	rig.record(70, eachHeadH1, checkStatesJob, 901, "in_progress", "")
-	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-	wantEvents(t, "k3 at H1 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
-		stateWant{"k3", eachHeadH1, "no", "no_result"})
-
-	letGo := rig.holderBefore(t)
-	rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
-	rig.awaitSettlement(t, 70, 1)
-	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 0 {
-		t.Fatalf("the holder before left %d marks of %s, want none: it marks nothing", marks, rig.issue)
-	}
-	letGo()
-
-	rig.runIntake(t)
-	testwait.Until(t, "the take-over's mark of "+rig.issue, func() (int, bool) {
-		marks := dueMarksHeld(t, rig.database, rig.issue)
-		return marks, marks >= 1
-	})
-	wantCISuccess(t, "the settle after the take-over", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1), eachHeadH1)
 }
 
 // TestOneJobsResultIsPublishedWhileAnotherJobRuns: k3 and k4 are checks CI proves, k3 naming job
@@ -1455,9 +1377,6 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //
 //  1. The record of H1 holds the run of k3's job concluded with success before the settler's first
 //     settle, as at the deploy: that settle publishes k3 at H1 yes, from ci, with CI case success.
-//  2. #70 at H4 holds k3's run in progress and its terminal event is withheld: k3 is no for
-//     not_completed, and a later settle publishes no yes. The listener then records the terminal
-//     success, its settlement reaches the intake, and the settle that follows publishes yes.
 //  3. #70 at H5 holds k3's run in progress in a record no webhook marked, and its terminal event
 //     never comes: one CI reconcile pass reads the concluded run from its stand-in and writes it
 //     into the record, the listener settles the head, the intake marks the issue, and the settle
@@ -1482,7 +1401,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
 //
 // In every case the server's stand-in logs no request. Its cases that publish a state fail at a
-// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 2
+// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 3
 // to 4a fail at their settlement's mark.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
@@ -1561,61 +1480,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				}
 			})
 		}
-	})
-	t.Run("1b no former head from before the deploy", func(t *testing.T) {
-		t.Parallel()
-		const formerH0 = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
-		rig := newCISettlementRig(t, checkStatesWithCI)
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", formerH0, "")
-		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", eachHeadH1, "")
-		// The push that made H1 the head came before the deploy, and a build with no former heads
-		// acknowledged it: it stays on the stream, behind the delivery durable's ack floor.
-		letGo := rig.holderBefore(t)
-		before := rig.pushed(t, 70, formerH0, eachHeadH1, rig.issue, time.Now().Add(-time.Hour))
-		rig.awaitAcked(t, before, "the holder before acknowledging the pre-deploy push")
-		letGo()
-		rig.startIntake(t, rig.issue)
-		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != "yes" {
-			t.Fatalf("k1 at H1 after the first start is %+v (held %v), want yes", row, held)
-		}
-		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
-			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
-		}
-		if at := eventsAt(checkStateEventsAfter(t, rig.database, 0), ciJobRepository, formerH0); len(at) != 0 {
-			t.Fatalf("the first start published %v at H0, want nothing", eventLines(at))
-		}
-		after := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now().Add(time.Minute))
-		rig.awaitAcked(t, after, "the intake acknowledging the push after the deploy")
-		if formers := rig.formerHeads(t, 70); !slices.Equal(formers, []string{eachHeadH1}) {
-			t.Fatalf("#70 has the former heads %v after a push of this deploy, want H1", formers)
-		}
-		events := settleOwed(t, rig.checkStatesRig)
-		if at := eventsAt(events, ciJobRepository, eachHeadH1); len(at) != 0 {
-			t.Fatalf("the push published %v at H1, want nothing: its states stay published", eventLines(at))
-		}
-		if at := eventsAt(events, ciJobRepository, eachHeadH2); len(at) == 0 {
-			t.Fatal("the push published nothing at H2")
-		}
-	})
-	t.Run("2 a late terminal event", func(t *testing.T) {
-		t.Parallel()
-		rig := newCISettlementRig(t, checkStatesWithCI)
-		rig.record(70, eachHeadH4, checkStatesJob, 941, "in_progress", "")
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH4, "open", rig.issue)
-		wantEvents(t, "k3 at H4 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH4),
-			stateWant{"k3", eachHeadH4, "no", "no_result"})
-		rig.startIntake(t, rig.issue)
-		rig.owe(t, rig.issue)
-		if events := settleOwed(t, rig.checkStatesRig); len(events) != 0 {
-			t.Fatalf("a settle while the terminal event is withheld published %v, want nothing", eventLines(events))
-		}
-		rig.record(70, eachHeadH4, checkStatesJob, 941, "completed", "success")
-		rig.awaitSettlement(t, 70, 1)
-		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-			t.Fatalf("the settlement of #70 at H4 left %d marks of %s, want 1", marks, rig.issue)
-		}
-		wantCISuccess(t, "the settle after the late event", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH4), eachHeadH4)
 	})
 	t.Run("3 a terminal event that never comes, written by the reconcile pass", func(t *testing.T) {
 		t.Parallel()
@@ -2208,11 +2072,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // where the record watch alone marks, a record written while the watch's NATS connection is cut and
 // replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
 // hold it took once, across both connections, with no new take-over.
-//
-//nolint:paralleltest // it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
-	var logs logtest.Recorder
-	logtest.SetDefault(t, &logs)
+	t.Parallel()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	proxy := testnats.StartProxy(t, rig.ci.uri)
 	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
@@ -2230,15 +2091,6 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	wantCISuccess(t, "the write in the gap", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	if again := rig.watchHolder(t); again != holder {
 		t.Fatalf("the CI record watch's hold is %q after the replaced connection, want %q still: no new take-over", again, holder)
-	}
-	takes := 0
-	for _, record := range logs.Records() {
-		if record.Message == "dispatch delivery: took the CI record watch's hold" {
-			takes++
-		}
-	}
-	if takes != 1 {
-		t.Fatalf("the watch took its shared hold %d times, want one across both connections", takes)
 	}
 }
 

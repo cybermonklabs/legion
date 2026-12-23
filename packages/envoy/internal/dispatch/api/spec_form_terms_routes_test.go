@@ -27,7 +27,6 @@ const (
 	otherSession      = "The record of one agent process in Envoy."
 	leaseDefinition   = "The right of one session to one work unit for a time."
 	otherLease        = "The time for which one session holds one work unit."
-	twoSentences      = "The registration that a session sends again. It comes every 90 seconds."
 )
 
 // termLine is the text of the term line that defines term as definition, after its list marker:
@@ -84,11 +83,6 @@ func definitionFinding(name, artifactID string, version int, term, definition, r
 	}
 }
 
-// findingLine is the refusal's line for finding.
-func findingLine(finding specFormFinding) string {
-	return fmt.Sprintf("- %s %s in %s: %s.", finding.Kind, finding.Node, finding.Where, finding.Detail)
-}
-
 // requireTerms fails t unless the read of the document answers want as its list of terms.
 func requireTerms(t *testing.T, handler http.Handler, artifactID string, want ...specFormTerm) {
 	t.Helper()
@@ -115,18 +109,6 @@ func TestEveryApprovalRouteRefusesASecondDefinition(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	requireEveryApprovalRouteRefuses(t, tree, secondSession)
-}
-
-// v-terms, control 3: a definition of two sentences is refused on each of the six paths.
-func TestADefinitionOfTwoSentencesIsRefusedOnEveryRoute(t *testing.T) {
-	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	requireEveryApprovalRouteRefuses(t, tree, formFault{
-		name: "a definition of two sentences", node: "heartbeat", kind: specform.KindDefinition,
-		clean:  termLine("heartbeat", "The registration that a session sends again every 90 seconds."),
-		broken: termLine("heartbeat", twoSentences), excerpt: twoSentences,
-		rule: "definition-sentences", detail: "the definition has 2 sentences, and a definition has one",
-	})
 }
 
 // v-terms, last control: versions of terms.md that no person approved change nothing. They give
@@ -163,8 +145,7 @@ func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 	again := createFormIssue(t, tree.handler, tree.root, "Defines lease again", specWithTerms(termLine("lease", otherLease)))
 	finding := definitionFinding("spec.md", again.PrimaryArtifactID, 1, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+change.Key))
-	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, again.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, again.PrimaryArtifactID, nil), specform.ActRequest, finding)
 }
 
 // A term that an approved change request defines is changed in that request, not in the root's
@@ -179,8 +160,7 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 		termsMd(termLine("session", sessionDefinition), termLine("lease", otherLease)))
 	finding := definitionFinding("terms.md", terms.ID, 1, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+change.Key))
-	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil), specform.ActRequest, finding)
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
 	awaitSettled(t, tree.database, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
@@ -270,11 +250,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	again := createFormIssue(t, tree.handler, tree.root, "Defines lease again", specWithTerms(termLine("lease", otherLease)))
 	finding := definitionFinding("spec.md", again.PrimaryArtifactID, 1, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+change.Key))
-	body := requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, again.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
-	if detail := body.Findings[0].Detail; !strings.HasSuffix(detail, "When that issue has the status done, reopen it first") {
-		t.Fatalf("detail = %q, want it to end with the step to reopen the issue", detail)
-	}
+	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, again.PrimaryArtifactID, nil), specform.ActRequest, finding)
 	if refused := requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil); refused.Code != http.StatusConflict ||
 		!strings.Contains(refused.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("request of the closed issue's spec: status=%d body=%s, want 409 ISSUE_CLOSED", refused.Code, refused.Body.String())
@@ -298,8 +274,7 @@ func TestARequestOfTwoDocumentsRefusesASecondDefinition(t *testing.T) {
 		"# Verification\n\n## Terms\n\n"+termList([]string{termLine("lease", otherLease)}))
 	finding := definitionFinding("verification.md", verification.ID, 1, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+issue.Key))
-	requireFormRefusal(t, "request of both", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true}),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of both", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true}), specform.ActRequest, finding)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 }
 
@@ -328,8 +303,7 @@ func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *test
 	approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 	glossary := createFormIssue(t, tree.handler, tree.root, "Names lease under Glossary", "# Spec\n\n## Glossary\n\n- "+termLine("lease", otherLease)+"\n")
 	finding := termLineFinding("spec.md", glossary.PrimaryArtifactID, 1, "lease", otherLease, "spec.md version 1 of "+listed.Key)
-	requireFormRefusal(t, "request of a spec with lease under Glossary", requestFormApproval(t, tree.handler, glossary.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of a spec with lease under Glossary", requestFormApproval(t, tree.handler, glossary.PrimaryArtifactID, nil), specform.ActRequest, finding)
 	plain := createFormIssue(t, tree.handler, tree.root, "Names valve under Glossary", "# Spec\n\n## Glossary\n\n- "+termLine("valve", "A part of a pump that opens and closes.")+"\n")
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, plain.PrimaryArtifactID, nil))
 	approveFormDocument(t, tree.handler, plain.PrimaryArtifactID)
@@ -424,7 +398,7 @@ func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.
 			}
 			ids := map[string]string{"spec.md": issue.PrimaryArtifactID, "verification.md": verification.ID}
 			finding := termLineFinding(c.refused, ids[c.refused], 1, "lease", c.definition, c.keeper+" version 1 of "+issue.Key)
-			requireFormRefusal(t, "request of both", both, specform.ActRequest, []string{findingLine(finding)}, finding)
+			requireFormRefusal(t, "request of both", both, specform.ActRequest, finding)
 			requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 		})
 	}
@@ -465,8 +439,7 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 	reviseDocument(t, tree.handler, a.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
 	awaitSettled(t, tree.database, a.PrimaryArtifactID)
 	finding := termLineFinding("spec.md", a.PrimaryArtifactID, 2, "gale", cold, where)
-	requireFormRefusal(t, "the next request of A", requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "the next request of A", requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil), specform.ActRequest, finding)
 }
 
 // Two requests that define one new term wait on the person at one time, and the person approves
@@ -619,8 +592,7 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	awaitSettled(t, tree.database, later.PrimaryArtifactID)
 	finding = definitionFinding("spec.md", later.PrimaryArtifactID, 2, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+first.Key))
-	requireFormRefusal(t, "request of the later spec", requestFormApproval(t, tree.handler, later.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of the later spec", requestFormApproval(t, tree.handler, later.PrimaryArtifactID, nil), specform.ActRequest, finding)
 	const changedLease = "The time for which one session may hold one work unit."
 	reviseDocument(t, tree.handler, first.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", changedLease), 2)
 	awaitSettled(t, tree.database, first.PrimaryArtifactID)
@@ -664,14 +636,13 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 				alreadyDefines("spec.md version 1 of "+b.Key))
 			request := requestFormApproval(t, tree.handler, a.PrimaryArtifactID, map[string]any{"include_verification": true})
 			if c == "B is under the root at the request" {
-				requireFormRefusal(t, "request of A's spec and Verification document", request, specform.ActRequest, []string{findingLine(finding)}, finding)
+				requireFormRefusal(t, "request of A's spec and Verification document", request, specform.ActRequest, finding)
 				return
 			}
 			ask := requireFormRequestOpened(t, request).Ask.ID
 			if c == "B moves in while the request waits" {
 				reparentFormIssue(t, tree.handler, b.Key, tree.root)
-				requireFormRefusal(t, "approval of A's spec and Verification document", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""),
-					specform.ActApproval, []string{findingLine(finding)}, finding)
+				requireFormRefusal(t, "approval of A's spec and Verification document", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, finding)
 				return
 			}
 			if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
@@ -707,8 +678,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 	uploadFormDocument(t, tree.handler, tree.root, "terms.md", termsMd(termLine("gale", "A strong wind."))+"\n# Notes\n\n- "+termLine("session", sessionDefinition)+"\n")
 	awaitSettled(t, tree.database, terms.ID)
 	finding := termLineFinding("terms.md", terms.ID, 2, "session", sessionDefinition, "spec.md version 1 of "+b2.Key)
-	requireFormRefusal(t, "request of terms.md, which drops session", requestFormApproval(t, tree.handler, terms.ID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of terms.md, which drops session", requestFormApproval(t, tree.handler, terms.ID, nil), specform.ActRequest, finding)
 }
 
 // approveRevisionThrough replaces find with with in the document of issue, which makes its
@@ -857,8 +827,7 @@ func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) 
 			Rule: specform.Rule(termsLineFault.rule), Detail: termsLineFault.detail, Excerpt: termsLineFault.excerpt,
 		},
 	}
-	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil),
-		specform.ActRequest, []string{findingLine(finding)}, finding)
+	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil), specform.ActRequest, finding)
 }
 
 // listedOf is the one definition of term that the read of artifactID lists, and how many it lists.

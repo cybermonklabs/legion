@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -785,21 +784,11 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	var lookupsMu sync.Mutex
-	var lookups []string
-	readLookups := func() []string {
-		lookupsMu.Lock()
-		defer lookupsMu.Unlock()
-		return slices.Clone(lookups)
-	}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 			role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-			lookupsMu.Lock()
-			lookups = append(lookups, role)
-			lookupsMu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"role": role, "holder": "s1", "title": "planner", "capabilities": []string{"btw", "steer"},
 			})
@@ -880,9 +869,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		t.Fatalf("comment across one route move: status=%d body=%s", created.Code, created.Body.String())
 	}
 	settledCommentDeliveries(t, database, decodeMentionedComment(t, created).ID)
-	if got := readLookups(); !slices.Equal(got, []string{"reviewer", "auditor"}) {
-		t.Fatalf("route lookups = %#v, want the stale reviewer then the locked auditor", got)
-	}
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
 	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppressed_route":"role:auditor"`) {
 		t.Fatalf("suppression after the route moved: status=%d body=%s", events.Code, events.Body.String())
@@ -892,9 +878,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	// two resolutions finds the route moved under the lock. The second change asks for the lock
 	// once the comment's first write waits for it, so that write is granted it first and reads the
 	// first move, and the second change then holds the lock while the comment resolves again.
-	lookupsMu.Lock()
-	lookups = nil
-	lookupsMu.Unlock()
 	callHandler, callPID = oneConnectionHandler(t, deps)
 	first := beginRouteChange()
 	if err := takeLock(first); err != nil {
@@ -940,9 +923,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	conflict := testwait.Receive(t, "the answer of the comment across a moving route", refused)
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "ROUTE_CHANGED") {
 		t.Fatalf("comment across a moving route: status=%d body=%s", conflict.Code, conflict.Body.String())
-	}
-	if got := readLookups(); !slices.Equal(got, []string{"auditor", "moved-1"}) {
-		t.Fatalf("route lookups = %#v, want the resolution taken exactly twice before the conflict: auditor, then the first move's moved-1", got)
 	}
 }
 

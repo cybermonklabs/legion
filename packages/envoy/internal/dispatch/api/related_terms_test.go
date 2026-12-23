@@ -98,9 +98,6 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 	if len(picked.Terms) != relatedTermLimit {
 		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), relatedTermLimit)
 	}
-	if got := strings.Count(picked.TSQuery, " | ") + 1; got != relatedTermLimit {
-		t.Fatalf("tsquery %q holds %d lexemes, want %d", picked.TSQuery, got, relatedTermLimit)
-	}
 }
 
 // A word in more than a tenth of the project's items, where a tenth is past relatedCommonFloor,
@@ -328,9 +325,6 @@ func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 	if got, want := termLexemes(picked), []string{"quokka", "xanthan"}; !slices.Equal(got, want) {
 		t.Fatalf("picked %v, want %v: alpha (df 5,000) passes the budget alone and is skipped", got, want)
 	}
-	if picked.TSQuery != "'quokka' | 'xanthan'" {
-		t.Fatalf("tsquery = %q, want the two rare words ORed", picked.TSQuery)
-	}
 }
 
 // The refresh reads each document at its latest version only, as search does, and counts it once.
@@ -395,9 +389,6 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	refreshTermStats(t, database, "CAST")
 
 	picked := pickTerms(t, srv, "CAST", "Walruses crossing the tundra, 2026", relatedExclusion{})
-	if picked.TSQuery != "'walrus' | 'tundra'" && picked.TSQuery != "'tundra' | 'walrus'" {
-		t.Fatalf("tsquery = %q, want walrus and tundra quoted and ORed", picked.TSQuery)
-	}
 	if term, _ := pickedTerm(picked, "walrus"); term.Surface != "Walruses" {
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}

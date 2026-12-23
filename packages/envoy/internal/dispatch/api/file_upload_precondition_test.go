@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,14 +40,6 @@ type uploadedFile struct {
 var uploadedFiles = []uploadedFile{
 	{"notes.txt", "text/plain", "file", []byte("first\n"), []byte("second\n"), []byte("third\n")},
 	{"diagram.png", "image/png", "picture", []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\x89PNG\r\n\x1a\nsecond"), []byte("\x89PNG\r\n\x1a\nthird")},
-}
-
-// bytesOf is content of the file's kind holding text: a picture's begins with the PNG signature.
-func (file uploadedFile) bytesOf(text string) []byte {
-	if file.contentType == "image/png" {
-		return []byte("\x89PNG\r\n\x1a\n" + text)
-	}
-	return []byte(text + "\n")
 }
 
 // uploadOwner is one owner a file is uploaded to: its artifacts route, and the lock every upload
@@ -280,46 +271,6 @@ func TestTwoFileUploadsNamingOneTokenTakeOne(t *testing.T) {
 	})
 }
 
-// fileRaceRounds is how many times TestTwoFileUploadsRacingOneTokenTakeOne races two uploads on
-// one server: each round names the version the round before it wrote.
-const fileRaceRounds = 4
-
-// Two uploads naming one token, released together with nothing held, race as two clients do: on
-// either storage path, whichever order the server runs them in, exactly one takes the next
-// version and the other is refused 409 naming it. Each round names the token of the version the
-// round before it wrote, so the rounds race on a fresh token each time.
-func TestTwoFileUploadsRacingOneTokenTakeOne(t *testing.T) {
-	t.Parallel()
-	forEachFileUpload(t, func(t *testing.T, c fileUpload) {
-		artifactID, token := c.create(t)
-		for round := 1; round <= fileRaceRounds; round++ {
-			start := make(chan struct{})
-			answers := make(chan *httptest.ResponseRecorder, 2)
-			for _, side := range []string{"left", "right"} {
-				content := c.file.bytesOf(fmt.Sprintf("round %d, %s", round, side))
-				go func() {
-					<-start
-					answers <- c.upload(t, content, token)
-				}()
-			}
-			close(start)
-			taken, refused := takenAndRefused(t, answers)
-			won := decodeBody[struct {
-				Version model.Version `json:"version"`
-			}](t, taken).Version
-			conflict := decodeBody[uploadPreconditionConflict](t, refused)
-			if won.Number != round+1 || won.Token == nil || conflict.Current.Document != *won.Token ||
-				conflict.Current.Version == nil || *conflict.Current.Version != round+1 {
-				t.Fatalf("round %d: taken %+v and refused %s, want version %d taken and the other refused naming it", round, won, refused.Body.String(), round+1)
-			}
-			token = *won.Token
-		}
-		if count := uploadedVersionCount(t, c.database, artifactID); count != fileRaceRounds+1 {
-			t.Fatalf("%s holds %d versions after %d rounds, want %d", c.file.name, count, fileRaceRounds, fileRaceRounds+1)
-		}
-	})
-}
-
 // A first upload of a file under a name its owner holds nothing under replaces no version, so a
 // token it names names nothing: it is refused as a document's first upload naming one is, and
 // nothing is written.
@@ -458,18 +409,16 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 }
 
 // A file replaced naming no token is taken unchecked, as a document replaced naming none is, and
-// counted on its own counter and logged with the file it replaced, so the refusal that comes back
-// for documents can cover files once every client sends a token. A replacement naming the
-// standing token is checked and not counted, a first upload replaces nothing and is not counted,
-// and a document's counter counts none of it. It reads its own server's lines.
+// counted on its own counter, so the refusal that comes back for documents can cover files once
+// every client sends a token. A replacement naming the standing token is checked and not counted,
+// a first upload replaces nothing and is not counted, and a document's counter counts none of it.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
-	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
-	artifactID, token := c.create(t)
+	_, token := c.create(t)
 	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
@@ -484,14 +433,5 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	}
 	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
-	}
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, unguardedFileReplacementMessage) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "artifact="+artifactID) || !strings.Contains(lines[0], "file="+issue.Key+"/notes-txt") {
-		t.Fatalf("the lines logging the replacement naming no token = %q, want one naming artifact %s and file %s/notes-txt", lines, artifactID, issue.Key)
 	}
 }

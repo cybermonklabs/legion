@@ -40,10 +40,7 @@ type owedSpecRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
-	// served is the server Register mounted, whose cache of the owed version's block texts a test
-	// reads (server.owedVersionTexts).
-	served *server
-	issue  string
+	issue    string
 	// spec is the spec's dispatch:// address, specID the id of its artifacts row and refKey its
 	// ref_key; owed is the version whose block index is owed.
 	spec, specID, refKey string
@@ -59,9 +56,9 @@ func newOwedSpecRig(t *testing.T) owedSpecRig {
 // settlement past the test.
 func newOwedSpecRigOn(t *testing.T, options testServerOptions) owedSpecRig {
 	t.Helper()
-	handler, database, deps, served := newRegisteredTestServer(t, options)
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "OWED", "A spec past the block bound", owedSpecFirstVersion)
-	rig := owedSpecRig{t: t, handler: handler, database: database, deps: deps, served: served, issue: issue.Key,
+	rig := owedSpecRig{t: t, handler: handler, database: database, deps: deps, issue: issue.Key,
 		spec: "dispatch://" + issue.Key + "/spec", specID: issue.PrimaryArtifactID}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select ref_key from artifacts where id = $1::uuid`, rig.specID).Scan(&rig.refKey); err != nil {

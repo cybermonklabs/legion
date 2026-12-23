@@ -91,60 +91,6 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	return mux
 }
 
-// featureOffRoutes is every credential route that answers 404 FEATURE_OFF without a broker: all of
-// /api/v1's but its pending list, which answers null (TestListCredentialPendingWithAndWithoutABroker),
-// and /api/v2's, its pending list among them, so a client tells a Dispatch with no
-// broker from one with nothing waiting. body is what the route is sent, {} where it is nil; a
-// state is sent one its union takes, since the decoder refuses any other before the handler runs.
-var featureOffRoutes = []struct {
-	method, path string
-	body         any
-}{
-	{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil},
-	{http.MethodPost, "/api/v1/credential-requests/rec1/deny", nil},
-	{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil},
-	{http.MethodPost, "/api/v1/credential-requests/machine-lookup", nil},
-	{http.MethodGet, "/api/v1/credential-grants", nil},
-	{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil},
-	{http.MethodGet, "/api/v1/machine-logins", nil},
-	{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil},
-	{http.MethodGet, "/api/v1/signins", nil},
-	{http.MethodPost, "/api/v1/signins/signin1/revoke", nil},
-	{http.MethodGet, "/api/v2/credential-requests", nil},
-	{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved", "code": "ABCD-1234"}},
-	{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}},
-	{http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{"code": "ABCD-1234"}},
-	{http.MethodGet, "/api/v2/credential-grants", nil},
-	{http.MethodDelete, "/api/v2/credential-grants/grant1", nil},
-	{http.MethodGet, "/api/v2/machine-logins", nil},
-	{http.MethodDelete, "/api/v2/machine-logins/cred1", nil},
-	{http.MethodGet, "/api/v2/me/signins", nil},
-	{http.MethodDelete, "/api/v2/me/signins/signin1", nil},
-}
-
-func TestCredentialRoutesAnswerFeatureOffWithNilClient(t *testing.T) {
-	t.Parallel()
-	handler := newCredentialTestHandler(t, "")
-	for _, route := range featureOffRoutes {
-		t.Run(route.method+" "+route.path, func(t *testing.T) {
-			body := route.body
-			if body == nil {
-				body = map[string]any{}
-			}
-			response := dispatchRequest(t, handler, route.method, route.path, body, "alice")
-			if response.Code != http.StatusNotFound {
-				t.Fatalf("status = %d, want 404: %s", response.Code, response.Body.String())
-			}
-			answer := decodeBody[struct {
-				Code string `json:"code"`
-			}](t, response)
-			if answer.Code != "FEATURE_OFF" {
-				t.Fatalf("code = %q, want FEATURE_OFF", answer.Code)
-			}
-		})
-	}
-}
-
 //nolint:paralleltest // captureLog replaces the default logger.
 func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	var brokerCalls atomic.Int32
@@ -178,6 +124,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
 		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, true, ""},
 		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
 		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},

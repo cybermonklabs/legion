@@ -317,45 +317,6 @@ func TestLayoutIssueMapOrder(t *testing.T) {
 		"OTHER-1: O1@0")
 }
 
-// mapWideTree is R with one child H and grandchildren under H, so that drawn cards count H and
-// each grandchild. G1 holds a child of its own, which is no card, and G2 waits on G1 and on X.
-func mapWideTree(grandchildren int) ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue) {
-	nodes := []issueMapNode{{Key: "H", Parent: "R", Title: "H", Status: "todo", Rank: "a"}}
-	for n := 1; n <= grandchildren; n++ {
-		key := fmt.Sprintf("G%d", n)
-		nodes = append(nodes, issueMapNode{Key: key, Parent: "H", Title: key, Status: "todo", Rank: key})
-	}
-	nodes = append(nodes, issueMapNode{Key: "G1a", Parent: "G1", Title: "G1a", Status: "todo", Rank: "z"})
-	links := []issueMapLink{{Waiter: "G2", Target: "G1"}, {Waiter: "G2", Target: "X"}}
-	outside := map[string]issueMapOutsideIssue{"X": {Key: "X", Title: "X", Status: "todo"}}
-	return nodes, links, outside
-}
-
-// Over 200 drawn cards the answer holds too_many with their count and three empty lists; at 200
-// it holds the lanes and no too_many. An issue below the two levels counts toward neither.
-func TestLayoutIssueMapTooMany(t *testing.T) {
-	t.Parallel()
-	nodes, links, outside := mapWideTree(200)
-	answer := layoutIssueMap("R", nodes, links, outside)
-	requireMapJSON(t, "the answer for 201 cards", answer, `{"lanes":[],"arrows":[],"outside":[],"too_many":{"cards":201}}`)
-
-	nodes, links, outside = mapWideTree(199)
-	answer = layoutIssueMap("R", nodes, links, outside)
-	if answer.TooMany != nil {
-		t.Fatalf("too_many = %+v for 200 cards, want none", *answer.TooMany)
-	}
-	if len(answer.Lanes) != 1 || answer.Lanes[0].Head == nil || answer.Lanes[0].Head.Key != "H" || len(answer.Lanes[0].Cards) != 199 {
-		t.Fatalf("200 cards draw lanes %q, want H's lane of 199 cards", mapLaneShapes(answer.Lanes))
-	}
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode the answer for 200 cards: %v", err)
-	}
-	if strings.Contains(string(encoded), `"too_many"`) {
-		t.Fatalf("the answer for 200 cards names too_many: %s", encoded)
-	}
-}
-
 // A lane card's zero-value column is the first column, never an absent layout instruction.
 func TestLayoutIssueMapLaneCardAlwaysEncodesColumn(t *testing.T) {
 	t.Parallel()

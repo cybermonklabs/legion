@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -255,71 +254,5 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// oldClientResults is what `dispatch results` printed in every client before the results
-// contract change (#3530), which read `currency` and nothing of the comparison: a copy, in Go,
-// of that client's formatCheckResults over a read that has a Verification document, and of its
-// one line per check,
-//
-//	`${head}${latest.verdict} at ${latest.commit_sha} by ${latest.role}, ${latest.currency ?? "unknown"}. ${check.text}`
-//
-// where head is `- ${check.block_id} (${check.when}): ` and latest is the check's first
-// result, the newest. `??` prints "unknown" for a key the answer leaves out or sends as null.
-func oldClientResults(t *testing.T, read rawCheckResults) string {
-	t.Helper()
-	field := func(result map[string]json.RawMessage, name string) string {
-		var value string
-		if err := json.Unmarshal(result[name], &value); err != nil {
-			t.Fatalf("result field %s=%s: %v", name, result[name], err)
-		}
-		return value
-	}
-	lines := []string{"Checks of " + read.Issue + ":"}
-	for _, check := range read.Checks {
-		head := fmt.Sprintf("- %s (%s): ", check.BlockID, check.When)
-		if len(check.Results) == 0 {
-			lines = append(lines, head+"no result yet. "+check.Text)
-			continue
-		}
-		latest := check.Results[0]
-		currency := "unknown"
-		if raw, held := latest["currency"]; held && string(raw) != "null" {
-			currency = field(latest, "currency")
-		}
-		lines = append(lines, fmt.Sprintf("%s%s at %s by %s, %s. %s",
-			head, field(latest, "verdict"), field(latest, "commit_sha"), field(latest, "role"), currency, check.Text))
-	}
-	return strings.Join(lines, "\n")
-}
-
-// A client before the results contract change prints `current` for a check whose newest result
-// is at the pull request's head and `older` for one whose newest result is at the head a push
-// replaced, and "unknown" for neither, as it did against the server it was released with.
-func TestTheClientBeforeTheResultsContractPrintsCurrentAndOlder(t *testing.T) {
-	t.Parallel()
-	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
-		func(string, string) string { return "diverged" })
-	issue := issueInRepository(t, handler, "RESCV", "acme/widgets", "Printed")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
-	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	recordResult(t, handler, issue.Key, resultBody("k3", "pass", headCommit, map[string]any{"role": "tester"}))
-	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
-	recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))
-
-	read := readRawResults(t, handler, issue.Key, noCommitNamed)
-	printed := oldClientResults(t, read)
-	texts := map[string]string{}
-	for _, check := range read.Checks {
-		texts[check.BlockID] = check.Text
-	}
-	want := strings.Join([]string{
-		"Checks of " + issue.Key + ":",
-		fmt.Sprintf("- k1 (before_merge): pass at %s by implementer, current. %s", newHeadCommit, texts["k1"]),
-		fmt.Sprintf("- k3 (before_merge): pass at %s by tester, older. %s", headCommit, texts["k3"]),
-	}, "\n")
-	if printed != want {
-		t.Errorf("the client before the results contract prints\n%s\nwant\n%s", printed, want)
 	}
 }

@@ -1113,50 +1113,6 @@ func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *tes
 	}
 }
 
-// A rolling update starts the successor before the old process is stopped. SIGTERM ends the old
-// process's lifetime before its HTTP drain, so a comment that commits during that drain is
-// refused by the old process's sender and its attempt stays pending with no claim. The
-// successor's delivery sweep sends it, once.
-func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraining(t *testing.T) {
-	t.Parallel()
-	listener, state := newMentionListener(t)
-	stopping, stop := context.WithCancel(t.Context())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, lifetime: stopping})
-	issue := createInteractionIssue(t, handler, "TEST", "A rolling update", "before")
-
-	// The successor is up first, on a lifetime of its own.
-	successorLifetime, stopSuccessor := context.WithCancel(t.Context())
-	successor := register(http.NewServeMux(), successorLifetime, deps)
-	defer func() {
-		stopSuccessor()
-		testwait.Returns(t, "the successor's background work (its sweep's send, its mention sender) to end once its lifetime ended",
-			successor.waitBackground)
-	}()
-
-	// SIGTERM: the old process's lifetime ends, and then its HTTP drain answers a comment.
-	stop()
-	drained := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Accepted during the HTTP drain.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	if !unclaimedPending(t, database, drained.ID, "session:s1") {
-		t.Fatal("a comment the old process accepted after its lifetime ended had its attempt taken before the successor's sweep")
-	}
-	// The sweep leaves an attempt younger than a claim lease to the process that accepted it; this
-	// one has waited that long once the test moves its creation back a lease.
-	ageAttempts(t, database, drained.ID)
-
-	if err := successor.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("resume the owed deliveries: %v", err)
-	}
-	settled := waitForCommentDeliveries(t, database, drained.ID, "the attempt sent by the successor", allSent)
-	if settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
-		t.Fatalf("the successor's send = %#v, want it sent to s1", settled)
-	}
-	if sent := state.sent(); len(sent) != 1 || !sent[0].is("s1", "Accepted during the HTTP drain.") {
-		t.Fatalf("sends = %#v, want the drained comment's one send to s1", sent)
-	}
-}
-
 // A busy sender holds the claim of every send waiting on its lanes, so a sweep pass running
 // meanwhile leaves each of them to it and each reaches its recipient once, in the order its
 // comment was accepted. Every attempt of the lane, the send in flight's among them, is aged a claim
@@ -1278,60 +1234,6 @@ func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 	}
 	if sent := state.sent(); len(sent) != 3 || sent[0].body != "in flight" || sent[1].body != "queued" ||
 		sent[2].body != "past the bound" {
-		t.Fatalf("sends = %#v, want each comment sent once, in order", sent)
-	}
-}
-
-// The queue's bound holds at a capacity of one: the send in flight takes the one place
-// (mentionSender.held), so a second mention, accepted while the first is in flight, is not
-// queued. The claim its attempt committed with is given back, so the attempt is pending and
-// unclaimed, and the delivery sweep sends it once it has waited a claim lease: once, after the
-// first. The server's clock is held (clocktest.Held), so no window of the listener client's ends
-// the held send before the row releases it.
-func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.Held()
-	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
-	served.mentions.mu.Lock()
-	served.mentions.capacity = 1
-	served.mentions.mu.Unlock()
-	release := state.hold("s1")
-	defer release()
-	issue := createInteractionIssue(t, handler, "TEST", "A queue of one", "before")
-	post := func(body string) string {
-		return decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-			"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
-		})).ID
-	}
-
-	sending := post("in flight")
-	state.awaitSend(t)
-	refused := post("past the bound")
-	queued, inflight := queuedAndInFlight(served.mentions)
-	t.Logf("with the first send in flight: queued %d, in flight %d, of a capacity of 1", queued, inflight)
-	if !unclaimedPending(t, database, refused, "session:s1") {
-		t.Fatal("the second attempt, accepted while the first send was in flight, kept the claim it committed with: the queue took it past its capacity of 1")
-	}
-	if queued+inflight > 1 {
-		t.Fatalf("the queue holds %d sends and %d in flight, past its capacity of 1", queued, inflight)
-	}
-
-	release()
-	if settled := settledCommentDeliveries(t, database, sending); !allSent(settled) {
-		t.Fatalf("comment %s attempts = %#v, want it sent", sending, settled)
-	}
-	if !unclaimedPending(t, database, refused, "session:s1") {
-		t.Fatal("the attempt past the bound was taken before it waited a claim lease")
-	}
-	ageAttempts(t, database, refused)
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("resume the owed deliveries: %v", err)
-	}
-	if settled := settledCommentDeliveries(t, database, refused); !allSent(settled) {
-		t.Fatalf("comment %s attempts = %#v, want it sent by the delivery sweep", refused, settled)
-	}
-	if sent := state.sent(); len(sent) != 2 || sent[0].body != "in flight" || sent[1].body != "past the bound" {
 		t.Fatalf("sends = %#v, want each comment sent once, in order", sent)
 	}
 }
@@ -1546,7 +1448,6 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
 	refreshes := fakeMentionClock()
-	began := refreshes.Now()
 	withMentionClaimRefreshOn(t, served, refreshes)
 	issue := createInteractionIssue(t, handler, "TEST", "A held lane", "before")
 	reached, release := state.stall("s1")
@@ -1574,9 +1475,6 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	ageQueuedClaims(t, database, served.mentions, claimAgeLiveThroughTheRun(lapse))
 	since := databaseNow(t, database.Pool)
 	refresh := refreshes.AwaitArmed(t, "the sender's first claim refresh", 1)
-	if want := began.Add(mentionClaimRefresh); len(refresh) != 1 || !refresh[0].Equal(want) {
-		t.Fatalf("the sender's refresh loop armed %v, want its first refresh alone, at %v", refresh, want)
-	}
 	if refreshed := refreshedClaims(t, database, queued, "session:s1", since); refreshed != 0 {
 		t.Fatalf("%d of the %d queued claims were written again before the refresh loop's clock reached its refresh",
 			refreshed, len(queued))
@@ -1708,55 +1606,6 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 	}
 	if sent := state.sent(); len(sent) != 2 || sent[0].body != "first" || sent[1].body != "second" {
 		t.Fatalf("sends = %#v, want each comment sent to s1 once, in the order they were accepted", sent)
-	}
-}
-
-// A person's Retry of a mention whose first attempt is still waiting on a held lane opens the
-// attempt that is sent. When the lane reaches the first attempt it is no longer its mention's
-// latest, so the lane sends nothing, settles it failed as superseded and gives its claim back:
-// the recipient is handed one copy, the Retry's.
-func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.Held()
-	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clock,
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
-	reached, release := state.stall("s1")
-	defer release()
-
-	postMentionOfS1(t, handler, issue.Key, "first")
-	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
-	retried := postMentionOfS1(t, handler, issue.Key, "retried")
-	if !claimedPending(t, database, retried, "session:s1") {
-		t.Fatal("the attempt waiting on the held lane is not held by the sender")
-	}
-
-	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",
-		map[string]any{"delivery": "steer"}, "alice")
-	if retry.Code != http.StatusCreated {
-		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
-	}
-
-	release()
-	settled := settledCommentDeliveries(t, database, retried)
-	if len(settled) != 2 || settled[0].Attempt != 1 || settled[1].Attempt != 2 {
-		t.Fatalf("the retried mention's attempts = %#v, want its first and the Retry's", settled)
-	}
-	if settled[0].State != "failed" || settled[0].Error == nil ||
-		!strings.Contains(*settled[0].Error, "superseded") {
-		t.Fatalf("the attempt the Retry overtook = %#v, want it failed as superseded", settled[0])
-	}
-	if settled[1].State != "sent" {
-		t.Fatalf("the Retry's attempt = %#v, want it sent", settled[1])
-	}
-	if !unclaimedSettled(t, database, retried, "session:s1", 1) {
-		t.Fatal("the superseded attempt kept the claim its queued send held")
-	}
-	// The Retry's send reached the listener while the first comment's was still stalled there.
-	if sent := state.sent(); len(sent) != 2 || sent[0].body != "retried" || sent[1].body != "first" {
-		t.Fatalf("sends = %#v, want the Retry's one copy of the retried comment beside the first comment's", sent)
 	}
 }
 

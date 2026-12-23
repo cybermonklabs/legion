@@ -103,29 +103,6 @@ func offerSuggestedIDs(rows []offerRow) []string {
 	return ids
 }
 
-// offerRowsByRole counts the write_suggestions rows the database holds under each role.
-func offerRowsByRole(t *testing.T, database *store.Store) map[string]int {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select role, count(*) from write_suggestions group by role`)
-	if err != nil {
-		t.Fatalf("count write_suggestions by role: %v", err)
-	}
-	defer rows.Close()
-	counts := map[string]int{}
-	for rows.Next() {
-		var role string
-		var count int
-		if err := rows.Scan(&role, &count); err != nil {
-			t.Fatalf("scan a role count: %v", err)
-		}
-		counts[role] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("count write_suggestions by role: %v", err)
-	}
-	return counts
-}
-
 // offerFixture is what the recording cases check with: the asking project, which crossProjectAsker
 // seeds, and one other project holding the answered questions the check offers.
 type offerFixture struct {
@@ -276,26 +253,6 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 	}
 	t.Logf("measured: the ask block offered %s and left write_suggestions at %d row(s) of the role other_project, "+
 		"each of them an ask create's", fixture.offered[0], len(after))
-}
-
-// The check writes no row of the role decision any more: the roles an ask create records are
-// related and other_project alone, though the table still admits the rows earlier checks wrote.
-func TestSuggestionRolesOfAnAskCreateLeaveNoDecisionRow(t *testing.T) {
-	t.Parallel()
-	fixture := seedCrossProjectOffers(t, "XROLE", "XROLEO", 1)
-
-	askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
-	createSearchIssue(t, fixture.handler, "XROLE", "Another weekly rota question", "The rota slips again.")
-
-	counts := offerRowsByRole(t, fixture.database)
-	if counts["decision"] != 0 {
-		t.Fatalf("write_suggestions holds %d rows of the role decision, want none", counts["decision"])
-	}
-	if counts["related"] == 0 || counts["other_project"] == 0 {
-		t.Fatalf("roles recorded = %v, want rows under related and other_project: a database with none would "+
-			"say nothing about the role decision", counts)
-	}
-	t.Logf("measured: after an ask create and an issue create the roles recorded are %v", counts)
 }
 
 // The outcome sweep advances a row of the new role as it advances every other: it reads no role

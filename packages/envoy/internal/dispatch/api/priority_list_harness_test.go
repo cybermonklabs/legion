@@ -22,7 +22,6 @@ import (
 // sent, a server whose one connection runs every statement under a forced plan, and that
 // statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
-// TestTheListsBoundFailsAPlanThatScansEveryIssue,
 // TestTheListsBufferBoundFailsEachPlantedRead,
 // TestAPriorityListAnswersWhileAWriterHoldsItsTables,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
@@ -274,19 +273,6 @@ func (r forcedPlanReading) buffers() float64 {
 	return r.top.SharedHitBlocks + r.top.SharedReadBlocks
 }
 
-// widestJoinFilter is the node that threw away the most rows by its join filter over all its
-// runs, and how many, as speedWork counts a node's rows: the loop of a plan that joins every
-// issue to a term it reads whole.
-func (r forcedPlanReading) widestJoinFilter() (analyzedNode, float64) {
-	widest, most := analyzedNode{NodeType: "none"}, 0.0
-	for _, node := range r.top.everyNode() {
-		if removed := node.Loops * node.RemovedByJoin; removed > most {
-			widest, most = node, removed
-		}
-	}
-	return widest, most
-}
-
 // busiest names the n nodes of the plan that ran the most times, with how often.
 func (r forcedPlanReading) busiest(n int) string {
 	nodes := r.top.everyNode()
@@ -312,57 +298,4 @@ func (p forcedPlan) warm(t *testing.T, target string, began time.Time, budget ti
 		p.read(t, target)
 	}
 	return made
-}
-
-// statementPrefix is statement's text up to its first parameter or constant: a `$` before a digit,
-// a quote, a digit that starts a number rather than continuing a name (`t1`), or a standalone
-// `true` or `false`, which pg_stat_statements numbers as it numbers a parameter.
-func statementPrefix(statement string) string {
-	for at := range len(statement) {
-		switch c := statement[at]; {
-		case c == '\'':
-			return statement[:at]
-		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
-			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0 && !identifierByte(statement[at-1]):
-			return statement[:at]
-		case strings.HasPrefix(statement[at:], "true") && standalone(statement, at, at+len("true")),
-			strings.HasPrefix(statement[at:], "false") && standalone(statement, at, at+len("false")):
-			return statement[:at]
-		}
-	}
-	return statement
-}
-
-// listingStatementTime is statement's calls and total execution time in database, as
-// pg_stat_statements counts them, and false where the server does not preload it. The view holds
-// a statement's text with its parameters and constants numbered anew in the order they appear
-// (PostgreSQL 18 holds the listing's `any($11::text[])` as `any($1::text[])`), so it is found by
-// its text up to its first parameter or constant (statementPrefix). Every listing text starts
-// that way, the speed test's among them, so a reading is the difference of two calls around one
-// request's reads, which its caller holds to the number of reads it made.
-func listingStatementTime(t *testing.T, database *store.Store, statement string) (int64, float64, bool) {
-	t.Helper()
-	ctx := context.Background()
-	var libraries string
-	if err := database.Pool.QueryRow(ctx, "select current_setting('shared_preload_libraries')").Scan(&libraries); err != nil {
-		t.Fatalf("read shared_preload_libraries: %v", err)
-	}
-	if !strings.Contains(libraries, "pg_stat_statements") {
-		return 0, 0, false
-	}
-	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
-		t.Fatalf("create pg_stat_statements, which the server preloads: %v", err)
-	}
-	prefix := statementPrefix(statement)
-	var calls int64
-	var milliseconds float64
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(sum(calls), 0)::bigint, coalesce(sum(total_exec_time), 0)::float8
-		from pg_stat_statements
-		where dbid = (select oid from pg_database where datname = current_database()) and starts_with(query, $1)`,
-		prefix).Scan(&calls, &milliseconds); err != nil {
-		t.Fatalf("read pg_stat_statements: %v", err)
-	}
-	return calls, milliseconds, true
 }

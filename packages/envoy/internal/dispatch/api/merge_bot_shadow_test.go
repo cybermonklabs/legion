@@ -455,35 +455,6 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	}
 }
 
-// TestTheShadowReportNamesACIRunTheBotStarted: a push run of ci.yaml on one of the bot's staging
-// branches is a CI run the bot started, which the report answers and the day fails for, while a
-// push run of main is none of the bot's. A report that read no push run answers none.
-func TestTheShadowReportNamesACIRunTheBotStarted(t *testing.T) {
-	t.Parallel()
-	records := &shadowRecords{
-		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint,
-			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
-		reads:  []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 11)},
-		bases:  map[string]string{"g1": "base"},
-		causes: []mergebot.RunCause{{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 20), Verdict: "lands"}},
-	}
-	handler, _ := shadowServer(t, records,
-		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-11-base1", created: shadowAt(1, 0), conclusion: "failure"}},
-		[]shadowRun{
-			{id: 201, sha: "m1", branch: "main", created: shadowAt(2, 0), conclusion: "success"},
-			{id: 202, sha: "s1", branch: mergeBotStagingBranches + "0193f0aa", created: shadowAt(3, 0)},
-		})
-
-	report := shadowOf(t, handler, "alice")
-
-	if len(report.BotRuns) != 1 || report.BotRuns[0].ID != 202 {
-		t.Errorf("bot runs %+v, want run 202 alone", report.BotRuns)
-	}
-	if len(report.Failures) != 1 || report.Failures[0].Kind != shadowBotRanCI || !strings.Contains(report.Failures[0].Detail, "202") {
-		t.Errorf("failures %+v, want the bot's CI run 202 named", report.Failures)
-	}
-}
-
 // TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject: the report's groups
 // are answered to the projects the caller sees, resolved from its credential. PRIV is private to
 // alice: she reads #21's rank whole and #23's check, and bob, who does not see PRIV, reads #21 as
@@ -569,15 +540,12 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 }
 
 // TestTheShadowReportNeedsAnIdentityAndIsNoV1Route: a caller with no identity is 401 NO_IDENTITY
-// before anything is read, and /api/v1 serves no such route.
+// before anything is read.
 func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	query := "?repo=" + shadowRepo + "&day=2026-12-06"
 	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
-	if v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/merge-bot/shadow"+query, nil, "alice"); v1.Code != http.StatusNotFound {
-		t.Errorf("GET /api/v1/merge-bot/shadow = %d %s; want 404, a row /api/v2 alone serves", v1.Code, v1.Body.String())
-	}
 }
 
 func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing.T) {

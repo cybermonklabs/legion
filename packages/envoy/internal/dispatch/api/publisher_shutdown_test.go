@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +50,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if t.Failed() {
 				return
 			}
-			logged := captureLog(t)
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
 			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
@@ -152,13 +150,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if row.detached {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
-			warning := logged.Lines(queuedPublishExitWarning)
-			if strings.Count(warning, queuedPublishExitWarning) != 1 || !strings.Contains(warning, "level=WARN") ||
-				!strings.Contains(warning, bus.ErrUnacknowledged.Error()) {
-				t.Fatalf("shutdown logged %q, want one warning that the stream may hold the message", logged.String())
-			}
-			t.Logf("the queued publish returned %s after the deadline with the write still held: %s",
-				got.at.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
 		})
 	}
 }

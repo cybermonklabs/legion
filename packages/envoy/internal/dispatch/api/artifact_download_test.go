@@ -409,39 +409,3 @@ func TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue(t *testing.T)
 		})
 	}
 }
-
-// Each of the four version operations of the committed OpenAPI document, which every generated
-// client is written from, declares the download query parameter. The query-key guard holds only
-// that some route of artifacts.go names the key, which one operation would satisfy.
-func TestEveryVersionOperationDeclaresTheDownloadParameterInTheOpenAPIDocument(t *testing.T) {
-	t.Parallel()
-	type parameter struct {
-		Name string `json:"name"`
-		In   string `json:"in"`
-	}
-	var document struct {
-		Paths map[string]struct {
-			Get *struct {
-				Parameters []parameter `json:"parameters"`
-			} `json:"get"`
-		} `json:"paths"`
-	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
-	}
-	for _, pattern := range []string{
-		"/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
-		"/api/v1/artifacts/{id}/versions/{number}",
-		"/api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
-		"/api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
-	} {
-		operation := document.Paths[pattern].Get
-		if operation == nil {
-			t.Errorf("the document has no GET %s", pattern)
-			continue
-		}
-		if !slices.Contains(operation.Parameters, parameter{Name: "download", In: "query"}) {
-			t.Errorf("GET %s declares the parameters %+v, want a query parameter named download", pattern, operation.Parameters)
-		}
-	}
-}

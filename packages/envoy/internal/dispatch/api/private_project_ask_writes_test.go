@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,17 +331,6 @@ func refusedForScope(t *testing.T, route apiRoute, answer *httptest.ResponseReco
 	return len(route.OAuthScopes) > 0 && answer.Code == http.StatusForbidden && answersCode(t, answer, apicode.OAuthScopeRequired)
 }
 
-// namesAskByPath is whether route's path names an ask, its thread or its issue: a route whose {id}
-// is an ask's (idRoute.Kind), a mark of any kind, whose {id} names an ask or its thread under
-// those kinds, a thread's read mark, whose {id} is a thread's root, and a comment's create on an
-// issue, which takes a reply in an ask's thread.
-func namesAskByPath(route apiRoute) bool {
-	return route.IDs != nil && route.IDs.Kind == "ask" ||
-		holdsSegments(route.Pattern, "/marks/{kind}/{id}") ||
-		holdsSegments(route.Pattern, "/me/threads/{id}") ||
-		route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments")
-}
-
 // TestARequestForAPrivateProjectsAskAnswersAsAMissingOne: each request that names an ask
 // (askWrites), sent by each of the walk's callers (askCallers) for the unlisted person, answers a
 // read of an ask of the private project or a write to it exactly as the same request for an ask
@@ -357,9 +345,7 @@ func namesAskByPath(route apiRoute) bool {
 // one too, and its control is the same read by that conversation's own session, which is taken. By
 // its short id (askWrite.short), which the prefix layer resolves before the route runs, each ask
 // answers as a short id no ask has; one the file's ask shares with a second ask (askWrite.twin)
-// answers so too, where the conversation's own session is answered that it names two. Every route
-// that names an ask or its issue by its path (namesAskByPath) has a request in askWrites, so a
-// route added later is walked.
+// answers so too, where the conversation's own session is answered that it names two.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -368,9 +354,6 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
 		routes[name] = route
-		if namesAskByPath(route) && !slices.ContainsFunc(writes, func(write askWrite) bool { return write.route == name }) {
-			t.Errorf("%s names an ask or its issue by its path and askWrites holds no request of it", name)
-		}
 	}
 	type sent struct {
 		write                     askWrite

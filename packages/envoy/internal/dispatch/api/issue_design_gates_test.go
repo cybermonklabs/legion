@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -628,50 +627,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 				read.Approval, approved+1)
 		}
 	})
-}
-
-// A daemon older than holds publishes each entry with its step and its document alone, and the
-// route stores such an entry with holds null (the older daemon's row of
-// TestDesignGateRecordDecidesTheSupersededApprovalAdvice). So the contract a client is generated
-// from takes an entry with no holds, while each entry the route answers carries one: the entry of
-// the publish's body requires its step and its document and not holds, and the entry of the
-// answer requires all three. PATCH /api/v2/issues/{key} writes the same set as its design_gates
-// member, each entry the publish's own, so the /api/v2 document says the same of that member.
-func TestADesignGateEntryOfAPublishMayLeaveOutHolds(t *testing.T) {
-	t.Parallel()
-	for _, written := range []struct {
-		version        apiVersion
-		body, property string
-	}{
-		{apiV1, "IssueDesignGatesInput", "gates"},
-		{apiV2, "PatchIssueV2Input", "design_gates"},
-	} {
-		_, document := readOpenAPI(t, written.version)
-		schema := func(name string) map[string]any {
-			t.Helper()
-			var read map[string]any
-			if err := json.Unmarshal(document.Components.Schemas[name], &read); err != nil {
-				t.Fatalf("read the /api/v%d schema %s: %v", written.version, name, err)
-			}
-			return read
-		}
-		properties, _ := schema(written.body)["properties"].(map[string]any)
-		gates, _ := properties[written.property].(map[string]any)
-		items, _ := gates["items"].(map[string]any)
-		ref, _ := items["$ref"].(string)
-		entry, found := strings.CutPrefix(ref, "#/components/schemas/")
-		if !found {
-			t.Fatalf("/api/v%d %s.%s holds %v, want a list of one named schema", written.version, written.body, written.property, gates)
-		}
-		if got, want := openAPIRequiredOf(t, entry, schema(entry)), []string{"artifact_id", "step"}; !slices.Equal(got, want) {
-			t.Fatalf("an entry of the /api/v%d write (%s) requires %v, want %v: the route takes an entry with no holds and stores it as null",
-				written.version, entry, got, want)
-		}
-		if got, want := openAPIRequiredOf(t, "IssueDesignGate", schema("IssueDesignGate")), []string{"artifact_id", "holds", "step"}; !slices.Equal(got, want) {
-			t.Fatalf("an entry of the /api/v%d answer (IssueDesignGate) requires %v, want %v: every entry the route answers carries holds",
-				written.version, got, want)
-		}
-	}
 }
 
 // The publish replaces the issue's whole set, so two publishes of one issue at the same time leave

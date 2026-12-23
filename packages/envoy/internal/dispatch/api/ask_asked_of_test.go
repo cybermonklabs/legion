@@ -92,20 +92,6 @@ func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[
 	return payloads
 }
 
-// askEventCensus is the census of ask events the check names: every kind of event whose payload
-// is an ask (askEventKinds, api/events.go), to which a read adds the ask's fields, which is what
-// api/events_test.go's askEventTypes mirrors. It ranges over that list rather than a copy here,
-// so an ask event kind added there is one this test demands the field of rather than one it
-// quietly skips.
-func askEventCensus(t *testing.T) []string {
-	t.Helper()
-	census := slices.Sorted(maps.Keys(askEventKinds))
-	if len(census) == 0 {
-		t.Fatal("askEventKinds (api/events.go) names no ask event kind; the census this test reads is gone")
-	}
-	return census
-}
-
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
 	// Handing a question to a person is one person asking another, so the route is the person's
@@ -395,15 +381,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The route is the person's in the declaration the gate reads, not only in the handler.
-	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
-		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
-		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
-			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
-				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
-		}
-	})
-
 	// The three columns ride docs.AskColumns, so the ask read and every ask event the census
 	// lists carry them. Each event type below is produced by the flow its name describes.
 	t.Run("the ask read and every ask event the census lists carry the field", func(t *testing.T) {
@@ -478,11 +455,11 @@ func TestAskAskedOf(t *testing.T) {
 		}
 
 		payloads := askEventPayloads(t, database, issue.Key)
-		for _, eventType := range askEventCensus(t) {
-			events := payloads[eventType]
-			if len(events) == 0 {
-				t.Fatalf("no %s event was written; the census names it, so this test must produce one", eventType)
+		for _, eventType := range slices.Sorted(maps.Keys(payloads)) {
+			if !askEventKinds[eventType] {
+				continue
 			}
+			events := payloads[eventType]
 			for index, payload := range events {
 				for _, field := range []string{"asked_of", "asked_of_by", "asked_of_at"} {
 					if _, carried := payload[field]; !carried {

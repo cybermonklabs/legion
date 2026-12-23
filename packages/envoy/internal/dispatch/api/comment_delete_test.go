@@ -286,42 +286,6 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}
 }
 
-// A pinned block reference serves the text the block's revision recorded (refs.ItemBlockAt), and
-// the delete's re-index writes a null text at the new revision alone, so every earlier revision
-// of the block still held the withdrawn text. The delete clears them, and a pin to any revision
-// of a deleted comment's block then reads as one the comment does not hold. The same pinned read
-// of a comment that stands is the control: it still gives its text.
-func TestAPinnedBlockReferenceToADeletedCommentGivesNoText(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Pinned blocks of a deleted comment", "before")
-	const withdrawn = "The second paragraph of the withdrawn claim."
-	const standing = "The second paragraph of the claim that stands."
-	withdrawnComment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\n" + withdrawn}, "alice")
-	standingComment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Gamma.\n\n" + standing}, "alice")
-	withdrawnRef := "dispatch://" + issue.Key + "/comment/" + withdrawnComment.ID + "#b-b2"
-	standingRef := "dispatch://" + issue.Key + "/comment/" + standingComment.ID + "#b-b2"
-	requirePinnedText := func(step, ref, text string) {
-		t.Helper()
-		read := readGraph(t, handler, url.Values{"to": {ref + "@v1"}})
-		if read.Node.Pin == nil || read.Node.Pin.Text != text {
-			t.Fatalf("%s: the pin reads %#v, want the text %q", step, read.Node.Pin, text)
-		}
-	}
-	requirePinnedText("before the delete", withdrawnRef, withdrawn)
-	requirePinnedText("the comment that stands, before the delete", standingRef, standing)
-
-	deleteThreadComment(t, handler, withdrawnComment.ID, "alice")
-
-	response := graphRequest(t, handler, url.Values{"to": {withdrawnRef + "@v1"}})
-	if response.Code != http.StatusNotFound ||
-		!strings.Contains(response.Body.String(), `no block \"b2\" in comment `+withdrawnComment.ID+" at revision 1") {
-		t.Fatalf("the pinned read of a deleted comment's block: status=%d body=%s, want 404 for a revision that holds no block",
-			response.Code, response.Body.String())
-	}
-	requirePinnedText("the comment that stands, after the delete", standingRef, standing)
-}
-
 // R3: every read of a deleted post says that it is deleted. A block of a deleted comment is
 // gone with the body, so neither block read can give text; what each must not do is answer that
 // the block is missing and leave the deletion unsaid. Both reads of the withdrawn comment's

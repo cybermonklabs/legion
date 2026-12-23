@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,9 +53,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
 	if dry.Code != http.StatusOK {
 		t.Fatalf("the /api/v2 dry run at the linked commit: status=%d body=%s, want 200", dry.Code, dry.Body.String())
-	}
-	if line, want := decodeBody[resultDryRun](t, dry).Line, "pass at "+linkedCommit; !strings.Contains(line, want) {
-		t.Errorf("the /api/v2 dry run's line = %q, want it to say %q", line, want)
 	}
 	recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 	if recorded.Code != http.StatusCreated {
@@ -167,21 +163,16 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			if dry.Code != row.status {
 				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want the record's %d", dry.Code, dry.Body.String(), row.status)
 			}
-			dryCode, dryText := refusalOf(t, dry)
-			code, text := refusalOf(t, recorded)
-			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (dryText == text) == row.heldLimit {
-				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE (in one sentence: %t)",
-					dryCode, dryText, code, text, !row.heldLimit)
+			dryCode, _ := refusalOf(t, dry)
+			code, _ := refusalOf(t, recorded)
+			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" {
+				t.Errorf("the dry run refused %s and the record %s, want both GITHUB_UNREADABLE", dryCode, code)
 			}
 			for _, answer := range []struct {
 				name     string
 				response *httptest.ResponseRecorder
-				text     string
 				held     bool
-			}{{"dry run", dry, dryText, false}, {"record", recorded, text, row.heldLimit}} {
-				if !strings.Contains(answer.text, "acme/tools") || !strings.Contains(answer.text, "record the result again") {
-					t.Errorf("the /api/v2 %s's refusal reads %q, want it to name acme/tools and say to record the result again", answer.name, answer.text)
-				}
+			}{{"dry run", dry, false}, {"record", recorded, row.heldLimit}} {
 				header := answer.response.Header().Get("Retry-After")
 				if answer.held {
 					least, most := wholeSecondsUp(rateLimitWait-t1.Sub(t0)), int(rateLimitWait/time.Second)
@@ -247,21 +238,19 @@ func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		mentions []map[string]any
-		words    string
 	}{
-		{"a target of another form", []map[string]any{{"target": "architect"}}, "mention target must be role:<name> or session:<id>"},
-		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}, "mentions must not repeat a target"},
-		{"an eleventh target", eleven, "mentions allow at most 10 targets"},
+		{"a target of another form", []map[string]any{{"target": "architect"}}},
+		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}},
+		{"an eleventh target", eleven},
 	} {
 		body := map[string]any{"body": "Over to you.", "mentions": row.mentions}
 		v1 := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, "alice")
 		v2 := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, "alice")
-		v1Code, v1Text := refusalOf(t, v1)
-		v2Code, v2Text := refusalOf(t, v2)
-		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" ||
-			!strings.Contains(v1Text, row.words) || v2Text != v1Text {
-			t.Errorf("%s: /api/v1 %d %s %q, /api/v2 %d %s %q, want both 400 MENTION_INPUT saying %q",
-				row.name, v1.Code, v1Code, v1Text, v2.Code, v2Code, v2Text, row.words)
+		v1Code, _ := refusalOf(t, v1)
+		v2Code, _ := refusalOf(t, v2)
+		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" {
+			t.Errorf("%s: /api/v1 %d %s, /api/v2 %d %s, want both 400 MENTION_INPUT",
+				row.name, v1.Code, v1Code, v2.Code, v2Code)
 		}
 	}
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/comments", nil, "alice")

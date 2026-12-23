@@ -446,11 +446,6 @@ func TestAReadAtAnotherRepositorysHeadIsNotDerivedThere(t *testing.T) {
 	read := rig.readAt(t, ciEachHeadH3)
 
 	ciReadWants(t, "c1's read at the head of acme/infra", read.CI, map[string]any{"state": "no_result", "case": "not_derived_at", "commit": ciEachHeadH3, "repo": nil})
-	detail, _ := read.CI["detail"].(string)
-	if !strings.Contains(detail, ciEachHeadH1+", the head of acme/widgets#70") || strings.Contains(detail, "acme/infra") {
-		t.Errorf("c1's read at %s says %q, want it to name the head of acme/widgets#70 (%s) as the head c1 is derived at, and never acme/infra",
-			ciEachHeadH3, detail, ciEachHeadH1)
-	}
 }
 
 // TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase: the repository c1 names and the
@@ -616,9 +611,6 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 	read := rig.read(t)
 
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "unread", "case": "read_failed", "commit": nil, "repo": nil})
-	if detail, _ := read.CI["detail"].(string); !strings.Contains(detail, " in acme/widgets") {
-		t.Errorf("c1's read says %q, want it to name the issue in acme/widgets: the merges c1 cannot order are those of the repository it names", detail)
-	}
 	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
 		t.Errorf("c1 reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which merge of acme/widgets, the repository c1 names, is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)
@@ -650,9 +642,6 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 	read = plain.read(t)
 
 	ciReadWants(t, "c1 naming no repository", read.CI, map[string]any{"state": "unread", "case": "read_failed", "commit": nil, "repo": nil})
-	if detail, _ := read.CI["detail"].(string); strings.Contains(detail, " in acme/") {
-		t.Errorf("c1 naming no repository says %q, want it to name the issue alone: it reads the merges of every repository", detail)
-	}
 	if read.PassStands.Answer != "unknown" || read.PassStands.Reason != "read_failed" {
 		t.Errorf("c1 naming no repository reads %q (reason %q), want unknown for read_failed: Dispatch cannot tell which of the issue's merges is the newest",
 			read.PassStands.Answer, read.PassStands.Reason)

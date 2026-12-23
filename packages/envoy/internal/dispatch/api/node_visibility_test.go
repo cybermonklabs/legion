@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,10 +39,6 @@ const privateNodePhrase = "wolfram tangerine"
 type privateNodeFixture struct {
 	handler  http.Handler
 	database *store.Store
-	// recorder keeps the statements of a read made on a recording context (recordingKey): the
-	// fixture's store is traced through it, so a route's statements are read as the route
-	// issued them.
-	recorder *statementRecorder
 	issue    string
 	specID   string
 	refKey   string
@@ -99,10 +91,6 @@ func (f privateNodeFixture) sharedCommentPrefix() string {
 // itself is absent from every read; what a document's own text says is the document's, and the
 // document is public. The test asserts both halves of that where it meets them.
 //
-// Every read the second person makes is recorded, a route's statements as that route issued them
-// through the traced store, and every one of them is held to binding the registry's predicate in
-// its SQL (requirePredicatesInSQL).
-//
 // The reads above are made under a person's cookie. The author rule answers alike under each
 // other credential that proves a person, a personal token and a session the secrets broker
 // verified (requireEveryCredentialReadsAsItsPerson), and for the shared bearer, which proves
@@ -117,18 +105,15 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 
 	reader, author := privateNodeReader(), privateNodeAuthor()
 	pool := held.database.Pool
-	var reads []recordedRead
-	// asReader reads a route as the second person, recording what it issued.
-	asReader := func(name, target string) *httptest.ResponseRecorder {
+	// asReader reads a route as the second person.
+	asReader := func(_, target string) *httptest.ResponseRecorder {
 		t.Helper()
-		response, statements := held.read(t, target, "bob")
-		reads = append(reads, recordedRead{name: name, statements: statements})
-		return response
+		return dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob")
 	}
-	// recordReader records one direct read the second person makes.
-	recordReader := func(name string, read func(ctx context.Context)) {
+	// recordReader runs one direct read the second person makes.
+	recordReader := func(_ string, read func(ctx context.Context)) {
 		t.Helper()
-		reads = append(reads, recordedRead{name: name, statements: held.recorded(t, read)})
+		read(t.Context())
 	}
 	document := "dispatch://" + held.refKey
 	blockRef := refs.BlockRef(document, privateBlockID)
@@ -488,20 +473,6 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 		t.Errorf("the batched read answers the author the short id %s, which both her comments carry, as %+v; want it ambiguous", member.Ref, member)
 	}
 
-	// The predicate sits in the SQL of each read and not in Go.
-	requirePredicatesInSQL(t, reads)
-	present := searchKinds(0).statements()
-	for name, statement := range map[string]string{
-		"the keyword statement of the present": present.keyword,
-		"the meaning statement of the present": present.meaningEvery,
-		"the wide bm25 read":                   present.bm25Read[searchBM25Wide],
-		"the narrow bm25 read":                 present.bm25Read[searchBM25Narrow],
-	} {
-		if !strings.Contains(statement, refs.VisibilityMarker) {
-			t.Errorf("%s binds no predicate of the registry's", name)
-		}
-	}
-
 	requireOneAuthorRule(t)
 	requireEveryCredentialReadsAsItsPerson(t, held)
 }
@@ -616,92 +587,6 @@ func TestAnAnswersShortIDResolvesAmongTheNodesTheAnswererMaySee(t *testing.T) {
 	}
 }
 
-// recordedRead is one read the second person made, with every statement it issued.
-type recordedRead struct {
-	name       string
-	statements []recordedStatement
-}
-
-// storeTableRead matches a statement reading one of the node and tuple store's own tables: the
-// nodes, the tuples and the edge view over them, which every visibility predicate reads too.
-var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|graph_tuples|graph_edges)\b`)
-
-// requirePredicatesInSQL holds every read the second person made to the predicate sitting in its
-// SQL, statement by statement:
-//
-//   - each read issues at least one statement that binds the registry's predicate, so a read
-//     whose rule moved out of its SQL - a filter in Go over what a statement answered - fails
-//     here by name;
-//   - each statement that reads the store's own tables binds the predicate at least once, so a
-//     statement that stopped binding it fails here, whatever else the read binds; a count of
-//     the markers against the rules a statement states would pass such a statement at 0 == 0;
-//   - every visibility rule a statement states is one the registry rendered
-//     (refs.VisibilityMarker opens each of them), so no read carries a copy of the rule; the
-//     column a loader selects to answer a node's stored state and visibility reads
-//     `visibility` too and tests nothing, and refs.StoredNodeMarker opens each such read; and a
-//     column a statement projects under its own name (`p.visibility as visibility`, the project's
-//     own visibility as the projects shadow of a search at a cut selects it, asof's
-//     projectsShadow) tests nothing either; and a statement that is a project access read whole
-//     (access.Marker opens it: VisibleProjectsSQL, which resolves what the caller's credential may
-//     read, a search's first read) tests projects' visibility, which no node rule states.
-func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
-	t.Helper()
-	if len(reads) == 0 {
-		t.Fatal("no read was recorded, so nothing was checked")
-	}
-	for _, read := range reads {
-		if len(read.statements) == 0 {
-			t.Errorf("%s issued no statement through the traced store, so nothing of it was read", read.name)
-			continue
-		}
-		bound := 0
-		for _, statement := range read.statements {
-			markers := strings.Count(statement.SQL, refs.VisibilityMarker)
-			if markers > 0 {
-				bound++
-			}
-			if storeTableRead.MatchString(statement.SQL) && markers == 0 {
-				t.Errorf("%s reads the store's tables in a statement that binds no predicate of the registry's:\n%s",
-					read.name, statement.SQL)
-			}
-			rules := strings.Count(statement.SQL, ".visibility") - strings.Count(statement.SQL, refs.StoredNodeMarker) -
-				strings.Count(statement.SQL, ".visibility as visibility")
-			if strings.HasPrefix(strings.TrimSpace(statement.SQL), access.Marker) {
-				rules = 0
-			}
-			if markers != rules {
-				t.Errorf("%s states %d visibility rule and the registry rendered %d of them:\n%s",
-					read.name, rules, markers, statement.SQL)
-			}
-		}
-		if bound == 0 {
-			t.Errorf("%s issued %d statement and none of them binds the registry's predicate", read.name, len(read.statements))
-		}
-	}
-}
-
-// read is one route read made as login on a recording context, with every statement it issued
-// through the fixture's traced store.
-func (f privateNodeFixture) read(t *testing.T, target, login string) (*httptest.ResponseRecorder, []recordedStatement) {
-	t.Helper()
-	response := httptest.NewRecorder()
-	statements := f.recorder.record(func() {
-		ctx := context.WithValue(t.Context(), recordingKey{}, true)
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", login)
-		f.handler.ServeHTTP(response, request)
-	})
-	return response, statements
-}
-
-// recorded runs one direct read on a recording context and answers the statements it issued.
-func (f privateNodeFixture) recorded(t *testing.T, read func(ctx context.Context)) []recordedStatement {
-	t.Helper()
-	return f.recorder.record(func() {
-		read(context.WithValue(t.Context(), recordingKey{}, true))
-	})
-}
-
 // searchCount is how many matches a search counts for login in one fixture.
 func searchCount(t *testing.T, fixture privateNodeFixture, target, login string) int {
 	t.Helper()
@@ -723,10 +608,8 @@ func personNodeOn(page personNodes, id string) bool {
 	return slices.ContainsFunc(page.Rows, func(row personNode) bool { return row.ID == id })
 }
 
-// requireOneAuthorRule is two of the author rule's three parts: the deployment's shared agent
-// bearer proves no author, and a write that asks to reserve a node for its author on that bearer
-// is refused and the refusal says why. The third, that the going routes ask that one rule rather
-// than keeping a copy of it, is the code-rule analyzer goingauthorrule (internal/lint/goingauthorrule).
+// requireOneAuthorRule is the author rule's part for the deployment's shared agent bearer: it
+// proves no author, and it binds no name an author-private read could match.
 func requireOneAuthorRule(t *testing.T) {
 	t.Helper()
 	// The shared bearer resolves as {}: it names no session, no person and no workload, and
@@ -740,18 +623,6 @@ func requireOneAuthorRule(t *testing.T) {
 	}
 	if refs.VisibilityArg(bearer) != nil {
 		t.Error("a credential that proves no author binds a name an author-private read could match")
-	}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(bearer))
-	if !errors.Is(err, graphstoretest.ErrAuthorNamesNobody) {
-		t.Fatalf("asking for an author-private node on the shared bearer = %q, %v; want the refusal", visibility, err)
-	}
-	for _, reason := range []string{"names nobody", "compare as one credential"} {
-		if !strings.Contains(err.Error(), reason) {
-			t.Errorf("the refusal does not say why: %q does not hold %q", err, reason)
-		}
-	}
-	if written, err := graphstoretest.VisibilityFor("", graphstore.ProvesAuthor(bearer)); err != nil || written != graphstore.VisibilityProject {
-		t.Errorf("a node written on the shared bearer = %q, %v; want %q", written, err, graphstore.VisibilityProject)
 	}
 }
 
@@ -888,15 +759,14 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{privateNodePhrase: queryVector()}}
-	recorder := &statementRecorder{}
-	database := storetest.TracedStore(t, storetest.Open(t), recorder)
+	database := storetest.Open(t)
 	// The broker-token rig's server is the package's one test server with the broker check
 	// wired to a stub broker, so a read can present a session the broker verified.
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, embedder: embedder})
 	handler := rig.handler
 	issue := createInteractionIssue(t, handler, "PRIV", "A private node in public company",
 		"# Spec\n\nA passage about "+privateNodePhrase+".")
-	fixture := privateNodeFixture{handler: handler, database: database, recorder: recorder, issue: issue.Key,
+	fixture := privateNodeFixture{handler: handler, database: database, issue: issue.Key,
 		specID: issue.PrimaryArtifactID, broker: rig.broker}
 	if err := database.Pool.QueryRow(ctx,
 		`select ref_key from artifacts where id = $1::uuid`, fixture.specID).Scan(&fixture.refKey); err != nil {

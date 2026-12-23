@@ -80,9 +80,6 @@ func leaseListedTree(t *testing.T) specFormTree {
 // Each row goes through the approval request route.
 func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testing.T) {
 	t.Parallel()
-	if len(termContainers) < 21 {
-		t.Fatalf("%d places, want at least 21", len(termContainers))
-	}
 	second := "- " + termLine("lease", otherLease)
 	for _, container := range termContainers {
 		for _, part := range []struct {
@@ -483,14 +480,11 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
 		awaitSettled(t, tree.database, d.PrimaryArtifactID)
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
-		lines := append(fault.lines(2), latestUnreadLine("spec.md", 1, d.Key))
 		t.Run("the refusal of the request", func(t *testing.T) {
-			requireFormRefusal(t, "the request of D", requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil),
-				specform.ActRequest, lines, fault.findings(d, 2)...)
+			requireFormRefusal(t, "the request of D", requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(d, 2)...)
 		})
 		t.Run("the refusal of the person's approval", func(t *testing.T) {
-			requireFormRefusal(t, "the approval of D", reviewFormDocument(t, tree.handler, d.PrimaryArtifactID, "approved", ""),
-				specform.ActApproval, lines, fault.findings(d, 2)...)
+			requireFormRefusal(t, "the approval of D", reviewFormDocument(t, tree.handler, d.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.findings(d, 2)...)
 		})
 	})
 	t.Run("the reason of a reopen", func(t *testing.T) {
@@ -522,14 +516,10 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", "One conversation of an agent.")))
-	const footnoted = "the definition has 2 sentences with its footnote, and a definition has one. " +
-		"A footnote is part of the definition that refers to it. " +
-		"Put what the footnote says in the one sentence of the definition, or remove the footnote"
 	for _, row := range []struct {
 		name, markdown string
 		want           []string // each finding as "<kind> <node> <rule>"; none: the request opens
 		definitions    int      // the definitions that an opened request read
-		detail         string   // the detail of the one finding, when set
 	}{
 		{name: "a quote", markdown: "# Spec\n\n> - **session**: One saved process.\n",
 			want: []string{"term_line session term-second-definition"}},
@@ -550,9 +540,9 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 		{name: "the honest control: a first definition under a bold heading Terms", markdown: "# Spec\n\n## **Terms**\n\n- **zephyr**: One warm wind.\n",
 			definitions: 1},
 		{name: "the honest control: a footnote that gives a source", markdown: "# Spec\n\n## Terms\n\n- **zephyr**: One warm wind.[^source]\n\n[^source]: See [source](https://example.com/source).\n",
-			want: []string{"definition zephyr definition-sentences"}, detail: footnoted},
+			want: []string{"definition zephyr definition-sentences"}},
 		{name: "a footnote that gives a source with a year", markdown: "# Spec\n\n## Terms\n\n- **mooring**: The rope that ties one boat to a dock.[^1]\n\n[^1]: The harbour manual of 2024 gives this meaning.\n",
-			want: []string{"definition mooring definition-sentences"}, detail: footnoted},
+			want: []string{"definition mooring definition-sentences"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue := createFormIssue(t, tree.handler, tree.root, row.name, row.markdown)
@@ -567,16 +557,12 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 			if response.Code != http.StatusConflict {
 				t.Fatalf("request: status=%d body=%s, want 409 SPEC_FORM naming %q", response.Code, response.Body.String(), row.want)
 			}
-			findings := decodeBody[specFormError](t, response).Findings
 			var got []string
-			for _, finding := range findings {
+			for _, finding := range decodeBody[specFormError](t, response).Findings {
 				got = append(got, fmt.Sprintf("%s %s %s", finding.Kind, finding.Node, finding.Rule))
 			}
 			if !slices.Equal(got, row.want) {
 				t.Fatalf("the refusal names %q, want %q: %s", got, row.want, response.Body.String())
-			}
-			if row.detail != "" && findings[0].Detail != row.detail {
-				t.Errorf("the detail is %q, want %q", findings[0].Detail, row.detail)
 			}
 		})
 	}

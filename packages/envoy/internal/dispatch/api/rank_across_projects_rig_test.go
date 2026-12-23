@@ -431,23 +431,6 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 	})
 }
 
-// heldRankProjects is which of projects pid holds the board rank key of.
-func (r *crossRankRig) heldRankProjects(pid uint32, projects ...string) []string {
-	r.t.Helper()
-	var held []string
-	for _, project := range projects {
-		var holds bool
-		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where granted and pid = $2 and `+crossRankKeyLock+`)`,
-			r.rankKey(project), pid).Scan(&holds); err != nil {
-			r.t.Fatal(err)
-		}
-		if holds {
-			held = append(held, project)
-		}
-	}
-	return held
-}
-
 // crossRankContext is a request's context: the test binary's deadline, which a barrier, not a
 // machine-speed bound, orders.
 func crossRankContext(t *testing.T) (context.Context, context.CancelFunc) {

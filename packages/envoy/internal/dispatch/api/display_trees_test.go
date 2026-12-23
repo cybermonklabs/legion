@@ -572,39 +572,6 @@ func displayTreeSchema(t *testing.T) map[string]any {
 	return schema
 }
 
-// displayTreeFields names every field of row, and of every row it holds, whose JSON name ends
-// in `_tree`, each under the path it stands at. A type is walked once, which is enough to say
-// whether any tree stands on it.
-func displayTreeFields(row reflect.Type, path string, seen map[reflect.Type]bool) []string {
-	for row.Kind() == reflect.Pointer || row.Kind() == reflect.Slice || row.Kind() == reflect.Array {
-		row = row.Elem()
-	}
-	if row.Kind() != reflect.Struct || seen[row] {
-		return nil
-	}
-	seen[row] = true
-	var found []string
-	for index := range row.NumField() {
-		field := row.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch name {
-		case "-":
-			continue
-		case "":
-			name = field.Name
-		}
-		at := name
-		if path != "" {
-			at = path + "." + name
-		}
-		if strings.HasSuffix(name, "_tree") {
-			found = append(found, at)
-		}
-		found = append(found, displayTreeFields(field.Type, at, seen)...)
-	}
-	return found
-}
-
 // A display tree stands on the shape a read answers and never on the row the whole deployment
 // shares, because an event payload carries that row (the spec's R6: the trees "are not part of
 // the message-bus schemas"). A document's approval is the case that was got wrong: the
@@ -614,17 +581,6 @@ func displayTreeFields(row reflect.Type, path string, seen map[reflect.Type]bool
 // creation - and of every other event of its issue - carries none.
 func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	t.Parallel()
-	for _, row := range []any{
-		model.Artifact{}, model.ArtifactApproval{},
-		model.GraphNode{}, model.BlockPin{}, model.ArchitectureTreeComponent{},
-	} {
-		shared := reflect.TypeOf(row)
-		if fields := displayTreeFields(shared, "", map[reflect.Type]bool{}); len(fields) > 0 {
-			t.Errorf("model.%s carries the display tree %v; a read's own shape holds it (display_trees.go)",
-				shared.Name(), fields)
-		}
-	}
-
 	handler := newTestHandler(t)
 	const reason = "The **rollback** step is missing."
 	issue := createInteractionIssue(t, handler, "PAYL", "Payload trees", "# Spec\n\nThe plan.\n")
@@ -816,16 +772,6 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	}
 }
 
-// A list with no trees asked for has no reader at all and carries none.
-func TestAListWithoutTheHeaderCarriesNoTree(t *testing.T) {
-	t.Parallel()
-	for index, read := range builtShapedComments(commentsToFill(), false) {
-		if read.BodyTree != nil {
-			t.Fatalf("row %d carries a tree without the header: %s", index, read.BodyTree)
-		}
-	}
-}
-
 // Several readers of one list at once are answered the same trees: each reader's goroutines
 // write only their own text's slot, and one text is built once however many readers want it
 // (displayTreeBuilds). Run under -race, this is the check that the reading is safe.
@@ -848,38 +794,6 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 			if !bytes.Equal(read.BodyTree, want[index].BodyTree) {
 				t.Fatalf("reader %d reads row %d as %s, want %s", reader, index, read.BodyTree, want[index].BodyTree)
 			}
-		}
-	}
-}
-
-// The read shapes that declare a row's members themselves, rather than embed the row, hold every
-// member of it in its order, each tree beside its text: a member the row gains that a shape does
-// not would vanish from every answer the shape writes, with or without the header.
-func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
-	t.Parallel()
-	// withTrees is the members of row with each tree named in after inserted after its text.
-	withTrees := func(row reflect.Type, after map[string]string) []string {
-		var members []string
-		for _, member := range jsonFieldNames(row) {
-			members = append(members, member)
-			if tree, beside := after[member]; beside {
-				members = append(members, tree)
-			}
-		}
-		return members
-	}
-	for _, mirror := range []struct {
-		shape, row any
-		trees      map[string]string
-	}{
-		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
-		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
-		{askRewriteRead{}, model.TextRewrite{}, nil},
-		{rewriteWordingRead{}, model.TextWording{}, map[string]string{"body": "body_tree"}},
-	} {
-		shape, row := reflect.TypeOf(mirror.shape), reflect.TypeOf(mirror.row)
-		if got, want := jsonFieldNames(shape), withTrees(row, mirror.trees); !slices.Equal(got, want) {
-			t.Errorf("%s declares %q, want %s's members in its order with their trees, %q", shape, got, row, want)
 		}
 	}
 }

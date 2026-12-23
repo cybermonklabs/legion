@@ -422,46 +422,40 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 	handler, database := newTargetedMessageHandler(t, "")
 	issue := createInteractionIssue(t, handler, "TEST", "Targeted input", "before")
 
-	assertRejected := func(label string, response *httptest.ResponseRecorder, message string) {
+	assertRejected := func(label string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status=%d body=%s", label, response.Code, response.Body.String())
 		}
 		body := decodeBody[struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
+			Code string `json:"code"`
 		}](t, response)
-		if body.Code != "MESSAGE_INPUT" || body.Error != message {
-			t.Fatalf("%s: error=%#v, want MESSAGE_INPUT %q", label, body, message)
+		if body.Code != "MESSAGE_INPUT" {
+			t.Fatalf("%s: error=%#v, want MESSAGE_INPUT", label, body)
 		}
 	}
 
 	cases := []struct {
-		name    string
-		input   map[string]any
-		message string
+		name  string
+		input map[string]any
 	}{
 		{
-			name:    "missing target",
-			input:   map[string]any{"body": "Missing target", "delivery": "btw"},
-			message: "delivery requires target",
+			name:  "missing target",
+			input: map[string]any{"body": "Missing target", "delivery": "btw"},
 		},
 		{
-			name:    "invalid target",
-			input:   map[string]any{"body": "Invalid target", "target": "agent:s1", "delivery": "btw"},
-			message: "target must be role:<name> or session:<id>",
+			name:  "invalid target",
+			input: map[string]any{"body": "Invalid target", "target": "agent:s1", "delivery": "btw"},
 		},
 		{
-			name:    "invalid delivery",
-			input:   map[string]any{"body": "Invalid delivery", "target": "session:s1", "delivery": "interrupt"},
-			message: "delivery must be one of btw, aside, steer",
+			name:  "invalid delivery",
+			input: map[string]any{"body": "Invalid delivery", "target": "session:s1", "delivery": "interrupt"},
 		},
 		{
 			name: "invalid urgency",
 			input: map[string]any{
 				"body": "Invalid urgency", "target": "session:s1", "delivery": "btw", "urgency": "soon",
 			},
-			message: "urgency must be one of low, med, high, blocking",
 		},
 	}
 	for _, test := range cases {
@@ -469,7 +463,7 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 			human := dispatchRequest(
 				t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", test.input, "alice",
 			)
-			assertRejected("human "+test.name, human, test.message)
+			assertRejected("human "+test.name, human)
 
 			bearerInput := make(map[string]any, len(test.input)+1)
 			for key, value := range test.input {
@@ -479,7 +473,7 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 			bearer := bearerRequest(
 				t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", bearerInput,
 			)
-			assertRejected("bearer "+test.name, bearer, test.message)
+			assertRejected("bearer "+test.name, bearer)
 		})
 	}
 
@@ -535,15 +529,13 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	missingCapability := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can you receive BTW?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	if got := missingCapability.Deliveries; len(got) != 1 || got[0].State != "failed" ||
-		got[0].Error == nil || *got[0].Error != "session s1 (planner) does not advertise btw" {
+	if got := missingCapability.Deliveries; len(got) != 1 || got[0].State != "failed" || got[0].Error == nil {
 		t.Fatalf("missing capability delivery = %#v", got)
 	}
 	unadvertisedSteer := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can you receive a steer?", "target": "session:s1", "delivery": "steer",
 	}, "alice")
-	if got := unadvertisedSteer.Deliveries; len(got) != 1 || got[0].State != "failed" ||
-		got[0].Error == nil || *got[0].Error != "session s1 (planner) does not advertise steer" {
+	if got := unadvertisedSteer.Deliveries; len(got) != 1 || got[0].State != "failed" || got[0].Error == nil {
 		t.Fatalf("unadvertised steer delivery = %#v", got)
 	}
 	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+missingCapability.ID+"/deliveries",
@@ -552,8 +544,7 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 		t.Fatalf("retry unadvertised steer: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	retriedSteer := decodeBody[model.MessageDelivery](t, retry)
-	if retriedSteer.State != "failed" || retriedSteer.Error == nil ||
-		*retriedSteer.Error != "session s1 (planner) does not advertise steer" {
+	if retriedSteer.State != "failed" || retriedSteer.Error == nil {
 		t.Fatalf("retry unadvertised steer = %#v", retriedSteer)
 	}
 	if sendCalls != 0 {

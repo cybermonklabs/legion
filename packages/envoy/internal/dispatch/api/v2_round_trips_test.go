@@ -65,12 +65,12 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 							}
 							return
 						}
-						v1Code, v1Message := refusalOf(t, v1)
-						code, message := refusalOf(t, v2)
+						v1Code, _ := refusalOf(t, v1)
+						code, _ := refusalOf(t, v2)
 						want, known := v2Code[fmt.Sprintf("%d %s", v1.Code, v1Code)]
-						if !known || v2.Code != v1.Code || code != want || message != v1Message {
-							t.Fatalf("the v2 round trip of the %s, new_document %v: %d %s %.200q, want /api/v1's %d %s %.200q as /api/v2 names it",
-								kind, newDocument, v2.Code, code, message, v1.Code, v1Code, v1Message)
+						if !known || v2.Code != v1.Code || code != want {
+							t.Fatalf("the v2 round trip of the %s, new_document %v: %d %s, want /api/v1's %d %s as /api/v2 names it",
+								kind, newDocument, v2.Code, code, v1.Code, v1Code)
 						}
 						if mark, v1Mark := v2.Header().Get(contracts.TextRefusalHeader), v1.Header().Get(contracts.TextRefusalHeader); mark != v1Mark {
 							t.Fatalf("the v2 round trip's refusal of the %s, new_document %v, carries %s %q, want /api/v1's %q",

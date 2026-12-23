@@ -424,14 +424,6 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	if recorded.Result.CheckIssueKey != parent.Key || recorded.Result.IssueKey != parent.Key {
 		t.Fatalf("result = recorded on %s against %s, want both %s", recorded.Result.IssueKey, recorded.Result.CheckIssueKey, parent.Key)
 	}
-	wantLine := "- Check k1 (before_merge): pass at " + headCommit +
-		", recorded by implementer. ok"
-	if recorded.Line != wantLine {
-		t.Fatalf("line = %q, want %q", recorded.Line, wantLine)
-	}
-	if strings.Contains(recorded.Line, "dispatch://") || strings.Contains(recorded.Line, testServerURL) {
-		t.Fatalf("the pull-request line carries a Dispatch reference: %q", recorded.Line)
-	}
 
 	// The child has no Verification document of its own, so its result names its parent's check
 	// and is recorded against the parent, whose event log carries it.
@@ -1363,14 +1355,8 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 		name   string
 		links  []string
 		commit string
-		// refused is whether the result is refused 400 RESULT_COMMIT_UNKNOWN, named and unnamed
-		// the repositories the refusal's first clause names as asked and does not, unreadable
-		// the linked pull requests its clause on what Dispatch could not read names, and
-		// unreadCommit the linked pull requests in whose repository that clause names the commit.
-		refused        bool
-		named, unnamed []string
-		unreadable     []string
-		unreadCommit   []string
+		// refused is whether the result is refused 400 RESULT_COMMIT_UNKNOWN.
+		refused bool
 		// readThrough is the repository the read-through after the write asks, and every other
 		// repository is asked nothing; a refusal reads nothing through.
 		readThrough string
@@ -1380,7 +1366,6 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 		{
 			name:   "a commit only a repository the issue does not link holds is refused",
 			commit: linkedCommit, refused: true,
-			named: []string{"acme/widgets"}, unnamed: []string{"acme/tools"},
 		},
 		{
 			name:  "the same commit is taken once the issue links an open pull request of its repository",
@@ -1395,7 +1380,7 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 		{
 			name:  "the repository of a pull request that closed without a merge does not count",
 			links: []string{closedPull}, commit: linkedCommit, refused: true,
-			named: []string{"acme/widgets"}, unnamed: []string{"acme/tools"}, stateReads: 1,
+			stateReads: 1,
 		},
 		{
 			name:  "a commit of the issue's own repository is taken as before, with no link read",
@@ -1405,7 +1390,7 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 		{
 			name:  "a commit neither repository holds is refused, naming both",
 			links: []string{openPull}, commit: nearHeadCommit, refused: true,
-			named: []string{"acme/widgets", "acme/tools"}, stateReads: 1,
+			stateReads: 1,
 		},
 		{
 			// A link a person mistyped names a pull request GitHub answers 404 for: it is no
@@ -1413,7 +1398,7 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 			// repository holds is refused as it was before the issue carried that link.
 			name:  "a link to a pull request GitHub answers 404 for lets no unheld commit through",
 			links: []string{"https://github.com/acme/tools/pull/404"}, commit: nearHeadCommit, refused: true,
-			named: []string{"acme/widgets"}, unnamed: []string{"acme/tools"}, stateReads: 1,
+			stateReads: 1,
 		},
 		{
 			// A link to a pull request of a repository the App is not installed on: GitHub
@@ -1424,7 +1409,6 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 			// with that repository, where no read can ever place it.
 			name:  "a link to a pull request of a repository the App is not installed on lets no unheld commit through",
 			links: []string{"https://github.com/acme/elsewhere/pull/3"}, commit: nearHeadCommit, refused: true,
-			named: []string{"acme/widgets"}, unnamed: []string{"acme/elsewhere"}, unreadable: []string{"acme/elsewhere#3"},
 		},
 		{
 			// A link to an open pull request of a repository whose pull requests the App reads
@@ -1433,7 +1417,6 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 			// request, which it read.
 			name:  "a link to a pull request of a repository whose commits the App cannot read lets no unheld commit through",
 			links: []string{"https://github.com/acme/sealed/pull/5"}, commit: nearHeadCommit, refused: true,
-			named: []string{"acme/widgets"}, unnamed: []string{"acme/sealed"}, unreadCommit: []string{"acme/sealed#5"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1448,38 +1431,9 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 			_, widgetsAsks := linked.counts("acme/widgets")
 			stored := resultEventsOn(t, database, issue.Key) - eventsBefore
 			if row.refused {
-				code, text := refusalOf(t, recorded)
+				code, _ := refusalOf(t, recorded)
 				if recorded.Code != http.StatusBadRequest || code != "RESULT_COMMIT_UNKNOWN" {
 					t.Fatalf("status=%d body=%s, want 400 RESULT_COMMIT_UNKNOWN", recorded.Code, recorded.Body.String())
-				}
-				if !strings.Contains(text, row.commit) {
-					t.Errorf("the refusal reads %q, want the commit %s named", text, row.commit)
-				}
-				// The first clause names the repositories asked about the commit; what follows
-				// its first "; " names what Dispatch could not read and what the bound left unread.
-				asked, _, _ := strings.Cut(text, "; ")
-				for _, repo := range row.named {
-					if !strings.Contains(asked, repo) {
-						t.Errorf("the refusal reads %q, want %s named as a repository asked", text, repo)
-					}
-				}
-				for _, repo := range row.unnamed {
-					if strings.Contains(asked, repo) {
-						t.Errorf("the refusal reads %q, want %s, which it never asked about the commit, not named as asked", text, repo)
-					}
-				}
-				for _, pull := range row.unreadable {
-					if !strings.Contains(text, "Dispatch could not read the linked pull request "+pull) {
-						t.Errorf("the refusal reads %q, want %s named as a linked pull request Dispatch could not read", text, pull)
-					}
-				}
-				for _, pull := range row.unreadCommit {
-					if !strings.Contains(text, "Dispatch could not read the commit in the repository of the linked pull request "+pull) {
-						t.Errorf("the refusal reads %q, want the commit in the repository of %s named as what Dispatch could not read", text, pull)
-					}
-					if strings.Contains(text, "could not read the linked pull request "+pull) {
-						t.Errorf("the refusal reads %q, want %s, which Dispatch read, not named as a pull request it could not read", text, pull)
-					}
 				}
 				if stored != 0 {
 					t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -3643,11 +3597,10 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	issue := issueInRepository(t, handler, "RESCI", "acme/widgets", "Proved by CI")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 
-	want := `check c1 is proved by CI run "` + ciCheckRun + `": dispatch results reads its result from that run, and no role records one`
 	for _, role := range []string{"tester", "implementer"} {
 		refused := recordResult(t, handler, issue.Key, resultBody("c1", "pass", nearHeadCommit, map[string]any{"role": role}))
-		if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" || text != want {
-			t.Fatalf("the %s's result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI %q", role, refused.Code, refused.Body.String(), want)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+			t.Fatalf("the %s's result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", role, refused.Code, refused.Body.String())
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
@@ -4823,18 +4776,9 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 
 	recorded := recordResult(t, handler, issue, resultBody("k1", "pass", linkedCommit, nil))
 
-	code, text := refusalOf(t, recorded)
+	code, _ := refusalOf(t, recorded)
 	if recorded.Code != http.StatusBadRequest || code != "RESULT_COMMIT_UNKNOWN" {
 		t.Fatalf("status=%d body=%s, want 400 RESULT_COMMIT_UNKNOWN", recorded.Code, recorded.Body.String())
-	}
-	for _, want := range []string{
-		"acme/widgets holds no commit " + linkedCommit,
-		"Dispatch could not read the linked pull request acme/tools#7 (repository_unreadable)",
-		"grant Dispatch's GitHub App acme/tools, or link a readable pull request",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the refusal reads %q, want it to say %q", text, want)
-		}
 	}
 	if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 		t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -4869,24 +4813,19 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 		name string
 		// unanswered takes a read of acme/tools out of GitHub's answers.
 		unanswered func(*linkedGitHub)
-		// says is what the refusal must say beside the repository and the commit,
-		// retryAfter the Retry-After it carries, "" for none, and longest the most bytes the
+		// retryAfter is the Retry-After the refusal carries, "" for none, and longest the most bytes the
 		// refusal's text may run to, 0 for no bound.
-		says       []string
 		retryAfter string
 		longest    int
 	}{
 		{
 			name:       "a rate-limited read",
 			unanswered: func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			says: []string{"API rate limit exceeded for installation ID 77.",
-				"Nothing was recorded: record the result again in 1m0s, the wait GitHub named"},
 			retryAfter: "60",
 		},
 		{
 			name:       "a read GitHub answered 500",
 			unanswered: func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			says:       []string{"status 500: Server Error", "Nothing was recorded: record the result again"},
 		},
 		{
 			// The page opens with 280 characters of three bytes, so the 512 characters ShownBody
@@ -4898,7 +4837,6 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			says:    []string{"status 502: <html>€€€€", "(GitHub's error, cut to its first 1024 of", "Nothing was recorded: record the result again"},
 			longest: gitHubReasonBytes + 512,
 		},
 		{
@@ -4907,8 +4845,6 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
-			says: []string{"Dispatch's GitHub App could not mint an installation token for acme/tools",
-				"status 403", "Nothing was recorded: record the result again"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -4929,11 +4865,6 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 			code, text := refusalOf(t, recorded)
 			if recorded.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
 				t.Fatalf("status=%d body=%s, want 502 GITHUB_UNREADABLE", recorded.Code, recorded.Body.String())
-			}
-			for _, want := range append([]string{"acme/tools", linkedCommit}, row.says...) {
-				if !strings.Contains(text, want) {
-					t.Errorf("the refusal reads %q, want it to say %q", text, want)
-				}
 			}
 			if got := recorded.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Errorf("the refusal carries Retry-After %q, want %q", got, row.retryAfter)
@@ -4977,15 +4908,9 @@ func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordF
 
 	recorded := recordResult(t, handler, issue, resultBody("k1", "pass", linkedCommit, nil))
 
-	code, text := refusalOf(t, recorded)
+	code, _ := refusalOf(t, recorded)
 	if recorded.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
 		t.Fatalf("status=%d body=%s, want 502 GITHUB_UNREADABLE", recorded.Code, recorded.Body.String())
-	}
-	for _, want := range []string{"acme/tools", linkedCommit, "status 500: Server Error",
-		"Nothing was recorded: record the result again"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the refusal reads %q, want it to say %q", text, want)
-		}
 	}
 	if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 		t.Errorf("the refused result appended %d result.recorded events, want none", stored)

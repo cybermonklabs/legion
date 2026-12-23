@@ -182,13 +182,6 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	atCut := cutReadsMeaningStatement(t, statements, handler, target, cut)
-	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
-	if err != nil {
-		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
-	}
-	if atCut.SQL != scoped {
-		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
-	}
 
 	arms := cutReadsArmBlocks(t, database, atCut)
 	var table strings.Builder

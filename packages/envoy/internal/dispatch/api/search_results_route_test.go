@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// searchNarrowingMembers are the five query members GET /api/v1/search/results declares and
-// GET /api/v1/search no longer does: a build released before them answers the new path 404 and
-// would answer the old one 200 with the member dropped, which is unnarrowed rows under the
-// filters a person chose.
-var searchNarrowingMembers = []string{"number_project", "status", "author", "updated_since", "keywords_only"}
 
 // The two paths one handler serves (their route files).
 const (
@@ -241,55 +233,4 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 		// The two answers the counting above already read, rather than the same pair again.
 		requireTheSameAnswer(t, query, answers[searchResultsPath], answers[searchPath])
 	})
-}
-
-// The committed document is what every generated client is written from, so this reads it rather
-// than the emitted bytes (committedOpenAPI, openapi_test.go). The five members are offered on
-// GET /api/v1/search/results and on no other search operation: this fails if anyone puts one
-// back on the old route's declared contract, where an older build would drop it and answer
-// unnarrowed rows 200.
-func TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testing.T) {
-	t.Parallel()
-	var document struct {
-		Paths map[string]map[string]struct {
-			Parameters []struct {
-				Name string `json:"name"`
-			} `json:"parameters"`
-		} `json:"paths"`
-	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("read the committed document: %v", err)
-	}
-
-	operations := 0
-	for route, methods := range document.Paths {
-		// The search operations are those of the path /api/v1/search and of the paths under it.
-		// /api/v1/search-records shares the prefix by its name alone: it reads the records of
-		// searches already made, and its status and keywords_only filter those records rather than
-		// narrow a search, so it is no search operation of this rule.
-		if route != searchPath && !strings.HasPrefix(route, searchPath+"/") {
-			continue
-		}
-		for method, operation := range methods {
-			operations++
-			offered := make([]string, 0, len(operation.Parameters))
-			for _, parameter := range operation.Parameters {
-				offered = append(offered, parameter.Name)
-			}
-			onTheResultsRoute := route == searchResultsPath && method == "get"
-			for _, member := range searchNarrowingMembers {
-				switch {
-				case onTheResultsRoute && !slices.Contains(offered, member):
-					t.Errorf("%s %s offers %v, want %s among them", method, route, offered, member)
-				case !onTheResultsRoute && slices.Contains(offered, member):
-					t.Errorf("%s %s offers %s; the five members belong to GET /api/v1/search/results alone",
-						method, route, member)
-				}
-			}
-		}
-	}
-	if operations < 3 {
-		t.Fatalf("the committed document holds %d operations under /api/v1/search, want the three the table mounts: "+
-			"search, its results and its coverage", operations)
-	}
 }

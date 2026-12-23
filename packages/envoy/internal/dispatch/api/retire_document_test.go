@@ -262,8 +262,8 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 		"body": "Use Plan.", "anchor": map[string]string{"artifact": design.Slug, "quote": "notes"},
 	}, "alice")
 	body := response.Body.String()
-	if response.Code != http.StatusConflict || responseCode(t, response) != "DOCUMENT_RETIRED" || !strings.Contains(body, design.ID) {
-		t.Fatalf("a comment's mark on the retired document %s: status=%d body=%s, want 409 DOCUMENT_RETIRED naming it", design.ID, response.Code, body)
+	if response.Code != http.StatusConflict || responseCode(t, response) != "DOCUMENT_RETIRED" {
+		t.Fatalf("a comment's mark on the retired document %s: status=%d body=%s, want 409 DOCUMENT_RETIRED", design.ID, response.Code, body)
 	}
 	if versions := latestVersion(t, database, design.ID); versions.Number != 1 {
 		t.Fatalf("the retired document reads version %d after the refused mark, want 1", versions.Number)

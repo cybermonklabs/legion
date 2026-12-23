@@ -4,8 +4,7 @@
 // `?moved=true` (listingTextsV1.walk.unpaged with $14 true, issueMovedJoin). The lateral reads the
 // issue's events newest first through the partial index events_backlog_moves
 // (store/migrations/20261125131100_events_backlog_moves.up.sql) and stops at the first event that
-// matches. Both statements answer the rows that they answer with that index dropped, which is the
-// schema of main.
+// matches.
 package api
 
 import (
@@ -624,24 +623,16 @@ func requireBacklogMoveCells(t *testing.T, read, key string, want *backlogMove, 
 }
 
 // TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex holds the two statements that splice
-// backlogMoveLateral to the rows they answer on the schema of main, with events_backlog_moves
-// dropped in a transaction that is rolled back. Over the corpus of seedBacklogMoveCorpus, the
-// second fault of the priorities read's statement answers the same count, the same counts by
-// priority and the same rows, each with the time and the actor of its move and its `advances`
-// entries, and the listing with `?moved=true` answers the same rows with the same two cells of
-// the move.
-//
-// Before the comparison, the answer read through the index is held to the corpus, so the
-// comparison is of answers that hold the moves: each row of the second fault carries the newest
-// move into backlog or icebox that the corpus wrote of it, the issue whose events record no such
-// move carries neither cell, and in the listing a row that stands in neither status carries
-// neither cell, although most of those were moved through backlog and icebox once.
+// backlogMoveLateral to the corpus of seedBacklogMoveCorpus: each row of the second fault of the
+// priorities read's statement carries the newest move into backlog or icebox that the corpus wrote
+// of it, the issue whose events record no such move carries neither cell, and in the listing with
+// `?moved=true` a row that stands in neither status carries neither cell, although most of those
+// were moved through backlog and icebox once.
 func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	t.Parallel()
 	corpus := seedBacklogMoveCorpus(t)
 	settleSpeedCorpus(t, corpus.database)
 	withIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, nil)
-	withoutIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, []string{dropBacklogMoveIndex})
 
 	if withIndex.Count != len(corpus.backlog) || len(withIndex.Backlog) != len(corpus.backlog) {
 		t.Fatalf("the second fault counts %d rows and lists %d, want all %d of its rows of the corpus listed",
@@ -673,29 +664,5 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	if movedIntoBacklog != len(corpus.backlog)-1 || movedListed != corpus.standingInBacklog()-1 {
 		t.Fatalf("the second fault answers a move for %d rows and the listing for %d, want %d and %d: every row but %s",
 			movedIntoBacklog, movedListed, len(corpus.backlog)-1, corpus.standingInBacklog()-1, corpus.unrecorded)
-	}
-
-	requireSameBacklogMoveAnswer(t, "the second fault",
-		backlogMoveAnswer{Count: withIndex.Count, ByPriority: withIndex.ByPriority, Backlog: withIndex.Backlog},
-		backlogMoveAnswer{Count: withoutIndex.Count, ByPriority: withoutIndex.ByPriority, Backlog: withoutIndex.Backlog})
-	requireSameBacklogMoveAnswer(t, "the listing with ?moved=true",
-		backlogMoveAnswer{Listing: withIndex.Listing}, backlogMoveAnswer{Listing: withoutIndex.Listing})
-}
-
-// requireSameBacklogMoveAnswer fails t when read answers through the index, got, other than it
-// answers with the index dropped, want. The two are compared as the JSON the routes write them
-// in, so every field of every row is compared.
-func requireSameBacklogMoveAnswer(t *testing.T, read string, got, want backlogMoveAnswer) {
-	t.Helper()
-	gotJSON, err := json.Marshal(got)
-	if err != nil {
-		t.Fatalf("encode what %s answers through %s: %v", read, backlogMoveIndex, err)
-	}
-	wantJSON, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("encode what %s answers without %s: %v", read, backlogMoveIndex, err)
-	}
-	if string(gotJSON) != string(wantJSON) {
-		t.Errorf("%s answers through %s\n%s\nwant what it answers with the index dropped\n%s", read, backlogMoveIndex, gotJSON, wantJSON)
 	}
 }

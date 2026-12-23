@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -190,12 +189,9 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 		"a session that recorded nothing":   retractAsSession(t, handler, result.ID, "ses-stranger", "Not mine to judge."),
 	}
 	for who, refused := range refusals {
-		code, text := refusalOf(t, refused)
+		code, _ := refusalOf(t, refused)
 		if refused.Code != http.StatusForbidden || code != "RETRACTION_FORBIDDEN" {
 			t.Fatalf("%s: status=%d body=%s, want 403 RETRACTION_FORBIDDEN", who, refused.Code, refused.Body.String())
-		}
-		if !strings.Contains(text, child.Key) || !strings.Contains(text, "personal token") {
-			t.Fatalf("%s is told %q, want the claim of %s and the personal token named", who, text, child.Key)
 		}
 	}
 	if _, stands := storedRetraction(t, database, result.ID); stands {

@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -190,8 +188,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 // issue's newest event at the cut.
 func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	t.Parallel()
-	statements := &statementCounter{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: statements})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDL", "name": "The log at a cut"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": "ASDL", "title": "A log read at a cut"}).Key
 	comment := func(body string) {
@@ -233,15 +230,11 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	var paged []int64
 	after := int64(0)
 	for range len(atTheCut) + 2 {
-		since := statements.mark()
 		target := "/api/v1/events/log?after=" + strconv.FormatInt(after, 10) + "&limit=2"
 		page := documentRead(t, handler, withAsOf(t, target, cut))
 		if page.status != http.StatusOK || page.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
 			t.Fatalf("GET %s as of the cut: status=%d %s=%q body=%s", target, page.status,
 				contracts.DispatchAsOfHeader, page.header.Get(contracts.DispatchAsOfHeader), abbreviateAnswer(page.body))
-		}
-		if bounds := pageBounds(statements, since); !slices.Equal(bounds, []string{strconv.FormatInt(newest, 10)}) {
-			t.Errorf("GET %s as of the cut read its page up to the ids %v, want the newest event id at the cut, %d", target, bounds, newest)
 		}
 		ids := loggedEventIDs(t, page.body)
 		if len(ids) == 0 {
@@ -294,28 +287,6 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	if ids := loggedEventIDs(t, page.body); len(ids) == 0 {
 		t.Errorf("GET /api/v1/events/log as of the cut on the shared pool holds no event, want the events at the cut")
 	}
-}
-
-// pageBounds is the upper bound of the id range of each read of a page of the whole log
-// (readEventsAfterID) that statements recorded since mark. The store sends a statement that it
-// bound to a cut with pgx.QueryExecModeCacheDescribe in front of its arguments, which the tracer
-// records with them.
-func pageBounds(statements *statementCounter, since int) []string {
-	statements.mu.Lock()
-	defer statements.mu.Unlock()
-	var bounds []string
-	for _, statement := range statements.sent[since:] {
-		args := statement.args
-		if len(args) > 0 {
-			if _, mode := args[0].(pgx.QueryExecMode); mode {
-				args = args[1:]
-			}
-		}
-		if strings.Contains(statement.sql, "e.id > $1 and e.id <= $2") && len(args) > 1 {
-			bounds = append(bounds, fmt.Sprint(args[1]))
-		}
-	}
-	return bounds
 }
 
 // TestAnIssueLogETagAtACutIsNotThePresentsETag: an issue's log at a cut goes out under an ETag

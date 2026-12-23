@@ -64,7 +64,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 // The capped count of a statement of the present tests each row's own project label before its
 // match and its owner, access and visibility tests (searchBM25Counted), and the label drops no row
 // the owner tests keep (nothing moves an item or its owner to another project: the code-rule
-// analyzer searchlabel, and TestNoMigrationOrScriptMovesASearchItemToAnotherProject), so the page
+// analyzer searchlabel), so the page
 // statement answers the same rows, total, reach and cap with it as without it, where OTHER holds
 // many rows that match and SCOPE a few (newLabelWorld): for a search of one project, of another,
 // of several, of every project and of conditions alone, in the count statement and in the page

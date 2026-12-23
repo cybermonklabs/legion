@@ -106,11 +106,6 @@ func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, gone := range []string{"graphql_queries", "graphql_points", "rest_not_modified", "heads_over_rest", `"cursor"`} {
-		if strings.Contains(response.Body.String(), gone) {
-			t.Errorf("the answer names %s, a field of the open pull request listing this release removed: %s", gone, response.Body.String())
-		}
-	}
 	passes := decodeBody[[]ciPassView](t, response)
 	if len(passes) != 2 {
 		t.Fatalf("the route answered %d passes, want the two within the day: %+v", len(passes), passes)

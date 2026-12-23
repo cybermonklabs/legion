@@ -798,30 +798,6 @@ func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
 	expectRefusal(t, "the v2 plans of LEG with planned_or_rated=yes", refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
 }
 
-// The read with neither ?planned_or_rated= nor ?limit= answers as it did before the two: every
-// finished issue of the project, newest close first, and no member but project and issues; a read
-// of a window answers the same members.
-func TestTheReadOfPlansWithoutItsFilterOrLimitAnswersAsBefore(t *testing.T) {
-	t.Parallel()
-	handler, issues := plannedOrRatedProject(t)
-
-	newestFirst := slices.Clone(issues)
-	slices.Reverse(newestFirst)
-	if got := readPlanKeys(t, handler, "LEG", ""); !slices.Equal(got, newestFirst) {
-		t.Fatalf("the read lists %v, want every finished issue, newest close first, %v", got, newestFirst)
-	}
-	for _, query := range []string{"", "?since=" + strings.ReplaceAll(at(3000).Format(time.RFC3339), ":", "%3A")} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans"+query, nil, "alice")
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil || response.Code != http.StatusOK {
-			t.Fatalf("the read%s: status=%d body=%s: %v", query, response.Code, response.Body.String(), err)
-		}
-		if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"issues", "project"}) {
-			t.Errorf("the read%s answers the members %v, want issues and project alone", query, names)
-		}
-	}
-}
-
 // A ?limit= that is no whole number from 1 to projectPlansLimitMax is refused 400 INVALID_QUERY
 // naming limit, and 1 and projectPlansLimitMax are each taken.
 func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {

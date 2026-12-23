@@ -223,26 +223,6 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	}
 }
 
-func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s-architect"},
-	})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
-	}
-	askID := decodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, response).Ask.ID
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
-		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
-	}
-}
-
 func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

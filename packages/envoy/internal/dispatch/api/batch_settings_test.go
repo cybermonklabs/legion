@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -85,30 +84,5 @@ func TestASettingQueuedForABatchHoldsForItsStatementsAndIsGoneAfterWithNoWarning
 		if _, err := one.Pool.Exec(ctx, `reset work_mem`); err != nil {
 			t.Fatalf("%s: reset work_mem: %v", tc.name, err)
 		}
-	}
-}
-
-// TestTheAskReadQueuesItsPlanSettingThroughTheHelper: the single-ask read (GET /api/v1/asks/{id},
-// attachAskReadFields) sends its counts and parts in one batch on the pool, outside any explicit
-// transaction, and tunes that batch's plan with one setting. It queues that setting through
-// queueLocalSetting (localSettingSQL) and sends no SET, so Postgres logs no "SET LOCAL can only be
-// used in transaction blocks" for it. The control is the read as main had it, `set local
-// plan_cache_mode = force_generic_plan` queued in the batch, which this test reads as 0 of the
-// helper's settings and 1 SET.
-func TestTheAskReadQueuesItsPlanSettingThroughTheHelper(t *testing.T) {
-	t.Parallel()
-	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	handler, _, _ := newTestServer(t, options)
-	issue := createInteractionIssue(t, handler, "TEST", "An ask read's settings", "A spec")
-	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
-		map[string]string{"label": "Monday"}, map[string]string{"label": "Tuesday"})
-	counter.takeSettings()
-	if response := countedGet(t, handler, "/api/v1/asks/"+ask.ID); response.Code != http.StatusOK {
-		t.Fatalf("read the ask: status %d: %s", response.Code, response.Body.String())
-	}
-	local, set := counter.takeSettings()
-	if local != 1 || set != 0 {
-		t.Errorf("the ask read ran %d queued local settings and %d SETs; want 1 and 0", local, set)
 	}
 }

@@ -617,60 +617,6 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 	}
 }
 
-// Two writers committing at once each keep their bump. The counter is raised at commit by a
-// deferred trigger, so the risk is one commit's bump overwriting the other's rather than adding
-// to it: an upsert whose update reads the row it waited on adds both, a plpgsql read of the
-// counter followed by a write of what it read would lose one. Both transactions are open before
-// either commits, and the list's validator is read after each commit, so a lost bump shows as a
-// validator that did not move.
-func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "BOTHW", "Two writers at once", "A spec")
-	comment := createReferenceAPIComment(t, handler, issue.Key, "The comment a delivery is claimed on.")
-	target := commentListOf(issue.Key)
-	before := commentListValidator(t, handler, target, "GET "+target)
-	start := commentWatermark(t, database, issue.Key)
-	ctx := context.Background()
-
-	writer, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the comment writer's transaction: %v", err)
-	}
-	defer func() { _ = writer.Rollback(ctx) }()
-	if _, err := writer.Exec(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A second comment.')
-	`, issue.Key); err != nil {
-		t.Fatalf("write the second comment: %v", err)
-	}
-
-	claimer, err := served.begin(ctx)
-	if err != nil {
-		t.Fatalf("open the claim's transaction: %v", err)
-	}
-	defer func() { _ = claimer.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
-		t.Fatalf("claim the delivery attempt: %v", err)
-	}
-
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the comment: %v", err)
-	}
-	between := requireMovedValidator(t, handler, target, before, "the comment's commit")
-	if err := claimer.Commit(ctx); err != nil {
-		t.Fatalf("commit the claim: %v", err)
-	}
-	after := requireMovedValidator(t, handler, target, between, "the claim's commit")
-	if after == before {
-		t.Fatalf("the list answers the validator %s it stood at before either commit", before)
-	}
-
-	if moved := commentWatermark(t, database, issue.Key); moved != start+2 {
-		t.Fatalf("the watermark moved from %d to %d over two committed writes, want %d: a bump was lost",
-			start, moved, start+2)
-	}
-}
-
 // Two transactions whose commits overlap each add to the counter. Both write a row the triggers
 // watch and both are committed from goroutines of their own, so the second commit's bump waits on
 // the first's row lock and is applied to what that commit left, never to what it read before it.

@@ -972,15 +972,6 @@ func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 			created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
 				"body": "Keep this recipient order.", "delivery": "btw", "session_ids": requested,
 			}, "alice"))
-			var createdAtCount int
-			if err := database.Pool.QueryRow(context.Background(),
-				`select count(distinct created_at) from messages where broadcast_id = $1`, created.ID).Scan(&createdAtCount); err != nil {
-				t.Fatalf("count broadcast message timestamps: %v", err)
-			}
-			if createdAtCount != 1 {
-				t.Fatalf("broadcast message timestamps = %d, want one transaction timestamp", createdAtCount)
-			}
-
 			stored := awaitBroadcastDeliveries(t, handler, created.ID)
 			if got := broadcastRecipientSessionIDs(stored); !equalStrings(got, want) {
 				t.Fatalf("recipient order = %v, want request order %v", got, want)

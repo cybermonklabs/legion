@@ -523,26 +523,6 @@ func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 	}
 }
 
-// A2: deleting a block takes it out of the graph, so its reference answers 404 naming it; a
-// version that holds its id again brings back every link written to it.
-func TestReferencesToADeletedBlockAnswer404AndReturnWithTheBlock(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockIndexHandler(t)
-	createReferenceAPIProject(t, handler, "CORE")
-	issue, blockRef := createShipItSpec(t, handler, "CORE")
-	comment := createReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
-
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "ship_it"}})
-	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "ship_it" in dispatch://`+issue.Key+`/spec`)
-	requireReferenceNotFound(t, handler, url.Values{"from": {blockRef}}, `no block "ship_it" in dispatch://`+issue.Key+`/spec`)
-
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "markdown": shipIt("Ship it."), "before": "Other paragraph."}})
-	edges := graphEdges(t, handler, url.Values{"to": {blockRef}}).Edges
-	if len(edges) != 1 || !blockOf(edges[0].Node, "comment", comment.ID) {
-		t.Fatalf("links to the restored block = %#v, want comment %s's mention again, from its block", edges, comment.ID)
-	}
-}
-
 // R7: a document's own links are listed once each, from the block holding it.
 func TestReferencesFromADocumentNameTheBlockHoldingEachLink(t *testing.T) {
 	t.Parallel()
@@ -729,6 +709,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 			}
 		} else {
 			requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "ship_it" in `+specRef)
+			requireReferenceNotFound(t, handler, url.Values{"from": {blockRef}}, `no block "ship_it" in `+specRef)
 		}
 		toBlock := 0
 		for _, edge := range graphEdges(t, handler, url.Values{"from": {notesRef}}).Edges {

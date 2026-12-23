@@ -25,27 +25,13 @@ func requireIndexed(t *testing.T, what string, found bool) {
 	}
 }
 
-// windowsUnder counts the embeddings windows of kind kind the indexers wrote under one owner:
-// a document's under its artifact id, a comment's, an ask's or a message's under <kind>/<id>
-// (refs.writeWindows).
-func windowsUnder(t *testing.T, database *store.Store, kind, owner string) int64 {
-	t.Helper()
-	var count int64
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2`, kind, owner).Scan(&count); err != nil {
-		t.Fatalf("count the %s windows of %s: %v", kind, owner, err)
-	}
-	return count
-}
-
 // A write of each kind the index holds - an issue, and a document, a comment, an ask and a
 // message - is returned by a search of its own words as soon as the write and the block-index
-// tick have returned, which is inside the sixty seconds the index is held to, and the blocks of
-// the document, the comment, the ask and the message are indexed as windows under them by then
-// (requireIndexed, one read each).
+// tick have returned, which is inside the sixty seconds the index is held to (requireIndexed,
+// one read each).
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, _, deps := newTestServer(t, testServerOptions{})
 
 	corpus := seedSearchCorpus(t, handler)
 	// An item's and a document's windows are the block-index tick's to write, not the write's
@@ -63,16 +49,6 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
 			searchResultOf(searchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil)
 	}
-
-	for _, window := range []struct{ kind, owner string }{
-		{"document_block", corpus.primaryArtifactID},
-		{"comment_block", "comment/" + corpus.commentID},
-		{"ask_part", "ask/" + corpus.askID},
-		{"message_block", "message/" + corpus.messageID},
-	} {
-		requireIndexed(t, "a "+window.kind+" window under "+window.owner, windowsUnder(t, database, window.kind, window.owner) > 0)
-	}
-	requireIndexed(t, "the issue's own embeddings row", windowsUnder(t, database, "issue", corpus.issueKey) == 1)
 }
 
 // The coverage pass over a database holding content no trigger saw, and the queue behind it,

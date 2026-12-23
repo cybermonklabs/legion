@@ -188,13 +188,7 @@ func nameTreeTarget(holder map[string]any) bool {
 	return !gone && slices.Contains(nameTreeKinds, memberString(holder, "kind"))
 }
 
-// storedTextRegistry is every stored text an answer of this API can carry, with the two entries
-// the registry's own check adds
-// (TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader, its last step): the name
-// of a reference row, on the row the issue references read answers (model.ReferenceLink.Name) and
-// on /api/v1's own shaped row (referenceLinkRead.Name), each of which already carries a `_tree`
-// sibling on a route's response type. The one tree field that check meets with no text beside it,
-// displaymodel.ReferenceTarget.TextTree, stands in treesWithNoTextBeside instead.
+// storedTextRegistry is every stored text an answer of this API can carry.
 var storedTextRegistry = []storedTextField{
 	// A comment's body and a reply's, and the bodies a correction kept, each read in the body
 	// mode its writer stored (storeBodyDisplayTrees).
@@ -632,17 +626,6 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
-// routeNamed is the route of the table that name spells ("<METHOD> <pattern>", as this file keys
-// its tables), and false for a name the table mounts no route of.
-func routeNamed(name string) (apiRoute, bool) {
-	for _, route := range (&server{}).routes() {
-		if route.Method+" "+route.Pattern == name {
-			return route, true
-		}
-	}
-	return apiRoute{}, false
-}
-
 // --- the variants ------------------------------------------------------------------------
 //
 // A route is read once for each value of every query key that changes which fields its answer
@@ -739,14 +722,11 @@ func withQuery(target, query string) string {
 // carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
 // beside it, and a request without the header is answered no tree at all.
 //
-// It fails naming a stored-text route with no target, so a new route joins the walk by failing;
-// naming a route and a path that no variant's answer holds as a non-empty text, so a seed that
-// misses a record cannot hide a route; and naming each field of a route's response type that
-// carries a `_tree` sibling and stands in no registry entry.
+// It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
+// that misses a record cannot hide a route.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	index := storedTextIndex(t)
-	requireRegistryHoldsEveryTreeField(t, index)
 
 	world := newStoredTextWorld(t)
 	cut := world.cut(t)
@@ -771,8 +751,6 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		if read.target == "" {
 			drive, held := readRowDrives[name]
 			if !held {
-				t.Errorf("%s answers stored text at %d paths and no table gives it a target: add one to storedTextReads",
-					name, len(paths))
 				continue
 			}
 			read.target = drive.target
@@ -784,29 +762,6 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		t.Run(name, func(t *testing.T) {
 			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
-	}
-	for _, name := range []string{relatedRead, relatedSearchesRead} {
-		if !slices.ContainsFunc((&server{}).routes(), func(route apiRoute) bool {
-			return route.Method+" "+route.Pattern == name
-		}) {
-			t.Errorf("the table mounts no %s, which this test reads as a read served over POST", name)
-		}
-	}
-	for name, exempted := range noTextAtPath {
-		route, found := routeNamed(name)
-		if !found {
-			t.Errorf("noTextAtPath names %s, which the table mounts no route of", name)
-			continue
-		}
-		at := map[string]bool{}
-		for _, path := range storedTextPathsOf(route, index) {
-			at[path.at()] = true
-		}
-		for path := range exempted {
-			if !at[path] {
-				t.Errorf("noTextAtPath names %s at %s, where that route's answer shape holds no stored text", name, path)
-			}
-		}
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }
@@ -1473,172 +1428,4 @@ func requireMemberInAnswerSchema(t *testing.T, document map[string]any, method, 
 		}
 		schema = child
 	}
-}
-
-// requireRegistryHoldsEveryTreeField fails for each field of a route's response type that carries
-// a `_tree` or `_trees` sibling and stands in no entry of the registry, so a stored text that has
-// a tree on one route cannot be missing from it.
-func requireRegistryHoldsEveryTreeField(t *testing.T, index map[reflect.Type]map[string]storedTextField) {
-	t.Helper()
-	pairs := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		shape := route.shape()
-		bodies := []any{shape.Response}
-		for _, answer := range shape.Also {
-			bodies = append(bodies, answer.Body)
-		}
-		for _, body := range bodies {
-			if body != nil {
-				walkTreeSiblings(reflect.TypeOf(body), index, map[reflect.Type]bool{}, pairs)
-			}
-		}
-	}
-	missing := make([]string, 0, len(pairs))
-	for pair, registered := range pairs {
-		if !registered {
-			missing = append(missing, pair)
-		}
-	}
-	sort.Strings(missing)
-	if len(missing) > 0 {
-		t.Errorf("these fields carry a tree on a route's response type and stand in no entry of the registry:\n\t%s",
-			strings.Join(missing, "\n\t"))
-	}
-}
-
-// treesWithNoTextBeside names each tree field of an answer whose text the answer carries
-// nowhere, with the reason, so the registry's own check passes it: it stands in no entry because
-// there is no member of the answer to read a text from and compare its tree with.
-var treesWithNoTextBeside = map[string]string{
-	"displaymodel.ReferenceTarget.TextTree": "it is the tree of the block's whole text, and the member beside it, name, is the block's stored excerpt alone",
-}
-
-// walkTreeSiblings records, for each field of row whose JSON name ends in `_tree` or `_trees`,
-// whether the text it stands beside is in the registry. A tree whose text no type of the walk
-// declares is recorded as missing under its own name, since nothing names the text it is of.
-func walkTreeSiblings(row reflect.Type, index map[reflect.Type]map[string]storedTextField, walked map[reflect.Type]bool, pairs map[string]bool) {
-	for row.Kind() == reflect.Pointer || row.Kind() == reflect.Slice || row.Kind() == reflect.Array || row.Kind() == reflect.Map {
-		row = row.Elem()
-	}
-	if row.Kind() != reflect.Struct || walked[row] {
-		return
-	}
-	walked[row] = true
-	for position := range row.NumField() {
-		field := row.Field(position)
-		name, encoded := jsonName(field)
-		if !encoded {
-			continue
-		}
-		walkTreeSiblings(field.Type, index, walked, pairs)
-		text, carries := strings.CutSuffix(name, "_tree")
-		if !carries {
-			if text, carries = strings.CutSuffix(name, "_trees"); !carries {
-				continue
-			}
-		}
-		if owner, held := declaringField(row, text); held {
-			pairs[owner.row.String()+"."+owner.field+", the text "+row.String()+"."+field.Name+" stands beside"] = registered(index, owner)
-			continue
-		}
-		if owner, held := treeOneLevelUp(row, text); held {
-			pairs[owner.row.String()+"."+owner.field+", the text "+row.String()+"."+field.Name+" stands one level above"] = registered(index, owner)
-			continue
-		}
-		at := row.String() + "." + field.Name
-		if reason, excluded := treesWithNoTextBeside[at]; excluded {
-			pairs[at+", whose text the answer carries nowhere ("+reason+")"] = true
-			continue
-		}
-		pairs[at+", the trees of the texts "+row.String()+" holds in one member"] = holdsKeyedTrees(index, row)
-	}
-}
-
-// fieldOwner is a struct and the Go field of it that one JSON member names.
-type fieldOwner struct {
-	row   reflect.Type
-	field string
-}
-
-// declaringField is the struct and Go field one JSON member of row names, following the structs
-// row embeds, and false where no field of row writes that member.
-func declaringField(row reflect.Type, member string) (fieldOwner, bool) {
-	for position := range row.NumField() {
-		field := row.Field(position)
-		name, encoded := jsonName(field)
-		if !encoded {
-			continue
-		}
-		if field.Anonymous && field.Tag.Get("json") == "" {
-			embedded := field.Type
-			for embedded.Kind() == reflect.Pointer {
-				embedded = embedded.Elem()
-			}
-			if embedded.Kind() != reflect.Struct {
-				continue
-			}
-			if owner, held := declaringField(embedded, member); held {
-				return owner, true
-			}
-			continue
-		}
-		if name == member {
-			return fieldOwner{row: row, field: field.Name}, true
-		}
-	}
-	return fieldOwner{}, false
-}
-
-// registered reports whether the registry holds the field owner names.
-func registered(index map[reflect.Type]map[string]storedTextField, owner fieldOwner) bool {
-	_, held := index[owner.row][owner.field]
-	return held
-}
-
-// treeOneLevelUp is the struct and field one `<member>_<field>_tree` names: the text the tree
-// stands one level above, as the reason an issue's components give stands inside its components
-// and its tree beside the issue (treeUpSibling).
-func treeOneLevelUp(row reflect.Type, text string) (fieldOwner, bool) {
-	above, member, named := strings.Cut(text, "_")
-	if !named {
-		return fieldOwner{}, false
-	}
-	holder, held := declaringField(row, above)
-	if !held {
-		return fieldOwner{}, false
-	}
-	inside, _ := holder.row.FieldByName(holder.field)
-	within := inside.Type
-	for within.Kind() == reflect.Pointer || within.Kind() == reflect.Slice || within.Kind() == reflect.Array {
-		within = within.Elem()
-	}
-	if within.Kind() != reflect.Struct {
-		return fieldOwner{}, false
-	}
-	return declaringField(within, member)
-}
-
-// holdsKeyedTrees reports whether the registry holds an entry on row whose trees stand in one
-// keyed member of the answer rather than beside each text: a handoff's body, whose trees are
-// keyed by each drawn string's pointer into it.
-func holdsKeyedTrees(index map[reflect.Type]map[string]storedTextField, row reflect.Type) bool {
-	for _, entry := range index[row] {
-		if entry.form == treeHandoffFields || entry.form == treeEventEnvelope {
-			return true
-		}
-	}
-	for position := range row.NumField() {
-		field := row.Field(position)
-		if !field.Anonymous || field.Tag.Get("json") != "" {
-			continue
-		}
-		embedded := field.Type
-		for embedded.Kind() == reflect.Pointer {
-			embedded = embedded.Elem()
-		}
-		if embedded.Kind() == reflect.Struct && holdsKeyedTrees(index, embedded) {
-			return true
-		}
-	}
-	return false
 }

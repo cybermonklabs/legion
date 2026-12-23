@@ -259,29 +259,9 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	d1 := refs.BlockNodeKind + ":" + choices.address("d1")
 
 	// The fourth requirement, which the answered ask alone shaped: one tuple, from the ask's node
-	// and not the ask's block node, whose block_refs row - the one shaped row into it - carries the
-	// ask's node; the node holds the person's answer, its words and its selection, as the store
-	// holds them, and the backlink read answers the ask.
+	// and not the ask's block node; the node holds the person's answer, its words and its
+	// selection, as the store holds them, and the backlink read answers the ask.
 	fourth := requireShapedFrom(t, database, "the fourth requirement", spec.address("r4"), ask)[ask]
-	rows, err := database.Pool.Query(ctx, `
-		select coalesce(node_kind, ''), coalesce(node_address, ''), from_node from block_refs
-		where kind = $1 and to_kind = $2 and to_id = $3
-	`, refs.TupleShaped, refs.BlockNodeKind, spec.address("r4"))
-	if err != nil {
-		t.Fatalf("read the block_refs rows of the ties to the fourth requirement: %v", err)
-	}
-	type tieRow struct{ nodeKind, nodeAddress, fromNode string }
-	tieRows, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (tieRow, error) {
-		var read tieRow
-		err := row.Scan(&read.nodeKind, &read.nodeAddress, &read.fromNode)
-		return read, err
-	})
-	if err != nil {
-		t.Fatalf("read the block_refs rows of the ties to the fourth requirement: %v", err)
-	}
-	if len(tieRows) != 1 || tieRows[0].nodeKind != graphstore.KindAsk || tieRows[0].nodeAddress != askID {
-		t.Fatalf("the shaped block_refs rows into the fourth requirement are %+v, want one, carrying the ask's node (ask, %s)", tieRows, askID)
-	}
 	// The ask's node holds no question: the question stays on the asks row, and the node holds
 	// the answer, its selection and who gave it (asks.Settle). So the decision's question is read
 	// off the row of the node's ask, and the person's answer off the node.

@@ -381,14 +381,10 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // its sum is the one that release served. A Keep of another sum is 409 DECISION_CHANGED and writes
 // nothing; the Keep of the sum answers 200 and writes the decision_keeps row the conversion carries
 // onto the node. A heading under `## Replaced`, a block that opens no section and a bearer's Keep are
-// refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND. A heading's node is
-// a plain block and no decision, so the Keep's read of a decision node leaves it out without
-// logging it as a decision whose stored value does not parse.
-//
-//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
+// refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND.
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	logs := captureLogs(t)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
@@ -438,9 +434,6 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 	bearer := sessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": sessionActor()})
 	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
-	}
-	if warned := logs.Lines("a decision whose stored value does not parse"); warned != "" {
-		t.Fatalf("the Keeps of the decisions document's blocks logged:\n%swant no parse failure: a heading's node is no decision", warned)
 	}
 
 	retireTestDocument(t, database, decisions)

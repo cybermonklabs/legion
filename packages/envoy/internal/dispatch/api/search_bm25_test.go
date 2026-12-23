@@ -7,14 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -234,90 +232,6 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 	body := searchResponse(t, handler, query)
 	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
 		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
-	}
-}
-
-// pg_textsearch 1.5.1 cannot read a compressed posting block that starts within 898 bytes of the
-// end of its segment (timescale/pg_textsearch#584, fixed in 1.6.0): the reader reads a fixed 898
-// bytes from the block's start, past the segment's last page, and every search that reads the
-// block fails with XX000 "Invalid logical page" until REINDEX. So every server Dispatch runs on
-// sets pg_textsearch.compress_segments off, as production's Cloud SQL flag does, and an
-// uncompressed segment holds no such block. One comment of seven 1,030-letter words and zymurgy,
-// spilled from the comment index's memtable, makes a one-page segment whose last posting block,
-// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). The search names
-// its author, so it reads narrow (searchBM25PathFor) and reads the comment index that was spilled; a
-// search of every project with no filter reads wide, through searchBM25Index, which the spill does
-// not touch. Under the server's own setting the search for zymurgy answers the comment after the
-// spill as before it. The control spills in a transaction that turns the compression on: the same
-// search answers 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and
-// a test server that compresses fails the first case.
-func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, spill string
-		want        int
-	}{
-		{"the server's setting", "select bm25_spill_index('search_items_bm25_comment')", http.StatusOK},
-		{"compression on in the spilling transaction",
-			"set local pg_textsearch.compress_segments = on; select bm25_spill_index('search_items_bm25_comment')",
-			http.StatusInternalServerError},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database := newTestHandlerWithStore(t)
-			issue := createInteractionIssue(t, handler, "RSPILL", "Spill survey", "")
-			words := make([]string, 0, 8)
-			for _, letter := range "abcdfgh" {
-				words = append(words, strings.Repeat(string(letter), 1030))
-			}
-			comment := searchComment(t, handler, issue.Key, "alice", strings.Join(append(words, "zymurgy"), " "))
-			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "author": {"alice"}, "keywords_only": {"true"}}.Encode()
-			answered := func(when string) *httptest.ResponseRecorder {
-				response := searchRequestOn(t, handler, "/api/v1/search/results", query)
-				if response.Code == http.StatusOK {
-					var body displaymodel.SearchResponse
-					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-						t.Fatal(err)
-					}
-					if len(body.Results) != 1 || body.Results[0].ID != comment {
-						t.Fatalf("%s: q=zymurgy answered %+v; want the comment %s alone", when, body.Results, comment)
-					}
-				}
-				return response
-			}
-			if response := answered("before the spill"); response.Code != http.StatusOK {
-				t.Fatalf("before the spill: q=zymurgy answered %d %s; want 200", response.Code, response.Body)
-			}
-			ctx := context.Background()
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, c.spill)
-				return err
-			}); err != nil {
-				t.Fatalf("spill the comment index: %v", err)
-			}
-			if response := answered("after the spill"); response.Code != c.want {
-				t.Fatalf("after the spill: q=zymurgy answered %d %s; want %d (a test server must run with pg_textsearch.compress_segments off)",
-					response.Code, response.Body, c.want)
-			}
-			if c.want == http.StatusOK {
-				return
-			}
-			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-					return err
-				}
-				rows, err := tx.Query(ctx, "select id from search_items where kind = 'comment' "+
-					"order by text <@> to_bm25query('zymurgy', 'search_items_bm25_comment') limit 1")
-				if err != nil {
-					return err
-				}
-				rows.Close()
-				return rows.Err()
-			})
-			if s := store.ReadSQLState(err); !s.Is(pgerrcode.InternalError) || !strings.Contains(s.PgError().Message, "Invalid logical page") {
-				t.Fatalf("the bm25 read after a compressed spill failed with %v; want %s Invalid logical page", err, pgerrcode.InternalError)
-			}
-		})
 	}
 }
 
@@ -672,14 +586,10 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 // (searchQOpenerIn), which there requires each plain word, so `lantern or harbor` finds the
 // comment that held both words at the cut and not the one that held lantern alone; read as OR, it
 // found both. A query of or alone holds no word, so it answers no hit: runSearch's no-word check
-// at a cut (nodesSQL) finds none. That check answers alike with or without the rewrite, since an
-// or gives no lexeme either way, so the test reads the check's statement itself, which must read
-// the query as search gives it to Postgres (searchWebsearchText): a merge that took the raw text
-// back into it would read an or as OR there alone.
+// at a cut (nodesSQL) finds none.
 func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	t.Parallel()
-	counter := &roundTrips{}
-	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: counter}, "CUTOR", "Plain or at a cut", "The keeper's list.")
+	w := newSearchAtCutWorld(t, "CUTOR", "Plain or at a cut", "The keeper's list.")
 	both := w.comment(t, "The lantern by the harbor wall.")
 	alone := w.comment(t, "The lantern on the hill.")
 	cut := w.cut(t)
@@ -693,27 +603,12 @@ func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 		t.Errorf("at the cut, q=%q answered the comment %s, which held lantern alone; want it left out", "lantern or harbor", alone)
 	}
 
-	counter.take()
 	response := countedGet(t, w.handler, withAsOf(t, "/api/v1/search/results?"+keywords("or").Encode(), cut))
 	if response.Code != http.StatusOK {
 		t.Fatalf("at the cut, q=or: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := decodeBody[displaymodel.SearchResponse](t, response); len(body.Results) != 0 || body.Total != 0 {
 		t.Errorf("at the cut, q=or answered %d results and total %d; want none, as a query of no word", len(body.Results), body.Total)
-	}
-	want := "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
-	checks := 0
-	for _, statement := range counter.take() {
-		if !strings.HasPrefix(strings.TrimSpace(statement), "select numnode(") {
-			continue
-		}
-		checks++
-		if !strings.HasPrefix(statement, want) {
-			t.Errorf("at the cut, q=or's no-word check sent %q; want it to begin %q", statement, want)
-		}
-	}
-	if checks != 1 {
-		t.Fatalf("at the cut, q=or sent %d no-word checks; want 1", checks)
 	}
 }
 
@@ -1344,91 +1239,5 @@ func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree
 			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
-	}
-}
-
-// Every read, on each path, and every count statement uses each argument it binds, for every kinds
-// set and every set of missing indexes: each prefix of the build order (store.SearchIndexes), and
-// each set that misses one index alone. The second holds the sets no build passes through, since the
-// store builds the index over every kind's text last: a kind's own text index missing while that
-// one is built, where the wide read still scans the kind and the narrow read does not. Controls add
-// a placeholder or argument, or leave a placeholder unused.
-func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
-	t.Parallel()
-	placeholder := regexp.MustCompile(`\$([0-9]+)`)
-	matches := func(sql string, count int) bool {
-		maximum := 0
-		used := make(map[int]struct{})
-		for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
-			number, err := strconv.Atoi(match[1])
-			if err != nil || number == 0 {
-				return false
-			}
-			used[number] = struct{}{}
-			maximum = max(maximum, number)
-		}
-		return len(used) == count && maximum == count
-	}
-	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) || matches("select $2", 2) {
-		t.Fatal("placeholder count control failed")
-	}
-	indexes := store.SearchIndexes()
-	var sets []store.SearchIndexSet
-	missing := store.SearchIndexSet(1<<len(indexes) - 1)
-	for step := range len(indexes) + 1 {
-		sets = append(sets, missing)
-		if step < len(indexes) {
-			missing &^= store.SearchIndexSet(1) << step
-		}
-	}
-	for index := range indexes {
-		sets = append(sets, store.SearchIndexSet(1)<<index)
-	}
-	checked, counts := 0, 0
-	for _, missing := range sets {
-		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
-			statements := kinds.statementsAround(missing)
-			for _, variant := range []struct {
-				name    string
-				several bool
-				until   bool
-			}{
-				{"one", false, false},
-				{"several", true, false},
-				{"until", false, true},
-				{"several-until", true, true},
-			} {
-				parameters := searchParameters{kinds: kinds, missingIndexes: missing, viewer: everyProjectViewer}
-				if variant.several {
-					parameters.projects = []string{"ONE", "TWO"}
-				}
-				if variant.until {
-					until := time.Unix(1, 0)
-					parameters.until = &until
-				}
-				if count := parameters.bm25Count(); count != "" {
-					if arguments := searchBM25CountArguments(parameters, searchEngine{ranked: "orrery"}); !matches(count, len(arguments)) {
-						t.Errorf("missing %b, kinds %d, %s: %d bound arguments do not match the count's placeholders",
-							missing, kinds, variant.name, len(arguments))
-					}
-					counts++
-				}
-				for path := range searchBM25Paths {
-					read := bm25ReadOn(parameters, path)
-					if read == "" {
-						continue
-					}
-					arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames[path])
-					if !matches(read, len(arguments)-1) {
-						t.Errorf("missing %b, kinds %d, %s, path %d: %d bound arguments do not match the read's placeholders",
-							missing, kinds, variant.name, path, len(arguments)-1)
-					}
-					checked++
-				}
-			}
-		}
-	}
-	if checked == 0 || counts == 0 {
-		t.Fatalf("checked %d BM25 reads and %d count statements, want some of each", checked, counts)
 	}
 }

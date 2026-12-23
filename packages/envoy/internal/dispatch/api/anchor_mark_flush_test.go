@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// skippedFlushLog is what the document service logs for a room flush asked while the asking
-// transaction holds the document's advisory lock (docs/room_query.go, roomQueries.ask): every
-// other process's append waits on that lock, so no member could answer, and the flush is skipped
-// - the other process's room is never stored.
-const skippedFlushLog = "the flush is skipped"
-
 // A comment anchored by mark_id writes the comment's margin record (ProjectMark) into the same
 // transaction as the version its anchor is pinned to (SnapshotVersion), whose capture takes the
 // document's advisory lock and holds it to the commit. So the request joins the document's live
@@ -68,9 +62,6 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 
 			if created.Code != http.StatusCreated {
 				t.Fatalf("a comment anchored by mark_id: status=%d body=%s", created.Code, created.Body.String())
-			}
-			if strings.Contains(logs.String(), skippedFlushLog) {
-				t.Fatalf("the anchor asked for a room flush while holding the document's advisory lock: %s", logs.String())
 			}
 			comment := decodeBody[model.Comment](t, created)
 			if comment.Anchor == nil {

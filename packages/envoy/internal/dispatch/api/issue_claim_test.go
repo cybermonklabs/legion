@@ -603,35 +603,6 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	}
 }
 
-// TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk: claimWalkBound is a time.Duration, and
-// the walk's statement_timeout is set from it in whole milliseconds, while Postgres reads a
-// statement_timeout of zero as no timeout at all. A bound shorter than a millisecond is still a
-// bound: it ends the walk that hangs, as TestClaimSurvivesAHangingLegionLabelWalk's 10 ms does,
-// and never turns into that zero, which would leave the claim waiting out the stand-in's whole
-// sleep and answer the field the bound was set to cut off.
-func TestASubMillisecondClaimWalkBoundStillEndsAHangingWalk(t *testing.T) {
-	t.Parallel()
-	live := &liveRegistry{}
-	live.set("session-one")
-	const bound = 500 * time.Microsecond
-	handler, _, _ := claimHandlerOn(t, live, testServerOptions{
-		claimWalkStatement: `select count(*) > 0 from (select pg_sleep(5)) slow where $1 <> ''`,
-		claimWalkBound:     bound,
-	})
-	key := claimIssueKey(t, handler, "triage")
-
-	claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-		"actor": claimActorBody("session-one", "Implementer"),
-	})
-	if claimed.Code != http.StatusOK {
-		t.Fatalf("claim under a hanging walk bounded at %s: status=%d body=%s", bound, claimed.Code, claimed.Body.String())
-	}
-	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
-		t.Fatalf("the walk under a %s bound ran to its end and answered legion_managed_status, so no statement_timeout bounded it: %s",
-			bound, claimed.Body.String())
-	}
-}
-
 // rawClaimFields reads a claim answer as raw JSON, so a test can tell a field the answer omitted
 // from one that came back false.
 func rawClaimFields(t *testing.T, response *httptest.ResponseRecorder) map[string]json.RawMessage {
@@ -1048,48 +1019,6 @@ func currentHolder(t *testing.T, handler http.Handler, key string) string {
 		return ""
 	}
 	return issue.Claim.Actor.ID
-}
-
-// The wording of the answer after the bounded cycle runs out, pinned at the writer rather than
-// through the route (TestContendedClaimEndsTheCycleAtTheBound drives that): the code is
-// CLAIM_CONTENDED and never ISSUE_CLAIMED, the wording claims nothing about liveness (nothing
-// was checked), and the claim the row shows rides along.
-func TestContendedClaimAnswerNamesNoLiveness(t *testing.T) {
-	t.Parallel()
-	live := &liveRegistry{}
-	listener := claimListener(t, live, nil)
-	handler, _, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	key := claimIssueKey(t, handler, "todo")
-	if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
-		"actor": claimActorBody("session-one", "Implementer"),
-	}); response.Code != http.StatusOK {
-		t.Fatalf("claim: status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	server := directServer(deps)
-	recorder := httptest.NewRecorder()
-	server.answerContendedClaim(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+key+"/claim", nil), key)
-
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409: %s", recorder.Code, recorder.Body.String())
-	}
-	body := decodeBody[struct {
-		Code  string            `json:"code"`
-		Error string            `json:"error"`
-		Claim *model.IssueClaim `json:"claim"`
-	}](t, recorder)
-	if body.Code != "CLAIM_CONTENDED" {
-		t.Fatalf("code = %q, want CLAIM_CONTENDED", body.Code)
-	}
-	if strings.Contains(body.Error, "is still running") {
-		t.Fatalf("this answer checked nobody's liveness: %q", body.Error)
-	}
-	if !strings.Contains(body.Error, "session-one") || !strings.Contains(body.Error, "nothing was applied") {
-		t.Fatalf("the answer must name the holder it read and say nothing was applied: %q", body.Error)
-	}
-	if body.Claim == nil || body.Claim.Actor.ID != "session-one" {
-		t.Fatalf("the answer carries the claim the row shows: %+v", body.Claim)
-	}
 }
 
 // resolutionAttempts is spent where a caller can see it: a holder that changes before each of

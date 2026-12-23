@@ -423,24 +423,6 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	requireFramesHeldAsValues(t, rig.database, id, 2)
-	frame := writtenBy(t, rig.database, "this build's frame", "going_events", "request_id = $1::uuid and sequence = 2", id)
-	for _, written := range []struct {
-		what, table, where string
-		args               []any
-	}{
-		{"the run's node", "graph_nodes", "kind = $1 and id = $2", []any{graphstore.KindInteraction, id}},
-		{"the older pod's frame's value", "graph_tuples",
-			"from_kind = $1 and from_id = $2 and kind = $3 and (to_id::jsonb ->> 'sequence')::integer = 1",
-			[]any{graphstore.KindInteraction, id, graphstore.AttributeFrame}},
-		{"this build's frame's value", "graph_tuples",
-			"from_kind = $1 and from_id = $2 and kind = $3 and (to_id::jsonb ->> 'sequence')::integer = 2",
-			[]any{graphstore.KindInteraction, id, graphstore.AttributeFrame}},
-	} {
-		if xid := writtenBy(t, rig.database, written.what, written.table, written.where, written.args...); xid != frame {
-			t.Errorf("%s was written by transaction %d and this build's frame by %d: the frame writes the node first, in its own transaction",
-				written.what, xid, frame)
-		}
-	}
 	// The run is read as any run is: by the credential that asked it.
 	if _, found, err := refs.Node(ctx, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}, graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)

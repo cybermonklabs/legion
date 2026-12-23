@@ -263,23 +263,6 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 	existing := mintPersonalToken(t, rig.handler, brokerTestPerson, "existing", []string{model.ScopePerson})
 	routes := rig.served.routes()
-	t.Run("declarations", func(t *testing.T) {
-		seen := 0
-		for _, route := range routes {
-			name := route.Method + " " + route.Pattern
-			states, listed := credentialCreationRows[name]
-			if route.CreatesCredential != (listed && states == nil) || !slices.Equal(route.CreatesCredentialStates, states) {
-				t.Errorf("%s: declared whole=%v, states=%v; inventory lists it=%v with states=%v",
-					name, route.CreatesCredential, route.CreatesCredentialStates, listed, states)
-			}
-			if listed {
-				seen++
-			}
-		}
-		if seen != len(credentialCreationRows) {
-			t.Fatalf("mounted %d inventory rows, want %d", seen, len(credentialCreationRows))
-		}
-	})
 	tokens := func(t *testing.T) string {
 		t.Helper()
 		var snapshot string

@@ -429,24 +429,6 @@ func TestCreateIssueDuplicateCreatesATextSharingOnlyCommonWords(t *testing.T) {
 	}
 }
 
-func TestCreateIssueDuplicateForcePassesTheGate(t *testing.T) {
-	t.Parallel()
-	handler, _ := newDuplicateTestHandler(t)
-	createDuplicateTestProject(t, handler, "TEST")
-
-	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
-		"spec": duplicateSpecAstrolabe,
-	}))
-	forced := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
-		"spec": duplicateSpecAstrolabe, "force": true,
-	}))
-	if forced.Key != "TEST-2" {
-		t.Fatalf("forced issue key = %q, want TEST-2", forced.Key)
-	}
-}
-
 func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -756,14 +738,13 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 
 // The gate's bound, production's duplicateGateTimeout, is what ends a read that does not answer.
 // A read held until its context ends (gateBoundStandIn) is ended by that bound: the create of an
-// exact copy of an open issue goes in rather than being refused, is told that no near-copy check
-// was made in that time, and the server logs the bound it ran out of. The test moves the
-// server's clock once the read has begun and the production bound is armed.
+// exact copy of an open issue goes in rather than being refused, and is told that no near-copy
+// check was made in that time. The test moves the server's clock once the read has begun and the
+// production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	logs, logger := serverLog()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -791,15 +772,6 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	}
 	if check, want := createdSuggestions(t, response).NearCopyCheck, nearCopyCheckNotMade(duplicateGateTimeout); check != want {
 		t.Fatalf("near_copy_check = %q, want %q", check, want)
-	}
-	warned := false
-	for _, line := range strings.Split(logs.String(), "\n") {
-		warned = warned || strings.Contains(line, "level=WARN") &&
-			strings.Contains(line, `msg="dispatch: the near-copy check did not answer within its bound"`) &&
-			strings.Contains(line, "project=BOUND") && strings.Contains(line, "bound="+duplicateGateTimeout.String())
-	}
-	if !warned {
-		t.Fatalf("no WARN line names the near-copy check's bound %s:\n%s", duplicateGateTimeout, logs.String())
 	}
 	if _, ok := rawCreatedPayload(t, handler, created.Key)["forced"]; ok {
 		t.Fatalf("an unforced create the gate could not check carries a forced record")

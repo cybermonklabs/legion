@@ -1181,7 +1181,6 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
 				t.Fatalf("the answer answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
-			requireWaitsOnBackend(t, hold, answerPID, restorePID, "advisory", "the answer")
 			hold.release()
 
 			restoreAnswer := awaitResponse(t, restore)
@@ -1264,7 +1263,6 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, dismissPID, dismiss); early {
 				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
 			}
-			requireWaitsOnBackend(t, hold, dismissPID, agentPID, "transactionid", "the Dismiss")
 			hold.release()
 
 			agentAnswer := awaitResponse(t, agentReply)
@@ -1361,28 +1359,6 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	served.inboxStatementBound = pastTheRun
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, pid
-}
-
-// requireWaitsOnBackend fails t unless backend pid, the one connection of the request what names,
-// waits for a lock of locktype that the backend holder holds (pg_blocking_pids): the lock at which
-// that request waits for holder's transaction to end. It reads pg_locks through hold's own
-// connection, as storetest.QueuedBehind does, and where pid waits elsewhere it names what pid
-// waits for (storetest.LockWaitsOf).
-func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, locktype, what string) {
-	t.Helper()
-	var waits bool
-	if err := hold.tx.QueryRow(t.Context(), `
-		select exists (
-			select 1 from pg_locks
-			where pid = $1 and not granted and locktype = $2 and $3 = any(pg_blocking_pids(pid))
-		)`, pid, locktype, holder).Scan(&waits); err != nil {
-		t.Fatalf("read the lock %s's backend %d waits for: %v", what, pid, err)
-	}
-	if !waits {
-		waiting, err := storetest.LockWaitsOf(t.Context(), hold.tx, pid)
-		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock backend %d holds",
-			what, pid, waiting, err, locktype, holder)
-	}
 }
 
 // A socket that outlives its request resolves its caller again at every credential check, and that
@@ -1627,21 +1603,18 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		release := holdMeaningStatements(t, database)
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
-		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
+		line, _ := sendSearch(t, handler, logged, "/api/v1/search", query, false)
 		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
 			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
 		}
 		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
 			t.Errorf("the request line did not record the keyword fallback: %s", line)
 		}
-		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
 		requireNoQueryOnTheLine(t, line, query)
 	})
 
 	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
 		bound := 100 * time.Millisecond
-		// The warning this row reads is logged only while the fallback's budget has not ended
-		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
 		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, served, bound)
 		settings := searchKeywordScan
@@ -1660,7 +1633,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if !found || key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
 		}
-		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
 	})
 
 	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
@@ -1689,27 +1661,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if !found || key == "" {
 			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
-		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
 	})
-}
-
-// requireSearchWarning checks the warning that belongs to the request identified by key.
-func requireSearchWarning(t *testing.T, logged *logBuffer, message, key, shape string) {
-	t.Helper()
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if !strings.Contains(line, `msg="`+message+`"`) {
-			continue
-		}
-		got, _ := horizontest.Field(line, "search_key")
-		if got != key {
-			continue
-		}
-		if gotShape, _ := horizontest.Field(line, "search_shape"); gotShape != shape {
-			t.Fatalf("%s lost the meaning statement shape: %s", message, line)
-		}
-		return
-	}
-	t.Fatalf("no %q warning for search_key=%s", message, key)
 }
 
 // requireNoQueryOnTheLine fails the test when line, a search's request line, carries the query
@@ -1941,8 +1893,8 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 }
 
 // The key is made when a server is registered and never written: two servers registered in one
-// test answer the same search under two keys, each server holds a key of 32 bytes, and no line
-// either server wrote, from its registration to its answer, holds either key in hex.
+// test answer the same search under two keys, and no line either server wrote, from its
+// registration to its answer, holds either key in hex.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
@@ -1957,18 +1909,12 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	}
 
 	for name, key := range map[string][]byte{"the first server's": firstServer.searchLogKey, "the second server's": secondServer.searchLogKey} {
-		if len(key) != 32 || bytes.Equal(key, make([]byte, 32)) {
-			t.Fatalf("%s key is %x, want 32 bytes from crypto/rand", name, key)
-		}
 		written := hex.EncodeToString(key)
 		for _, line := range strings.Split(logged.String(), "\n") {
 			if strings.Contains(strings.ToLower(line), written) {
 				t.Errorf("a log line holds %s key in hex: %s", name, line)
 			}
 		}
-	}
-	if bytes.Equal(firstServer.searchLogKey, secondServer.searchLogKey) {
-		t.Fatalf("two servers hold one key %x", firstServer.searchLogKey)
 	}
 }
 

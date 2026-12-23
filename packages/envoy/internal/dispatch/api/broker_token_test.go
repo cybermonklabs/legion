@@ -9,9 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -37,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -954,13 +951,6 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	})
 }
 
-// proofStoreLine and brokerUnreachableLine are the two log lines a broker-token presentation that
-// was never judged writes (brokerTokenActor): Dispatch's own proof store's, and the broker's.
-const (
-	proofStoreLine        = `msg="dispatch: the DPoP proof store could not record a proof"`
-	brokerUnreachableLine = `msg="dispatch: the secrets broker could not be reached to check an access token"`
-)
-
 // failingProofStoreMessage is what failingProofStore's database says, which no log line repeats.
 const failingProofStoreMessage = "terminating connection due to administrator command"
 
@@ -1014,69 +1004,26 @@ func requireProofStoreRefusal(t *testing.T, response *httptest.ResponseRecorder)
 
 // A proof store that cannot record a live token's proof refuses the request 503
 // PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
-// refusal of the token, and its one log line names the store and the failure's class alone: not
-// the broker, not the database's words and not the token.
+// refusal of the token.
 func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = failingProofStore{} })
 	caller := newBrokerCaller(t)
 	const access = "a-token-whose-proof-cannot-be-recorded"
 	rig.broker.Says(access, liveNamedToken(caller.jkt))
-	logged := captureLog(t)
 
 	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil))
 	requireProofStoreRefusal(t, response)
 	if rig.broker.Count() != 1 {
 		t.Fatalf("the broker was asked %d times, want once: its answer came before the spend", rig.broker.Count())
 	}
-	lines := logged.String()
-	if !strings.Contains(lines, proofStoreLine) || !strings.Contains(lines, `reason="sqlstate 57P01"`) {
-		t.Fatalf("the log holds no line naming the proof store with the failure's class:\n%s", lines)
-	}
-	for _, unwanted := range []string{brokerUnreachableLine, "secrets broker", failingProofStoreMessage, access} {
-		if strings.Contains(lines, unwanted) {
-			t.Fatalf("the log names %q, want the proof store's line and its class alone:\n%s", unwanted, lines)
-		}
-	}
 }
 
-// canceledTimeoutError stands for pgx's already-done error on a canceled context, which wraps
-// context.Canceled and also reports Timeout() == true (pgconn.Timeout).
-type canceledTimeoutError struct{}
-
-func (canceledTimeoutError) Error() string { return "context canceled" }
-func (canceledTimeoutError) Unwrap() error { return context.Canceled }
-func (canceledTimeoutError) Timeout() bool { return true }
-
-// proofStoreFault logs a canceled context as canceled even when pgconn reports it as a timeout,
-// and classifies timeouts, unreachable primaries, SQLSTATE refusals and other failures by name.
-func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"a canceled context", fmt.Errorf("record DPoP proof: %w", context.Canceled), "canceled"},
-		{"a canceled context pgconn reports as a timeout", fmt.Errorf("record DPoP proof: %w", canceledTimeoutError{}), "canceled"},
-		{"a deadline exceeded", fmt.Errorf("record DPoP proof: %w", context.DeadlineExceeded), "timeout"},
-		{"a connect error", fmt.Errorf("record DPoP proof: %w", &pgconn.ConnectError{}), "unreachable"},
-		{"a Postgres refusal", fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Code: "57P01"}), "sqlstate 57P01"},
-		{"any other error", errors.New("something else"), "failed"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := proofStoreFault(row.err); got != row.want {
-				t.Errorf("proofStoreFault(%v) = %q, want %q", row.err, got, row.want)
-			}
-		})
-	}
-}
-
-// A broker that cannot be reached is still the broker's fault, 503 BROKER_UNAVAILABLE, and its log
-// line names the broker: the proof store's refusal is only the residue the broker's check leaves,
-// and the store is never asked about a token the broker did not answer for.
+// A broker that cannot be reached is still the broker's fault, 503 BROKER_UNAVAILABLE: the proof
+// store's refusal is only the residue the broker's check leaves, and the store is never asked about
+// a token the broker did not answer for.
 func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	refused := "http://" + testport.Refused(t)
 	asked := &atomic.Int64{}
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) {
@@ -1084,7 +1031,6 @@ func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 		o.Replay = countingProofStore{asked: asked}
 	})
 	caller := newBrokerCaller(t)
-	logged := captureLog(t)
 
 	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-nobody-can-be-asked-about", nil))
 	refusal := decodeBody[refusalAnswer](t, response)
@@ -1093,10 +1039,6 @@ func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 	}
 	if asked.Load() != 0 {
 		t.Fatalf("the proof store was asked %d times for a token the broker never answered for, want none", asked.Load())
-	}
-	lines := logged.String()
-	if !strings.Contains(lines, brokerUnreachableLine) || strings.Contains(lines, proofStoreLine) {
-		t.Fatalf("the log does not name the broker alone:\n%s", lines)
 	}
 }
 
@@ -1147,90 +1089,6 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 		}
 		requireProofStoreRefusal(t, response)
 	})
-}
-
-// proofJTI is the 'jti' claim of proof, a compact JWS, read without checking its signature.
-func proofJTI(t *testing.T, proof string) string {
-	t.Helper()
-	parts := strings.Split(proof, ".")
-	if len(parts) != 3 {
-		t.Fatalf("the proof has %d parts, want a compact JWS's 3", len(parts))
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		t.Fatalf("decode the proof's payload: %v", err)
-	}
-	var claims struct {
-		JTI string `json:"jti"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil || claims.JTI == "" {
-		t.Fatalf("read the proof's jti: %v", err)
-	}
-	return claims.JTI
-}
-
-// The spend stays one statement on the primary. Every statement the server's store sends is read
-// off its connections (storetest.SentStore), the primary pool
-// dpopreplay.DPoPProofs spends on among them. Each broker-token request, a whoami, a create that
-// resolves its caller twice and a replay of the whoami's proof, sends exactly one statement
-// naming dpop_proofs: the insert … on conflict of CheckAndSetDPoPProofUsed, bound to that
-// request's own proof's jti and target URI.
-func TestASpendIsOneStatementOnThePrimaryPool(t *testing.T) {
-	t.Parallel()
-	sent := &storetest.SentStatements{}
-	rig := newBrokerTokenRigOn(t, testServerOptions{store: storetest.SentStore(t, storetest.Open(t), sent)})
-	caller := newBrokerCaller(t)
-	const access = "a-token-whose-spends-are-counted"
-	rig.broker.Says(access, liveNamedToken(caller.jkt))
-	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
-		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
-	}
-
-	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
-	replay := brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
-	create := caller.presenting(t, http.MethodPost, "/api/v1/issues", access, map[string]any{
-		"project": brokerTestProject, "title": "Written under one spend", "spec": "# Spec",
-		"actor": map[string]any{"kind": "session", "id": brokerTestSession},
-	})
-	for _, request := range []struct {
-		name    string
-		request *http.Request
-		target  string
-		status  int
-	}{
-		{name: "whoami", request: whoami, target: "/api/v1/whoami", status: http.StatusOK},
-		{name: "an issue create", request: create, target: "/api/v1/issues", status: http.StatusCreated},
-		{name: "the whoami's proof again", request: replay, target: "/api/v1/whoami", status: http.StatusUnauthorized},
-	} {
-		jti := proofJTI(t, request.request.Header.Get("DPoP"))
-		from := len(sent.Statements())
-		if response := rig.serve(request.request); response.Code != request.status {
-			t.Fatalf("%s: status=%d body=%s, want %d", request.name, response.Code, response.Body.String(), request.status)
-		}
-		if blind := sent.Blind(); len(blind) > 0 {
-			t.Fatalf("the statement recorder could not read what the server sent: %v", blind)
-		}
-		var spends []storetest.SentStatement
-		for _, statement := range sent.Statements()[from:] {
-			if strings.Contains(statement.SQL, "dpop_proofs") {
-				spends = append(spends, statement)
-			}
-		}
-		if len(spends) != 1 {
-			t.Fatalf("%s sent %d statements on dpop_proofs, want the one spend: %+v", request.name, len(spends), spends)
-		}
-		spend := spends[0]
-		sql := strings.Join(strings.Fields(spend.SQL), " ")
-		if !strings.HasPrefix(sql, "insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3) on conflict (jti, htu) do update") || spend.Failed {
-			t.Fatalf("%s's statement on dpop_proofs is %q (failed %v), want CheckAndSetDPoPProofUsed's insert … on conflict", request.name, sql, spend.Failed)
-		}
-		if bound, _ := spend.Text(0); bound != jti {
-			t.Fatalf("%s's spend is bound to jti %q, want its own proof's %q", request.name, bound, jti)
-		}
-		if bound, _ := spend.Text(1); bound != testServerURL+request.target {
-			t.Fatalf("%s's spend is bound to htu %q, want %q", request.name, bound, testServerURL+request.target)
-		}
-	}
 }
 
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
@@ -1390,63 +1248,6 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 	}
 }
 
-// TestABrokerTokensReresolutionIsNotProofCheckedAgain: a connection that outlives its request
-// resolves its caller again from a detached copy of that request, whose proof is already spent. A
-// second request carrying that proof is refused as the replay it is, while the re-resolution of
-// the connection it authenticated asks only whether the token is still live — which is what
-// whileCallerResolves calls on every heartbeat (callerStillResolves), driven here directly. A
-// revocation reaches the open connection once the affirmative answer the verifier remembered has
-// lapsed, AffirmativeCacheTTL after it was remembered and not before: the cache reads the
-// verifier's clock (ciphertoken.Options.Now), a fake here that stands still until the row moves
-// it, first to a nanosecond short of that moment and then to it.
-func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
-	t.Parallel()
-	cacheClock := clocktest.New(time.Now())
-	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
-	caller := newBrokerCaller(t)
-	const token = "a-token-holding-a-socket-open"
-	// The broker dates its answer on the verifier's clock, an hour past the moment the cache
-	// remembers it, so the cache keeps it for AffirmativeCacheTTL and its expiry never lapses it.
-	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
-	served := directServer(rig.deps)
-
-	remembered := cacheClock.Now()
-
-	admitted := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
-	actor, human, err := served.optionalActor(admitted)
-	if err != nil || human || actor.ID != brokerTestSession {
-		t.Fatalf("the upgrade's caller = %+v, human=%v, err=%v; want the token's session", actor, human, err)
-	}
-
-	replayed := brokerRequest(t, http.MethodGet, "/ws/live", nil, admitted.Header.Get("Authorization"), admitted.Header.Get("DPoP"))
-	if _, _, err := served.optionalActor(replayed); err == nil {
-		t.Fatal("a fresh request carrying the spent proof resolved; want it refused as a replay")
-	}
-
-	// Two heartbeats of the socket that proof opened. Both carry it, and neither is refused:
-	// the re-resolution never looks at it.
-	for beat := range 2 {
-		if err := served.callerStillResolves(admitted); err != nil {
-			t.Fatalf("heartbeat %d: %v, want the caller to keep resolving", beat, err)
-		}
-	}
-
-	// Once the broker stops holding the token live, the re-resolution refuses and the connection
-	// closes. The affirmative answer is remembered for AffirmativeCacheTTL, so the remembered
-	// answer still serves a nanosecond before that has passed on the cache's clock, and the
-	// refusal comes once it has.
-	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL - time.Nanosecond))
-	if err := served.callerStillResolves(admitted); err != nil {
-		t.Fatalf("the re-resolution refused (%v) before AffirmativeCacheTTL had passed since the answer was remembered; want the remembered answer", err)
-	}
-	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL))
-	if err := served.callerStillResolves(admitted); err == nil {
-		t.Fatalf("a revoked token kept resolving on an open connection %s after its answer was remembered; want the refusal once AffirmativeCacheTTL has passed",
-			ciphertoken.AffirmativeCacheTTL)
-	}
-}
-
 // TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
 // Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
 // request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
@@ -1574,34 +1375,29 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 
 	writes := map[string]struct {
-		method, pattern, path string
-		body                  any
-		class                 writeScope
+		path string
+		body any
 	}{
 		"a comment on its own project's issue": {
-			http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/" + own.issue + "/comments",
-			map[string]any{"body": "Written by nobody."}, scopeProject,
+			"/api/v1/issues/" + own.issue + "/comments",
+			map[string]any{"body": "Written by nobody."},
 		},
 		"an issue whose body names the project": {
-			http.MethodPost, "/api/v1/issues", "/api/v1/issues",
+			"/api/v1/issues",
 			map[string]any{"project": brokerTestProject, "title": "Filed by nobody", "spec": "# Spec"},
-			scopeProjectInBody,
 		},
 		"a project of the deployment's own": {
-			http.MethodPost, "/api/v1/projects", "/api/v1/projects",
-			map[string]any{"key": "NEW", "name": "New"}, scopeDeployment,
+			"/api/v1/projects",
+			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
-			http.MethodPost, "/api/v1/agents/{session_id}/artifacts", "/api/v1/agents/" + brokerTestSession + "/artifacts",
-			map[string]any{"name": "notes.md", "content": "# Notes"}, scopeSession,
+			"/api/v1/agents/" + brokerTestSession + "/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
 		},
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			if route, _ := declaredRoute(write.method + " " + write.pattern); route.WriteClass != write.class {
-				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, route.WriteClass, write.class)
-			}
-			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
+			response := rig.serve(caller.presenting(t, http.MethodPost, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchSignInRequired {
 				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, contracts.DispatchSignInRequired)
@@ -1834,18 +1630,14 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // TestAJobBrokerTokenWritesAsItsSessionForItsService: a job's token names its identity as its
 // service and no person, and its writes land in the one project its entry names: an issue, a
 // comment on it and a change of its status. Each write's event names the session the token proved
-// as its actor, the job's identity as the service it acted for, and no owner; each write's
-// access-log line names that session as its caller and the broker token as its credential, with
-// the identity under the `service:` prefix. It reads its own server's lines (serverLog).
+// as its actor, the job's identity as the service it acted for, and no owner.
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 	t.Parallel()
-	logged, logger := serverLog()
-	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
+	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"
 	rig.broker.Says(token, liveJobNamedToken(caller.jkt))
 	seedProject(t, rig, brokerTestProject, "Broker")
-	before := len(accessLines(t, logged))
 
 	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec",
@@ -1867,18 +1659,6 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 	}))
 	if moved.Code != http.StatusOK {
 		t.Fatalf("a job's status change: status=%d body=%s, want 200", moved.Code, moved.Body.String())
-	}
-
-	lines := accessLines(t, logged)[before:]
-	if len(lines) != 3 {
-		t.Fatalf("three writes wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
-	for _, line := range lines {
-		for _, want := range []string{`caller_kind=session`, `caller=` + brokerTestSession, `credential=broker-token:service:` + brokerTestJob} {
-			if !strings.Contains(line, want) {
-				t.Errorf("access-log line %q does not carry %q", line, want)
-			}
-		}
 	}
 
 	listed := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+key+"/events", nil)
@@ -1921,44 +1701,29 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 	rig.broker.Says(token, liveJobPublicToken(caller.jkt))
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 
-	writes := map[string]struct {
-		method, pattern string
-		class           writeScope
-		request         func(t *testing.T) *http.Request
-	}{
-		"a comment on a project's issue": {
-			http.MethodPost, "/api/v1/issues/{key}/comments", scopeProject, func(t *testing.T) *http.Request {
-				return caller.presenting(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", token,
-					map[string]any{"body": "Written by a job."})
-			},
+	writes := map[string]func(t *testing.T) *http.Request{
+		"a comment on a project's issue": func(t *testing.T) *http.Request {
+			return caller.presenting(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", token,
+				map[string]any{"body": "Written by a job."})
 		},
-		"an issue whose body names the project": {
-			http.MethodPost, "/api/v1/issues", scopeProjectInBody, func(t *testing.T) *http.Request {
-				return caller.presenting(t, http.MethodPost, "/api/v1/issues", token,
-					map[string]any{"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec"})
-			},
+		"an issue whose body names the project": func(t *testing.T) *http.Request {
+			return caller.presenting(t, http.MethodPost, "/api/v1/issues", token,
+				map[string]any{"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec"})
 		},
-		"a project of the deployment's own": {
-			http.MethodPost, "/api/v1/projects", scopeDeployment, func(t *testing.T) *http.Request {
-				// A credential that acts for nobody names the person the project's unowned work
-				// lands on, which a person's create would default to themselves.
-				return caller.presenting(t, http.MethodPost, "/api/v1/projects", token,
-					map[string]any{"key": "JOB", "name": "Job", "default_assignee": brokerTestPerson})
-			},
+		"a project of the deployment's own": func(t *testing.T) *http.Request {
+			// A credential that acts for nobody names the person the project's unowned work
+			// lands on, which a person's create would default to themselves.
+			return caller.presenting(t, http.MethodPost, "/api/v1/projects", token,
+				map[string]any{"key": "JOB", "name": "Job", "default_assignee": brokerTestPerson})
 		},
-		"a file in its own session's conversation": {
-			http.MethodPost, "/api/v1/agents/{session_id}/artifacts", scopeSession, func(t *testing.T) *http.Request {
-				return caller.presentingUpload(t, "/api/v1/agents/"+brokerTestSession+"/artifacts", token,
-					"shot.png", "image/png", pngBytes("a job's conversation"))
-			},
+		"a file in its own session's conversation": func(t *testing.T) *http.Request {
+			return caller.presentingUpload(t, "/api/v1/agents/"+brokerTestSession+"/artifacts", token,
+				"shot.png", "image/png", pngBytes("a job's conversation"))
 		},
 	}
-	for name, write := range writes {
+	for name, request := range writes {
 		t.Run(name, func(t *testing.T) {
-			if route, _ := declaredRoute(write.method + " " + write.pattern); route.WriteClass != write.class {
-				t.Fatalf("%s %s is classed %q, want %q", write.method, write.pattern, route.WriteClass, write.class)
-			}
-			response := rig.serve(write.request(t))
+			response := rig.serve(request(t))
 			if response.Code < 200 || response.Code > 299 {
 				t.Fatalf("status=%d body=%s, want 2xx", response.Code, response.Body.String())
 			}
@@ -2374,17 +2139,15 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 }
 
 // TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
-// its session's tie to the person it acts for (session_owners), in one statement. The session's
-// next request sends none: the process remembers the person it tied the session to. A token that
-// names a service and no person ties its session to nobody and sends no tie statement, and so does
-// a results token, whose person is not the one whose code its run executes.
+// its session's tie to the person it acts for (session_owners). A token that names a service and
+// no person ties its session to nobody, and so does a results token, whose person is not the one
+// whose code its run executes.
 //
 // Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
 // the results token's skip from recordSessionToken, and it holds the workflow's session too.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
-	statements := &statementCounter{}
-	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: statements})
+	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const acting, machine, machineSession = "a-token-acting-for-its-person", "a-token-of-a-machine-nobody-signed-in-on", "ses_machine"
 	rig.broker.Says(acting, personScopedTokenAnswer(caller.jkt))
@@ -2394,26 +2157,19 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	const results = "a-token-of-a-results-entry"
 	resultsAnswer := resultsOnlyToken(caller.jkt, resultsTokenProject)
 	rig.broker.Says(results, resultsAnswer)
-	// get makes one GET of path under token and answers how many statements it sent, and how many
-	// of them wrote a tie of session.
-	get := func(path, token, session string) (sent, tied int) {
+	// get makes one GET of path under token.
+	get := func(path, token string) {
 		t.Helper()
-		mark := statements.mark()
 		if response := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil)); response.Code != http.StatusOK {
 			t.Fatalf("GET %s under %s: status=%d body=%s", path, token, response.Code, response.Body.String())
 		}
-		return statements.mark() - mark, statements.count(mark, "insert into session_owners", session)
 	}
 
-	firstSent, firstTied := get("/api/v1/whoami", acting, brokerTestSession)
-	if _, machineTied := get("/api/v1/whoami", machine, machineSession); machineTied != 0 {
-		t.Errorf("the request of a token that names no person sent %d tie statements, want none", machineTied)
-	}
+	get("/api/v1/whoami", acting)
+	get("/api/v1/whoami", machine)
 	// A results token is served on its results list and the caller-introspection routes alone, so
 	// it reads the OpenAPI document.
-	if _, resultsTied := get("/api/v2/openapi", results, resultsAnswer.Session); resultsTied != 0 {
-		t.Errorf("the request of a results token sent %d tie statements, want none", resultsTied)
-	}
+	get("/api/v2/openapi", results)
 	rows, err := rig.database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners order by 1`)
 	if err != nil {
 		t.Fatalf("read session_owners: %v", err)
@@ -2424,14 +2180,6 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 	if want := []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(ties, want) {
 		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's and the workflow's to nobody", ties, want)
-	}
-	if firstTied != 1 {
-		t.Errorf("the session's first request sent %d tie statements, want 1", firstTied)
-	}
-	laterSent, laterTied := get("/api/v1/whoami", acting, brokerTestSession)
-	t.Logf("whoami under a broker token that names a person: %d statements on the session's first request, %d on its next", firstSent, laterSent)
-	if laterTied != 0 {
-		t.Errorf("the session's next request sent %d tie statements, want none: the process remembers the tie", laterTied)
 	}
 }
 

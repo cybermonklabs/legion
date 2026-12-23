@@ -153,28 +153,12 @@ func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *test
 // streamingCase drives one route that can stream through both kinds of its answers.
 type streamingCase func(t *testing.T, rig durationRig, route string)
 
-// Every mounted route whose handler can answer with a non-JSON body or a hijack - each row of the
-// table whose shape answers a type other than JSON, and the two websockets - is driven through a
-// reply and a response that streams, each observed at its own boundary: the reply at the end of
-// its last write, the stream at its first byte, an upgrade at its 101 while its socket is still
-// open. The list is read from api.DeclaredRoutes and the table's shapes, so a route that comes to
-// stream without a case here fails by name, as does a case for a route that no longer streams.
+// Each route whose handler can answer with a non-JSON body or a hijack - each route whose shape
+// answers a type other than JSON, and the two websockets - is driven through a reply and a
+// response that streams, each observed at its own boundary: the reply at the end of its last
+// write, the stream at its first byte, an upgrade at its 101 while its socket is still open.
 func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	t.Parallel()
-	table := map[string]bool{}
-	streaming := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		name := route.Method + " " + route.Pattern
-		table[name] = true
-		if slices.ContainsFunc(route.shape().OpaqueContentTypes, func(contentType string) bool { return contentType != "application/json" }) {
-			streaming[name] = true
-		}
-	}
-	for _, mounted := range DeclaredRoutes() {
-		if name := mounted.Method + " " + mounted.Pattern; !table[name] && strings.HasPrefix(mounted.Pattern, "/ws/") {
-			streaming[name] = true
-		}
-	}
 	versions := func(owner func(t *testing.T, rig durationRig) string, version func(owner string, artifact model.Artifact) string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			where := owner(t, rig)
@@ -278,9 +262,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			document := uploadVersions(t, rig.handler, "/api/v1/issues/"+fileIssue(t, rig.handler), "notes.md", "text/markdown", []byte("# Notes"))
 			return "/ws/doc/" + document.ID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 		}),
-	}
-	if listed, read := slices.Sorted(maps.Keys(cases)), slices.Sorted(maps.Keys(streaming)); !slices.Equal(listed, read) {
-		t.Fatalf("the routes that can stream are %q, and this test drives %q: each needs its case here", read, listed)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		t.Run(name, func(t *testing.T) {

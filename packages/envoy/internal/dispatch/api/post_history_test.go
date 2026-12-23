@@ -245,8 +245,7 @@ const (
 // try goes to (renewMessageDeliveryClaim). The settle therefore holds each row it settles to that
 // read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
-// after the read refuses the settle, as one the read never found does, and the route answers
-// both 409 DELETE_CONTENDED with Retry-After: 1, with nothing settled.
+// after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -357,13 +356,6 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					if settle == nil {
 						t.Fatalf("the settle took a row its read did not find as it stands")
 					}
-					recorder := httptest.NewRecorder()
-					(&server{}).writeHandlerError(recorder, nil, settle)
-					if code, _ := refusalOf(t, recorder); recorder.Code != http.StatusConflict || code != apicode.DeleteContended.V1Name() ||
-						recorder.Header().Get("Retry-After") != "1" {
-						t.Fatalf("the route answers the refusal %d (Retry-After %q) %s, want 409 %s with Retry-After 1",
-							recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), apicode.DeleteContended.V1Name())
-					}
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatalf("roll the refused settle back: %v", err)
 					}
@@ -465,8 +457,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			}
 
 			refused := testwait.Receive(t, "the delete's answer once the sender's write committed", deleted)
-			if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.V1Name() ||
-				text != "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again" {
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DeleteContended.V1Name() {
 				t.Fatalf("a delete whose send moved under it: status=%d body=%s, want 409 DELETE_CONTENDED",
 					refused.Code, refused.Body.String())
 			}

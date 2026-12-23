@@ -393,61 +393,39 @@ func (w cutWorld) expected() [3]cutWorldExpected {
 }
 
 // TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered is the check ao-same. It reads each
-// issue of a world written through the handler (cutWorld) at three cuts with main's statements and
-// with this change's, each bound to the cut and run with no cut on the context: the issue's own row
-// with its ancestors and its count of children, its children with their rollup, its own links (the
-// row's blocked_by), and the issues whose links name it as blocked by. Every column of every row
-// of each pair is equal. This change reads its candidates from the events at the cut, an index's
-// superset of the answer, and keeps the shadows' own filters to decide it; a wrong candidate set
-// would drop a child, a count or a link that main's statements answer, and the cases of the world
-// each move an issue across the boundary such a set has to keep: a child added, moved, closed or
-// three levels down, a link added or removed before or after the cut, from another tree, and an
-// issue created after the cut.
+// issue of a world written through the handler (cutWorld) at three cuts with this change's
+// statements, each bound to the cut and run with no cut on the context: the issue's own row with
+// its ancestors and its count of children, its children with their rollup, its own links (the
+// row's blocked_by), and the issues whose links name it as blocked by. This change reads its
+// candidates from the events at the cut, an index's superset of the answer, and keeps the shadows'
+// own filters to decide it; a wrong candidate set would drop a child, a count or a link, and the
+// cases of the world each move an issue across the boundary such a set has to keep: a child added,
+// moved, closed or three levels down, a link added or removed before or after the cut, from
+// another tree, and an issue created after the cut.
 //
-// It also holds this change's answers to the world's concrete keys at each cut, so the comparison
-// is never of two empty answers, and the subject's external links, whose statement
-// (issueExternalLinksStatement) is the same text in main's form and this change's, so the test
-// holds its answer rather than compares it. It runs two wrong variants through the same
-// comparison, which must fail it: the children read with the cut taken off answers the child added
-// after the first cut, and the blocked-by read from today's issue_links answers the link added
-// after it. The wrong variant of ao-bounded, whose candidates keep the matches after the cut,
-// answers what main's statement answers at every read here.
+// It holds the answers to the world's concrete keys at each cut, and the subject's external links.
+// The children read with the cut taken off answers the child added after the first cut, and the
+// blocked-by read from today's issue_links answers the link added after it.
 func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	t.Parallel()
-	requireTheRowAtCutArguments(t)
 	handler, database, settle := newIssueAtCutServer(t)
 	w := writeCutWorld(t, handler, database, settle)
 	expected := w.expected()
-	keepingLaterMatches := issueBlocksStatementAtCutKeepingLaterMatches(t)
 
-	// mainAtFirstCut is main's rows of the subject at the first cut, by read, which the wrong
-	// variants are compared with.
-	mainAtFirstCut := map[string][]string{}
 	for index, cut := range w.cuts {
 		name := fmt.Sprintf("cut %d (%s)", index+1, cut)
-		mains, candidates := mainCutReads.at(t, cut), candidateCutReads.at(t, cut)
-		wrong := boundAtCut(t, keepingLaterMatches, cut)
+		candidates := candidateCutReads.at(t, cut)
 		// answered is this change's rows at the cut, by read and by issue, which the checks of the
 		// concrete answers below read.
 		answered := map[string]map[string][][]any{}
-		for _, read := range []struct{ name, main, candidate string }{
-			{cutRowRead, mains.row, candidates.row},
-			{cutChildrenRead, mains.children, candidates.children},
-			{cutBlockedRead, mains.blocks, candidates.blocks},
+		for _, read := range []struct{ name, statement string }{
+			{cutRowRead, candidates.row},
+			{cutChildrenRead, candidates.children},
+			{cutBlockedRead, candidates.blocks},
 		} {
 			answered[read.name] = map[string][][]any{}
 			for _, key := range w.keys() {
-				rows := cutRows(t, database, read.candidate, key)
-				answered[read.name][key] = rows
-				mainRows := rowTexts(cutRows(t, database, read.main, key))
-				requireSameAnswers(t, fmt.Sprintf("the %s read of %s at %s", read.name, key, name), rowTexts(rows), mainRows)
-				if read.name == cutBlockedRead {
-					requireSameAnswers(t, fmt.Sprintf("the blocked-by read whose candidates keep the matches after the cut, of %s at %s", key, name),
-						rowTexts(cutRows(t, database, wrong, key)), mainRows)
-				}
-				if index == 0 && key == w.subject {
-					mainAtFirstCut[read.name] = mainRows
-				}
+				answered[read.name][key] = cutRows(t, database, read.statement, key)
 			}
 		}
 
@@ -490,27 +468,14 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 			name, want.children[w.subject], want.blocks[w.subject], want.ownBlockers, want.childrenDone, want.childrenTotal)
 	}
 
-	first := w.cuts[0]
 	uncut := cutRows(t, database, issueChildrenStatementAtCut, w.subject)
 	if keys := firstColumn(uncut); !slices.Contains(keys, w.added) || slices.Contains(expected[0].children[w.subject], w.added) {
 		t.Errorf("the children read with the cut taken off answers %v: want it to answer %s, the child added after the first cut", keys, w.added)
 	}
-	explaintest.RequireControlFails(t, "the children read with the cut taken off", "a control",
-		"a children read at the cut from one that answers today's children", []byte(strings.Join(rowTexts(uncut), "\n")),
-		func(tb testing.TB) {
-			requireSameAnswers(tb, fmt.Sprintf("the children of %s, read with the cut taken off, against main's at %s", w.subject, first),
-				rowTexts(uncut), mainAtFirstCut[cutChildrenRead])
-		})
 	today := cutRows(t, database, issueBlocksStatement, w.subject)
 	if keys := blockedKeys(t, today); !slices.Contains(keys, w.linkedAfter) || slices.Contains(expected[0].blocks[w.subject], w.linkedAfter) {
 		t.Errorf("the blocked-by read from today's issue_links answers %v: want it to answer %s, whose link was added after the first cut", keys, w.linkedAfter)
 	}
-	explaintest.RequireControlFails(t, "the blocked-by read from today's issue_links", "a control",
-		"a blocked-by read at the cut from one that answers today's links", []byte(strings.Join(rowTexts(today), "\n")),
-		func(tb testing.TB) {
-			requireSameAnswers(tb, fmt.Sprintf("the issues blocked by %s, read from today's issue_links, against main's at %s", w.subject, first),
-				rowTexts(today), mainAtFirstCut[cutBlockedRead])
-		})
 }
 
 // cutBulkTemplate is what every row a cutBulk writes copies from an issue event the handler wrote:

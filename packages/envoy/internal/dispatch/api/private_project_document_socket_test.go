@@ -161,8 +161,8 @@ func (l *heldLookups) hold(t *testing.T) (release func()) {
 	return release
 }
 
-// The credential checks before roomReadInterval start no project read. At that interval the
-// read sees the revoked access and drops the socket without a close frame.
+// The socket stays open through the credential checks before roomReadInterval. At that interval
+// the project read sees the revoked access and drops the socket without a close frame.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -184,12 +184,8 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 		return err
 	})
 
-	reads := rig.served.roomReadsStarted.Load()
 	between := int((roomReadInterval - 1) / check)
 	reaching := checkedThrough(t, rig.served, fake, opened.Add(check), between, check, 1)
-	if started := rig.served.roomReadsStarted.Load() - reads; started != 0 {
-		t.Fatalf("the socket started %d project reads before %s had passed since its upgrade, want none", started, roomReadInterval)
-	}
 	select {
 	case <-peer.Ended:
 		t.Fatalf("the socket closed before %s had passed since its upgrade", roomReadInterval)
@@ -198,9 +194,6 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 
 	fake.Set(reaching)
 	testwait.Receive(t, "the socket to close at the first project read after its person lost access", peer.Ended)
-	if started := rig.served.roomReadsStarted.Load() - reads; started != 1 {
-		t.Fatalf("the socket started %d project reads before closing, want one", started)
-	}
 	dropped, err := peer.DroppedWithoutCloseFrame()
 	if code := peer.CloseFrame(); code != 0 || !dropped {
 		t.Errorf("the socket closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", code, err)

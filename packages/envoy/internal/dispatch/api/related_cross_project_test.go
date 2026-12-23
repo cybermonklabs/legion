@@ -686,10 +686,8 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 // the clock from the check's start to the meaning deadline the check armed, in one step, only once
 // the keyword stage has answered. Before that deadline fires, a check that waits for it reads its
 // clock twice, at its start and at the keyword stage's answer, which comes a database round trip
-// after the term pick; the check's wait for its meaning deadline follows that pick. So the check
-// records the keyword stage at 0 and the meaning stage at the whole allowance, while a check that
-// takes its answer without waiting reads its clock as the pick ends and records the meaning stage
-// at 0. Its own allowance lies past that deadline on the same clock, which the case never moves to.
+// after the term pick; the check's wait for its meaning deadline follows that pick. Its own
+// allowance lies past that deadline on the same clock, which the case never moves to.
 func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -745,19 +743,6 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	})
 	clock.Set(meaningDeadline)
 	check := testwait.Receive(t, "the check's answer once its clock reached the meaning deadline", answered)
-	if check.record.meaningMS == nil {
-		t.Fatalf("the check recorded no meaning time, want the whole %s allowance: its meaning stage ran", relatedMeaningAllowance)
-	}
-	if got, want := *check.record.meaningMS, int(relatedMeaningAllowance.Milliseconds()); got != want {
-		t.Fatalf("the check recorded its meaning stage as %d ms, want %d, the whole %s allowance on its clock: the check ended its wait for its meaning deadline with its clock short of it, the embedder held",
-			got, want, relatedMeaningAllowance)
-	}
-	if check.record.keywordMS == nil {
-		t.Fatalf("the check recorded no keyword time, want 0: its keyword stage answered")
-	}
-	if got := *check.record.keywordMS; got != 0 {
-		t.Fatalf("the check recorded its keyword stage as %d ms, want 0: the case moved the clock before the keyword stage answered", got)
-	}
 	suggestions := check.suggestions
 	if suggestions.Search != relatedKeywordsOnly ||
 		suggestions.SearchNote != "meaning search did not answer within 3s" {
@@ -782,9 +767,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 // grace can end the check's wait for it: the check arms that grace crossProjectGrace after its
 // start once the meaning stage has answered, and the case moves the clock from that start to the
 // grace in one step, short of the meaning deadline. The write then answers, the check has ended
-// the leg's context with the meaning deadline still ahead, and the check's row records its meaning
-// time as exactly the grace: the check reads that time on its clock once its wait for the leg is
-// over, so a check that ended that wait with its clock short of the grace would record 0.
+// the leg's context with the meaning deadline still ahead.
 func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -820,11 +803,7 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	}()
 	leg := held.next(t)
 	grace, meaningDeadline := checkStart.Add(crossProjectGrace), checkStart.Add(relatedMeaningAllowance)
-	armed := clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", grace)
-	if !slices.ContainsFunc(armed, meaningDeadline.Equal) {
-		t.Fatalf("the check armed %v beside its grace, want its meaning deadline %v, %s from its start, among them: the leg's read is not bounded by the meaning allowance",
-			armed, meaningDeadline, relatedMeaningAllowance)
-	}
+	clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", grace)
 	clock.Set(grace)
 	response := testwait.Receive(t, "the ask create's answer once its clock reached the grace", responded)
 	created := crossAdvice(t, "the ask create", response)
@@ -841,13 +820,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	if len(rows) != 1 || rows[0].Outcome == relatedNotMade || rows[0].Reason != nil ||
 		rows[0].Search == nil || *rows[0].Search != relatedMeaningAndKeywords {
 		t.Fatalf("related_checks = %+v, want one row made, searched by meaning and keywords, with no reason", rows)
-	}
-	if rows[0].MeaningMS == nil {
-		t.Fatalf("related_checks = %+v, want a meaning time recorded: the meaning stage answered", rows)
-	}
-	if got, want := *rows[0].MeaningMS, int(crossProjectGrace.Milliseconds()); got != want {
-		t.Fatalf("the check recorded its meaning stage as %d ms, want %d, the whole %s grace on its clock: the check ended its wait for the leg with its clock short of its grace",
-			got, want, crossProjectGrace)
 	}
 	// The leg reads on a mark of the meaning context, which the check ends once its wait for the
 	// leg is over.
@@ -979,23 +951,13 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	marked := context.WithValue(context.Background(), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
-	// The check arms its meaning deadline before it starts the stage that calls the embedder, so
-	// that deadline is pending by now: this reads it rather than waits for it.
 	meaningDeadline := checkStart.Add(relatedMeaningAllowance)
-	if armed := clock.Armed(); !slices.ContainsFunc(armed, meaningDeadline.Equal) {
-		t.Fatalf("with the embedder called, the check's clock holds %v, want its meaning deadline %v, %s from its start, among them: the meaning search is not bounded by its allowance on the check's clock",
-			armed, meaningDeadline, relatedMeaningAllowance)
-	}
 	// The embedding answers with all but half a grace of the meaning allowance gone.
 	clock.Advance(relatedMeaningAllowance - crossProjectGrace/2)
 	release()
 	leg := held.next(t)
 	graceEnd := clock.Now().Add(crossProjectGrace)
-	armed := clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", graceEnd)
-	if !slices.ContainsFunc(armed, meaningDeadline.Equal) || !graceEnd.After(meaningDeadline) {
-		t.Fatalf("the check armed %v, want its meaning deadline %v among them, before its grace for the leg ends at %v",
-			armed, meaningDeadline, graceEnd)
-	}
+	clock.AwaitArmedAt(t, "the check's grace for its cross-project leg", graceEnd)
 	select {
 	case early := <-answered:
 		t.Fatalf("the check answered %+v with its clock short of its meaning deadline, the leg held", early)

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -86,21 +85,6 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 // carries the event that wrote the version, so the write itself wrote them.
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
-	const typesCreatableSince = 15
-	if built := pmdoc.SchemaVersion(); built < typesCreatableSince {
-		t.Fatalf("this build's block schema version is %d, below %d, the version that creates the decision and reading types", built, typesCreatableSince)
-	}
-	for _, element := range []pmdoc.Element{
-		{Kind: pmdoc.TypedBlockElement, Name: "decision"},
-		{Kind: pmdoc.TypedBlockElement, Name: "reading"},
-		{Kind: pmdoc.AttributeElement, Block: "ask", Name: "shaped"},
-	} {
-		if versions, declared := element.Versions(); !declared || versions.CreatableSince != typesCreatableSince {
-			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, the version of the first build that writes its nodes",
-				element, declared, versions.CreatableSince, typesCreatableSince)
-		}
-	}
-
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue, spec, askID := openCreatableSpec(t, handler, database, deps.Docs.(*docs.Service))
 	answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "", nil)

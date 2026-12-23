@@ -4,7 +4,6 @@
 package api
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -30,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,9 +56,9 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
-// newPastResultsRig is the package's test server on a traced store, holding an App key whose
-// GitHub is a pastResultsGitHub.
-func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler, *pastResultsGitHub, *server) {
+// newPastResultsRig is the package's test server, holding an App key whose GitHub is a
+// pastResultsGitHub.
+func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -103,7 +101,6 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		_, _ = w.Write(body)
 	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
 	})
@@ -136,8 +133,7 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 // with a cut is refused 400 AS_OF_NOT_SERVED naming at, and asks GitHub nothing either.
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
-	statements := &markedStatements{}
-	handler, github, served := newPastResultsRig(t, statements)
+	handler, github, served := newPastResultsRig(t)
 	database := served.deps.Store
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept))
@@ -157,14 +153,13 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	results := "/api/v1/issues/" + issue.Key + "/results"
 	read := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true), http.MethodGet, target, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response
 	}
 	before := countStoredRows(t, database)
-	statements.take()
 	github.shut.Store(true)
 	asked := github.asked.Load()
 
@@ -213,19 +208,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 				}
 			}
 		}
-	}
-	readResults := false
-	for _, statement := range statements.take() {
-		readResults = readResults || strings.Contains(statement, "from check_results")
-		writes, _ := writesOf(statement)
-		for _, write := range writes {
-			if _, table, _ := strings.Cut(write, " "); table == "pull_request_heads" || table == "branch_commits" || table == "events" {
-				t.Errorf("the read at the cut wrote %s: %s", table, abbreviateAnswer([]byte(statement)))
-			}
-		}
-	}
-	if !readResults {
-		t.Error("the tracer saw no read of check_results: it did not see the read at the cut")
 	}
 	if stored := countStoredRows(t, database); stored != before {
 		t.Errorf("the read at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)

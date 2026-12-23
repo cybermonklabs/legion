@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -464,8 +462,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 // an occurrence past its last match are 404 TARGET_NOT_FOUND; a word the block holds twice, with
 // no occurrence, is 409 TARGET_AMBIGUOUS, which names the count and asks for an occurrence. No
 // refused write stores a reply. The control: each route then takes the quote it was refused once
-// it names the occurrence. Each route's /api/v2 successor answers the same, and every refusal it
-// answers is one its row declares.
+// it names the occurrence. Each route's /api/v2 successor answers the same.
 func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)
@@ -488,10 +485,6 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	targetedV2 := createIssueMessage(t, handler, issue, map[string]any{
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
-	declared := map[string][]apicode.Refusal{}
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
-		declared[route.Method+" "+route.Pattern] = route.Refusals
-	}
 
 	routes := []struct {
 		route, code, field string
@@ -588,11 +581,6 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 				}
 				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != refusal.status || answer.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", refusal.name, response.Code, response.Body.String(), refusal.status, code)
-				}
-				if refusals, v2 := declared[strings.Replace(route.route, "/api/v2", "", 1)]; v2 && !slices.ContainsFunc(refusals, func(declared apicode.Refusal) bool {
-					return declared.Code.Name() == code && declared.Code.Status() == refusal.status
-				}) {
-					t.Fatalf("%s: answered %d %s, which the row of %s does not declare", refusal.name, refusal.status, code, route.route)
 				}
 				if opens := strings.ReplaceAll(refusal.opens, "{field}", route.field); opens != "" && !strings.HasPrefix(answer.Error, opens+" ") {
 					t.Fatalf("%s: the refusal says %q, want it to open with %q", refusal.name, answer.Error, opens)

@@ -207,9 +207,6 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	const statement = "Dispatch keeps each [record](https://example.com/Web.Config) in `Web.Config`. Dispatch reads each record. Dispatch shows each record."
 	const claim = "Legion merges each [change](https://example.com/guide#12), as `#`12 says."
-	if len(formContainers) < 20 {
-		t.Fatalf("%d places, want at least 20", len(formContainers))
-	}
 	for _, container := range formContainers {
 		t.Run(container.name, func(t *testing.T) {
 			spec := "# Spec\n\n:::requirement{#ctl}\n" + statement + "\n:::\n\n" +

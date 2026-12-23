@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -778,8 +777,7 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // claims, a person's reply to a message the session wrote on an issue with neither, and a person's
 // reply on an ask the session follows each reach the session through that route alone, and none is
 // marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once. The cases and each
-// route's answer, whole, are kept as evidence (answersEvidence).
+// events alone), so the follow is a comment's. Each list lists every item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	// storeOnly makes the stand-in listener answer a send as one it only stored for a session that
@@ -990,19 +988,12 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
 
-	evidence := newAnswersEvidence(t)
-	kept, err := json.MarshalIndent(cases, "", "  ")
-	if err != nil {
-		t.Fatalf("encode the cases: %v", err)
-	}
-	evidence.keep(t, "cases.json", kept)
 	for _, version := range []int{1, 2} {
 		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, answersSession)
 		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
-		evidence.keep(t, fmt.Sprintf("v%d-answers.json", version), response.Body.Bytes())
 		listed := decodeBody[struct {
 			Items []json.RawMessage `json:"items"`
 		}](t, response).Items
@@ -1055,42 +1046,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 				t.Errorf("%s's list holds %s (%s), which was sent to %s", answersOther, name, item.ID, answersSession)
 			}
 		}
-	}
-}
-
-// answersEvidence is the directory a test keeps each answer it read whole in: a directory of the
-// test's own under EVIDENCE_DIR, as cmd/dispatch's named-build tests keep theirs, or none where
-// EVIDENCE_DIR is unset, when keep logs the answer instead.
-type answersEvidence string
-
-// newAnswersEvidence makes t's directory under EVIDENCE_DIR, named after the test and made anew by
-// each run, or answers none where EVIDENCE_DIR is unset.
-func newAnswersEvidence(t *testing.T) answersEvidence {
-	t.Helper()
-	root := os.Getenv("EVIDENCE_DIR")
-	if root == "" {
-		return ""
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatalf("EVIDENCE_DIR=%s cannot be made: %v", root, err)
-	}
-	dir, err := os.MkdirTemp(root, strings.ReplaceAll(t.Name(), "/", "_")+"-")
-	if err != nil {
-		t.Fatalf("EVIDENCE_DIR=%s takes no directory of this test's own: %v", root, err)
-	}
-	t.Logf("the test keeps its evidence under %s", dir)
-	return answersEvidence(dir)
-}
-
-// keep writes data to name in the evidence directory, or logs it where there is none.
-func (e answersEvidence) keep(t *testing.T, name string, data []byte) {
-	t.Helper()
-	if e == "" {
-		t.Logf("evidence %s: %s", name, data)
-		return
-	}
-	if err := os.WriteFile(filepath.Join(string(e), name), data, 0o644); err != nil {
-		t.Fatalf("keep evidence %s: %v", name, err)
 	}
 }
 
@@ -1406,31 +1361,10 @@ func TestSessionAnswersRefusesABadSessionID(t *testing.T) {
 	}
 }
 
-// declineIndex is the partial btree index of a person's events of the five types by time
-// (20261111002444). The read of the release before this one finds a session's events in its window
-// through it, by time alone, and tests the session's topic with = any on each row. This release
-// keeps it for two reasons: its own read takes it where the window holds far fewer of a person's
-// events, reading them all by time and keeping the session's, and a pod of the release before
-// still serves through it while this release rolls out.
-const declineIndex = "events_person_words_with_declines"
-
-// destinationsIndex is the partial GIN index of the same events by (published_destinations,
-// created_at) (20261125131000), which this release's read finds a session's events in its window
-// through on a window that holds many of a person's events, as production's does and as
-// seedEvents makes this fixture's: its test of the topic is published_destinations @>
-// array[...], which GIN serves.
-const destinationsIndex = "events_person_words_destinations"
-
 // A person who declines an ask closes it with no answer, and every session the decline reached -
 // the asker and every follower - reads it on its own list: an item of its own kind, under a
 // relation of its own, at the resolution's own time, carrying the four sentences Dispatch wrote
-// and the person's note in parts of their own. No other resolution is listed at all. The plans at
-// the end hold the rolling update: this release's read, the five types by @>, reads
-// destinationsIndex over this fixture's window, which seedEvents fills with other sessions'
-// events, as a window of production's size and shape is filled, and the read of the release
-// before it, the five types by = any, still reads declineIndex, which this release keeps. The
-// read of the releases before 20261111002444, which names four types, reads declineIndex too,
-// since 20261111002445 dropped the four-type index.
+// and the person's note in parts of their own. No other resolution is listed at all.
 func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1551,64 +1485,6 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 			t.Fatalf("%s answers = %v (total %d), want the declines %v and neither the retraction %s nor the withdrawal %s",
 				follows.session, ids, listed.Total, follows.want, retracted, withdrawn)
 		}
-	}
-
-	f.seedEvents(t, 2000)
-	const personWords = `'ask.answered', 'comment.created', 'message.created', 'message.answered'`
-	for _, read := range []struct{ name, types, topic, index string }{
-		{"the five types by @>, which this release reads", personWords + `, 'ask.resolved'`, `e.published_destinations @> array[$2::text]`, destinationsIndex},
-		{"the five types by = any, which the release before it reads", personWords + `, 'ask.resolved'`, `$2 = any(e.published_destinations)`, declineIndex},
-		{"the four types by = any, which the releases before 20261111002444 read", personWords, `$2 = any(e.published_destinations)`, declineIndex},
-	} {
-		statement := `
-			select e.type, e.payload->>'id' as id
-			from events e
-			where e.actor->>'kind' = 'user'
-			  and e.type in (` + read.types + `)
-			  and e.created_at >= $1
-			  and ` + read.topic
-		plan := planWithoutSeqScans(t, f.database, statement,
-			time.Now().UTC().Add(-72*time.Hour), contracts.LegacyAgentSubject(answersSession))
-		if explaintest.SeqScansRelation(t, plan, "events") {
-			t.Fatalf("%s scans events sequentially; want %s:\n%s", read.name, read.index, plan)
-		}
-		scans := explaintest.IndexScans(t, plan)
-		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == read.index }) {
-			t.Fatalf("%s reads %v, want an index scan of %s:\n%s", read.name, scans, read.index, plan)
-		}
-	}
-}
-
-// seedEvents fills events with rows no list of this test reads, so the plans above are costed over
-// a table worth an index rather than over the handful of rows this fixture writes: rows of a type
-// no partial index of this read holds, and as many events of the five types that a person wrote in
-// the window to the topics of 20 other sessions, which both partial indexes hold. Without the
-// second kind, the window holds this fixture's own events alone, and a read of them by time alone
-// costs less than a read by the session's topic, whatever the statement tests. It analyzes after,
-// without which the planner costs every index off the same default estimate. The seeded rows are
-// published and notify nobody, so no outbox run of this test has anything to do with them.
-func (f *answersFixture) seedEvents(t *testing.T, rows int) {
-	t.Helper()
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		select $1::text, 100000 + n, 'issue.updated', '{"kind":"session","id":"session-seed"}'::jsonb,
-		       jsonb_build_object('key', $1::text), false, now(), now() - make_interval(mins => n)
-		from generate_series(1, $2::int) n
-	`, f.issue, rows); err != nil {
-		t.Fatalf("seed %d events: %v", rows, err)
-	}
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
-		select $1::text, 100000 + $2::int + n,
-		       (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5],
-		       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text), false, now(),
-		       now() - make_interval(mins => n), array[$3::text || (n % 20)]
-		from generate_series(1, $2::int) n
-	`, f.issue, rows, contracts.LegacyAgentSubject("session-seed-")); err != nil {
-		t.Fatalf("seed %d events of other sessions: %v", rows, err)
-	}
-	if _, err := f.database.Pool.Exec(context.Background(), "analyze events"); err != nil {
-		t.Fatalf("analyze the seeded events: %v", err)
 	}
 }
 

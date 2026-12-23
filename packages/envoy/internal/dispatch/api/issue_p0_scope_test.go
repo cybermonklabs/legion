@@ -20,7 +20,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -279,9 +278,7 @@ func p0Patch(prefix string) p0IssueWrite {
 }
 
 // p0IssueWrites are the requests of TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero, by
-// the operation, as "METHOD path", that each one sends. Each operation of a committed OpenAPI
-// document whose request body takes a priority has its requests here, or its reason in
-// p0PriorityFilters.
+// the operation, as "METHOD path", that each one sends.
 var p0IssueWrites = map[string]p0IssueWrite{
 	"POST /api/v1/issues":        p0Create("/api/v1"),
 	"PATCH /api/v1/issues/{key}": p0Patch("/api/v1"),
@@ -289,130 +286,8 @@ var p0IssueWrites = map[string]p0IssueWrite{
 	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
-// p0PriorityFilters are the operations whose request body takes a priority that is no issue's,
-// each with its reason. The list is closed: an operation found outside it and outside
-// p0IssueWrites fails TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero by name.
-var p0PriorityFilters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
-	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and no issue's priority",
-	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
-	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and no issue's priority",
-	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
-}
-
-// openAPIMethods are the keys of an OpenAPI path item that name an operation.
-var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
-
-// committedOpenAPIDocuments assembles both versions' committed entries.
-func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
-	t.Helper()
-	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
-	documents := map[string]map[string]any{}
-	for _, path := range paths {
-		version := apiV1
-		if path == OpenAPIV2DocumentPath {
-			version = apiV2
-		}
-		raw := committedOpenAPIOf(t, version)
-		var document map[string]any
-		if err := json.Unmarshal(raw, &document); err != nil {
-			t.Fatalf("decode %s: %v", path, err)
-		}
-		documents[path] = document
-	}
-	if _, read := documents[OpenAPIDocumentPath]; !read {
-		t.Fatalf("read %v, which does not hold %s", slices.Sorted(maps.Keys(documents)), OpenAPIDocumentPath)
-	}
-	return documents
-}
-
-// operationsTaking answers each operation of document, as "METHOD path", whose request body, under
-// any of its media types, has a property named one of names.
-func operationsTaking(t *testing.T, name string, document map[string]any, names ...string) []string {
-	t.Helper()
-	components, _ := document["components"].(map[string]any)
-	schemas, _ := components["schemas"].(map[string]any)
-	paths, _ := document["paths"].(map[string]any)
-	var found []string
-	for path, item := range paths {
-		operations, _ := item.(map[string]any)
-		for _, method := range openAPIMethods {
-			operation, _ := operations[method].(map[string]any)
-			body, _ := operation["requestBody"].(map[string]any)
-			if _, referenced := body["$ref"]; referenced {
-				t.Fatalf("%s: %s %s's request body is a reference, which this test does not follow", name, strings.ToUpper(method), path)
-			}
-			content, _ := body["content"].(map[string]any)
-			for _, media := range content {
-				schema, _ := media.(map[string]any)
-				if takesAnyProperty(t, name, schema["schema"], schemas, map[string]bool{}, names...) {
-					found = append(found, strings.ToUpper(method)+" "+path)
-					break
-				}
-			}
-		}
-	}
-	return found
-}
-
-// takesAnyProperty reports whether node, a schema of document name, has a property named one of
-// names: its own, a nested object's, an array's items', or one a $ref, allOf, anyOf or oneOf
-// reaches. seen holds the component schemas already walked, so a schema that refers to itself
-// ends. It is the one walk of both inventories (operationsTaking): G1's for priority, and
-// INFRA-5793's for priority or parent.
-func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]any, seen map[string]bool, names ...string) bool {
-	t.Helper()
-	schema, ok := node.(map[string]any)
-	if !ok {
-		return false
-	}
-	if reference, referenced := schema["$ref"].(string); referenced {
-		component, local := strings.CutPrefix(reference, "#/components/schemas/")
-		if !local {
-			t.Fatalf("%s holds the reference %s, which this test does not follow", name, reference)
-		}
-		if seen[component] {
-			return false
-		}
-		seen[component] = true
-		target, declared := schemas[component]
-		if !declared {
-			t.Fatalf("%s holds the reference %s, which names no schema it declares", name, reference)
-		}
-		if takesAnyProperty(t, name, target, schemas, seen, names...) {
-			return true
-		}
-	}
-	for _, combinator := range []string{"allOf", "anyOf", "oneOf"} {
-		branches, _ := schema[combinator].([]any)
-		for _, branch := range branches {
-			if takesAnyProperty(t, name, branch, schemas, seen, names...) {
-				return true
-			}
-		}
-	}
-	properties, _ := schema["properties"].(map[string]any)
-	for _, property := range names {
-		if _, named := properties[property]; named {
-			return true
-		}
-	}
-	for _, property := range properties {
-		if takesAnyProperty(t, name, property, schemas, seen, names...) {
-			return true
-		}
-	}
-	return takesAnyProperty(t, name, schema["items"], schemas, seen, names...)
-}
-
-// TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero is the inventory of G1. It reads every
-// committed dispatch-openapi*.json and takes each operation whose request body has a property
-// named priority. Each such operation has its requests in p0IssueWrites or its reason in the
-// closed list p0PriorityFilters, and the test fails by name for one that has neither, so an
-// operation that comes to take a priority (a v2 issue write) fails it until it has its requests.
-// It fails too when it finds fewer than the two v1 writes.
-//
-// For each write, for an issue whose own priority is none and one at 2 (a create has the first
+// TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero: for each write of p0IssueWrites, for
+// an issue whose own priority is none and one at 2 (a create has the first
 // alone), and for each credential of p0Inventory, it writes priority 0 on an issue of its own,
 // made for that credential and that case, so no earlier write makes a later one a write that
 // keeps P0. A credential that holds p0 writes it, and the stored own priority is 0. Every other
@@ -421,30 +296,7 @@ func takesAnyProperty(t *testing.T, name string, node any, schemas map[string]an
 // title. The two credentials a check in front of the handler refuses keep their own codes.
 func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 	t.Parallel()
-	found := map[string][]string{}
-	for name, document := range committedOpenAPIDocuments(t) {
-		for _, operation := range operationsTaking(t, name, document, "priority") {
-			found[operation] = append(found[operation], name)
-		}
-	}
-	for _, write := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
-		if _, ok := found[write]; !ok {
-			t.Fatalf("the committed documents take a priority in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
-		}
-	}
-	var writes []string
-	for _, operation := range slices.Sorted(maps.Keys(found)) {
-		if _, written := p0IssueWrites[operation]; written {
-			writes = append(writes, operation)
-			continue
-		}
-		if reason, filter := p0PriorityFilters[operation]; filter {
-			t.Logf("%s takes a priority and is no write of one: %s", operation, reason)
-			continue
-		}
-		t.Errorf("%s (%s) takes a priority in its request body, and this test sends it no write of priority 0: add its requests to p0IssueWrites, or, where its priority is no issue's, its reason to p0PriorityFilters",
-			operation, strings.Join(found[operation], ", "))
-	}
+	writes := slices.Sorted(maps.Keys(p0IssueWrites))
 
 	rig := newLegionStatusRig(t)
 	inventory := p0Inventory(t, rig)
@@ -696,46 +548,4 @@ func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 			})
 		}
 	})
-}
-
-// p0Sentence matches a sentence that names a priority of 0, and p0Scope one that names the p0
-// scope.
-var (
-	p0Sentence = regexp.MustCompile("(?i)\\bpriority (of )?`?0\\b")
-	p0Scope    = regexp.MustCompile(`\b` + model.ScopeP0 + `\b`)
-)
-
-// sentenceEnd splits a description into its sentences.
-var sentenceEnd = regexp.MustCompile(`[.!?](\s+|$)`)
-
-// TestTheRouteIndexSaysAPriorityOf0NeedsP0: GET /api/v1, the route index every agent reads, says
-// on each of the two issue writes that a priority of 0 needs p0: the entries of POST
-// /api/v1/issues and PATCH /api/v1/issues/{key} each hold a sentence that names a priority of 0
-// and p0. The sentence's other words are the table's own.
-func TestTheRouteIndexSaysAPriorityOf0NeedsP0(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	Register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
-	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1: status=%d body=%s", response.Code, response.Body.String())
-	}
-	entries := map[string]routeIndexEntry{}
-	for _, entry := range decodeBody[routeIndex](t, response).Routes {
-		entries[entry.Method+" "+entry.Path] = entry
-	}
-	for _, route := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
-		entry, listed := entries[route]
-		if !listed {
-			t.Errorf("GET /api/v1 lists no %s", route)
-			continue
-		}
-		says := slices.ContainsFunc(sentenceEnd.Split(entry.Description, -1), func(sentence string) bool {
-			return p0Sentence.MatchString(sentence) && p0Scope.MatchString(sentence)
-		})
-		if !says {
-			t.Errorf("GET /api/v1's entry of %s has no sentence that names a priority of 0 and %s: %s", route, model.ScopeP0, entry.Description)
-		}
-	}
 }

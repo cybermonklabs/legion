@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The harness the two readings of the priorities read share (dispatch://INFRA-5791, R1 and R3):
-// a server whose pool holds one connection, which runs every statement under a forced plan with
-// JIT off, the statements one request sent, each statement's plan on that connection under
-// EXPLAIN (ANALYZE, BUFFERS), the plans the connection ran each statement under
-// (pg_prepared_statements), and the database's own time for each (pg_stat_statements). Its
-// readers are TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
-// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
+// The harness the readings of the priorities read share (dispatch://INFRA-5791, R3): a server
+// whose pool holds one connection, which runs every statement under a forced plan with JIT off,
+// the statements one request sent, each statement's plan on that connection under EXPLAIN
+// (ANALYZE, BUFFERS), and the plans the connection ran each statement under
+// (pg_prepared_statements). Its reader is TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
 
 // prioritiesReadForm is one of the read's two forms: the full read, which the priorities page,
 // a priority's own page and the issue page send, and the summary, which the sidebar sends.
@@ -192,24 +190,6 @@ func newPrioritiesRequest(t *testing.T, sent []speedStatement, roundTrips int) p
 		request.own = append(request.own, statement)
 	}
 	return request
-}
-
-// requireShape stops t unless the request was the read's own wantOwn statements in wantOwnTrips
-// round trips and the gate's one resolve beside them, the whole request held at once so its count
-// is every statement it sent; the failure names each statement and which is the resolve.
-func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wantOwnTrips int) {
-	t.Helper()
-	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, wantOwnTrips+viewerResolveRoundTrips
-	if len(r.sent) == wantStatements && r.roundTrips == wantRoundTrips {
-		return
-	}
-	named := make([]string, len(r.sent))
-	for index, statement := range r.sent {
-		named[index] = fmt.Sprintf("%d. %s (%.60s…)", index+1, statement.name, strings.Join(strings.Fields(statement.sql), " "))
-	}
-	t.Fatalf("%s sends %d statements in %d round trips, want %d in %d, the read's own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
-		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, wantOwnTrips, viewerResolveRoundTrips,
-		strings.Join(named, "; "))
 }
 
 // prioritiesReadStatement is one statement a read sent, with the name a line gives it.
@@ -491,83 +471,6 @@ func (node prioritiesPlanNode) render(to *strings.Builder, depth int) {
 	for _, child := range node.Plans {
 		child.render(to, depth+1)
 	}
-}
-
-// prioritiesStatementTime is one statement's count in pg_stat_statements on the corpus's
-// database: its calls and the milliseconds it spent executing and planning over them.
-type prioritiesStatementTime struct {
-	calls              int64
-	executing, planned float64
-}
-
-// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
-// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
-// the test where the server does not preload pg_stat_statements or EXPLAIN names no id, since the
-// database's time of a read could then not be read.
-func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
-	t.Helper()
-	ctx := context.Background()
-	var libraries string
-	if err := database.Pool.QueryRow(ctx, "select current_setting('shared_preload_libraries')").Scan(&libraries); err != nil {
-		t.Fatalf("read shared_preload_libraries: %v", err)
-	}
-	if !strings.Contains(libraries, "pg_stat_statements") {
-		t.Fatalf("cannot read the database's time of the read: the server does not preload pg_stat_statements (shared_preload_libraries = %q)", libraries)
-	}
-	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
-		t.Fatalf("cannot read the database's time of the read: create pg_stat_statements, which the server preloads: %v", err)
-	}
-	// The EXPLAIN is sent by the simple protocol, which carries the statement's text and its
-	// placeholders as they are, where a prepared EXPLAIN would take them for its own parameters.
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("cannot read the database's time of the read: take a connection: %v", err)
-	}
-	defer connection.Release()
-	ids := make([]int64, 0, len(statements))
-	for _, statement := range statements {
-		results, err := connection.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, format json) "+statement.sql).ReadAll()
-		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
-			t.Fatalf("cannot read the database's time of %s: explain it for its query id: %d results, %v", statement.name, len(results), err)
-		}
-		raw := results[0].Rows[0][0]
-		var plans []struct {
-			QueryID *int64 `json:"Query Identifier"`
-		}
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].QueryID == nil {
-			t.Fatalf("cannot read the database's time of %s: EXPLAIN (VERBOSE) names no query id for it (%v): %.300s", statement.name, err, raw)
-		}
-		ids = append(ids, *plans[0].QueryID)
-	}
-	return ids
-}
-
-// prioritiesReadStatementTimes is pg_stat_statements' count of each query id on database's
-// database, its top-level calls alone, a statement it holds no row of counting none.
-func prioritiesReadStatementTimes(t *testing.T, database *store.Store, ids []int64) map[int64]prioritiesStatementTime {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select queryid, sum(calls)::bigint, sum(total_exec_time)::float8, sum(total_plan_time)::float8
-		from pg_stat_statements
-		where dbid = (select oid from pg_database where datname = current_database()) and toplevel and queryid = any($1::bigint[])
-		group by queryid`, ids)
-	if err != nil {
-		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
-	}
-	defer rows.Close()
-	times := make(map[int64]prioritiesStatementTime, len(ids))
-	for rows.Next() {
-		var id int64
-		var counted prioritiesStatementTime
-		if err := rows.Scan(&id, &counted.calls, &counted.executing, &counted.planned); err != nil {
-			t.Fatalf("cannot read the database's time of the read: read a row of pg_stat_statements: %v", err)
-		}
-		times[id] = counted
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
-	}
-	return times
 }
 
 // readMilliseconds is d in milliseconds, as the reading lines print a time.

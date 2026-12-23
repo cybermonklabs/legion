@@ -44,8 +44,6 @@ import (
 type routeVersions int
 
 const (
-	// bothVersions serves the row at /api/v1<Pattern> and at /api/v2<Pattern>.
-	bothVersions routeVersions = iota
 	// onlyV2 serves the row at /api/v2<Pattern> alone: a route of the new shape, which answers
 	// what a /api/v1 route answered, or a part of it, while that route keeps its own answer at
 	// /api/v1, whether or not it names this row as its Successor. Such a row can share its path
@@ -54,7 +52,7 @@ const (
 	// would collide with it. A row with no older /api/v1 answer takes the zero value instead, but
 	// for one whose own requirement names its /api/v2 path as the only path that answers it:
 	// GET /api/v2/source-maps/{file} is such a row.
-	onlyV2
+	onlyV2 routeVersions = iota + 1
 )
 
 // versionPrefix is the path the routes of version are mounted under.

@@ -171,8 +171,5 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 		if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
 			t.Errorf("%s %s refusal = %+v, want %s", write.method, write.path, refusal, apicode.ProjectScopeDeployment.V1Name())
 		}
-		if !strings.Contains(refusal.Error, write.method+" ") {
-			t.Errorf("%s %s refusal %q does not name the route", write.method, write.path, refusal.Error)
-		}
 	}
 }

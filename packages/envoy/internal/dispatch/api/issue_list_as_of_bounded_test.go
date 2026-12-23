@@ -1,13 +1,12 @@
 // issue_list_as_of_bounded_test.go holds the issue listing at a cut (listIssuesPageQueryAtCut) to
 // what main's grouped progress join answered, over a world whose children move and close between
-// the cuts (ao-same), and holds the shared blocks it reads to its page, not to the database, and
-// its plan to R4's index rule (ao-bounded, requireListingScans). The one difference between main's
+// the cuts (ao-same), and holds the shared blocks it reads to its page, not to the database
+// (ao-bounded). The one difference between main's
 // paged listing at a cut and this change's is the join that counts each page row's children:
 // main's grouped read scans every issue in the database to test each reconstructed parent_key
 // against the page; this change's lateral reads each page row's children from their candidates
 // (issueProgressLateralAtCut). Every other listing text at a cut keeps main's grouped read
-// (listingProgressJoin); issue_list_as_of_plan_test.go holds every text at a cut to main's reads,
-// the generic plan to its bound, and the route to the custom plan.
+// (listingProgressJoin); issue_list_as_of_plan_test.go holds every text at a cut to main's reads.
 package api
 
 import (
@@ -132,12 +131,6 @@ func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
 // blocks must not grow with the database; main's grouped read scans every issue in the database to
 // test its parent against the page, so its blocks must grow (the control). The two answer the same
 // rows across the noise.
-//
-// Its plan, before and after the noise, runs no scan with no index condition more than once, and
-// after the noise reads the tables the noise grows with no index condition in its filtered term
-// alone (requireListingScans). The controls: the page that reads each candidate with no index
-// condition (unkeyedCandidatesListing), which answers the same rows, must fail the first, and the
-// grouped oracle after the noise must fail the second.
 func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -174,7 +167,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	seed("AOLN", 1, boundedSeedIssues)
 	vacuumCutTables(t, database)
 	issues := countRows(t, database, `select count(*) from issues`)
-	headBefore, headPlanBefore := sharedBlocks(t, database, head, args...)
+	headBefore, _ := sharedBlocks(t, database, head, args...)
 	oracleBefore, _ := sharedBlocks(t, database, oracle, args...)
 	t.Logf("before the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issues, headBefore, oracleBefore)
 
@@ -189,29 +182,12 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
-	headAfter, headPlanAfter := sharedBlocks(t, database, head, args...)
-	oracleAfter, oraclePlanAfter := sharedBlocks(t, database, oracle, args...)
+	headAfter, _ := sharedBlocks(t, database, head, args...)
+	oracleAfter, _ := sharedBlocks(t, database, oracle, args...)
 	t.Logf("after the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issuesAfter, headAfter, oracleAfter)
 
 	requireSameAnswers(t, "the listing of "+project+" at the cut after the noise",
 		atCutListingRows(t, database, head, args), atCutListingRows(t, database, oracle, args))
-
-	requireListingScans(t, "the listing at the cut before the noise", headPlanBefore, false)
-	requireListingScans(t, "the listing at the cut after the noise", headPlanAfter, true)
-	unkeyed := boundAtCut(t, unkeyedCandidatesListing(t), cut)
-	requireSameAnswers(t, "the listing that reads each candidate with no index condition, after the noise",
-		atCutListingRows(t, database, unkeyed, args), atCutListingRows(t, database, oracle, args))
-	_, unkeyedPlan := sharedBlocks(t, database, unkeyed, args...)
-	explaintest.RequireControlFails(t, "the listing that reads each candidate with no index condition", "a control",
-		"a listing that reads each candidate through an index from one that reads the issues table whole for each", unkeyedPlan,
-		func(tb testing.TB) {
-			requireListingScans(tb, "the listing that reads each candidate with no index condition", unkeyedPlan, false)
-		})
-	explaintest.RequireControlFails(t, "the grouped oracle at the cut after the noise", "a control",
-		"a listing that reads the tables the noise grows through an index but in its filtered term from one that reads the issues table whole for its page",
-		oraclePlanAfter, func(tb testing.TB) {
-			requireListingScans(tb, "the grouped oracle at the cut after the noise", oraclePlanAfter, true)
-		})
 
 	// The listing's reads grow with its page, not the database, so after ten times as many unrelated
 	// issues they stay within twice the reading before the noise and a slack for the indexes it

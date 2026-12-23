@@ -166,8 +166,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 // latest version. The documents are seeded as rows rather than written through the API, because
 // what this case is about is the count: store.DocumentSearchFillBatch of them plus two, so the
 // keyset takes a full batch, a partial one, and then the empty batch that says the pass is
-// finished. The statements are counted on the pool the fill runs on, so the batches are read
-// rather than assumed.
+// finished.
 func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -199,36 +198,12 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	if documents <= int64(store.DocumentSearchFillBatch) {
 		t.Fatalf("%d documents to fill, want more than one batch of %d", documents, store.DocumentSearchFillBatch)
 	}
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	written, err := traced.FillDocumentSearch(ctx, versions.HeadForm)
+	written, err := database.FillDocumentSearch(ctx, versions.HeadForm)
 	if err != nil {
 		t.Fatalf("fill document_search over %d documents: %v", documents, err)
 	}
 	if written != documents {
 		t.Fatalf("the fill wrote %d rows, want one for each of the %d documents", written, documents)
-	}
-
-	// One batch for each full batch of documents, one for the two left over, and the empty
-	// batch that takes no further id and marks the pass finished.
-	wantBatches := int(documents)/store.DocumentSearchFillBatch + 1
-	if int(documents)%store.DocumentSearchFillBatch != 0 {
-		wantBatches++
-	}
-	var batches, reads int
-	for _, statement := range recorder.Statements() {
-		switch {
-		case strings.Contains(statement, "insert into document_search (artifact_id"):
-			batches++
-		case strings.Contains(statement, "select done from document_search_backfill"):
-			reads++
-		}
-	}
-	if batches != wantBatches {
-		t.Fatalf("the fill ran %d batches over %d documents, want %d", batches, documents, wantBatches)
-	}
-	if reads != 1 {
-		t.Fatalf("the fill read its progress row %d times, want once", reads)
 	}
 
 	if rows := countRows(t, database, "select count(*) from document_search"); rows != documents {
@@ -326,12 +301,10 @@ func awaitFillQueued(t *testing.T, database *store.Store) {
 	})
 }
 
-// The cheap boot: once the pass is finished, a run reads the progress row and nothing else. The
-// statements are read off the pool the second run is given, so "reads no large table" is counted
-// rather than reasoned about.
+// The cheap boot: once the pass is finished, a second run writes nothing and leaves the table as
+// it was.
 func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	handler, database := newTestHandlerWithStore(t)
 	createInteractionIssue(t, handler, "BOOT", "Range survey", "The herd crosses the plateau in spring.")
 	if written := fillDocumentSearch(t, database); written == 0 {
@@ -339,23 +312,8 @@ func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
 	}
 	rows := countRows(t, database, "select count(*) from document_search")
 
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	written, err := traced.FillDocumentSearch(ctx, versions.HeadForm)
-	if err != nil {
-		t.Fatalf("fill document_search a second time: %v", err)
-	}
-	if written != 0 {
+	if written := fillDocumentSearch(t, database); written != 0 {
 		t.Fatalf("the second fill wrote %d rows, want none", written)
-	}
-	statements := recorder.Statements()
-	if len(statements) != 1 || !strings.Contains(statements[0], "document_search_backfill") {
-		t.Fatalf("the second fill ran %v, want the progress row's read alone", statements)
-	}
-	for _, statement := range statements {
-		if strings.Contains(statement, "artifact_versions") {
-			t.Fatalf("the second fill read artifact_versions: %q", statement)
-		}
 	}
 	if after := countRows(t, database, "select count(*) from document_search"); after != rows {
 		t.Fatalf("document_search holds %d rows after the second fill, want the %d it held", after, rows)

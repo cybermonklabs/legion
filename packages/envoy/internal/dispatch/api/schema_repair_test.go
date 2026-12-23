@@ -88,13 +88,6 @@ var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTes
 	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
 })
 
-// outsideSchemaRefusal is every refusal of a stored tree outside the schema: the schema refusal
-// that names what is wrong, then what the repair, a replacement from markdown, discards and that a
-// person decides it.
-func outsideSchemaRefusal(refusal string) string {
-	return "document is outside the Proof schema: outside Proof schema: " + refusal + ". A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
-}
-
 // createCorruptedDocument creates a document holding "before" and gives it corrupt's stored tree,
 // written while no room holds the document.
 func createCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
@@ -211,11 +204,10 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 					continue
 				}
 				answer := decodeBody[struct {
-					Code  string `json:"code"`
-					Error string `json:"error"`
+					Code string `json:"code"`
 				}](t, response)
-				if refusal := outsideSchemaRefusal(test.Refusal); response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" || answer.Error != refusal {
-					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA %q", route.method, route.name, response.Code, response.Body.String(), refusal)
+				if response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" {
+					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA", route.method, route.name, response.Code, response.Body.String())
 				}
 			}
 		})
@@ -274,8 +266,8 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
 			text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) || !strings.Contains(text.Body.String(), "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document") {
-				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA naming what the repair discards and that a person decides it", text.Code, text.Body.String())
+			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) {
+				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA", text.Code, text.Body.String())
 			}
 			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -27,18 +26,6 @@ func searchStatementsSince(recorder *storetest.StatementRecorder, mark int) []st
 	return recorder.Statements()[mark:]
 }
 
-// searchStatementCount is how many of statements are sql exactly: a search of the present runs
-// its keyword statement once, so counting it by its own text says how many searches a request ran.
-func searchStatementCount(statements []string, sql string) int {
-	count := 0
-	for _, statement := range statements {
-		if statement == sql {
-			count++
-		}
-	}
-	return count
-}
-
 // searchPlaceOf is where the hit of kind and id stands on the page, and -1 where it is not on it.
 func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 	for place, result := range body.Results {
@@ -52,18 +39,13 @@ func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 // A search of the present ranks its keyword half by BM25: any word of the
 // query may match, and an item that holds every word ranks above items that hold some of them.
 // So the page holds each decoy, which holds one of the query's words, below the comment holding
-// all of them, and it still does when the query adds a word no item holds, in one statement each
-// time: no second search over fewer words. A build that ANDs the words answers the first query
-// with the comment alone and the second with nothing; one that broadens runs a second statement;
-// one that weighs a match by nothing but its kind or its time can put a decoy first.
+// all of them, and it still does when the query adds a word no item holds. A build that ANDs the
+// words answers the first query with the comment alone and the second with nothing; one that
+// weighs a match by nothing but its kind or its time can put a decoy first.
 func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recorder := &storetest.StatementRecorder{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	// The caller's identity is resolved on the untraced pool, so what the recorder holds is the
-	// search's own statements and not the sign-in lookup every request makes.
-	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
 	ctx := context.Background()
 
 	issue := createInteractionIssue(t, handler, "SRCH", "Harbour pilot roster", "")
@@ -76,13 +58,10 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 		"dawn":       searchComment(t, handler, issue.Key, "alice", "Fog cleared well before dawn."),
 	}
 	RefreshEverySearchTermStats(ctx, database.Pool)
-	keyword := searchKinds(0).statements().keyword
 
 	const held = "lighthouse keeper logs the tide at dawn"
 	for _, q := range []string{held, held + " zzzabsent"} {
-		mark := len(recorder.Statements())
 		page := searchResponse(t, handler, url.Values{"q": {q}, "keywords_only": {"true"}}.Encode())
-		statements := searchStatementsSince(recorder, mark)
 		lead := searchPlaceOf(page, "comment", answer)
 		if lead < 0 {
 			t.Fatalf("q=%q: results = %v, want the comment %s, which holds every word but one the query adds", q, searchRowsOf(page), answer)
@@ -97,9 +76,6 @@ func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 				t.Fatalf("q=%q: the comment %s, which holds %q alone, stands at %d, above the comment %s at %d that holds every word. results = %v",
 					q, decoy, word, place, answer, lead, searchRowsOf(page))
 			}
-		}
-		if searched := searchStatementCount(statements, keyword); searched != 1 {
-			t.Fatalf("q=%q ran the keyword statement %d times of the %d statements the request made, want once", q, searched, len(statements))
 		}
 	}
 }

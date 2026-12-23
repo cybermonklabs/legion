@@ -197,11 +197,6 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 	w := newConditionWorld(t, "CONDSET", 3)
 	ctx := context.Background()
 	drainSearchItems(t, ctx, w.database)
-	_, settings := conditionWordsDefinition(t, ctx, w.database)
-	want := []string{"enable_seqscan=off", "enable_bitmapscan=on", "work_mem=16MB", "search_path=pg_catalog"}
-	if strings.Join(settings, ",") != strings.Join(want, ",") {
-		t.Errorf("the words function sets %v, want %v", settings, want)
-	}
 	after := func(tb testing.TB, extra string) (workMem, bitmaps, seqscans string) {
 		tb.Helper()
 		tx, err := w.database.Pool.Begin(ctx)

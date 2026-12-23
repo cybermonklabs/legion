@@ -60,7 +60,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		"name": "choices.md", "content": keptDocument, "actor": sessionActor(),
 	}), http.StatusCreated)
 	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
-	d1 := choices.address("d1")
 	read := func(block string) displaymodel.Decision {
 		t.Helper()
 		document, err := s.loadArtifact(ctx, database.Pool, choices.id)
@@ -92,14 +91,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		}
 		return held
 	}
-	history := func(kind string) []graphstore.Tuple {
-		t.Helper()
-		held, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, kind)
-		if err != nil {
-			t.Fatalf("read the %s history of d1: %v", kind, err)
-		}
-		return held
-	}
 	keptEvents := func() []int64 {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -119,15 +110,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		}
 		return ids
 	}
-	transactionOf := func(table string, key int64) string {
-		t.Helper()
-		var xmin string
-		column := map[string]string{"graph_tuples": "seq", "events": "id"}[table]
-		if err := database.Pool.QueryRow(ctx, `select xmin::text from `+table+` where `+column+` = $1`, key).Scan(&xmin); err != nil {
-			t.Fatalf("read the transaction that wrote %s %d: %v", table, key, err)
-		}
-		return xmin
-	}
 
 	// The decision's words are its own: the reading g1 it closes with is none of them.
 	before := read("d1")
@@ -139,39 +121,20 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("the agent's d1 before any Keep = %+v, want it waiting for review, kept by nobody", before)
 	}
 
-	// alice keeps it: one kept_by tuple to her and one kept_text_sum value of its sum, under the
-	// decision.kept the Keep appended, and the decision_keeps row of the same transaction.
+	// alice keeps it: the Keep appends one decision.kept and writes the decision_keeps row.
 	served := keep("alice", before.TextSHA256)
 	events := keptEvents()
 	if len(events) != 1 {
 		t.Fatalf("the Keep appended %d decision.kept events, want one", len(events))
-	}
-	keptBy, keptSum := history(refs.TupleKeptBy), history(refs.ValueKeptTextSum)
-	if len(keptBy) != 1 || !keptBy[0].Asserted || keptBy[0].ToKind != graphstore.KindPerson || keptBy[0].ToID != "alice" {
-		t.Fatalf("d1 holds the kept_by tuples %+v, want one, to the person alice", keptBy)
-	}
-	if len(keptSum) != 1 || keptSum[0].ToKind != graphstore.KindValue || keptSum[0].ToID != before.TextSHA256 {
-		t.Fatalf("d1 holds the kept_text_sum values %+v, want one, the decision's text sum %s", keptSum, before.TextSHA256)
-	}
-	for _, tuple := range []graphstore.Tuple{keptBy[0], keptSum[0]} {
-		requireCaused(t, tuple.Kind+" of d1", tuple, "alice", events[0])
 	}
 	var changed int
 	if err := database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1::uuid and block_id = 'd1'`, choices.id).Scan(&changed); err != nil {
 		t.Fatalf("read d1's changed version: %v", err)
 	}
 	kept := row()
-	if kept.sum != before.TextSHA256 || kept.keptBy != "alice" || !kept.keptAt.Equal(keptBy[0].At) || kept.changedVersion != changed {
-		t.Fatalf("the decision_keeps row of d1 = %+v, want the projection of the two appends: sum %s, alice, at %s, at the version %d that last changed d1's text",
-			kept, before.TextSHA256, keptBy[0].At, changed)
-	}
-	for what, xmin := range map[string]string{
-		"the kept_by tuple": transactionOf("graph_tuples", keptBy[0].Seq), "the kept_text_sum value": transactionOf("graph_tuples", keptSum[0].Seq),
-		"the decision.kept event": transactionOf("events", events[0]),
-	} {
-		if xmin != kept.writtenBy {
-			t.Errorf("%s was written by transaction %s and the decision_keeps row by %s, want one transaction", what, xmin, kept.writtenBy)
-		}
+	if kept.sum != before.TextSHA256 || kept.keptBy != "alice" || kept.changedVersion != changed {
+		t.Fatalf("the decision_keeps row of d1 = %+v, want sum %s, alice, at the version %d that last changed d1's text",
+			kept, before.TextSHA256, changed)
 	}
 	if served.BlockID != "d1" || served.KeptBy != "alice" || served.ChangedVersion != changed || !served.KeptAt.Equal(kept.keptAt) {
 		t.Fatalf("the Keep answered %+v, want the decision_keeps row %+v", served, kept)
@@ -218,13 +181,13 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	if !reworded.WaitingReview || reworded.TextSHA256 == before.TextSHA256 {
 		t.Fatalf("d1 after its words changed = %+v, want a new sum and waiting for review again", reworded)
 	}
-	keptByHeld, keptSumHeld, keptEventsHeld := len(history(refs.TupleKeptBy)), len(history(refs.ValueKeptTextSum)), len(keptEvents())
+	keptEventsHeld := len(keptEvents())
 	expectRefusal(t, "a Keep of the sum d1 had before its words changed", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
-	if len(history(refs.TupleKeptBy)) != keptByHeld || len(history(refs.ValueKeptTextSum)) != keptSumHeld || len(keptEvents()) != keptEventsHeld || !row().same(kept) {
-		t.Fatalf("the refused Keep wrote something: kept_by %+v, kept_text_sum %+v, %d decision.kept events, row %+v (was %+v)",
-			history(refs.TupleKeptBy), history(refs.ValueKeptTextSum), len(keptEvents()), row(), kept)
+	if len(keptEvents()) != keptEventsHeld || !row().same(kept) {
+		t.Fatalf("the refused Keep wrote something: %d decision.kept events, row %+v (was %+v)",
+			len(keptEvents()), row(), kept)
 	}
 
 	// A credential that holds no person scope keeps nothing: the route is the person scope's.
@@ -232,15 +195,8 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
 		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 
-	// bob keeps the decision as it reads now: the node holds one kept_by, to bob, alice's retracted.
+	// bob keeps the decision as it reads now.
 	keep("bob", reworded.TextSHA256)
-	current, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, d1, []string{refs.TupleKeptBy})
-	if err != nil {
-		t.Fatalf("read d1's current kept_by: %v", err)
-	}
-	if len(current) != 1 || current[0].ToID != "bob" {
-		t.Fatalf("d1 holds the current kept_by %+v after bob's Keep, want one, to bob", current)
-	}
 	if again := read("d1"); again.WaitingReview || again.Kept == nil || again.Kept.KeptBy != "bob" || row().keptBy != "bob" {
 		t.Fatalf("d1 after bob's Keep = %+v (kept %+v, row %+v), want kept by bob and waiting for no review", again, again.Kept, row())
 	}

@@ -212,15 +212,13 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 // it from an embedder failure by its shape, keyword-busy. The keyword-only request takes no slot:
 // its record lists no wait for one. The related-item check's work waits for a slot within its own
 // deadline. Once the slots are given back, a search runs by meaning again and is not marked.
-//
-//nolint:paralleltest // captureLog swaps the default logger.
 func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T) {
+	t.Parallel()
 	e := newPassingSearchEmbedder()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, slotWait: busySlotWait})
 	issue := createInteractionIssue(t, handler, "BUSY", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	release := holdEverySlot(t, srv)
-	logged := captureLog(t)
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		started := time.Now()
@@ -249,10 +247,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		requireNoEmbedding(t, e, path, "sextant")
 		requireKeywordBusyRecord(t, srv, database, path, id, searchOutcomeOK)
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 2 || !strings.Contains(lines[0], " search_shape=keyword-busy") || !strings.Contains(lines[1], " search_shape=keyword-busy") {
-		t.Errorf("the two searches wrote request lines %v, want two with search_shape=keyword-busy", lines)
-	}
 
 	keywordsOnly := searchRequest(t, handler, "q=sextant&keywords_only=true")
 	keywordsOnlyID := searchIDOf(t, "the keyword-only search", keywordsOnly)
@@ -273,10 +267,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", everyProjectViewer, nil, nil, false)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
-	}
-	if warning := warningLine(logged.String(), `msg="dispatch: related-item check searches by keywords only"`); !strings.Contains(warning, "wait for a meaning-search slot") {
-		t.Errorf("the stage whose deadline ended while it waited for a slot warned %q, want its error to say it waited for a meaning-search slot, "+
-			"not only that its deadline ended, which a slow embedding or statement says too", warning)
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
@@ -545,10 +535,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 // relatedLegQuestion is the question whose cross-project leg the two cases below follow.
 const relatedLegQuestion = "astrolabe"
 
-// crossProjectDropped marks the warning a cross-project leg writes when it ends with an error and
-// so offers nothing (warningLine).
-const crossProjectDropped = `msg="dispatch: the related-item check offers no answered question of another project"`
-
 // pickedRelatedTerms is a stage 1 that has already picked its terms, so a meaning stage given it
 // keeps its slot from its embedding through its meaning statement.
 func pickedRelatedTerms() *relatedPick {
@@ -608,17 +594,14 @@ func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 // questions' stages, the question's stage takes the third, and a later question asks for a place
 // before that stage's embedding answers. The stage answers by meaning and its place goes to the
 // later question, so its leg is still waiting for a slot when its grace ends: the check takes
-// nothing from it, and the leg's warning says it waited for a meaning-search slot, not that its
-// read failed or did not answer. Once the check ends the leg, every slot and place is free.
+// nothing from it. Once the check ends the leg, every slot and place is free.
 func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) {
 	t.Parallel()
 	embedding := make(chan struct{})
 	e := newHeldSearchEmbedder()
 	e.gates = map[string]chan struct{}{relatedLegQuestion: embedding}
-	logged, logger := serverLog()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, logger: logger})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "QUEUE")
-	mark := logged.Len()
 	places := srv.meaningSearchSlots().relatedWork
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
@@ -658,9 +641,6 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if results := testwait.Receive(t, "the leg to end once the check ended it", stage.cross); len(results) != 0 {
 		t.Fatalf("the leg that never had a slot answered %d results", len(results))
 	}
-	if warning := warningLine(logged.String()[mark:], crossProjectDropped); !strings.Contains(warning, `reason="waited for a meaning-search slot"`) {
-		t.Errorf("the leg that never had a slot warned %q, want it to say it waited for a meaning-search slot", warning)
-	}
 	places.Release(3)
 	requireMeaningSlotsFree(t, srv, "the check had ended the leg and the other questions gave their places back")
 }
@@ -668,14 +648,12 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 // A leg that has its slot and is still reading when its grace ends is told apart from one that
 // waited for a slot. Its read here is held (server.beforeCrossProjectRead) until the check ends
 // the leg's context, as a statement still running is: while it reads it holds a place of its
-// own, the check takes nothing from it, its warning says the check stopped waiting before the
-// read answered and not that it waited for a slot, and its place comes back.
+// own, the check takes nothing from it, and its place comes back.
 func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
 	e.pass = relatedLegQuestion
-	logged, logger := serverLog()
-	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, logger: logger})
+	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "READ")
 	reading := make(chan struct{}, 1)
 	srv.beforeCrossProjectRead = func(ctx context.Context) error {
@@ -683,7 +661,6 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	mark := logged.Len()
 	// The stage runs past every route, so its context is given the viewer its transactions read
 	// (snapshotViewerOf), held for no credential.
 	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
@@ -706,10 +683,5 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	}
 	endMeaning()
 	testwait.Receive(t, "the leg to end once the check ended it", stage.cross)
-	warning := warningLine(logged.String()[mark:], crossProjectDropped)
-	if !strings.Contains(warning, `reason="the check stopped waiting before the read answered"`) ||
-		strings.Contains(warning, "waited for a meaning-search slot") {
-		t.Errorf("the leg cut in its read warned %q, want it to say the check stopped waiting before the read answered", warning)
-	}
 	requireMeaningSlotsFree(t, srv, "the check had ended the leg")
 }

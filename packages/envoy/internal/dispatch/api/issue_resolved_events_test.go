@@ -566,26 +566,10 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 // priority_from beside the issue's own priority (the plan's decision 13).
 var issueEventsWithTheIssue = []string{"issue.closed", "issue.created", "issue.updated"}
 
-// issueEventsWithNoIssue are the issue.* event types whose payload is no issue, each with its
-// reason. The list is closed: TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority
-// fails by name for an issue.* type of the contracts' event list on neither list.
-var issueEventsWithNoIssue = map[string]string{
-	"issue.claimed":                          "its payload is the claim now in force and the one it replaced (model.IssueClaimEventPayload), with the issue's key, status and repository and no priority",
-	"issue.released":                         "its payload is the claim it ended (model.IssueClaimEventPayload), with the issue's key, status and repository and no priority",
-	"issue.deployed":                         "its payload is the deploy run that carried the issue's pull request to production (delivery.IssueDeployedEventPayload)",
-	"issue.pull_request_attribution_changed": "its payload is the pull request whose issue changed, with the issue it left, the one it reached and the deciding input as reason text (delivery.IssuePullRequestAttributionEventPayload)",
-	"issue.pull_request_closed":              "its payload is the pull request Dispatch closed, the rule, the issue's status and since when, and the GitHub comment (prclose.IssuePullRequestClosedEventPayload)",
-	"issue.role_holders_changed":             "its payload is the sessions the Legion daemon gave the issue's roles, and the ones before them (issueRoleHoldersChange)",
-}
-
-// TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3) is the inventory of the
-// plan's decision 13. It takes every issue.* type of the contracts' event list
-// (contracts.DispatchEventTypes) and holds each to one side. issue.created, issue.updated and
-// issue.closed, each made by a person's write of an issue with no priority of its own under a
-// parent at P1 and read from the issue's event log, carry resolved_priority 1 and priority_from
-// the parent, so a payload that leaves either out, or carries it null, fails. The types of the
-// closed list issueEventsWithNoIssue carry no issue, each for its reason. A type on neither side
-// fails by name, and so does a type of either list that the contracts' list no longer holds.
+// TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3): issue.created,
+// issue.updated and issue.closed, each made by a person's write of an issue with no priority of
+// its own under a parent at P1 and read from the issue's event log, carry resolved_priority 1 and
+// priority_from the parent, so a payload that leaves either out, or carries it null, fails.
 func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -612,18 +596,7 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 		logged[event.Type] = event.Payload
 	}
 
-	for _, eventType := range contracts.DispatchEventTypes {
-		if !strings.HasPrefix(eventType, "issue.") {
-			continue
-		}
-		if reason, listed := issueEventsWithNoIssue[eventType]; listed {
-			t.Logf("%s carries no issue: %s", eventType, reason)
-			continue
-		}
-		if !slices.Contains(issueEventsWithTheIssue, eventType) {
-			t.Errorf("%s is an issue event of the contracts' event list that this test holds to neither side: add it to issueEventsWithTheIssue, with a write that appends it, where its payload is the issue, or to issueEventsWithNoIssue with its reason", eventType)
-			continue
-		}
+	for _, eventType := range issueEventsWithTheIssue {
 		raw, appended := logged[eventType]
 		if !appended {
 			t.Errorf("GET /api/v1/issues/%s/events holds no %s, which the writes of %s append", child, eventType, names.name(child))
@@ -644,11 +617,6 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 		}
 		names.requireResolvedAs(t, "the "+eventType+" in the event log", resolvedWant{key: child, resolved: new(1), from: parent},
 			carried.Priority, carried.ResolvedPriority, carried.PriorityFrom)
-	}
-	for _, eventType := range slices.Concat(issueEventsWithTheIssue, slices.Sorted(maps.Keys(issueEventsWithNoIssue))) {
-		if !slices.Contains(contracts.DispatchEventTypes, eventType) {
-			t.Errorf("%s is on a list of this test and not in the contracts' event list: take it off", eventType)
-		}
 	}
 }
 

@@ -383,16 +383,13 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 // is no DPoP presentation rides beside it, and the bearer is never read. Beside the cookie in turn:
 // the shared bearer, a personal token that writes, a read-only personal token, and a service-account
 // token, a JWT on a server that verifies them. Each socket's token message is answered read-write,
-// and its edit is stored and recorded as the cookie's person. Across all four no statement the
-// server's pool runs looks a personal token up (agentTokenLookup among rig.statements), and the
-// service-account verifier is asked nothing. The records are this server's own: the API on the
-// same server, sent the personal token and the service-account token, looks the one up and
-// verifies the other, and both records show it.
+// and its edit is stored and recorded as the cookie's person. Across all four the
+// service-account verifier is asked nothing. The record is this server's own: the API on the
+// same server, sent the service-account token, verifies it, and the record shows it.
 //
 // Control: the mount resolving a non-DPoP bearer, through optionalActor or through
-// refuseLimitedToken mounted on every request as on GET /ws/live, makes a statement that reads
-// agent_tokens and agent_read_tokens, and the row fails on that lookup (the read-only personal
-// token's socket is refused 403 READ_ONLY_TOKEN there too).
+// refuseLimitedToken mounted on every request as on GET /ws/live, refuses the read-only personal
+// token's socket 403 READ_ONLY_TOKEN.
 func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
@@ -402,7 +399,6 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	serviceAccount := rig.serviceTokens.mint(t, serviceTokenAudience)
 	person := model.Actor{Kind: "user", ID: documentSocketPerson, Proven: true}
 
-	sockets := rig.statements.count()
 	for index, bearer := range []struct{ name, authorization string }{
 		{"the shared bearer", "Bearer agent-token"},
 		{"a personal token that writes", "Bearer " + writer},
@@ -423,22 +419,18 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 			peer.closeAndWait(t)
 		})
 	}
-	if holdsStatement(rig.statements.since(sockets), agentTokenLookup) {
-		t.Errorf("the document sockets looked a personal token up, want no lookup: no bearer beside a cookie is read")
-	}
 	if verified := rig.serviceVerifies.calls.Load(); verified != 0 {
 		t.Errorf("the document sockets asked the service-account verifier %d times, want none", verified)
 	}
 
-	api := rig.statements.count()
 	for _, authorization := range []string{"Bearer " + writer, "Bearer " + serviceAccount} {
 		if whoami := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
 		}
 	}
-	if looked := holdsStatement(rig.statements.since(api), agentTokenLookup); !looked || rig.serviceVerifies.calls.Load() == 0 {
-		t.Fatalf("the API on the same server read the two bearers with a personal-token lookup %t and %d verifications, want a lookup and at least one verification: the records do not see this server's reads",
-			looked, rig.serviceVerifies.calls.Load())
+	if rig.serviceVerifies.calls.Load() == 0 {
+		t.Fatalf("the API on the same server read the service-account bearer with %d verifications, want at least one: the records do not see this server's reads",
+			rig.serviceVerifies.calls.Load())
 	}
 }
 

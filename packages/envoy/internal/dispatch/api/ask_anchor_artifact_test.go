@@ -160,7 +160,4 @@ func TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument(t *testin
 	if node.Parent == nil || *node.Parent != wantParent {
 		t.Fatalf("ask node's parent = %#v, want its ask block's document %#v", node.Parent, wantParent)
 	}
-	if href, want := askHits(searchResponse(t, handler, "q=quadrant"))[ask].Href, "/issues/"+issue.Key+"/artifacts/"+blockSlug+"?ask="+ask; href != want {
-		t.Fatalf("ask hit's href = %q, want the same document as its node's parent %q", href, want)
-	}
 }

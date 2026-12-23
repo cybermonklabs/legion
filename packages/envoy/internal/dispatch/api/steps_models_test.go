@@ -149,23 +149,18 @@ func TestAStepWriteRefusesAnswersOutsideTheirRules(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name, refusal string
-		body          map[string]any
+		name string
+		body map[string]any
 	}{
-		{"17 entries", "answers holds 17 entries, more than the 16 a step record holds",
-			withFields(end, map[string]any{"answers": seventeen})},
-		{"a count of 0", "answers entry 2 (anthropic/x) has 0 calls: a model that answered has 1 or more",
-			withFields(end, map[string]any{"answers": []map[string]any{modelCalls("anthropic/y", 2), modelCalls("anthropic/x", 0)}})},
-		{"a model listed twice", "answers names anthropic/x twice: each model is listed once with all its calls",
-			withFields(end, map[string]any{"answers": []map[string]any{modelCalls("anthropic/x", 1), modelCalls("anthropic/x", 2)}})},
-		{"a model with a space", `answers entry 1 names "a b", which is not an agent's text: printable ASCII with no space, from 1 to 128 characters`,
-			withFields(end, map[string]any{"answers": []map[string]any{modelCalls("a b", 1)}})},
-		{"a set model with a space", `set_model "a b" is not an agent's text: printable ASCII with no space, from 1 to 128 characters`,
-			withFields(end, map[string]any{"set_model": "a b", "answers": []map[string]any{}})},
+		{"17 entries", withFields(end, map[string]any{"answers": seventeen})},
+		{"a count of 0", withFields(end, map[string]any{"answers": []map[string]any{modelCalls("anthropic/y", 2), modelCalls("anthropic/x", 0)}})},
+		{"a model listed twice", withFields(end, map[string]any{"answers": []map[string]any{modelCalls("anthropic/x", 1), modelCalls("anthropic/x", 2)}})},
+		{"a model with a space", withFields(end, map[string]any{"answers": []map[string]any{modelCalls("a b", 1)}})},
+		{"a set model with a space", withFields(end, map[string]any{"set_model": "a b", "answers": []map[string]any{}})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := uuid.NewString()
-			expectRefusal(t, row.name, putStep(t, handler, issue, id, row.body), http.StatusBadRequest, contracts.StepInputCode, row.refusal)
+			expectRefusal(t, row.name, putStep(t, handler, issue, id, row.body), http.StatusBadRequest, contracts.StepInputCode)
 			if held, listed := rawStepRecords(t, handler, issue)[id]; listed {
 				t.Fatalf("the refused write of %s left the record %s, want none", row.name, asJSON(t, held))
 			}

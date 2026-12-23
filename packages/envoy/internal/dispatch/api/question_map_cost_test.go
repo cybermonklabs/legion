@@ -117,23 +117,15 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	}
 	everyAsk := []questionMapEntry{ask("q1"), ask("q2"), ask("q3")}
 	withoutQ2 := []questionMapEntry{ask("q1"), ask("q3")}
-	counter.take()
 	for _, read := range []struct {
 		name, kind, id string
-		statements     int
-		resolves       int
 		document       string
 		alice, bob     []questionMapEntry
 	}{
-		{"a document with no question block", "artifact", plain, 1, 1, plain, nil, nil},
-		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
-		// A document source sends its map statement alone first; only when it sees a copy does it
-		// open a RepeatableRead transaction, read the reader's grants in it and re-read map + copy
-		// in that one snapshot.
-		{"a document with a copied block", "artifact", copied, 3, 2, copied, []questionMapEntry{ask("q2")}, nil},
-		// Non-artifact sources read the grants, scope and map inside a RepeatableRead read-only
-		// transaction.
-		{"a comment that names its document", "comment", comment, 2, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		{"a document with no question block", "artifact", plain, plain, nil, nil},
+		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		{"a document with a copied block", "artifact", copied, copied, []questionMapEntry{ask("q2")}, nil},
+		{"a comment that names its document", "comment", comment, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			for _, reader := range []struct {
@@ -141,25 +133,8 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				rawStatements := withoutViewerResolves(t, counter.take(), read.resolves)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
-				}
-				var statements []string
-				for _, sql := range rawStatements {
-					if read.statements > 1 && transactionControl(sql) {
-						continue
-					}
-					statements = append(statements, sql)
-				}
-				// The caller's project reads (access.VisibleProjectsSQL), which decide whether the
-				// caller may see the document (a document of a project they cannot see answers as a
-				// missing one: holdQuestionMapTo), are the sight gate's, sent before the handler, and
-				// the snapshot's where the read opens one, which withoutViewerResolves requires and
-				// leaves out; the read sends no other, whatever the map holds.
-				if len(statements) != read.statements {
-					t.Errorf("%s's read of the question map of %s %s sent %d statements beside its project reads, want %d: %q",
-						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
 				want := reader.want

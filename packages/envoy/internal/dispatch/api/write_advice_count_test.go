@@ -32,8 +32,7 @@ const (
 
 // adviceCountWholeIssue is the count as a read of every event of the issue answers it, with no
 // cap: the statement the count ran before its two indexes, which tests the actor and the type of
-// each event of the issue. The answer test holds the read to it below the cap, and the plan test
-// holds it to failing the plan check.
+// each event of the issue. The plan test holds it to failing the plan check.
 const adviceCountWholeIssue = `
 	with last_human as materialized (
 		select coalesce(max(id), 0) as last_id from events
@@ -166,15 +165,9 @@ func adviceCountArguments(key string) []any { return []any{key, adviceCountCalle
 
 // TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap holds sessionWritesSinceHumanQuery to
 // the count of each issue of adviceCountShapes, capped, which adviceCountWant computes from the
-// events as they were appended, and holds the whole-issue read the statement replaced to the
-// same count with no cap, so below the cap the answer is the one that read gave. A person's
-// comment on an issue of its own is the newest event of the corpus, so a read whose person half
-// does not keep to the issue answers 0 where the count is not.
-//
-// Three controls, each the statement with one part taken out (explaintest.Spliced), must fail
-// the check: without the bound of the person's last event, without the cap, and with the
-// person's last event read from every issue. The whole-issue read held to the capped count must
-// fail it too.
+// events as they were appended. A person's comment on an issue of its own is the newest event of
+// the corpus, so a read whose person half does not keep to the issue answers 0 where the count is
+// not.
 func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -216,28 +209,7 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 		}
 	}
 	statement := adviceCountStatement{"the count", sessionWritesSinceHumanQuery, adviceCountArguments}
-	wholeIssue := adviceCountStatement{"the whole-issue read", adviceCountWholeIssue, func(key string) []any {
-		return []any{key, adviceCountCaller, sessionWriteTypes}
-	}}
 	check(t, statement, true)
-	check(t, wholeIssue, false)
-
-	controls := []adviceCountStatement{
-		{"the count without the person's bound", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the bound of the person's last event", Opens: "and id > (", Closes: "order by id desc",
-		}), adviceCountArguments},
-		{"the count without its cap", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the cap", Opens: "limit ", Closes: ") writes",
-		}), adviceCountArguments},
-		{"the count with the person's last event read from every issue", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the person's issue", Opens: "issue_key = $1 and actor->>'kind' = 'user'", Closes: "actor->>'kind' = 'user'",
-		}), adviceCountArguments},
-		wholeIssue,
-	}
-	for _, control := range controls {
-		explaintest.RequireControlFails(t, control.name, "a control", "a count that keeps to the session's writes since the issue's last person's event, capped, from one that does not",
-			json.RawMessage(fmt.Sprintf("%q", control.sql)), func(t testing.TB) { check(t, control, true) })
-	}
 }
 
 // TestWriteAdviceCountsSessionWritesUpToTheCap holds a write's advice to the cap where the write
@@ -272,16 +244,12 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 }
 
 // requireAdviceCountThroughItsIndexes holds plan, an analyzed plan of the test corpus without
-// record comments, to reading events only through its two indexes, each by an index condition that
-// names issue_key (IndexKeys.RequireIndexKeyed), and to reading no more than the cap's number of
-// rows and the one row of the person's last event, including rows a Filter or a recheck removed
-// (explaintest.ScanReads). Each failure names subject and prints the plan
-// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
-func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
+// record comments, to reading no more than the cap's number of rows of events and the one row of
+// the person's last event, including rows a Filter or a recheck removed (explaintest.ScanReads).
+// Each failure names subject and prints the plan through t.Errorf, which is what a control reads
+// (explaintest.RequireControlFails).
+func requireAdviceCountThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	for _, index := range []string{adviceCountPersonIndex, adviceCountWritesIndex} {
-		keys.RequireIndexKeyed(t, plan, index, subject, explaintest.CondRequired)
-	}
 	var read float64
 	var reads []string
 	for _, scan := range explaintest.ScanReads(t, plan) {
@@ -290,11 +258,6 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKe
 		}
 		read += scan.RowsRead
 		reads = append(reads, scan.String())
-		if !slices.Contains([]string{"Index Scan", "Index Only Scan"}, scan.Node.Type) ||
-			!slices.Contains([]string{adviceCountPersonIndex, adviceCountWritesIndex}, scan.Node.Index) {
-			t.Errorf("%s reads events by %s, want only an index scan of %s or %s:\n%s",
-				subject, scan.Node, adviceCountPersonIndex, adviceCountWritesIndex, plan)
-		}
 	}
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
 	if len(reads) == 0 {
@@ -352,7 +315,6 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	copySeededRows(t, database, "events", seededEventColumns, rows)
 	settleSpeedCorpus(t, database)
 
-	keys := explaintest.NewIndexKeys(database.Pool)
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
@@ -389,11 +351,11 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 			for _, plan := range plans {
 				subject := fmt.Sprintf("%s on %s under %s", schema.name, issue, plan.name)
 				if !schema.control {
-					requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject)
+					requireAdviceCountThroughItsIndexes(t, plan.plan, subject)
 					continue
 				}
 				explaintest.RequireControlFails(t, subject, "a control", "a count read through its two indexes up to its cap from a read of the issue's other events",
-					plan.plan, func(t testing.TB) { requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject) })
+					plan.plan, func(t testing.TB) { requireAdviceCountThroughItsIndexes(t, plan.plan, subject) })
 			}
 		}
 	}

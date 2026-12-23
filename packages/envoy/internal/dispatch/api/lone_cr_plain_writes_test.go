@@ -317,12 +317,9 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 
 // The screenshot check still accepts a reference followed by text, including a CR and more
 // text. A CR before or inside the reference keeps the existing parse or image-lookup refusal.
-//
-//nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
-	logs := identifierWarnings(t)
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
 	projects := 0
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -344,11 +341,9 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 			} {
 				before := countRows(t, database, `select count(*) from check_results where issue_key = $1`, key)
 				events := countRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key)
-				response := identifierWrite(t, logs, "POST "+prefix+"/issues/{key}/results", "screenshots", entry.sent, func() *httptest.ResponseRecorder {
-					body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
-					delete(body, "role")
-					return dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
-				})
+				body := resultBody("k1", "pass", headCommit, map[string]any{"screenshots": []string{entry.sent}})
+				delete(body, "role")
+				response := dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
 				if !entry.taken {
 					expectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
 					if countRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||

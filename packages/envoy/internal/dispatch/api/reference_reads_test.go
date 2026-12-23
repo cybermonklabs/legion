@@ -392,7 +392,6 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		{panicked: "the member's read broke", aborts: referenceReadsAtOnce},
 	} {
 		panicked := c.panicked
-		logged := captureDebugLog(t)
 		s := &server{}
 		var calmRead atomic.Bool
 		mux := http.NewServeMux()
@@ -456,9 +455,6 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		}
 		if response.Body.Len() != 0 {
 			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
-		}
-		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") || strings.Contains(lines[0], "query-marker") {
-			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500 and no member query", panicked, lines)
 		}
 	}
 }

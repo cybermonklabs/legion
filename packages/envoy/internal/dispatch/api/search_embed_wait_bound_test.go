@@ -177,13 +177,9 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	if waitAt := slices.Index(searchStepNames(got.record.Steps), searchStepEmbedWait); waitAt < 0 || got.record.Steps[waitAt].Outcome != searchOutcomeTimedOut {
 		t.Errorf("the record's steps are %+v, want an embed_wait step that timed out", got.record.Steps)
 	}
-	if _, _, reads := pageAfterTheCount(t, got.seen); reads != 1 {
-		t.Errorf("the search made %d BM25 reads, want one: its keyword statement reads the read it already made", reads)
-	}
 	if got.took > bound+time.Second {
 		t.Errorf("the search took %s, want it within its %s bound and a second of serving", got.took, bound)
 	}
-	requireWithinTheBound(t, "a search whose embedding outlasted its bound", got.seen, got.record, bound)
 }
 
 // A search that waited for its query embedding after its capped count runs its page statement

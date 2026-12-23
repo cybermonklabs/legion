@@ -218,37 +218,6 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	}
 }
 
-func TestAskBlockWithoutOptionsSettles(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "No-option ask", "Context\n")
-	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"actor": sessionActor(),
-		"ops": []map[string]string{{
-			"after":    "end",
-			"markdown": ":::ask{#no-options urgency=\"med\" multiple=\"false\" state=\"open\"}\nProceed?\n:::\n",
-			"op":       "insert",
-		}},
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("write no-option ask: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	waitUntil(t, "the no-option ask to settle into the inbox", func() bool {
-		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID != nil && *ask.BlockID == "no-options" {
-				return true
-			}
-		}
-		return false
-	})
-}
-
 func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -467,21 +436,6 @@ func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 		}
 		return listed, false
 	})
-}
-
-// A spec written at issue creation never passes through a live edit; its ask blocks must still
-// become asks, or an agent that opens an issue with decisions in the spec gets no inbox rows.
-func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
-		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?")
 }
 
 // Uploading a new document version through the artifacts API replaces the text inside the

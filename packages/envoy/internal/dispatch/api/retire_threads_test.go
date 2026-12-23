@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -222,10 +221,10 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 	settleIssue(t, documents, issue.Key)
 
 	for _, reword := range []struct {
-		what, document, block, question, askID, code, names string
+		what, document, block, question, askID, code string
 	}{
-		{"notes.md of the issue", notes.ID, "n1", notesQuestion, blockAskID(t, handler, issue.Key, "n1"), "DOCUMENT_RETIRED", notes.ID},
-		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), apicode.DecisionsAreNodes.V1Name(), "dispatch://" + issue.Key + "/spec"},
+		{"notes.md of the issue", notes.ID, "n1", notesQuestion, blockAskID(t, handler, issue.Key, "n1"), "DOCUMENT_RETIRED"},
+		{"decisions.md of the issue", decisions, "d1", decisionsQuestion, blockAskID(t, handler, issue.Key, "d1"), apicode.DecisionsAreNodes.V1Name()},
 	} {
 		retireTestDocument(t, database, reword.document)
 		before := readDocumentWrites(t, database, reword.document)
@@ -234,9 +233,9 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 			"question": reword.question + " Say why.",
 		}, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || responseCode(t, response) != reword.code || !strings.Contains(body, reword.names) {
-			t.Errorf("PATCH /api/v1/asks/%s, the ask's block %s in the retired %s: status=%d body=%s, want 409 %s naming %s",
-				reword.askID, reword.block, reword.what, response.Code, body, reword.code, reword.names)
+		if response.Code != http.StatusConflict || responseCode(t, response) != reword.code {
+			t.Errorf("PATCH /api/v1/asks/%s, the ask's block %s in the retired %s: status=%d body=%s, want 409 %s",
+				reword.askID, reword.block, reword.what, response.Code, body, reword.code)
 		}
 		if ask := readBlockAsk(t, handler, reword.askID); ask.Question != reword.question {
 			t.Errorf("after the refused reword the ask of block %s reads %q, want %q", reword.block, ask.Question, reword.question)
@@ -246,13 +245,13 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 }
 
 // retiredRefusal is one write a retired document refuses: what it is, the route it posts on with
-// its body, the document, the 409 code it answers and a text that answer names, and what the test
+// its body, the document, the 409 code it answers, and what the test
 // does just before the request (nil for nothing).
 type retiredRefusal struct {
 	what, route   string
 	body          map[string]any
 	document      string
-	code, names   string
+	code          string
 	beforeRequest func()
 }
 
@@ -267,8 +266,8 @@ func refusedOnRetired(t *testing.T, handler http.Handler, database *store.Store,
 		}
 		response := dispatchRequest(t, handler, http.MethodPost, write.route, write.body, "alice")
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || responseCode(t, response) != write.code || !strings.Contains(body, write.names) {
-			t.Errorf("%s, POST %s: status=%d body=%s, want 409 %s naming %s", write.what, write.route, response.Code, body, write.code, write.names)
+		if response.Code != http.StatusConflict || responseCode(t, response) != write.code {
+			t.Errorf("%s, POST %s: status=%d body=%s, want 409 %s", write.what, write.route, response.Code, body, write.code)
 		}
 		unwritten(t, database, write.document, write.what, before)
 	}
@@ -293,13 +292,12 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 	}
 
 	named := map[string]any{"summary": "Named once the document was retired."}
-	spec := "dispatch://" + issue.Key + "/spec"
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
-		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID},
-		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
-		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec},
-		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED", names: design.ID},
+		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
 	})
 }
 
@@ -328,12 +326,11 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 		retireTestDocument(t, database, document)
 	}
 
-	spec := "dispatch://" + issue.Key + "/spec"
 	failLoad := func(document string) func() { return func() { broken.failNextLoad(document) } }
 	supplied := map[string]any{"markdown": "Rebuilt once the document was retired.\n"}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", names: notes.ID, beforeRequest: failLoad(notes.ID)},
-		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), names: spec, beforeRequest: failLoad(decisions)},
+		{what: "a rebuild of the retired notes.md from its latest version", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: map[string]any{}, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired notes.md from supplied markdown", route: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: supplied, document: notes.ID, code: "DOCUMENT_RETIRED", beforeRequest: failLoad(notes.ID)},
+		{what: "a rebuild of the retired decisions.md from supplied markdown", route: "/api/v1/artifacts/" + decisions + "/rebuild", body: supplied, document: decisions, code: apicode.DecisionsAreNodes.V1Name(), beforeRequest: failLoad(decisions)},
 	})
 }

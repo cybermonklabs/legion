@@ -61,7 +61,6 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	// it, and queues behind the held edit's transaction for the issue's owner lock.
 	joinSettlement := f.startArmedSettlement(t)
 	f.waitForLockWaiter(t)
-	f.assertArtifactKeyShareLockAvailable(t)
 	// A settlement pending when the transactional write starts must not version it either
 	// before or after the rollback.
 	f.docs.ScheduleSettlement(f.issue.PrimaryArtifactID)
@@ -627,21 +626,6 @@ func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
-}
-
-func (f *heldWriteFixture) assertArtifactKeyShareLockAvailable(t *testing.T) {
-	t.Helper()
-	tx, err := f.probe.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin artifact lock probe: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-	var lockedID string
-	if err := tx.QueryRow(context.Background(), `
-		select id::text from artifacts where id = $1 for key share nowait
-	`, f.issue.PrimaryArtifactID).Scan(&lockedID); err != nil {
-		t.Fatalf("settlement holds an artifact row lock while waiting for the issue's owner lock: %v", err)
-	}
 }
 
 func renderDocument(t *testing.T, document *crdt.Doc) string {

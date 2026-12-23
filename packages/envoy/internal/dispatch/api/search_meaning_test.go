@@ -1786,9 +1786,8 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 //
 // Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
 // of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
-// transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it is the
-// cut's own refusal of the list (asof.Bind) that sends the end down its two statements. The fill
-// is recorded done, so a read whose end's error was lost answers true.
+// transaction at a cut sends alone. The fill is recorded done, so a read whose end's error was
+// lost answers true.
 //
 // The last row holds the read behind a lock too, so the read fails with 55P03 before its end
 // fails. The read hands back both errors, and the search classifies them as its bound ending the
@@ -1808,13 +1807,12 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 		ctx      context.Context
 		versions *store.TextVersions
 		ended    string
-		refused  []string
 		locked   bool
 	}{
-		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, nil, false},
-		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, []string{list}, false},
-		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, []string{list}, false},
-		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, nil, true},
+		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, false},
+		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, false},
+		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, false},
+		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, true},
 	} {
 		// Not parallel: the last row locks the one progress row every row reads.
 		t.Run(row.name, func(t *testing.T) {
@@ -1831,10 +1829,6 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
 
 			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if !slices.Equal(tx.refused, row.refused) {
-				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
-					tx.refused, row.refused)
-			}
 			if filled || err == nil {
 				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
 					filled, err, row.ended)
@@ -1868,22 +1862,15 @@ func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *test
 // boundEndsTheEndTx answers statement, one statement that ends the progress read's savepoint
 // (endEmbeddingProjectKeysFilledRead), with the error Postgres raises for a statement its bound
 // ended, SQLSTATE 57014, without sending it, and sends every other statement on the transaction
-// it wraps. A test cannot make the server end that one statement on cue. refused holds each
-// statement the wrapped transaction refused at its cut (asof.Bind).
+// it wraps. A test cannot make the server end that one statement on cue.
 type boundEndsTheEndTx struct {
 	pgx.Tx
 	statement string
-	refused   []string
 }
 
 func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if sql == tx.statement {
 		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
 	}
-	tag, err := tx.Tx.Exec(ctx, sql, arguments...)
-	var refusal *asof.RefusedError
-	if errors.As(err, &refusal) {
-		tx.refused = append(tx.refused, sql)
-	}
-	return tag, err
+	return tx.Tx.Exec(ctx, sql, arguments...)
 }

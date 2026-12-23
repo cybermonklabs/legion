@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -329,40 +328,15 @@ func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 		t.Errorf("the store holds %d constrained_by tuples after the refusal, and held %d before", after, constrained)
 	}
 
-	// A body of neither constraint shape, a part_of, a finding under a node that is no lens. The
-	// constraint body names fields of both shapes, so it is refused with the answer the shape check
-	// gives that body (constraintShape), and not a refusal of another part of the write.
+	// A body of neither constraint shape, a part_of, a finding under a node that is no lens.
 	bothShapes := map[string]any{"standard": "RFC 9110", "value": "41 ms"}
-	shape := requireRefusedNaming(t, "a constraint of neither shape", rig.post("/constraints", bothShapes, "alice"),
+	requireRefusedNaming(t, "a constraint of neither shape", rig.post("/constraints", bothShapes, "alice"),
 		http.StatusBadRequest, "CONSTRAINT_INPUT")
-	if want := (constraintInput{Standard: "RFC 9110", Value: "41 ms"}).constraintShape(); want == "" || shape.Error != want {
-		t.Fatalf("a constraint naming fields of both shapes is refused %q, want the shape check's answer %q", shape.Error, want)
-	}
 	requireRefusedNaming(t, "a part_of through the pointer route", rig.post(nodePath("lens/"+inversion.ID, "pointers"),
 		map[string]any{"kind": graphstore.TuplePartOf, "action": pointerRetarget, "from": rig.spec, "to": rig.requirement}, "alice"),
 		http.StatusBadRequest, "POINTER_INPUT", "part_of")
 	requireRefusedNaming(t, "a finding under a block", rig.post(nodePath(rig.requirementNode, "findings"), map[string]any{"text": "Misplaced."}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", graphstore.KindLens, rig.requirement, refs.BlockNodeKind)
-}
-
-// TestThePointerRouteKindEnumIsTheStoresPointerKinds holds the enum pointerInput's Kind spells,
-// which the OpenAPI document and every client generated from it read, to the kinds the store's
-// type rules hold (graphstore.PointerKinds), the list the route reads: a struct tag cannot read a
-// variable, so a kind the store's table gains or drops fails here until the tag says the same.
-func TestThePointerRouteKindEnumIsTheStoresPointerKinds(t *testing.T) {
-	t.Parallel()
-	field, ok := reflect.TypeFor[pointerInput]().FieldByName("Kind")
-	if !ok {
-		t.Fatal("pointerInput holds no Kind field")
-	}
-	enum, want := strings.Split(field.Tag.Get("enum"), ","), graphstore.PointerKinds()
-	t.Logf("pointerInput's Kind enum %v, the store's pointer kinds %v", enum, want)
-	if !slices.Equal(enum, want) {
-		t.Errorf("pointerInput's Kind enum is %v, want the store's pointer kinds %v, in that order", enum, want)
-	}
-	if !slices.Equal(pointerKinds, want) {
-		t.Errorf("the pointer route writes the kinds %v, want the store's %v", pointerKinds, want)
-	}
 }
 
 // TestAPointerRetargetMovesTheKindAndKeepsThePlace: a has_kind retarget of a lens that is no

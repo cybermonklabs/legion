@@ -252,144 +252,6 @@ legs as (
 ` + mainSearchPageAndTailSQL("legs")
 }
 
-// mainSearchQueryMeaningBody is main's searchQueryMeaningBody. Its four non-issue arms read the
-// whole-text embedding kinds ('document', 'comment', 'ask', 'message'), which this release's
-// indexers no longer write and delete as each owner gains a window (migration 20261102233625),
-// so those four answer nothing at all over this release's rows. That is why the equality test
-// holds its two meaning statements against main's meaning statements of 497581c7
-// (search_oracle_test.go) rather than against this text, and why this text is left here for the
-// timing harness alone, which measures it on a database at the schema before this release.
-//
-// Its meaning arms carry window_id and covers as nulls for the reason mainSearchKeywordLegs' arms
-// do: the keyword legs this body unions carry them, and a union's arms need one column shape.
-func mainSearchQueryMeaningBody(keywordLegs string) string {
-	return `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join issues i on i.key = e.id
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
-         false as own, r
-    from meaning_issue_candidates where r >= $10
-),
-meaning_document_candidates as (
-  select a.issue_key, a.id, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join artifacts a on a.id::text = e.id
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
-   where e.kind = 'document' and a.kind = 'doc' and e.embedding is not null and e.model = $11 and ($2 = '' or p.key = $2)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_document as (
-  select 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
-         null::text, null::text[],
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_document_candidates where r >= $10
-),
-meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join comments c on c.id::text = e.id
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key
-   where e.kind = 'comment' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_comment as (
-  select 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
-         null::text, null::text[],
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_comment_candidates where r >= $10
-),
-meaning_ask_candidates as (
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join asks k on k.id::text = e.id
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key
-   where e.kind = 'ask' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_ask as (
-  select 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, (case when pg_input_is_valid(anchor->>'artifact_id', 'uuid') then (anchor->>'artifact_id')::uuid end)), id::text, block_id,
-         null::text, null::text[],
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_ask_candidates where r >= $10
-),
-meaning_message_candidates as (
-  select m.issue_key, m.id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join messages m on m.id::text = e.id
-    join issues i on i.key = m.issue_key
-   where e.kind = 'message' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_message as (
-  select 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         null::text, null::text[],
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
-),
-kinds as (` + keywordLegs + `
-  union all select * from meaning_issue
-  union all select * from meaning_document
-  union all select * from meaning_comment
-  union all select * from meaning_ask
-  union all select * from meaning_message
-),
-ranked as (
-  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds
-),
-legs as (
-  select * from ranked where pos <= $7
-),
-fused as (
-  select kind, id,
-         sum(case list when 'keyword' then 1 * r else 0.4 * r end) / ($8 + 1)
-           + case when bool_or(own) then 1 else 0 end as score
-    from legs group by kind, id
-),
-legs_unique as (
-  select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
-    from legs
-   order by kind, id
-),
-totals as (
-  select (select count(*) from (select distinct kind, id from kinds) u) as total,
-         (select count(*) from fused) as reachable
-),
-` + mainSearchPageAndTailSQL("legs_unique")
-}
-
 // mainRelatedQOpener is main's relatedQOpener, its own_key as the empty array the legs above
 // read: main's empty string matched no issue's key, and neither does an array of none.
 const mainRelatedQOpener = `
@@ -414,14 +276,9 @@ func mainRelatedCoordinationRank(searchColumn string) string {
 // meaning statements are the timing harness's alone, for the reason given at the top of this
 // file.
 var (
-	mainSearchQuery        = mainSearchQOpener + mainSearchQueryBody(mainSearchKeywordLegsSQL, mainFusedSQL)
-	mainSearchQueryMeaning = mainSearchQOpener + mainSearchQueryMeaningBody(mainSearchKeywordLegsSQL)
-	mainRelatedKeywordLegs = mainSearchKeywordLegs(mainRelatedCoordinationRank)
-	// mainRelatedDocumentKeywordLeg is the document arm of those legs alone, the before side the
-	// measurement holds relatedDocumentKeywordLeg against.
-	mainRelatedDocumentKeywordLeg = mainDocumentKeywordLeg(mainRelatedCoordinationRank)
-	mainRelatedKeywordQuery       = mainRelatedQOpener + mainRelatedTermWeights(9) + mainSearchQueryBody(mainRelatedKeywordLegs, mainRelatedFusedSQL)
-	mainRelatedMeaningQuery       = mainRelatedQOpener + mainRelatedTermWeights(12) + mainSearchQueryMeaningBody(mainRelatedKeywordLegs)
+	mainSearchQuery         = mainSearchQOpener + mainSearchQueryBody(mainSearchKeywordLegsSQL, mainFusedSQL)
+	mainRelatedKeywordLegs  = mainSearchKeywordLegs(mainRelatedCoordinationRank)
+	mainRelatedKeywordQuery = mainRelatedQOpener + mainRelatedTermWeights(9) + mainSearchQueryBody(mainRelatedKeywordLegs, mainRelatedFusedSQL)
 )
 
 // mainRelatedProbeSQL is main's relatedProbeSQL, the fifth statement of R1.

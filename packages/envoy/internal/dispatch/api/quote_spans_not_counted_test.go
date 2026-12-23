@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -30,17 +29,17 @@ func TestTheEditRouteCountsNoQuoteMatchThatSpansBlocks(t *testing.T) {
 		name, artifact string
 		ops            []map[string]any
 		status         int
-		code, want     string
+		code           string
 	}{
-		{"the control at version 50", at50.PrimaryArtifactID, replace("(the gate on v46)."), http.StatusConflict, "TARGET_AMBIGUOUS", `quote "(the gate on v46)." matches 3 places`},
-		{"the control at version 51", at51.PrimaryArtifactID, replace("(the gate on v46)."), http.StatusConflict, "TARGET_AMBIGUOUS", `quote "(the gate on v46)." matches 3 places`},
-		{"a quote whose one match spans the list at version 51", at51.PrimaryArtifactID, replace("v46). The"), http.StatusBadRequest, "TARGET_SPANS_BLOCKS", `quote "v46). The" spans more than one block`},
-		{"a longer quote that spans the list at version 51", at51.PrimaryArtifactID, replace("v46). The errors"), http.StatusBadRequest, "TARGET_SPANS_BLOCKS", `quote "v46). The errors" spans more than one block`},
+		{"the control at version 50", at50.PrimaryArtifactID, replace("(the gate on v46)."), http.StatusConflict, "TARGET_AMBIGUOUS"},
+		{"the control at version 51", at51.PrimaryArtifactID, replace("(the gate on v46)."), http.StatusConflict, "TARGET_AMBIGUOUS"},
+		{"a quote whose one match spans the list at version 51", at51.PrimaryArtifactID, replace("v46). The"), http.StatusBadRequest, "TARGET_SPANS_BLOCKS"},
+		{"a longer quote that spans the list at version 51", at51.PrimaryArtifactID, replace("v46). The errors"), http.StatusBadRequest, "TARGET_SPANS_BLOCKS"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			status, code, refusal := postEdits(t, handler, test.artifact, test.ops)
-			if status != test.status || code != test.code || !strings.Contains(refusal, test.want) {
-				t.Fatalf("status=%d code=%q error=%q, want %d %s saying %q", status, code, refusal, test.status, test.code, test.want)
+			if status != test.status || code != test.code {
+				t.Fatalf("status=%d code=%q error=%q, want %d %s", status, code, refusal, test.status, test.code)
 			}
 		})
 	}

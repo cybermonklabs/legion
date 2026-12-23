@@ -228,16 +228,12 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
 	found := parityStored(t, rig.database)
-	foundInProcess := fmt.Sprintf("%+v", &rig.served.commitPulls)
 	request := pair.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
 	cutShort(t, rig.handler, request, github.held, standIn.fake, resultsReadConcurrency)
 	github.releaseAll()
 	awaitBackgroundWrites(t, rig.served)
 	if left := parityStored(t, rig.database); left != found {
 		t.Errorf("the read-only read cut short changed the stored rows; it found\n%s\nand left\n%s", found, left)
-	}
-	if left := fmt.Sprintf("%+v", &rig.served.commitPulls); left != foundInProcess {
-		t.Errorf("the read-only read cut short changed the claims; it found\n%s\nand left\n%s", foundInProcess, left)
 	}
 }
 

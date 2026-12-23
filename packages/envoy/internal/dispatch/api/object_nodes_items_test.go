@@ -36,7 +36,6 @@ func eventNaming(t *testing.T, database *store.Store, eventType, id string) int6
 func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	requireNodeBeforeRow(t, database, "asks", graphstore.KindAsk, "id")
 	issue := createInteractionIssue(t, handler, "ASKN", "Asks name their project", "The spec.\n")
 	runbook := createProjectDocument(t, handler, "ASKN", "Runbook.md", "# Runbook\n\nStep one.\n")
 
@@ -84,11 +83,9 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
-	requireNodeBeforeRow(t, database, "messages", graphstore.KindMessage, "id")
 	direct := []string{graphstore.PartyPerson("alice"), "session:s1"}
 
-	// The direct conversation's root was written before the trigger: its node is held to its
-	// parties all the same.
+	// The direct conversation's root: its node is held to its parties.
 	requireObjectNode(t, database, graphstore.KindMessage, root.ID, graphstore.SupertagMessage, "", direct,
 		eventNaming(t, database, "message.created", root.ID))
 

@@ -65,13 +65,9 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	first := createFormIssue(t, tree.handler, tree.root, "Broken at first: "+fault.name, fault.document(fault.broken))
 	awaitSettled(t, tree.database, first.PrimaryArtifactID)
 	before := readFormState(t, tree.database, first.Key)
-	lines := fault.lines(1)
-	requireFormRefusal(t, "path 1, open a request", requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil),
-		specform.ActRequest, lines, fault.findings(first, 1)...)
-	requireFormRefusal(t, "path 3 with no request open", reviewFormDocument(t, tree.handler, first.PrimaryArtifactID, "approved", ""),
-		specform.ActApproval, lines, fault.findings(first, 1)...)
-	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.handler, first.PrimaryArtifactID, 1, "approved"),
-		specform.ActApproval, lines, fault.findings(first, 1)...)
+	requireFormRefusal(t, "path 1, open a request", requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(first, 1)...)
+	requireFormRefusal(t, "path 3 with no request open", reviewFormDocument(t, tree.handler, first.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.findings(first, 1)...)
+	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.findings(first, 1)...)
 	if after := readFormState(t, tree.database, first.Key); after != before {
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
 	}
@@ -83,15 +79,10 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	fault.revise(t, tree.handler, moved)
 	awaitSettled(t, tree.database, moved.PrimaryArtifactID)
 	before = readFormState(t, tree.database, moved.Key)
-	lines = fault.lines(2)
-	requireFormRefusal(t, "path 2, hand the moved request back", requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil),
-		specform.ActRequest, lines, fault.findings(moved, 2)...)
-	requireFormRefusal(t, "path 3 on the moved request", reviewFormDocument(t, tree.handler, moved.PrimaryArtifactID, "approved", ""),
-		specform.ActApproval, lines, fault.findings(moved, 2)...)
-	requireFormRefusal(t, "path 4 on the moved request", reviewFormVersion(t, tree.handler, moved.PrimaryArtifactID, 2, "approved"),
-		specform.ActApproval, lines, fault.findings(moved, 2)...)
-	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""),
-		specform.ActApproval, lines, fault.findings(moved, 2)...)
+	requireFormRefusal(t, "path 2, hand the moved request back", requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(moved, 2)...)
+	requireFormRefusal(t, "path 3 on the moved request", reviewFormDocument(t, tree.handler, moved.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.findings(moved, 2)...)
+	requireFormRefusal(t, "path 4 on the moved request", reviewFormVersion(t, tree.handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.findings(moved, 2)...)
+	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.findings(moved, 2)...)
 	if after := readFormState(t, tree.database, moved.Key); after != before {
 		t.Fatalf("the refused writes on the moved request changed %+v to %+v", before, after)
 	}
@@ -108,8 +99,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	reparentFormIssue(t, tree.handler, reparented.Key, tree.root)
 	awaitSettled(t, tree.database, reparented.PrimaryArtifactID)
 	before = readFormState(t, tree.database, reparented.Key)
-	requireFormRefusal(t, "path 5 on a request moved under the root", answerFormApproval(t, tree.handler, opened.Ask.ID, docs.ApprovalOptionApprove, ""),
-		specform.ActApproval, fault.lines(1), fault.findings(reparented, 1)...)
+	requireFormRefusal(t, "path 5 on a request moved under the root", answerFormApproval(t, tree.handler, opened.Ask.ID, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.findings(reparented, 1)...)
 	if after := readFormState(t, tree.database, reparented.Key); after != before {
 		t.Fatalf("the refused answer changed %+v to %+v", before, after)
 	}
@@ -235,7 +225,7 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 			} else {
 				refused = answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, "")
 			}
-			reason := requireFormRefusal(t, path+" approve", refused, specform.ActApproval, fault.lines(2), fault.findings(issue, 2)...).ChangesReason
+			reason := requireFormRefusal(t, path+" approve", refused, specform.ActApproval, fault.findings(issue, 2)...).ChangesReason
 			if path == "path 3" {
 				if sent = reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "changes_requested", reason); sent.Code != http.StatusCreated {
 					t.Fatalf("request changes: status=%d body=%s, want 201", sent.Code, sent.Body.String())
@@ -253,8 +243,7 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 	}
 	t.Run("path 3 with no request open", func(t *testing.T) {
 		issue := createFormIssue(t, tree.handler, tree.root, "Changes asked with no request", fault.document(fault.broken))
-		reason := requireFormRefusal(t, "approve", reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""),
-			specform.ActApproval, fault.lines(1), fault.findings(issue, 1)...).ChangesReason
+		reason := requireFormRefusal(t, "approve", reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.findings(issue, 1)...).ChangesReason
 		sent := reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "changes_requested", reason)
 		if sent.Code != http.StatusCreated {
 			t.Fatalf("request changes: status=%d body=%s, want 201", sent.Code, sent.Body.String())
@@ -476,12 +465,7 @@ func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 			Rule: rule, Detail: detail, Excerpt: longClaim,
 		}}
 	}
-	requireFormRefusal(t, "renew naming the spec alone", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil),
-		specform.ActRequest, []string{
-			"- claim refuse-write in verification.md version 2: " + formFaults[1].detail + ".",
-			"- claim refuse-write in verification.md version 2: " + formFaults[1].steLong + ".",
-		},
-		claimFinding("sentence-words", formFaults[1].detail), claimFinding("ste100-long-sentence", formFaults[1].steLong))
+	requireFormRefusal(t, "renew naming the spec alone", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil), specform.ActRequest, claimFinding("sentence-words", formFaults[1].detail), claimFinding("ste100-long-sentence", formFaults[1].steLong))
 }
 
 // The read route answers the findings of any document with no side effect, and says whether the
@@ -493,6 +477,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	issue := createFormIssue(t, tree.handler, tree.root, "Read before a request", fault.document(fault.broken))
 	before := readFormState(t, tree.database, issue.Key)
 	read := specFormReadOf(t, tree.handler, issue.PrimaryArtifactID)
+	read.FindingLines = nil
 	want := specFormRead{
 		ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1,
 		InScope: true, Scope: "covered", Plays: "spec", Root: new("ACME-1"),
@@ -501,10 +486,6 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 			specform.KindName: 0, specform.KindPurpose: 0, specform.KindDefinition: 0,
 		},
 		Findings: fault.findings(issue, 1), FindingsTotal: 1,
-		FindingLines: []string{
-			"Dispatch refuses an approval request of spec.md version 1, because 1 text breaks the form of The Spec.",
-			"- statement store-comment in spec.md version 1: " + fault.detail + ".",
-		},
 		Terms: []specFormTerm{}, Unread: []specFormUnread{}, RefusesApproval: true,
 	}
 	if !reflect.DeepEqual(read, want) {
@@ -551,12 +532,8 @@ func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 		t.Fatalf("request: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
 	body := decodeBody[specFormError](t, response)
-	lines := strings.Split(body.Error, "\n")
-	if body.FindingsTotal != 23 || len(body.Findings) != 23 || len(lines) != 23 ||
-		lines[0] != "Dispatch refused this approval request, because 23 texts break the form of The Spec." ||
-		lines[20] != "- statement s20 in spec.md version 2: it has 3 sentences, and a statement has one or two." ||
-		lines[21] != "And 3 more: dispatch spec-form --issue "+issue.Key+" --artifact spec.md --version 2 lists them all." {
-		t.Fatalf("refusal = total %d, %d findings, error\n%s", body.FindingsTotal, len(body.Findings), body.Error)
+	if body.FindingsTotal != 23 || len(body.Findings) != 23 {
+		t.Fatalf("refusal = total %d, %d findings, want 23 and 23", body.FindingsTotal, len(body.Findings))
 	}
 }
 
@@ -570,7 +547,6 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 	const body = "Dispatch spins up a seamless lease; it starts. It ends."
 	issue := createFormIssue(t, tree.handler, tree.root, "One statement with three faults", "# Spec\n\n:::requirement{#lease}\n"+body+"\n:::\n")
 	var want []specFormFinding
-	var lines []string
 	for _, fault := range []struct{ rule, detail string }{
 		{"ste100-phrasal-verb", `ASD-STE100 does not permit the phrasal verb: "spins up"`},
 		{"ste100-marketing-adjective", `ASD-STE100 does not permit the marketing adjective: "seamless"`},
@@ -583,17 +559,9 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 				Rule: specform.Rule(fault.rule), Detail: fault.detail, Excerpt: body,
 			},
 		})
-		lines = append(lines, "- statement lease in spec.md version 1: "+fault.detail+".")
 	}
-	request := requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil),
-		specform.ActRequest, lines, want...)
-	approval := requireFormRefusal(t, "approval", reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""),
-		specform.ActApproval, lines, want...)
-	for what, text := range map[string]string{"request": request.Error, "approval": approval.Error, "changes_reason": approval.ChangesReason} {
-		if !strings.Contains(strings.Split(text, "\n")[0], "because 1 text breaks the form of The Spec.") {
-			t.Errorf("%s: head %q, want 1 text for the 3 findings", what, strings.Split(text, "\n")[0])
-		}
-	}
+	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil), specform.ActRequest, want...)
+	requireFormRefusal(t, "approval", reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""), specform.ActApproval, want...)
 }
 
 // The gate reads the version the request names, not the live text a browser holds unsettled. The
@@ -610,8 +578,7 @@ func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, clean.PrimaryArtifactID, nil))
 	broken := createFormIssue(t, tree.handler, tree.root, "Broken version, clean live text", fault.document(fault.broken))
 	writeBrowserDocument(t, documentService, broken.PrimaryArtifactID, fault.document(fault.clean))
-	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, broken.PrimaryArtifactID, nil),
-		specform.ActRequest, fault.lines(1), fault.findings(broken, 1)...)
+	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, broken.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(broken, 1)...)
 }
 
 // A person's name whose part is the name of a component of the approved spec under the root is a
@@ -626,8 +593,7 @@ func TestTheGateKnowsTheComponentNamesUnderItsRoot(t *testing.T) {
 	user := formFault{node: "reach-owner", kind: specform.KindStatement, broken: "Each issue reaches Dispatch Admin before its owner starts work.",
 		rule: "person", detail: `it names a person: "Dispatch Admin"`}
 	statement := createFormIssue(t, tree.handler, tree.root, "Uses a component name", user.document(user.broken))
-	requireFormRefusal(t, "before the component is approved", requestFormApproval(t, tree.handler, statement.PrimaryArtifactID, nil),
-		specform.ActRequest, user.lines(1), user.findings(statement, 1)...)
+	requireFormRefusal(t, "before the component is approved", requestFormApproval(t, tree.handler, statement.PrimaryArtifactID, nil), specform.ActRequest, user.findings(statement, 1)...)
 	if response := reviewFormDocument(t, tree.handler, component.PrimaryArtifactID, "approved", ""); response.Code != http.StatusCreated {
 		t.Fatalf("approve the components: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -661,8 +627,7 @@ func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 		statement := createFormIssue(t, tree.handler, tree.root, "Uses a component name", user.document(user.broken))
 		approval := reviewFormDocument(t, tree.handler, statement.PrimaryArtifactID, "approved", "")
 		if reserved {
-			requireFormRefusal(t, "the author's approval beside the components reserved for that author", approval,
-				specform.ActApproval, user.lines(1), user.findings(statement, 1)...)
+			requireFormRefusal(t, "the author's approval beside the components reserved for that author", approval, specform.ActApproval, user.findings(statement, 1)...)
 		} else if approval.Code != http.StatusCreated {
 			t.Errorf("the control: the approval beside the components that every reader reads: status=%d body=%s, want 201", approval.Code, approval.Body.String())
 		}

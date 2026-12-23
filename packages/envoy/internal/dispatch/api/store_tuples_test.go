@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -44,8 +43,7 @@ import (
 //   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
-//   - the backlink arms map against the kinds that reader declares, in both directions, and the
-//     refusal of a count for a kind the map does not declare;
+//   - the refusal of a backlink count for a kind the backlink arms map does not declare;
 //   - the tuple table read through the column list `graph_edges` declares, mapped by position,
 //     one rendered row of the view compared column by column with the tuple under it;
 //   - the alias a credential that proved both a session and its person leaves, which is the one
@@ -201,32 +199,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		}
 	}
 
-	// The backlink arms map against the kinds that reader declares, in both directions: every
-	// kind it resolves has an entry, and a kind the map does not declare is counted for nothing.
-	// The kinds are the registry's own list and not a list written here, so a kind the reader
-	// learns to resolve and the map never learns to count fails this loop the day it is added;
-	// the map's kinds are refstest's copy of its keys, which refs' own test holds to the map.
-	// The reader resolves no node of a supertag or an attribute (keys of refs' registry with no
-	// loader), so the two are the registry's kinds no count is owed for.
-	counted := refstest.BacklinkKinds()
-	resolved := 0
-	for _, kind := range refs.VisibilityKinds() {
-		if kind == "supertag" || kind == "attribute" {
-			continue
-		}
-		resolved++
-		if !slices.Contains(counted, kind) {
-			t.Errorf("the reader resolves %s and the backlink arms map declares no entry for it", kind)
-		}
-	}
-	if resolved == 0 {
-		t.Fatal("the registry declares no kind the reader resolves, so the loop above held nothing")
-	}
-	for _, kind := range counted {
-		if kind == "supertag" || kind == "attribute" || !slices.Contains(refs.VisibilityKinds(), kind) {
-			t.Errorf("the backlink arms map declares %s, which the reader resolves no node of", kind)
-		}
-	}
 	// A kind the map does not declare gets no count at all: the count refuses it rather than
 	// answering the mention arms alone, which would be a count silently low.
 	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},

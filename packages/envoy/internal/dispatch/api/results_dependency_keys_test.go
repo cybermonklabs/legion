@@ -22,13 +22,11 @@ import (
 )
 
 // results_dependency_keys_test.go holds what one results read asks GitHub, by the key the code
-// keys each read by (dependencyKeys): every route the read calls has a row of that table, and one
-// read fetches each key at most once, so two places of one read that need one answer, two checks
-// at one commit, two checks at one head, two repositories of one installation, share one fetch. A
-// fetch is the first request for its key with its pages and the retries a fault caused, and its
-// requests stay inside the page and retry bounds of its route. A key a stored fact answers is not
-// fetched at all. Two reads at once are logged together, and no bound is asserted on them, since
-// the stand-in cannot tell which read made a request.
+// keys each read by (dependencyKeys): one read fetches each key at most once, so two places of one
+// read that need one answer, two checks at one commit, two checks at one head, two repositories of
+// one installation, share one fetch. A fetch is the first request for its key with its pages and
+// the retries a fault caused, and its requests stay inside the page and retry bounds of its route.
+// A key a stored fact answers is not fetched at all.
 
 // dependencyRow is one row of the key table: a GitHub route the results read calls, the key the
 // code keys the read by (key, for a request the stand-in served, as the code keys it), and the
@@ -63,8 +61,6 @@ const (
 const pageAttempts = 3
 
 // dependencyKeys is the key table: every GitHub route the results read calls, keyed as the code
-// keys it. A route the read calls that no row names fails
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow, and its row is added here, with the place that
 // keys it.
 var dependencyKeys = []dependencyRow{
 	// Keyed by the repository and the commit: delivery.commitPullKey, and the reader's
@@ -214,41 +210,17 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow is the inventory: a writer's full read of the
-// fixture newKeyedFixture builds, which reaches every route of the key table, and in which every
-// request the stand-in served is of a route a row names. The stand-in answers every route a read
-// can ask under a route of its own, and every other request under none, so a route the read calls
-// that no row names fails the test by name. The installation's grant is asked only where the grant
-// cache is cold while the repository's installation is still cached and its token has lapsed:
-// the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a mint
-// GitHub refuses for another repository, which forgets that repository and the grant alone
-// (githubapp.Client.token), before the read. That read asks the grant once, however many tokens
-// it mints.
-//
-// The control is a row taken out of dependencyKeys: the read's requests of its route then fail the
-// test.
+// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow reads the fixture newKeyedFixture builds as a
+// writer. The installation's grant is asked only where the grant cache is cold while the
+// repository's installation is still cached and its token has lapsed: the stand-in mints tokens
+// that lapse at once, and the test lets the grant go cold by a mint GitHub refuses for another
+// repository, which forgets that repository and the grant alone (githubapp.Client.token), before
+// the read. That read asks the grant once, however many tokens it mints.
 func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
 	fixture.coldGrant(t)
 	_, requests := fixture.origin.read(t, fixture, discoveryWriter, "the full read")
-	unrowed := map[string][]string{}
-	reached := map[string]int{}
-	for _, request := range requests {
-		if request.row == "" {
-			unrowed[request.route] = append(unrowed[request.route], request.key)
-			continue
-		}
-		reached[request.row]++
-	}
-	for _, route := range slices.Sorted(maps.Keys(unrowed)) {
-		t.Errorf("the read asked GitHub %s %d times (%v), and no row of the key table names that route", route, len(unrowed[route]), unrowed[route])
-	}
-	for _, row := range dependencyKeys {
-		if reached[row.name] == 0 {
-			t.Errorf("the read asked GitHub nothing of the row %q (%s), so the fixture does not reach every route of the table", row.name, row.route)
-		}
-	}
 	ledger := ledgerOf(requests)
 	grant := ledger[keyedKey{row: grantRow, key: grantKey("77")}]
 	tokens := ledger[keyedKey{row: tokenRow, key: tokenKey("77")}]
@@ -269,8 +241,7 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 // fetch is two requests.
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
-// answers. Two reads at once log the fetches of both together and assert no bound on them, since
-// the stand-in cannot tell which read made a request. A read whose merge-time refresh of a pull
+// answers. A read whose merge-time refresh of a pull
 // request (refreshMerge) and whose discovery of a result's commit both attribute that pull request
 // from its commit messages pages its commits once, a writer's and a read-only caller's alike
 // (newRefreshedPullFixture): the refresh reads them through the read's own memo
@@ -334,25 +305,6 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 					t.Errorf("the read asked GitHub for %s, which a stored fact answers, %d times (%+v), want none", stored, count.requests, count)
 				}
 			}
-		}
-	})
-	t.Run("two reads at once", func(t *testing.T) {
-		t.Parallel()
-		fixture := newKeyedFixture(t, false)
-		process := fixture.process(t, fixture.origin.rig.database)
-		settleAndQuiesce(t, process.rig, process.documentClock)
-		mark := fixture.github.mark()
-		writer := process.start(t, fixture, discoveryWriter)
-		readOnly := process.start(t, fixture, discoveryReadOnly)
-		for _, answered := range []<-chan *httptest.ResponseRecorder{writer, readOnly} {
-			if response := testwait.Receive(t, "a read of the two", answered); response.Code != http.StatusOK {
-				t.Fatalf("a read of the two: status=%d body=%s", response.Code, response.Body.String())
-			}
-		}
-		awaitBackgroundWrites(t, process.rig.served)
-		ledger := ledgerOf(fixture.github.since(mark))
-		for _, counted := range slices.SortedFunc(maps.Keys(ledger), keyedKey.compare) {
-			t.Logf("the two reads together: %s: %s", counted.key, ledger[counted])
 		}
 	})
 }

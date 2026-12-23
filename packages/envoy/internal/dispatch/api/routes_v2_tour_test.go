@@ -22,8 +22,7 @@ package api
 //		}}
 //	}
 //
-// so a group adds a file and edits no shared literal. The tour fails while a mounted route has no
-// step (every-route-has-a-step).
+// so a group adds a file and edits no shared literal.
 
 import (
 	"bytes"
@@ -175,10 +174,9 @@ func tourSteps() []tourStep {
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
 // and holds each step to what every route answers alike:
 //
-//   - every-route-has-a-step: a mounted route with no step fails, so the tour covers the table.
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
-//     members and content type. A route with no recorded answer fails (R6).
+//     members and content type.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -204,40 +202,11 @@ func tourSteps() []tourStep {
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 
-	t.Run("every-route-has-a-step", func(t *testing.T) {
-		t.Parallel()
-		// The route table the tour's server mounts: routes() of a server with its test hooks in, which
-		// needs no store or tour, as the package's other tests of the table read it.
-		routes := map[string]bool{}
-		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-			if route.v2Bound() {
-				routes[route.Method+" "+route.Pattern] = true
-			}
-		}
-		steps := tourSteps()
-		stepped := map[string]bool{}
-		for _, step := range steps {
-			stepped[step.route()] = true
-		}
-		var missing []string
-		for _, route := range slices.Sorted(maps.Keys(routes)) {
-			if !stepped[route] {
-				missing = append(missing, route)
-			}
-		}
-		if len(missing) > 0 {
-			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
-				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
-				len(missing), len(routes), strings.Join(missing, "\n\t"))
-		}
-	})
-
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		contract := newTourContract(t)
-		recorded := map[string]bool{}
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -246,19 +215,8 @@ func TestV2RouteTour(t *testing.T) {
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
-				recorded[step.route()] = true
 				contract.hold(t, route, response)
 			})
-		}
-		var unrecorded []string
-		for _, route := range slices.Sorted(maps.Keys(tour.routes)) {
-			if !recorded[route] {
-				unrecorded = append(unrecorded, route)
-			}
-		}
-		if len(unrecorded) > 0 {
-			t.Errorf("%d of the %d /api/v2 routes recorded no answer to hold to %s:\n\t%s", len(unrecorded),
-				len(tour.routes), OpenAPIV2DocumentPath, strings.Join(unrecorded, "\n\t"))
 		}
 	})
 

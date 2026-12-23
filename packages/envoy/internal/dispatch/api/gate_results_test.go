@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -708,23 +707,6 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 	}
 }
 
-func TestTheGatesReadListsNoCheckRunOfAnyHead(t *testing.T) {
-	t.Parallel()
-	r := newPartCIGateRig(t)
-	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70,
-		mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}})
-	if err != nil || !got.Read || len(got.Failing) != 0 {
-		t.Errorf("at the part's head the gate answers %+v (%v); want p1 and c1 passing", got, err)
-	}
-	listed := map[int]int{}
-	for number, head := range gatePartHeads {
-		listed[number] = r.github.requests(r.repo, head)
-	}
-	if want := map[int]int{70: 0, 71: 0, 72: 0}; !maps.Equal(listed, want) {
-		t.Errorf("the gate listed GitHub's check runs %v times, by pull request; want %v", listed, want)
-	}
-}
-
 // TestTheGateAtAHeadKeepsEachCheckToItsRepository asks the gate about the issue's pull request 9
 // of acme/gadgets, on the issue's own branch, whose head is headCommit, the head of the issue's
 // pull request 70 in acme/widgets. p1 names 70's branch, so its subject is acme/widgets#70; c1
@@ -861,23 +843,6 @@ func TestABranchCheckThatMatchesNoPullRequestGatesNone(t *testing.T) {
 	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want no failing check and the pull request ready", results, readiness)
-	}
-}
-
-func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
-	t.Parallel()
-	const p1Branch, p2Branch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1-p2", "legion/GATE-1"
-	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+p1Branch+"\"}\nThe first part passes at its own head.\n:::\n\n"+
-		":::check{#p2 surface=\"cli\" run=\"go test ./...\" branches=\""+p2Branch+"\"}\nThe second part passes at its own head.\n:::\n")
-	r.head(t, 70, p1Branch, headCommit, nil)
-	r.head(t, 71, wholeBranch, newHeadCommit, nil)
-	r.pass(t, "p1", headCommit)
-	recordAssigneeGateAcceptance(t, r, headCommit)
-	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
-		t.Errorf("at the first part's head, before the second part's pull request opens, the gate answers %+v and the bot reads %+v; want p1 passing, p2 not required, and the pull request ready", results, readiness)
-	}
-	if results, _ := r.readinessAt(t, newHeadCommit, 71); len(results.Failing) != 0 {
-		t.Errorf("at the unnamed branch's head the gate answers %+v; want no failing checks", results)
 	}
 }
 

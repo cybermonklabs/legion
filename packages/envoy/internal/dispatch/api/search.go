@@ -368,27 +368,6 @@ func searchWrittenFilter(written string, window searchWindow) string {
 	return filter
 }
 
-// searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
-// beside it so that it can be ranked, read and measured on its own: it is a small part of the
-// cost of every statement that unions it, and a cost that small is legible only when the arm is
-// read apart from theirs.
-//
-// It reads document_search (migration 20261101182447), one row per document holding its latest
-// version's vector under a GIN index, rather than a lateral over artifact_versions: that table's
-// search column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index
-// build a long lock), so an arm reading it tests every document's
-// latest version in turn. The rows are the same ones - 20261101182454's trigger holds
-// document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
-// document an earlier build's delete marked, whose document_search row stays.
-//
-// The text carries no newline of its own at either end: searchKeywordLegs joins it to its
-// neighbours with the union the arms are separated by, and a caller running the arm by itself
-// wraps it in a select of its own.
-func searchDocumentKeywordLeg(rank func(searchColumn string) string) string {
-	return searchDocumentKeywordLegIn(rank, searchOneProject, searchSince)
-}
-
 // searchDocumentKeywordLegIn is searchDocumentKeywordLeg narrowed by projects (searchProjectScope)
 // and by window.
 func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects searchProjectScope, window searchWindow) string {

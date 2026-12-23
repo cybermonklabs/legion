@@ -149,17 +149,6 @@ func newNoonHubClock() *fakeHubClock {
 	return &fakeHubClock{on: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(offset) })}
 }
 
-// newBehindHubClock is a fakeHubClock that reads the wall clock less behind, on real timers, as
-// newNoonHubClock does from noon, and move sets its reading d further on, firing nothing: a row
-// whose hub must run behind the wall clock the GET route reads, and whose next read is a minute
-// on.
-func newBehindHubClock(behind time.Duration) (c *fakeHubClock, move func(d time.Duration)) {
-	var shift atomic.Int64
-	shift.Store(int64(-behind))
-	c = &fakeHubClock{on: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(shift.Load())) })}
-	return c, func(d time.Duration) { shift.Add(int64(d)) }
-}
-
 // newStillHubClock is a fakeHubClock standing still at noon UTC until the test moves it.
 func newStillHubClock() *fakeHubClock {
 	fake := clocktest.New(noonToday())
@@ -2971,33 +2960,6 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	if !slices.Equal(days, want.Days) {
 		t.Fatalf("after midnight the delta's days = %v, GET /pipeline answers %v", days, want.Days)
 	}
-}
-
-func TestAPresetRecomputeWhereOnlyTheWindowMovedSendsNothing(t *testing.T) {
-	t.Parallel()
-	rig := newStillHubRig(t, nil)
-	seedHubSettings(t, rig.database)
-	// A pull request of another repository, merged before the window: no view shows it, but a change
-	// to it is before the timeline's end, so it recomputes the view.
-	old := hubPR(1, rig.clock.Now().Add(-30*24*time.Hour))
-	old.Repo, old.URL = "acme/other", "https://github.com/acme/other/pull/1"
-	upsertPR(t, rig.database, old)
-	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
-	conn.snapshot(t, "p")
-	// The recompute the relay's feed asked for (applyFeed) runs out first, so the change recompute
-	// waited for below is the change's. Each move of the clock moves the preset's window with it,
-	// so both recomputes answer a window moved since the snapshot.
-	rig.settlePastQuiet(t)
-
-	start := rig.mark()
-	old.Title = "feat: a title no view shows"
-	upsertPR(t, rig.database, old)
-	rig.passQuiet(t)
-	rig.waitFor(t, start, "the recompute of the change", func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && note.cause == deliveryCauseChange
-	})
-	rig.requireNothingSentPastQuiet(t, conn, "a recompute whose window alone moved")
 }
 
 func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {

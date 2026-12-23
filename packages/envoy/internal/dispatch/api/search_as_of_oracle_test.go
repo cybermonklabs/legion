@@ -1547,13 +1547,6 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaym
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
 }
 
-// cutReadResponse runs statement under the meaning scan's settings and reads its rows through the
-// production scanner. offset is the page's offset, which the scanner records and does not apply.
-func cutReadResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int) displaymodel.SearchResponse {
-	t.Helper()
-	return cutScanResponse(t, database, statement, offset, nil)
-}
-
 // cutScanResponse is cutReadResponse, with the statement's rows handed to the scanner through
 // trailing where it is not nil, which keeps their last column from the scanner.
 func cutScanResponse(t *testing.T, database *store.Store, statement explaintest.Statement, offset int, trailing *cutTrailingRows) displaymodel.SearchResponse {

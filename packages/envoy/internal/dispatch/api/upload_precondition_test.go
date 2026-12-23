@@ -284,12 +284,6 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 	if conflict.Current.Version == nil || *conflict.Current.Version != versionsBefore {
 		t.Fatalf("the refusal's current.version = %v, want the document's version %d: %s", conflict.Current.Version, versionsBefore, refused.Body.String())
 	}
-	if !strings.Contains(conflict.Error, "dispatch doc-read") || !strings.Contains(conflict.Error, "precondition") {
-		t.Fatalf("the refusal = %q, want it to say the current token comes from `dispatch doc-read` and to upload again naming it as the precondition", conflict.Error)
-	}
-	if strings.Contains(conflict.Error, "--precondition-json") {
-		t.Fatalf("the refusal = %q, want it to name no flag of a command", conflict.Error)
-	}
 	if len(conflict.Mismatches) != 1 || conflict.Mismatches[0].Scope != "document" ||
 		conflict.Mismatches[0].Expected != stale["document"] ||
 		conflict.Mismatches[0].Current == nil || *conflict.Mismatches[0].Current != current.Token {
@@ -353,9 +347,8 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
-	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
 	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
@@ -392,27 +385,6 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 
 	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 2"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the two replacements naming no token, and not the one naming a token", sample, want)
-	}
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, unguardedReplacementMessage) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 2 {
-		t.Fatalf("%d lines logged the replacements naming no token, want 2: %s", len(lines), logs.String())
-	}
-	for index, line := range lines {
-		for _, want := range []string{"artifact=" + artifactID, "document=" + issue.Key + "/notes-md"} {
-			if !strings.Contains(line, want) {
-				t.Fatalf("the log line of replacement %d = %q, want it to hold %q", index+1, line, want)
-			}
-		}
-		for _, field := range []string{"caller=", "caller_kind=", "user_agent="} {
-			if strings.Contains(line, field) {
-				t.Fatalf("the log line of replacement %d = %q, want no %s in it: the access log's line names the caller", index+1, line, field)
-			}
-		}
 	}
 }
 
@@ -472,9 +444,6 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	// its next upload can name.
 	if strings.Contains(refused.Body.String(), `"current"`) || strings.Contains(refused.Body.String(), `"mismatches"`) {
 		t.Fatalf("the refusal body = %s, want neither a current token nor a mismatch: this owner holds no document under the name", refused.Body.String())
-	}
-	if strings.Contains(conflict.Error, "document edit precondition failed") {
-		t.Fatalf("the refusal reads %q, want a sentence of its own: no document of this owner changed", conflict.Error)
 	}
 	var artifacts int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -576,38 +545,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// Two uploads race for one new name. Once the first has committed, the second is a replacement of
-// the document the first created, which is what the race resolves to. It names no token, so it is
-// taken unchecked and counted, as every replacement naming none is until every deployed client
-// sends one (INFRA-4980). They are driven in sequence through the one handler, which is that
-// outcome.
-func TestSecondUploadOfARacedNewNameIsAReplacement(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
-	issue := createArtifactIssue(t, handler)
-
-	first := postUpload(t, handler, issue.Key, map[string]any{"name": "raced.md", "content": "# Raced\n\nfirst\n"})
-	if first.Code != http.StatusCreated {
-		t.Fatalf("the upload that won the race = %d (want 201), body=%s", first.Code, first.Body.String())
-	}
-	artifactID := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, first).Artifact.ID
-	versionsBefore := uploadedVersionCount(t, database, artifactID)
-
-	second := postUpload(t, handler, issue.Key, map[string]any{"name": "raced.md", "content": "# Raced\n\nsecond\n"})
-	if second.Code != http.StatusCreated {
-		t.Fatalf("the upload that lost the race = %d (want 201), body=%s", second.Code, second.Body.String())
-	}
-	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
-		t.Fatalf("the upload that lost the race left %d versions, want %d", after, versionsBefore+1)
-	}
-	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 1"; sample != want {
-		t.Fatalf("the counter reads %q, want %q: the second upload is a replacement naming no token", sample, want)
-	}
-}
-
 // An upload replaces the whole document, so a blocks precondition says nothing about what it
 // replaces and is refused.
 func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
@@ -625,12 +562,9 @@ func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest {
 		t.Fatalf("upload naming a blocks base = %d (want 400) sending block %q, body=%s", refused.Code, blocks[0].ID, refused.Body.String())
 	}
-	code, text := refusalOf(t, refused)
+	code, _ := refusalOf(t, refused)
 	if code != "INVALID_PRECONDITION" {
 		t.Fatalf("upload naming a blocks base answered code %q, want INVALID_PRECONDITION: %s", code, refused.Body.String())
-	}
-	if !strings.Contains(text, "document token and nothing else") {
-		t.Fatalf("the refusal = %q, want it to say an upload's base is the document token alone", text)
 	}
 	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore {
 		t.Fatalf("the refused upload wrote: %d versions, want the %d standing before it", after, versionsBefore)

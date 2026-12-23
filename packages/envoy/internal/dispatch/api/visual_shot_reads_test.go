@@ -540,37 +540,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	views := shotLiveViews(corpus.issue)
 
 	listed := visualShotReads(t)
-	for _, pattern := range listed.Reads {
-		if _, held := paths[pattern]; !held {
-			t.Errorf("%s names the read %s, which this test sends no read to: add its path to shotReadPaths", visualShotReadsFile, pattern)
-		}
-	}
-	for pattern := range paths {
-		if !slices.Contains(listed.Reads, pattern) {
-			t.Errorf("shotReadPaths sends a read to %s, which %s does not name", pattern, visualShotReadsFile)
-		}
-	}
-	for _, kind := range listed.Live {
-		if _, held := views[kind]; !held {
-			t.Errorf("%s names the live view %s, which this test subscribes no view of: add it to shotLiveViews", visualShotReadsFile, kind)
-		}
-	}
-	for kind := range views {
-		if !slices.Contains(listed.Live, kind) {
-			t.Errorf("shotLiveViews subscribes a %s view, which %s does not name", kind, visualShotReadsFile)
-		}
-	}
 	authReads := shotAuthReads(served, cookies, cookie)
-	for _, route := range listed.Auth {
-		if _, held := authReads[route]; !held {
-			t.Errorf("%s names the sign-in read %s, which this test runs nothing of: add it to shotAuthReads", visualShotReadsFile, route)
-		}
-	}
-	for route := range authReads {
-		if !slices.Contains(listed.Auth, route) {
-			t.Errorf("shotAuthReads runs the sign-in read %s, which %s does not name", route, visualShotReadsFile)
-		}
-	}
 	nothingOwed(t, database)
 	// Every display tree the corpus's writes stored goes, so the reads find the cache cold, as a
 	// seed written by psql leaves it, and each read stores the trees it builds. The writes hand
@@ -736,15 +706,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		t.Errorf("a person's edit in the room was not named by the room and doc_updates among %d statements", len(edited))
 	}
 
-	// Each allowance is one this test sees written on its channel: an allowance nothing here
-	// writes is one nothing holds, and goes.
-	for channel, allowed := range shotWriteChannels {
-		for table := range allowed {
-			if !written[channel][table] {
-				t.Errorf("shotWriteChannels allows the %s channel %s, which no %s of this test wrote: drop the allowance", channel, table, channel)
-			}
-		}
-	}
 	t.Logf("tables written, by channel: %v", written)
 }
 

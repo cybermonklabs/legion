@@ -142,21 +142,6 @@ func TestUploadArtifactJSONIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 }
 
-func TestPrimaryRoutesAreGone(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createArtifactIssue(t, handler)
-
-	for _, target := range []string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/primary",
-		"/api/v1/issues/" + issue.Key + "/artifacts/spec/primary",
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, target, map[string]any{}, "alice")
-		if response.Code != http.StatusNotFound {
-			t.Fatalf("primary route %s: status=%d body=%s, want 404", target, response.Code, response.Body.String())
-		}
-	}
-}
 func TestUploadArtifactJSONCreatesNextVersion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

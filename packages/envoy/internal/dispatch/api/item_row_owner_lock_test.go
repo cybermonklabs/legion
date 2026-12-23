@@ -36,11 +36,7 @@ import (
 //
 // The table is the point. A serving writer of an item row is covered by adding a row that names
 // it and drives it - a route through its handler, a command through its function - not by writing
-// another reason into another test. Every writer the census names is placed: it is a row here, or
-// it is named in itemRowLockNoRow, this table's gap map, with why it has none. The gap map and
-// TestTheLockTablePlacesEveryWriterTheCensusNames, which holds the two lists to the census and to
-// each other, live in item_writer_census_test.go, since they read names alone; a census entry
-// added or renamed on one side alone reds there rather than leaving this table quietly stale.
+// another reason into another test.
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
@@ -95,8 +91,7 @@ type itemRowLockCase struct {
 	name string
 	// file and function are the writer this row drives, spelled as the census spells it
 	// (itemwriters.ItemRowWriters): the path within the module, and the function within that
-	// file. They are read, not only printed - TestTheLockTablePlacesEveryWriterTheCensusNames
-	// looks the pair up in the census - so a writer renamed on one side alone reds there.
+	// file.
 	file     string
 	function string
 	// ready stands up a server of this row's own, seeds what the writer needs and readies the
@@ -114,8 +109,7 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 // writer added to the census is added here too, as a row of its own. A route's row names the
 // function that writes its row, which the route's handler runs (writeComment, writeAskEdit).
 // Those that write inside a transaction their caller opened rest on that caller's lock, which no
-// row here drives; the gap map (itemRowLockNoRow) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
+// row here drives.
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
@@ -237,8 +231,8 @@ var itemRowLockTable = []itemRowLockCase{
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
 //
-// The census is the other half of this: it names every writer, this proves the lock of the
-// writers it lists, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
+// The census is the other half of this: it names every writer, and this proves the lock of the
+// writers it lists.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {

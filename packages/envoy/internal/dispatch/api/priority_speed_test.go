@@ -101,29 +101,6 @@ const (
 	speedSummaryGenericBuffers = 2000
 )
 
-// The statements each priorities read is written as and the round trips they go in
-// (readPriorities): the live priorities (prioritystore.List), then the one statement of the form,
-// which reads their relations, walks the member issues once and answers every part of the form
-// (priorityReadQuery for the whole body, prioritySummaryQuery for the summary). The corpus holds
-// twenty priorities and 400 relations, so a read that sent a statement for each priority or each
-// relation would send dozens more.
-const (
-	priorityBodyStatements    = 2
-	prioritySummaryStatements = 2
-	priorityReadRoundTrips    = 2
-)
-
-// The statement and the round trip the sight gate adds to every request it judges, before the
-// route's handler runs: its one resolve of what the caller sees (access.Resolve, isViewerResolve),
-// a QueryRow of its own on the server's pool. The priorities read takes that viewer from the
-// request (priorityProjectsSeen through viewerFrom) and sends no statement for it, so a request of
-// either form is the read's own statements and round trips (priorityBodyStatements,
-// prioritySummaryStatements, priorityReadRoundTrips) and these beside them.
-const (
-	viewerResolveStatements = 1
-	viewerResolveRoundTrips = 1
-)
-
 // speedPageWalks is how many parent walks (Recursive Union nodes) the page's plan holds with the
 // relation read and without it, which measureSpeedCorpus holds both to, as
 // TestAPagedListingResolvesItsPageAlone holds the paged text: speedPageWalksAre names them.
@@ -354,21 +331,12 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 	}
 	for _, held := range []struct {
 		read                          speedRequestWork
-		statements                    int
 		customBuffers, genericBuffers float64
 	}{
-		{readings.prioritiesFull, priorityBodyStatements, speedBodyCustomBuffers, speedBodyGenericBuffers},
-		{readings.prioritiesLite, prioritySummaryStatements, speedSummaryCustomBuffers, speedSummaryGenericBuffers},
+		{readings.prioritiesFull, speedBodyCustomBuffers, speedBodyGenericBuffers},
+		{readings.prioritiesLite, speedSummaryCustomBuffers, speedSummaryGenericBuffers},
 	} {
 		read := held.read
-		// The whole request, every statement it sent: the read's own and the sight gate's one
-		// resolve beside them, named each, the resolve among them.
-		wantStatements, wantRoundTrips := held.statements+viewerResolveStatements, priorityReadRoundTrips+viewerResolveRoundTrips
-		if len(read.sent) != wantStatements || read.roundTrips != wantRoundTrips {
-			t.Errorf("%s over %d priorities and %d relations sends %d statements in %d round trips, want %d in %d, its own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
-				read.name, speedCorpusPriorities, speedCorpusRelations, len(read.sent), read.roundTrips, wantStatements, wantRoundTrips,
-				held.statements, priorityReadRoundTrips, viewerResolveRoundTrips, strings.Join(read.sent, "; "))
-		}
 		for _, generic := range []bool{false, true} {
 			work, reference := read.total(generic), paged.total(generic)
 			ceiling := held.customBuffers

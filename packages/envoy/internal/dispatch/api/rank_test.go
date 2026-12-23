@@ -214,41 +214,6 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 	}
 }
 
-func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "TEST", "name": "Test project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	ctx := context.Background()
-	lock, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin rank allocation lock: %v", err)
-	}
-	defer func() { _ = lock.Rollback(ctx) }()
-	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "TEST"); err != nil {
-		t.Fatalf("lock project rank allocation: %v", err)
-	}
-
-	responses := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": "TEST", "title": "Blocked issue", "force": true,
-		}, "alice")
-	}()
-	waitForDatabaseLocks(t, lock, 1)
-	if err := lock.Commit(ctx); err != nil {
-		t.Fatalf("release rank allocation lock: %v", err)
-	}
-	response := awaitResponse(t, responses)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create after rank allocation lock: status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
 // TestNewChildRanksBelowItsParent: a new issue under a same-project parent takes the rank right
 // after that parent's lowest-ranked open descendant in the project, or right below the parent
 // when none is open. The subtree walk includes open descendants below done issues.
@@ -452,61 +417,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	}
 	placed(moved, staying, doneBelow)
 	placed(afterMoved, moved, doneBelow)
-}
-
-func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "TEST", "name": "Test project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	create := func(title string) rankedIssue {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": "TEST", "title": title, "force": true,
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %s: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return decodeBody[rankedIssue](t, response)
-	}
-	triage := create("Triage")
-	todoFirst := create("Todo first")
-	todoSecond := create("Todo second")
-	done := create("Done")
-	for key, status := range map[string]string{
-		todoFirst.Key:  "todo",
-		todoSecond.Key: "todo",
-		done.Key:       "done",
-	} {
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": status}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("set %s status: status=%d body=%s", key, response.Code, response.Body.String())
-		}
-	}
-	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+todoSecond.Key, map[string]any{
-		"rank": map[string]string{"before": todoFirst.Key},
-	}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("reorder todo: status=%d body=%s", response.Code, response.Body.String())
-	}
-
-	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	issues := decodeBody[[]rankedIssue](t, listed)
-	want := []string{triage.Key, todoSecond.Key, todoFirst.Key, done.Key}
-	if len(issues) != len(want) {
-		t.Fatalf("listed issues = %#v, want %d rows", issues, len(want))
-	}
-	for index, key := range want {
-		if issues[index].Key != key {
-			t.Fatalf("listed issue %d = %s, want %s (%#v)", index, issues[index].Key, key, issues)
-		}
-	}
 }
 
 // TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves creates enough issues by

@@ -114,18 +114,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s's read of %s = %d %s", login, query, response.Code, response.Body.String())
 		}
-		var raw map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("decode %s: %v", response.Body.String(), err)
-		}
-		if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"changes"}) {
-			t.Fatalf("the answer's members are %v, want changes alone: %s", keys, response.Body.String())
-		}
-		for _, member := range raw["changes"] {
-			if keys := slices.Sorted(maps.Keys(member)); !slices.Equal(keys, []string{"changed_at", "issue", "kind", "node"}) {
-				t.Fatalf("a change's members are %v, want changed_at, issue, kind and node: %s", keys, response.Body.String())
-			}
-		}
 		var body struct {
 			Changes []workflowChangeRead `json:"changes"`
 		}

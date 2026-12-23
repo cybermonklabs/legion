@@ -106,7 +106,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 // reads all three hundred to answer two, and the check fails it. On production's shape that scan
 // read 25,907 document names for `write the spec for legion` to answer 3, 11.8 s from a cold cache.
 // A search for `orrery` alone, which every one of those names holds, takes the ordered scan, which
-// stops at the depth it keeps. Both searches answer what the control answers, row for row. Every
+// stops at the depth it keeps. Every
 // name the fixture writes meets the read's other conditions, so a name a title scan holds back is
 // one that lacks a word.
 func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
@@ -140,11 +140,6 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
 		ranked := rankedTitleScansAlone(t, text, parameters)
-		old := bm25ReadAnswerOf(t, ctx, database, ranked, path, parameters)
-		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
-			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
-			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
-		}
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {

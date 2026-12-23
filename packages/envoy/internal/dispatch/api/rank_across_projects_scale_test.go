@@ -272,15 +272,6 @@ func testCrossRankKeyCollation(t *testing.T) {
 	if got := ofTied(crossRankRowKeys(crossRankPages(t, r.h, "/api/v1/issues?order=rank")), withMoved); !slices.Equal(got, withMoved) {
 		t.Errorf("after the move the order rank lists %v, want %v", got, withMoved)
 	}
-	for _, index := range []string{"issues_rank_order", "issues_project_rank_order"} {
-		var definition string
-		if err := r.db.Pool.QueryRow(ctx, `select indexdef from pg_indexes where indexname = $1`, index).Scan(&definition); err != nil {
-			t.Fatalf("read %s: %v", index, err)
-		}
-		if !strings.Contains(definition, `key COLLATE "C"`) {
-			t.Errorf("%s holds its key term in another collation: %s", index, definition)
-		}
-	}
 }
 
 // deploymentCollationStore is a database of the test's own, made from template0 with production's

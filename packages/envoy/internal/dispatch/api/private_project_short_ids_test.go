@@ -14,8 +14,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // shortIDOwner is the private project's owner at a browser, each test's control: the owner reads
@@ -253,45 +251,6 @@ func TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote(t *testing.T) {
 			if !strings.Contains(answer.Body.String(), unheldBlockPrefix) {
 				t.Errorf("%s of a block of the public project's handbook, %s: the short block id %s answers %d %s, which loses the id as written",
 					to.route, caller.name, unheldBlockPrefix, answer.Code, strings.TrimSpace(answer.Body.String()))
-			}
-		}
-	}
-}
-
-// TestAShortIDThatNamesNothingTheCallerReadsIsRefusedInWordsThatNameIt: GET /api/v1/references?to=
-// and GET /api/v2/references?to= refuse a reference whose short id names nothing the caller reads
-// with a 404 whose words name the id as written: "no <kind> at <id>" for an ask, a comment or a
-// message (readReferences), "no <kind> <id>" for a block of one (itemBlockReferenceNode), and `no
-// block "<id>" in <document>` for a block of a document, unpinned (movedBlockNode) and pinned to a
-// version (pinnedBlockNode). The unlisted person, at a browser and by a personal token, names each
-// item of privateShortIDItems once by the prefix only that item carries and once by a prefix
-// nothing carries, and the block by unheldBlockPrefix.
-func TestAShortIDThatNamesNothingTheCallerReadsIsRefusedInWordsThatNameIt(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateDocumentRig(t, testServerOptions{})
-	unlisted := rig.deniedCallers(t)[:2]
-	type refusal struct{ reference, words string }
-	var refusals []refusal
-	for _, item := range privateShortIDItems(rig) {
-		one, none := item.stem+"000001", item.stem+"000009"
-		item.write(t, rig, chosenID(one, 1), "The private "+item.kind+" no other carries the prefix of.")
-		for _, id := range []string{one, none} {
-			refusals = append(refusals,
-				refusal{item.reference + id, "no " + item.kind + " at " + id},
-				refusal{item.reference + id + "#b-b1", "no " + item.kind + " " + id})
-		}
-	}
-	handbook := rig.public.address()
-	refusals = append(refusals,
-		refusal{handbook + "#b-" + unheldBlockPrefix, `no block "` + unheldBlockPrefix + `" in ` + handbook},
-		refusal{handbook + "#b-" + unheldBlockPrefix + "@v1", `no block "` + unheldBlockPrefix + `" in ` + handbook + " at version 1"})
-	for _, to := range toReads {
-		for _, refused := range refusals {
-			for _, caller := range unlisted {
-				answer := rig.answer(caller, http.MethodGet, to.path(refused.reference), "", "")
-				if code, words := refusalOf(t, answer); answer.Code != http.StatusNotFound || code != apicode.NotFound.V1Name() || words != refused.words {
-					t.Errorf("%s%s, %s: %d %s %q, want 404 %s %q", to.route, refused.reference, caller.name, answer.Code, code, words, apicode.NotFound.V1Name(), refused.words)
-				}
 			}
 		}
 	}

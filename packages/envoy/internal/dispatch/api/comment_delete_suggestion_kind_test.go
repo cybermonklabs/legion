@@ -314,9 +314,6 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 				"body": "Say this instead.", "anchor": anchor, "suggestion": map[string]string{"replace_with": "slow"},
 			}, "alice")
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != test.kind {
-				t.Fatalf("the row stores the kind %q (stored %t), want %q", kind, stored, test.kind)
-			}
 			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("read comment: status=%d body=%s", response.Code, response.Body.String())
@@ -529,9 +526,6 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 				t.Fatalf("%s the suggestion: status=%d body=%s", action, decided.Code, decided.Body.String())
 			}
 
-			if kind, stored := storedSuggestionKind(t, database, comment.ID); !stored || kind != "insert" {
-				t.Errorf("the row stores the kind %q after the %s (stored %t), want insert", kind, action, stored)
-			}
 			// The decision answers the comment itself (newShapedComment), and the read wraps it in
 			// "comment" (commentRead), beside its replies.
 			answered := decodeBody[struct {

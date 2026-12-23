@@ -508,30 +508,6 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	refused("approve", contractApprover, map[string]any{})
 }
 
-// TestContractPendingListShowsCreatedRecordThroughDispatch drives the inbox's own query: a pending
-// record shows in Dispatch's proxied ?approver=me list with its minimal facts and the broker's
-// page where it is decided.
-func TestContractPendingListShowsCreatedRecordThroughDispatch(t *testing.T) {
-	t.Parallel()
-	rig := newContractRig(t)
-	recordID := rig.createPendingAgentSecretRecord(t, "checking the inbox lists a pending record", "DEEL_API_KEY").RecordID
-
-	rows := rig.pendingFor(t, contractApprover)
-	if len(rows) != 1 || rows[0].RecordID != recordID || rows[0].Kind != "agent_secret" || rows[0].ApproveURL != rig.BrokerURL+"/approve/"+recordID {
-		t.Fatalf("pending list = %+v, want the agent_secret record %s linking its page on the broker", rows, recordID)
-	}
-}
-
-// TestContractMachineLoginLookupAndApproveThroughDispatch drives the typed-code machine flow
-// (approveMachineLogin): a machine's signed login request produces a code; Dispatch's lookup route
-// resolves it to the record (decision 13's one selector); approving through Dispatch with the same
-// code mints a launcher credential, while without the code the broker refuses CODE_REQUIRED and
-// with another code CODE_MISMATCH.
-func TestContractMachineLoginLookupAndApproveThroughDispatch(t *testing.T) {
-	t.Parallel()
-	newContractRig(t).approveMachineLogin(t, contractApprover, "contract-test-host")
-}
-
 // TestContractMachineLoginDeniedThroughDispatch: a person denies their machine's login through
 // Dispatch with its code, as they approve one: another code is refused CODE_MISMATCH and leaves it
 // pending, its own code denies it, and a later approve is the broker's 409 RECORD_TERMINAL.

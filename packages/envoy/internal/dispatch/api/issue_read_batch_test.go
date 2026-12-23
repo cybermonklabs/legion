@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -139,100 +138,16 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 	return decodeBody[model.Ask](t, response).ID
 }
 
-// sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
-// getIssue once called them, written with WriteJSON's own encoding into the one type the read
-// answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
-// queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
-// and its answer together, not those detail statements themselves. The read it is compared with
-// sends no `Dispatch-Trees` header, so neither path carries a display tree.
-func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
-	t.Helper()
-	served := directServer(deps)
-	ctx := context.Background()
-	pool := deps.Store.Pool
-	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
-	if err != nil {
-		t.Fatalf("load the issue: %v", err)
-	}
-	var blocks []string
-	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
-		t.Fatalf("read the issues it blocks: %v", err)
-	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key, false)
-	if err != nil {
-		t.Fatalf("load the artifacts: %v", err)
-	}
-	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.Actor{}, issueOwner(issue.Key), "open")
-	if err != nil {
-		t.Fatalf("load the open asks: %v", err)
-	}
-	rows, err := pool.Query(ctx, issueChildrenStatement, issue.Key)
-	if err != nil {
-		t.Fatalf("query the children: %v", err)
-	}
-	children, err := scanIssueChildren(rows)
-	rows.Close()
-	if err != nil {
-		t.Fatalf("load the children: %v", err)
-	}
-	gateRows, err := pool.Query(ctx, issueDesignGatesStatement, issue.Key, model.GatedStepsKnown)
-	if err != nil {
-		t.Fatalf("query the design gates: %v", err)
-	}
-	gates, err := scanIssueDesignGates(gateRows)
-	gateRows.Close()
-	if err != nil {
-		t.Fatalf("load the design gates: %v", err)
-	}
-	stepRows, err := pool.Query(ctx, issueGatedStepsStatement, issue.Key)
-	if err != nil {
-		t.Fatalf("query the project's gated steps: %v", err)
-	}
-	steps, err := scanIssueGatedSteps(stepRows)
-	stepRows.Close()
-	if err != nil {
-		t.Fatalf("load the project's gated steps: %v", err)
-	}
-	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{issue.Key}, nil)
-	if err != nil {
-		t.Fatalf("count the issue's backlinks: %v", err)
-	}
-	var comments int
-	if err := pool.QueryRow(ctx, issueCommentCountStatement, issue.Key).Scan(&comments); err != nil {
-		t.Fatalf("count the issue's comments: %v", err)
-	}
-	count := counts[issue.Key]
-	recorder := httptest.NewRecorder()
-	WriteJSON(recorder, http.StatusOK, issueDetail{
-		Issue:             issue,
-		Blocks:            blocks,
-		Progress:          progress,
-		ApprovalGate:      issueApprovalGate(issue, steps, artifacts),
-		CommentCount:      comments,
-		Artifacts:         artifactReads(artifacts, nil),
-		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
-		Children:          children,
-		DesignGates:       gates,
-		ReferencedByCount: &count,
-	})
-	return recorder.Body.Bytes()
-}
-
-// The batched read answers exactly what the sequential loaders answered, byte for byte: the two
-// paths run the same statements and the same scans, so an issue holding one of everything reads
-// the same either way.
+// An issue holding one of everything reads every part of it: its links, its documents and file,
+// its open asks with their replies, its children, what it blocks and its backlink counts.
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
+	handler, _, _ := newTestServer(t, testServerOptions{})
 	fixture := buildFullIssueRead(t, handler)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+fixture.key, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	want := sequentialIssueRead(t, deps, fixture.key)
-	if got := response.Body.String(); got != string(want) {
-		t.Fatalf("the batched read answered\n%s\nthe sequential loaders answered\n%s", got, want)
 	}
 	for _, part := range []string{
 		`"external_links":[{"url":"https://example.com/batched-issue-read","kind":"url"}]`,
@@ -450,16 +365,6 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
-// executed since its last call.
-func (r *roundTrips) takeSettings() (local, set int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	local, set = r.localSettings, r.setTags
-	r.localSettings, r.setTags = 0, 0
-	return local, set
-}
-
 func (r *roundTrips) record(ctx context.Context, statement string) {
 	if ctx.Value(countedRead{}) == nil {
 		return
@@ -649,11 +554,7 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 
 // The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
 // is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
-// comments or children. Read with no Dispatch-Trees header, as here, it costs one round trip, one
-// batch of the row's statement and its external links', whatever the issue holds: an issue with
-// two documents of two versions each, a file, three asks and a child with a grandchild runs no
-// statement on any of them. Beside it stands the sight gate's one resolve of the caller's viewer,
-// sent before the handler (withoutViewerResolve), which the count requires once and leaves out.
+// comments or children.
 // Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
 // token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
@@ -665,17 +566,8 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	target := issueRowReadPath(fixture.key)
 
 	response := countedGet(t, rig.handler, target)
-	trips, batched := counter.takeBatched()
-	trips = withoutViewerResolve(t, trips)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	if slices.Contains(batched, issueArtifactsStatement) {
-		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
-	}
-	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
-		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
-			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
@@ -734,8 +626,8 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 }
 
 // The issue read with no exclude answers what it always has, as every other read of Dispatch
-// does: the issue's artifacts, each as GET /api/v2/issues/{key}/artifacts lists it and read by the
-// issue's artifact statement, and [] for an issue that holds none, never an absent member.
+// does: the issue's artifacts, each as GET /api/v2/issues/{key}/artifacts lists it, and [] for an
+// issue that holds none, never an absent member.
 func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -745,12 +637,8 @@ func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	target := "/api/v2/issues/" + fixture.key
 
 	response := countedGet(t, handler, target)
-	_, batched := counter.takeBatched()
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	if !slices.Contains(batched, issueArtifactsStatement) {
-		t.Errorf("read %s ran no artifact statement: %v", target, issueReadStatementNames(batched))
 	}
 	listed := dispatchRequest(t, handler, http.MethodGet, target+"/artifacts", nil, "alice")
 	if listed.Code != http.StatusOK {

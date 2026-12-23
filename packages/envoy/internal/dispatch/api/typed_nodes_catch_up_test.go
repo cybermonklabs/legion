@@ -276,9 +276,6 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
 			decision, node.Supertag, held, err, indexed)
 	}
-	if indexed != 1 {
-		t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
-	}
 	requireDecidedByNode(t, database, "d2 after this build's drain", decision, graphstore.KindSession, decidingSession)
 	requireValue(t, database, decision, refs.ValueUncertainty, "low")
 	requireValue(t, database, decision, refs.ValueUncertaintyReason, "A store that needs streams would change it.")

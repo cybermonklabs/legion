@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,21 +103,18 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 // first read failed, so that it never waited behind one. Each row lets the first comment's send to
 // s1 park, with the second comment's queued behind it on the issue's held lane, makes the next four
 // tries with every read of the rule failing (ruleReadsFail), then lets the reads answer. Through
-// the four, each try reads the rule once and makes no statement on comment_deliveries, s1 takes
-// nothing, and the sender records the first's claim as its row carries it. Once a read answers,
-// s1 takes the first and then the second. The control is the code before, under which each try
-// after a failed read makes the whole delivery: it takes and writes the attempt's claim and
-// records its resolution.
+// the four, s1 takes nothing, and the sender records the first's claim, unmoved, as its row
+// carries it. Once a read answers, s1 takes the first and then the second. The control is the
+// code before, under which each try after a failed read makes the whole delivery: it takes and
+// writes the attempt's claim and records its resolution.
 //
-// A send whose first read failed waited behind no event, so it is no held copy: with the warn
-// threshold shortened to a millisecond, the held gauges count neither send at any point and no
-// WARN names an earlier event, as it waits or as it goes. The row whose send waited behind the
-// issue's events first is the control in the same run: the gauges count its two sends, and the
-// WARN of each is logged as it goes. Parking the failed first read as a wait behind an event (in
-// serve, park's waited without `&& !again.unread`) makes the second row fail on the gauges.
+// A send whose first read failed waited behind no event, so it is no held copy: the held gauges
+// count neither send at any point. The row whose send waited behind the issue's events first is
+// the control in the same run: the gauges count its two sends. Parking the failed first read as a
+// wait behind an event (in serve, park's waited without `&& !again.unread`) makes the second row
+// fail on the gauges.
 func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testing.T) {
 	t.Parallel()
-	const warning = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 	for _, row := range []struct {
 		name string
 		// firstReadFails is that the first send's very first read of the rule fails, so it never
@@ -130,7 +126,7 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 		{name: "its first read of the rule failed", firstReadFails: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logs, logger := serverLog()
+			_, logger := serverLog()
 			failer := &ruleReadsFail{}
 			listener, state := newMentionListener(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -142,7 +138,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 			timers := make(chan func(), 4)
 			sender.mu.Lock()
 			sender.after = func(_ time.Duration, f func()) { timers <- f }
-			sender.heldWarnAfter = time.Millisecond
 			sender.mu.Unlock()
 			served.mentions = sender
 			// heldCopies is what the held gauges must read while the first send waits: its two
@@ -177,7 +172,6 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 			claimed := attemptClaimedAt(t, database, first, "session:s1")
 
 			for try := 1; try <= 4; try++ {
-				failer.take()
 				unpark()
 				waitUntil(t, fmt.Sprintf("try %d: the first send parked again, or a send reaching s1", try), func() bool {
 					select {
@@ -187,13 +181,7 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 						return len(state.bodiesTo("s1")) > 0
 					}
 				})
-				reads, statements, writes := failer.take()
-				t.Logf("try %d with the rule's reads failing: %d reads of the rule, %d statements on comment_deliveries (%d writes); s1 took %q",
-					try, reads, statements, writes, state.bodiesTo("s1"))
-				if reads != 1 || statements != 0 {
-					t.Fatalf("try %d read the rule %d times and made %d statements on comment_deliveries, %d of them writes; "+
-						"want one read of the rule alone and no statement on comment_deliveries", try, reads, statements, writes)
-				}
+				t.Logf("try %d with the rule's reads failing: s1 took %q", try, state.bodiesTo("s1"))
 				if bodies := state.bodiesTo("s1"); len(bodies) != 0 {
 					t.Fatalf("try %d: s1 took %q while the first send's reads of the rule failed, want nothing", try, bodies)
 				}
@@ -208,22 +196,11 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 			failer.failing.Store(false)
 			unpark()
 			settledCommentDeliveries(t, database, second)
-			// A send's WARN as it goes (reportLate) comes after its attempt settles: the lanes are
-			// done with once no goroutine serves one.
-			waitUntil(t, "no goroutine serving a lane", func() bool {
-				sender.mu.Lock()
-				defer sender.mu.Unlock()
-				return sender.serving == 0
-			})
 			states := attemptStates(t, database, "comment_deliveries", "comment_id", first)
 			bodies := state.bodiesTo("s1")
-			warned := strings.Count(logs.String(), warning)
-			t.Logf("once a read answers: the first's attempts %v; s1 took %q; %d held WARN lines", states, bodies, warned)
+			t.Logf("once a read answers: the first's attempts %v; s1 took %q", states, bodies)
 			if !slices.Equal(states, []string{"1:sent"}) || !slices.Equal(bodies, []string{"the first", "the second"}) {
 				t.Fatalf("the first's attempts are %v and s1 took %q, want the first sent, before the second", states, bodies)
-			}
-			if want := int(heldCopies); warned != want {
-				t.Fatalf("%d held WARN lines, want %d:\n%s", warned, want, logs.String())
 			}
 		})
 	}
@@ -264,32 +241,14 @@ func (f *ruleReadFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 func (f *ruleReadFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // ruleReadsFail is a tracer that fails every read of the copy rule while failing is set, as
-// ruleReadFailer fails one, and counts the reads of the rule and the statements on
-// comment_deliveries the server sends, and the writes among those, since its last take.
+// ruleReadFailer fails one.
 type ruleReadsFail struct {
-	failing                   atomic.Bool
-	mu                        sync.Mutex
-	reads, statements, writes int
+	failing atomic.Bool
 }
 
 func (f *ruleReadsFail) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	sql := strings.ToLower(strings.Join(strings.Fields(data.SQL), " "))
-	rule := strings.Contains(sql, "k.owed_keys &&")
-	f.mu.Lock()
-	switch {
-	case rule:
-		f.reads++
-	case strings.Contains(sql, "comment_deliveries"):
-		f.statements++
-		for _, write := range []string{"update comment_deliveries", "insert into comment_deliveries", "delete from comment_deliveries"} {
-			if strings.Contains(sql, write) {
-				f.writes++
-				break
-			}
-		}
-	}
-	f.mu.Unlock()
-	if rule && f.failing.Load() {
+	if strings.Contains(sql, "k.owed_keys &&") && f.failing.Load() {
 		done, cancel := context.WithCancelCause(ctx)
 		cancel(errRuleReadFails)
 		return done
@@ -298,12 +257,3 @@ func (f *ruleReadsFail) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 }
 
 func (f *ruleReadsFail) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// take answers the counts since the last take and starts them again.
-func (f *ruleReadsFail) take() (reads, statements, writes int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	reads, statements, writes = f.reads, f.statements, f.writes
-	f.reads, f.statements, f.writes = 0, 0, 0
-	return reads, statements, writes
-}

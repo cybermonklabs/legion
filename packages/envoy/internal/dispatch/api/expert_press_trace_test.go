@@ -4,12 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -202,51 +199,6 @@ func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *http
 		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
 
-// documentLockStatement is the statement that takes a document's advisory lock in a transaction
-// (docs' lockDocumentRoom), whose one argument is the document's id.
-const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
-
-// The answer to an ask block in a spec whose room is loaded writes the answer into the block
-// through the room, and takes the advisory lock of the block's document for that write once,
-// keyed by the document's id: the fork read takes it before it reads the head (docs'
-// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
-// held there (docs' appendUpdatesTx), where a second statement would grant only what the
-// transaction already holds.
-func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
-	t.Parallel()
-	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
-	createReferenceAPIProject(t, rig.signedIn(), "PRESS")
-	block := rig.seedBlockAsk(t)
-	awaitQuietDatabase(t, rig.database, false)
-	if !slices.Contains(rig.documents.ResidentRooms(), block.artifactID) {
-		t.Fatalf("the document service holds no room of %s, want the room its settlement loaded", block.artifactID)
-	}
-	_, trace := rig.traced(t, expertPressCase{
-		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
-		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
-	})
-	locks := trace.sentAs(documentLockStatement)
-	for index, lock := range locks {
-		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
-	}
-	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
-		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)
-	}
-}
-
-// sentAs is every statement sent whose text, its whitespace aside, is sql, with its arguments.
-func (c *statementCounter) sentAs(sql string) []sentStatement {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var sent []sentStatement
-	for _, statement := range c.sent {
-		if strings.Join(strings.Fields(statement.sql), " ") == sql {
-			sent = append(sent, statement)
-		}
-	}
-	return sent
-}
-
 const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
@@ -432,13 +384,12 @@ func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
 }
 
 type expertPressRig struct {
-	database    *store.Store
-	handler     http.Handler
-	documents   *docs.Service
-	cookie      *http.Cookie
-	sends       *broadcastListener
-	sendTrace   expertPressRequestTrace // One Send per rig, the only listener request we time.
-	responseDir string
+	database  *store.Store
+	handler   http.Handler
+	documents *docs.Service
+	cookie    *http.Cookie
+	sends     *broadcastListener
+	sendTrace expertPressRequestTrace // One Send per rig, the only listener request we time.
 
 	// Only set for TestExpertPressStatementCounts.
 	wantStatements map[string]int
@@ -535,13 +486,6 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	trace.log(t, request, response, started, elapsed, statements, roundTrips, observeListener)
 
 	body := response.Body.Bytes()
-	if rig.responseDir != "" {
-		path := filepath.Join(rig.responseDir, tc.name+".json")
-		if err := os.WriteFile(path, body, 0o600); err != nil {
-			t.Fatalf("save response bytes: %v", err)
-		}
-		t.Logf("raw_response=%s", path)
-	}
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)

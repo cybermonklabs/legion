@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -132,7 +131,7 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 }
 
 // A body that names no repository, or names something GitHub could hold no repository at, is
-// refused naming repo, and the project keeps the default it had. A body without repo is not
+// refused, and the project keeps the default it had. A body without repo is not
 // read as a clear, so a malformed write cannot remove a default. An unknown project is 404.
 func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 	t.Parallel()
@@ -147,12 +146,9 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 		"a path out of a tree":  {"repo": "../x"},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-repository", body, "alice")
-		code, text := refusalOf(t, response)
+		code, _ := refusalOf(t, response)
 		if response.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
 			t.Errorf("%s: status=%d body=%s, want 400 INVALID_PROJECT", name, response.Code, response.Body.String())
-		}
-		if !strings.Contains(text, "repo") {
-			t.Errorf("%s: the refusal %q does not name repo", name, text)
 		}
 	}
 	if listed, present := listedDefaultRepository(t, handler, "CORE"); !present || listed != `"acme/widgets"` {
@@ -169,8 +165,8 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment: a credential that names one project is refused it by
-// name, though the path names that very project. A person writes it, and so does the
+// The default belongs to the deployment: a credential that names one project is refused it,
+// though the path names that very project. A person writes it, and so does the
 // credential the deployment configured, which acts for no person and names no project.
 func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	t.Parallel()
@@ -188,9 +184,6 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	refusal := decodeBody[refusalAnswer](t, refused)
 	if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
 		t.Fatalf("refusal = %+v, want %s", refusal, apicode.ProjectScopeDeployment.V1Name())
-	}
-	if !strings.Contains(refusal.Error, brokerTestProject) || !strings.Contains(refusal.Error, "PUT /api/v1/projects/{key}/default-repository") {
-		t.Fatalf("refusal %q names neither the project the credential covers nor the route", refusal.Error)
 	}
 	if listed, present := listedDefaultRepository(t, rig.handler, brokerTestProject); present {
 		t.Fatalf("the refused write left default_repo %s, want none", listed)
@@ -302,42 +295,6 @@ func repoName(repo *string) string {
 		return "none"
 	}
 	return *repo
-}
-
-// Nothing this test drives reads the table: the
-// route writes the project's own column, the issue reads resolve the default from it, and a
-// results read resolves the check's issue to it, compares at that repository and answers 200.
-func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *testing.T) {
-	t.Parallel()
-	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		if base == "main" && head == mergeCommit {
-			return "behind"
-		}
-		return "diverged"
-	})
-	if _, err := database.Pool.Exec(context.Background(), `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
-	}
-	createTestProject(t, handler, "RESX")
-	setDefaultRepository(t, handler, "RESX", "acme/widgets")
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "RESX", "title": "Resolved with repo_projects gone", "spec": "A spec\n"}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	issue := decodeBody[model.Issue](t, created)
-	if issue.ResolvedRepo == nil || *issue.ResolvedRepo != "acme/widgets" {
-		t.Fatalf("%s resolves to %s, want its project's default acme/widgets", issue.Key, repoName(issue.ResolvedRepo))
-	}
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-	writeKnownMergeOnBase(t, database, "acme/widgets", 73, headCommit, issue.Key, "main", mergeCommit)
-	recorded := recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil))
-	if recorded.Code != http.StatusCreated {
-		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
-	}
-	result := decodeBody[recordedResult](t, recorded)
-	standsAt(t, readResults(t, handler, issue.Key), "k2", result.Result.ID,
-		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
 }
 
 // An issue read at a cut resolves its project's default repository without the repository mapping

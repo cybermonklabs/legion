@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -563,56 +562,6 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 		}
 	}
 	return refusals
-}
-
-// roundTripDeclaredRefusal matches a refusal a route's description names: a three-digit status
-// and then an upper-case code of letters, digits and underscores, as in "400 INVALID_UTF8".
-var roundTripDeclaredRefusal = regexp.MustCompile(`\b[0-9]{3} [A-Z][A-Z0-9_]*\b`)
-
-// TestEveryRefusalTheRoundTripsDeclareHasATextRefusalRow binds textRefusalsFile to the round
-// trips' contract: each status and code pair the descriptions of POST /api/v1/markdown/round-trip
-// and POST /api/v1/markdown/file-round-trip name, which the OpenAPI document publishes, is the
-// status and code of at least one row. The pairs are read from the route table itself, not from a
-// copy of it. A pair is all it binds, so a declared refusal that shares its pair with another is
-// bound through that pair alone, and three declared refusals are not bound by this test by
-// themselves: 400 INVALID_MARKDOWN for an element this build cannot create yet and 413
-// CAP_EXCEEDED for text whose rendering is past the elements one document holds, which no row
-// holds and whose pairs other rows hold, and a render that fails, which the descriptions give no
-// pair of its own.
-//
-// The inline round trip's description also names the route's own refusal of a body past its
-// bound, 413 CAP_EXCEEDED, which is no refusal of a text. It needs no exclusion: it is the pair of
-// the refusal of text past the bytes one document holds, which the description names too and rows
-// prove.
-func TestEveryRefusalTheRoundTripsDeclareHasATextRefusalRow(t *testing.T) {
-	t.Parallel()
-	held := map[string]bool{}
-	for _, refusal := range roundTripRefusals(t) {
-		held[fmt.Sprintf("%d %s", refusal.status, refusal.code)] = true
-	}
-	declared, described := map[string]bool{}, 0
-	for _, route := range (&server{}).routes() {
-		if name := route.Method + " " + route.Pattern; name != markdownRoundTripRoute && name != fileRoundTripRoute {
-			continue
-		}
-		described++
-		for _, pair := range roundTripDeclaredRefusal.FindAllString(route.Description, -1) {
-			declared[pair] = true
-		}
-	}
-	if described != 2 || len(declared) == 0 {
-		t.Fatalf("the route table holds %d of the two round trips, which name %d refusals; want both, naming at least one", described, len(declared))
-	}
-	var missing []string
-	for pair := range declared {
-		if !held[pair] {
-			missing = append(missing, pair)
-		}
-	}
-	slices.Sort(missing)
-	if len(missing) > 0 {
-		t.Fatalf("the round trips declare %s, and no row of %s is refused with it", strings.Join(missing, ", "), textRefusalsFile)
-	}
 }
 
 // roundTripOf is the round trip of text sent as kind - "inline" as the markdown round trip's

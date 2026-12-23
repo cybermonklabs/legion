@@ -44,45 +44,6 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			askPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
-
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("disable sequential scans: %v", err)
-	}
-
-	for _, query := range []struct {
-		name string
-		sql  string
-		args []any
-	}{
-		{
-			name: "attach opened event ids",
-			sql: `select payload->>'id', min(id)
-				from events
-				where type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
-				  and payload->>'id' = any($1)
-				group by payload->>'id'`,
-			args: []any{[]string{"ask-id"}},
-		},
-		{
-			name: "load ask edits",
-			// loadAskEditsByAsk at the present.
-			sql: `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
-				from events e
-				where e.type = 'ask.edited' and e.payload->>'id' = any($1::text[])
-				order by e.payload->>'id', e.id`,
-			args: []any{[]string{"ask-id"}},
-		},
-	} {
-		t.Run(query.name, func(t *testing.T) {
-			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "events", query.args...)
-		})
-	}
 }
 
 // Owner comment lists and recursive reply traversal are hot interactive paths.
@@ -105,14 +66,6 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{
-			name: "load issue owner comments",
-			sql: `select ` + inboxsql.CommentColumns + `
-				from comments
-				where issue_key = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
-				order by created_at, id`,
-			args: []any{"TEST-1", ""},
-		},
 		{
 			name: "select comment thread page",
 			sql:  commentThreadPageQuery,

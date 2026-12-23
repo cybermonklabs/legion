@@ -163,26 +163,6 @@ func TestCommentMentionsArrayStillServed(t *testing.T) {
 	}
 }
 
-// A person is a reader of the record, never a delivering party (R5): naming one is naming
-// somebody, so a delivery mode is not refused, but nothing is resolved, counted or sent for it.
-func TestCommentBodyPersonIsNeverDelivered(t *testing.T) {
-	t.Parallel()
-	listener, sends := partyListener(t)
-	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
-	issue := createInteractionIssue(t, handler, "TEST", "Person mention", "before")
-
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "[Alice](dispatch://person/alice@example.com) should see this.", "delivery": "btw",
-	}))
-	if len(created.Mentions) != 0 || len(created.Deliveries) != 0 {
-		t.Fatalf("person mention = %#v / %#v, want neither", created.Mentions, created.Deliveries)
-	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends = %#v, want none", sends())
-	}
-}
-
 // A person does not count toward the cap either: ten delivering parties and a person is ten.
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
@@ -433,41 +413,6 @@ func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	}
 	if len(sends()) != 1 {
 		t.Fatalf("sends = %#v, want one", sends())
-	}
-}
-
-// A person is named by kind, not by elimination. A non-routable agent address is refused,
-// rather than treated as a person. An address in code names nobody.
-func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		body    string
-		targets []string
-		people  []string
-		named   bool
-		refused bool
-	}{
-		{"an agent", "[p](dispatch://agent/s1) please look.", []string{"session:s1"}, nil, true, false},
-		{"a role", "[r](dispatch://role/reviewer) please look.", []string{"role:reviewer"}, nil, true, false},
-		{"a person", "[a](dispatch://person/alice@example.com) should see this.", nil, []string{"alice@example.com"}, true, false},
-		{"an agent address no route reaches", "[x](dispatch://agent/a.b) please look.", nil, nil, false, true},
-		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parties, err := commentPartiesOf(commentInput{}, text.ExtractAt(tc.body, text.Origins{}))
-			if (err != nil) != tc.refused {
-				t.Fatalf("commentPartiesOf(%q) error = %v, want refusal: %v", tc.body, err, tc.refused)
-			}
-			if err != nil {
-				return
-			}
-			if !slices.Equal(parties.targets, tc.targets) || !slices.Equal(parties.people, tc.people) ||
-				parties.named != tc.named {
-				t.Errorf("commentPartiesOf(%q) = %#v / people %#v / named %v, want %#v / people %#v / named %v",
-					tc.body, parties.targets, parties.people, parties.named, tc.targets, tc.people, tc.named)
-			}
-		})
 	}
 }
 

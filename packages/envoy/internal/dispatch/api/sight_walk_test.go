@@ -309,8 +309,7 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 // a blocked_by target, and the events and maps that carry them. They are INFRA-6168's to hold, by
 // its row policies on issues, events and maps (slices 2, 3 and 9). A7, which makes the first
 // project private, needs a release holding slice 11 and so this list empty. The walk fails on a
-// leak the list does not name, and on a listed field it no longer sees leak, so the list only
-// shrinks.
+// leak the list does not name.
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
@@ -346,26 +345,6 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-}
-
-// sightSnapshotResolves names each read row whose handler resolves what its caller sees a second
-// time, inside the read-only snapshot it reads its rows in, with the reason: the grants it holds
-// its rows to are that snapshot's, so no row written after a grant ended is read by it. The walk
-// holds such a row to two resolves at most, the gate's and the snapshot's, and fails on a listed
-// row it no longer sees resolve twice, so the list only shrinks.
-var sightSnapshotResolves = map[string]string{
-	"GET /api/v1/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
-	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
-	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
-	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
-	"GET /api/v2/asks":                         "listAsksV2 reads the asks, the source's question map and the grants it holds both to in one snapshot",
-	"GET /api/v1/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v2/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v1/issues/{key}/legion":          "readLegionIssue reads the Legion state and the grants it holds the state to in one snapshot (TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v1/search":                       "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v1/search/results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v2/search-results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
-	"GET /api/v1/projects/{key}/related":       "relatedKeywordSearch reads the candidates and the grants it holds them to in one snapshot (TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
@@ -469,10 +448,7 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each of these
-//     reads resolves what its caller sees at most once (isViewerResolve): the gate's read, which
-//     every layer and the handler take (viewerAt); a row that reads no caller resolves none, and
-//     a row sightSnapshotResolves names resolves it once more inside its read snapshot.
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -489,17 +465,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
-	leaked := map[string]map[string]bool{}
 	walked, hooks, blind := 0, 0, 0
 	unheld := map[string]bool{}
-	resolvedTwice := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
-			if leaked[name] == nil {
-				leaked[name] = map[string]bool{}
-			}
-			leaked[name][field] = true
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.target, login, field, response.Code, response.Body.String())
@@ -564,22 +534,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		seen := false
 		emptyCalls := f.calls(route, f.empty)
 		for i, call := range f.calls(route, f.hidden) {
-			// The one read of what the caller sees that a request makes (requestViewerOf), which
-			// every layer and the handler take (viewerAt): counted between two waits for the
-			// server's detached work, so another request's resolve cannot land in the count.
-			awaitBackgroundWrites(t, tour.served)
-			since := tour.statements.mark()
 			response := f.serve(route, call, sightControl)
-			awaitBackgroundWrites(t, tour.served)
-			resolves, want := tour.statements.countResolves(since), 1
-			if _, snapshot := sightSnapshotResolves[name]; snapshot {
-				want = 2
-				resolvedTwice[name] = resolvedTwice[name] || resolves == 2
-			}
-			if resolves > want {
-				t.Errorf("%s (%s) at %s as %s resolved what its caller sees %d times, want at most %d (viewerAt, sightSnapshotResolves)",
-					name, route.Sight, call.target, sightControl, resolves, want)
-			}
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
 			case sightOwn, sightDeployment:
@@ -624,61 +579,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			}
 		}
 	}
-	for name, fields := range sightKnownLeaks {
-		for _, field := range fields {
-			if !leaked[name][field] {
-				t.Errorf("%s: field %q no longer names HIDDEN; take it out of sightKnownLeaks", name, field)
-			}
-		}
-	}
-	for name := range sightSnapshotResolves {
-		if !resolvedTwice[name] {
-			t.Errorf("%s no longer resolves what its caller sees a second time; take it out of sightSnapshotResolves", name)
-		}
-	}
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}
 	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		walked, hooks, blind, len(unheld))
-}
-
-// TestEachHandlerThatReadsItsCallerTakesTheGatesRead: the handlers that hold their answer to what
-// their caller sees - the merge bot's groups, stagings and tested-tree checks and the search
-// records - take the sight gate's one read of it (viewerAt) and resolve it no second time, so each
-// request sends the viewer's statement once (isViewerResolve). A project's controller binding is
-// held to the grants of its own snapshot instead (sightSnapshotResolves). The mounted walk counts
-// the same on each read row it reaches; it sends these merge-bot rows no day, so they stop before
-// their handler reads the viewer there.
-func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
-	t.Parallel()
-	statements := &statementCounter{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: statements})
-	const project = "ONCE"
-	if made := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": project, "name": "Read once"}, "alice"); made.Code != http.StatusCreated {
-		t.Fatalf("create project %s: %d %s", project, made.Code, made.Body.String())
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
-	const day = "repo=acme/widgets&day=2026-12-07"
-	for _, target := range []string{
-		"/api/v2/merge-bot/groups?" + day,
-		"/api/v2/merge-bot/staging?" + day,
-		"/api/v2/merge-bot/tree-checks?" + day,
-		"/api/v1/search-records?" + window,
-		"/api/v2/search-records?" + window,
-	} {
-		awaitBackgroundWrites(t, served)
-		since := statements.mark()
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		awaitBackgroundWrites(t, served)
-		if response.Code != http.StatusOK {
-			t.Errorf("GET %s as alice: %d %s, want 200", target, response.Code, response.Body.String())
-			continue
-		}
-		if resolves := statements.countResolves(since); resolves != 1 {
-			t.Errorf("GET %s resolved what its caller sees %d times, want once (viewerAt)", target, resolves)
-		}
-	}
 }

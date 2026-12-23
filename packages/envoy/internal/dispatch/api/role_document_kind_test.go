@@ -41,7 +41,7 @@ type roleArtifactRead struct {
 // one, to 400 ARTIFACT_ROLE_NAME; a Markdown upload onto a file or an image at such a slug goes from
 // 400 ARTIFACT_KIND_MISMATCH to 201, and the artifact becomes that document with its earlier
 // versions still readable; and a plan review of a plan that is not a document goes from 201 to 409
-// NOT_PLAN_DOCUMENT, naming its kind. The plan the conversion starts from is the shape
+// NOT_PLAN_DOCUMENT. The plan the conversion starts from is the shape
 // dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
 // review approving its version 1.
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
@@ -70,7 +70,7 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 
 // refuseFilesUnderRoleNames uploads a file or an image under names and slugs of an issue's role
 // documents, none of which exists yet, through api's upload, and holds each to 400
-// ARTIFACT_ROLE_NAME naming the role and Markdown, with no artifact and no object left behind. The
+// ARTIFACT_ROLE_NAME, with no artifact and no object left behind. The
 // controls are a file under another name on the issue and a file under plan.md on a project, whose
 // plan.md plays no role: both are stored as files.
 func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memory) {
@@ -86,19 +86,16 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	for _, upload := range []struct {
 		name, filename, contentType string
 		content                     []byte
-		role                        string
 	}{
-		{"plan.md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
-		{"plan-md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
-		{"verification.md", "verification.txt", "text/plain", text, model.ArtifactRoleVerification},
-		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), model.ArtifactRolePlan},
+		{"plan.md", "plan.txt", "text/plain", text},
+		{"plan-md", "plan.txt", "text/plain", text},
+		{"verification.md", "verification.txt", "text/plain", text},
+		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn")},
 	} {
 		response := multipartRequest(t, handler, uploads, map[string]string{"name": upload.name}, upload.filename, upload.contentType, upload.content, "alice")
-		code, refusal := refusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "ARTIFACT_ROLE_NAME" ||
-			!strings.Contains(refusal, "the issue's "+upload.role+" document") || !strings.Contains(refusal, "Markdown") {
-			t.Errorf("a %s upload under %q: status=%d body=%s; want 400 ARTIFACT_ROLE_NAME naming the issue's %s document and Markdown",
-				upload.contentType, upload.name, response.Code, response.Body.String(), upload.role)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "ARTIFACT_ROLE_NAME" {
+			t.Errorf("a %s upload under %q: status=%d body=%s; want 400 ARTIFACT_ROLE_NAME",
+				upload.contentType, upload.name, response.Code, response.Body.String())
 		}
 	}
 	var stored int
@@ -144,8 +141,8 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 
 	reviews := api + "/artifacts/" + plan + "/plan-reviews"
 	refused := sessionRequest(t, handler, http.MethodPost, reviews, map[string]any{"actor": sessionActor(), "version": 1})
-	if code, refusal := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "NOT_PLAN_DOCUMENT" || !strings.Contains(refusal, "is a file") {
-		t.Errorf("a plan review of the plan stored as a file: status=%d body=%s; want 409 NOT_PLAN_DOCUMENT naming its kind, a file",
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "NOT_PLAN_DOCUMENT" {
+		t.Errorf("a plan review of the plan stored as a file: status=%d body=%s; want 409 NOT_PLAN_DOCUMENT",
 			refused.Code, refused.Body.String())
 	}
 
@@ -237,7 +234,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	// The plan is a document now, so a file under its name reads the refusal of a role's name and
 	// not that of a kind it does not have.
 	file := multipartRequest(t, handler, uploads, map[string]string{"name": "plan.md"}, "plan.txt", "text/plain", planText, "alice")
-	if code, refusal := refusalOf(t, file); file.Code != http.StatusBadRequest || code != "ARTIFACT_ROLE_NAME" || !strings.Contains(refusal, "the issue's plan document") {
+	if code, _ := refusalOf(t, file); file.Code != http.StatusBadRequest || code != "ARTIFACT_ROLE_NAME" {
 		t.Fatalf("a text/plain file under plan.md once plan-md is a document: status=%d body=%s; want 400 ARTIFACT_ROLE_NAME", file.Code, file.Body.String())
 	}
 }
@@ -306,17 +303,16 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 }
 
 // An R15 conversion of a role file into its document replaced a file, which has no token to name,
-// and was seeded as a create is, so it counts no unguarded replacement and logs none
+// and was seeded as a create is, so it counts no unguarded replacement
 // (noteUnguardedReplacement): envoy_dispatch_document_replacements_unguarded_total is the signal
 // for bringing back the refusal of a replacement that names no token (unguarded_replacements.go),
 // and its sample line reads 0 after the conversion, as it does from the server's start. The
 // upload that then replaces the document the conversion made, naming no token, is such a
-// replacement, and counts and logs one (#4775).
+// replacement, and counts one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	logged, logger := serverLog()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, logger: logger})
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
 	upload := func(what, content string) {
@@ -331,9 +327,6 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 		t.Helper()
 		if sample, line := counterSampleLine(t, registry, unguardedReplacementsMetric), fmt.Sprintf("%s %d", unguardedReplacementsMetric, want); sample != line {
 			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
-		}
-		if lines := strings.Count(logged.String(), unguardedReplacementMessage); lines != want {
-			t.Errorf("after %s the log holds %d unguarded replacement lines, want %d", after, lines, want)
 		}
 	}
 

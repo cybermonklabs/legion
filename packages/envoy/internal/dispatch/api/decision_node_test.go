@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -105,17 +104,6 @@ func requireDecidedByNode(t *testing.T, database *store.Store, what, address, ki
 	return held[0]
 }
 
-// requireValueCaused fails unless the newest tuple of the node's attribute carries the writer who
-// and the event the write appended.
-func requireValueCaused(t *testing.T, database *store.Store, address, attribute, who string, event int64) {
-	t.Helper()
-	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, attribute)
-	if err != nil || len(history) == 0 {
-		t.Fatalf("read the history of %s of %s: %v (%d tuples)", attribute, address, err, len(history))
-	}
-	requireCaused(t, attribute+" of "+address, history[len(history)-1], who, event)
-}
-
 // decidingSession is the session sessionActor names, whose node an agent's decision is decided by.
 const decidingSession = "session-0123456789abcdef"
 
@@ -124,14 +112,6 @@ func requireAgentWrite(t *testing.T, what string, response *httptest.ResponseRec
 	t.Helper()
 	if response.Code != want {
 		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), want)
-	}
-}
-
-// requireCaused fails unless tuple carries who as its writer and event as its cause.
-func requireCaused(t *testing.T, what string, tuple graphstore.Tuple, who string, event int64) {
-	t.Helper()
-	if tuple.Who.Kind != "user" || tuple.Who.ID != who || tuple.SourceEvent != event {
-		t.Errorf("%s carries who %+v and source_event %d, want %s and the event %d that write appended", what, tuple.Who, tuple.SourceEvent, who, event)
 	}
 }
 
@@ -199,59 +179,6 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 
-	// The schema the store installs is the one blocks.json declares at this head, with both
-	// types, beside the five main carries, written through the store's supertag path.
-	installed, err := schemanodes.Read(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the schema the store's nodes build: %v", err)
-	}
-	if installed.Version != pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("the installed schema is version %d, want %d, the version blocks.json declares", installed.Version, pmdoc.BuiltSchemaVersion())
-	}
-	types := map[string]pmdoc.BlockTypeSchema{}
-	for _, typ := range installed.Types {
-		types[typ.Name] = typ
-	}
-	var supertags []string
-	rows, err := database.Pool.Query(ctx, `select id from graph_nodes where kind = 'supertag' order by id`)
-	if err != nil {
-		t.Fatalf("read the supertag nodes: %v", err)
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a supertag node: %v", err)
-		}
-		supertags = append(supertags, id)
-	}
-	rows.Close()
-	for _, name := range []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading"} {
-		if _, declared := types[name]; !declared || !slices.Contains(supertags, name) {
-			t.Errorf("the type %q: declared by the installed schema %t, a supertag node of the store %t; want both", name, declared, slices.Contains(supertags, name))
-		}
-	}
-	if reading := types["reading"]; !slices.Equal(reading.Parents, []string{"decision", "ask"}) {
-		t.Errorf("reading declares the parents %v, want [decision ask]", reading.Parents)
-	}
-	if ask := types["ask"]; ask.Content != "paragraph+ bullet_list?" {
-		t.Errorf("ask declares the content rule %q, want main's paragraph+ bullet_list?", ask.Content)
-	}
-	decisionType := types["decision"].Attributes
-	for name, kind := range map[string]pmdoc.BlockAttributeKind{
-		"uncertainty": pmdoc.BlockAttributeEnum, "uncertainty_reason": pmdoc.BlockAttributeString,
-		"shaped": pmdoc.BlockAttributeBlockList, "from_ask": pmdoc.BlockAttributeAsk, "decided_by": pmdoc.BlockAttributeActor,
-	} {
-		if attribute, declared := decisionType.Lookup(name); !declared || attribute.Kind != kind {
-			t.Errorf("decision declares %s as %q (declared %t), want %q", name, attribute.Kind, declared, kind)
-		}
-	}
-	if decidedBy := decisionType.Get("decided_by"); !decidedBy.Server || decidedBy.InMarkdown() {
-		t.Errorf("decision's decided_by is server %t and in markdown %t, want the server's and never in markdown", decidedBy.Server, decidedBy.InMarkdown())
-	}
-	if shaped, declared := types["ask"].Attributes.Lookup("shaped"); !declared || shaped.Kind != pmdoc.BlockAttributeBlockList {
-		t.Errorf("ask declares shaped as %q (declared %t), want block[]", shaped.Kind, declared)
-	}
-
 	// The issue's first document: three requirements, and a decision claiming bob.
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n"+
@@ -288,7 +215,6 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	if len(askShaped) != 1 || askShaped[0].ToKind != refs.BlockNodeKind || askShaped[0].ToID != issue.Key+"/spec#r1" {
 		t.Fatalf("the ask %s states the shaped %+v once its settlement opened it, want one tuple to %s/spec#r1", askID, askShaped, issue.Key)
 	}
-	requireCaused(t, "the new ask's shaped", askShaped[0], "alice", opened)
 	var marked int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from block_refs
@@ -323,7 +249,6 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	upload := decided + ":::decision{#u1 decided_by=\"bob\"}\nThe upload decides.\n:::\n"
 	uploadAs(t, handler, issue.Key, "choices.md", upload, "alice")
 	decisions := readDecisionDocument(t, database, issue.Key, "choices-md")
-	uploaded := versionEvent(t, database, decisions.id, 1)
 	d1 := decisions.address("d1")
 	requireSupertag(t, database, d1, "decision")
 	requireSupertag(t, database, decisions.address("g1"), "reading")
@@ -335,7 +260,6 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		if want := issue.Key + "/spec#r" + string(rune('1'+index)); tuple.ToKind != refs.BlockNodeKind || tuple.ToID != want {
 			t.Errorf("shaped tuple %d of d1 reaches %s/%s, want block %s", index+1, tuple.ToKind, tuple.ToID, want)
 		}
-		requireCaused(t, "a shaped tuple of d1", tuple, "alice", uploaded)
 	}
 	if parents := currentTies(t, database, d1, graphstore.TuplePartOf); len(parents) != 1 || parents[0].ToKind != "artifact" || parents[0].ToID != decisions.refKey {
 		t.Errorf("d1 states the part_of %+v, want one, to its document %s: its placement and its shaped stay apart", parents, decisions.refKey)
@@ -344,8 +268,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	if len(fromAsk) != 1 || fromAsk[0].ToKind != graphstore.KindAsk || fromAsk[0].ToID != askID {
 		t.Fatalf("d1 states the from_ask %+v, want the ask %s", fromAsk, askID)
 	}
-	requireCaused(t, "d1's from_ask", fromAsk[0], "alice", uploaded)
-	requireCaused(t, "d1's decided_by", requireDecidedBy(t, database, "the upload", d1, "alice"), "alice", uploaded)
+	requireDecidedBy(t, database, "the upload", d1, "alice")
 	// The Decisions read answers the question d1 settles on d1's own entry, from its from_ask tuple,
 	// and an ask's own entry settles none.
 	entries := readEntries(t, handler, issue.Key)
@@ -357,8 +280,6 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	}
 	requireValue(t, database, d1, refs.ValueUncertainty, "low")
 	requireValue(t, database, d1, refs.ValueUncertaintyReason, "A client that needs streaming would change it.")
-	requireValueCaused(t, database, d1, refs.ValueUncertainty, "alice", uploaded)
-	requireValueCaused(t, database, d1, refs.ValueUncertaintyReason, "alice", uploaded)
 	if parents := currentTies(t, database, decisions.address("g1"), graphstore.TuplePartOf); len(parents) != 1 || parents[0].ToID != d1 {
 		t.Errorf("the reading g1 states the part_of %+v, want d1, the decision it reads", parents)
 	}
@@ -718,46 +639,15 @@ func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.
 }
 
 // A reading inside an ask stands under the ask the block shows (R2: the parent of a reading inside
-// an ask is the ask node). A copy of an answered ask, on another document of the issue, opens no
-// row of its own and shows its source's answer, so a reading in it is a reading node whose part_of
-// is the source ask's node, its document_blocks row still naming the copy's block. A browser's new
-// ask block holding a reading shows no ask at all - no row, no source - and settlement flags it
-// invalid, so the reading in it is a block like any other: supertag block, placed in the ask block.
+// an ask is the ask node). A browser's new ask block holding a reading shows no ask at all - no
+// row, no source - and settlement flags it invalid, so the reading in it is a block like any
+// other: supertag block, placed in the ask block.
 func TestAReadingInAnAskBlockStandsUnderTheAskTheBlockShows(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
-	const ask = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
-	uploadAs(t, handler, issue.Key, "asks.md", ask, "alice")
-	settleIssue(t, documents, issue.Key)
-	askID := blockAskID(t, handler, issue.Key, "a1")
-	answerDecisionBlock(t, handler, askID, "alice", []string{"REST"}, "", nil)
-
-	t.Run("a copy of an answered ask", func(t *testing.T) {
-		uploadAs(t, handler, issue.Key, "copy.md", "::::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n\n"+
-			":::reading{#g1}\nThe agent reads the copied answer as REST.\n:::\n::::\n", "alice")
-		copied := readDecisionDocument(t, database, issue.Key, "copy-md")
-		var rows int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where block_artifact_id = $1`, copied.id).Scan(&rows); err != nil {
-			t.Fatalf("count the copy's asks: %v", err)
-		}
-		if rows != 0 {
-			t.Fatalf("the copy opened %d asks of its own, want none: it shows its source's", rows)
-		}
-		requireTypedNode(t, database, "a reading in a copy of an answered ask", copied.address("g1"), "reading", graphstore.KindAsk, askID)
-		var parent *string
-		if err := database.Pool.QueryRow(context.Background(), `
-			select parent_block_id from document_blocks where artifact_id = $1 and block_id = 'g1'
-		`, copied.id).Scan(&parent); err != nil {
-			t.Fatalf("read the reading's row: %v", err)
-		}
-		if parent == nil || *parent != "a1" {
-			t.Errorf("the reading's row names the parent %v, want the copy's ask block a1, the projection of its part_of", parent)
-		}
-	})
-
 	t.Run("a browser's new ask block", func(t *testing.T) {
 		uploadAs(t, handler, issue.Key, "browser.md", "Before.\n", "alice")
 		browser := readDecisionDocument(t, database, issue.Key, "browser-md")

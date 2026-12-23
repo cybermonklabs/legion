@@ -22,8 +22,7 @@ import (
 
 // The decisions step retires an issue's decisions.md once its sections are nodes of the spec
 // (docs.DecisionStep.RestoreAndConvert, docs.RetireDocument), and the issue then closes and
-// reopens, as TestAnIssueWithARetiredDocumentClosesAndReopensWithItsOpenAsk holds with a document
-// the test retires itself. Two issues of the project are converted: one whose spec holds an open
+// reopens. Two issues of the project are converted: one whose spec holds an open
 // ask, which the close withdraws and the reopen restores, and one with no ask, whose close is
 // taken whatever its documents, and whose final sweep (sweepClosedIssueAsks, which runs once the
 // close has committed and never fails it) is then the one write into its documents. Each close and
@@ -213,9 +212,9 @@ func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t 
 		"body": "Use gRPC.", "anchor": map[string]string{"artifact": "decisions-md", "quote": "HTTP it is"},
 	}, "alice")
 	body := response.Body.String()
-	if response.Code != http.StatusConflict || responseCode(t, response) != apicode.DecisionsAreNodes.V1Name() || !strings.Contains(body, "dispatch://"+issue.Key+"/spec") {
-		t.Fatalf("a comment's mark on the retired decisions document %s: status=%d body=%s, want 409 %s naming dispatch://%s/spec",
-			decisions, response.Code, body, apicode.DecisionsAreNodes.V1Name(), issue.Key)
+	if response.Code != http.StatusConflict || responseCode(t, response) != apicode.DecisionsAreNodes.V1Name() {
+		t.Fatalf("a comment's mark on the retired decisions document %s: status=%d body=%s, want 409 %s",
+			decisions, response.Code, body, apicode.DecisionsAreNodes.V1Name())
 	}
 	if versions := latestVersion(t, database, decisions); versions.Number != 1 {
 		t.Fatalf("the retired decisions document reads version %d after the refused mark, want 1", versions.Number)

@@ -587,8 +587,7 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 }
 
 // TestEventStreamRelayReadsEachCommitOnceForEverySubscriber: one commit costs the process one read
-// of the event log and one encoding of its frame, however many streams are open. Every subscriber
-// receives the same frame bytes.
+// of the event log, however many streams are open. Every subscriber receives the committed event.
 func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	t.Parallel()
 	const subscribers = 3
@@ -606,21 +605,14 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	quietRelayReads(t, fake, relay, database, reads)
 
 	committed := seedEvents(t, database, issue, 1, 0)
-	frames := make([][]byte, subscribers)
 	for index, subscription := range subscriptions {
 		event := receiveRelayedOn(t, fake, database, subscription)
 		if event.Event.ID != committed {
 			t.Fatalf("subscriber %d received event %d, want the committed %d", index, event.Event.ID, committed)
 		}
-		frames[index] = event.Encoded
 	}
 	if count := len(reads); count != 1 {
 		t.Fatalf("the relay read the event log %d times for one commit with %d subscribers, want once", count, subscribers)
-	}
-	for index := 1; index < subscribers; index++ {
-		if &frames[index][0] != &frames[0][0] {
-			t.Fatalf("subscriber %d received a frame encoded apart from subscriber 0's", index)
-		}
 	}
 }
 

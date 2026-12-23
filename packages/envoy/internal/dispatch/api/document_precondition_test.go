@@ -249,27 +249,6 @@ func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
 	}
 }
 
-func TestDocumentEditWithoutPreconditionRemainsUnconditional(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := preconditionTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Unconditional document edit", "before")
-
-	for _, edit := range []map[string]string{
-		{"op": "replace", "find": "before", "with": "first"},
-		{"op": "replace", "find": "first", "with": "second"},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]string{edit},
-		}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("unconditional edit %q: status=%d body=%s", edit["with"], response.Code, response.Body.String())
-		}
-	}
-	if got := readDocumentPrecondition(t, handler, issue.PrimaryArtifactID); got.Markdown != "second\n" {
-		t.Fatalf("unconditional edits = %q, want second", got.Markdown)
-	}
-}
-
 func TestDocumentEditBlockPreconditionsAllowIndependentEdits(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)

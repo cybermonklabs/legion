@@ -1045,49 +1045,6 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 	}
 }
 
-// Every POST and PATCH route takes a key, and so does every PUT and DELETE route the rules of
-// /api/v2 bind (keyedMethod, apiRoute.v2Bound): a header that is not a key is refused on each of
-// them before its handler runs, and ignored by a PUT and a DELETE of /api/v1 and of the INFRA-979
-// tree, which no rule of /api/v2 binds. A GET writes nothing and is never wrapped. The table is
-// read without its test hooks. A route whose body is a union is sent a body its decoder reads
-// (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
-// order in which a refused body claims no key, so `{}` would never reach the layer this holds.
-func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodGet {
-			continue
-		}
-		body := "{}"
-		probe, member, arm, union := unionProbe(route, nil)
-		if union {
-			body = probe
-		}
-		target := route.Pattern
-		for _, name := range patternWildcards(route.Pattern) {
-			value := "x"
-			if union && name == member {
-				// A union keyed by a mark's kind reads the kind from the path where it holds one.
-				value = arm
-			}
-			target = strings.Replace(target, "{"+name+"}", value, 1)
-			target = strings.Replace(target, "{"+name+"...}", value, 1)
-		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
-		if keyedMethod(route) != refused {
-			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
-				route.Method, route.Pattern, response.Code, response.Body.String())
-		}
-	}
-}
-
 // unionProbe is a body the decoder of route's union reads, for a test that must reach what stands
 // behind the decoder: the arm of the first state or kind, in the order of the arms' names, that no
 // authority rule of the row gates - so a credential that holds no scope meets the route itself

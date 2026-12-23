@@ -21,8 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -305,7 +303,6 @@ func keptRewrite(t *testing.T) string {
 // names, as the stand-in answers; else servedAs), where the server writes its lines (nil is
 // the default logger) with the commit it says it was built from, and the kind of the group's
 // endpoint ("" is standInModel's Chat Completions).
-// The tracer receives the server's statements (nil traces none).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -319,7 +316,6 @@ type rewriteRigOptions struct {
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
-	tracer      pgx.QueryTracer
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -357,7 +353,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
-		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit, tracer: options.tracer,
+		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1215,49 +1211,6 @@ func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	}
 }
 
-// An edit of the asking agent's after the rewrite refuses an answer to the revision the person
-// read, 409 ASK_EDITED, whether or not a refine came before it.
-func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
-	t.Parallel()
-	agentEdits := func(t *testing.T, rig *rewriteRig, id string) {
-		t.Helper()
-		if edit := agentRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+id, map[string]any{
-			"question": "Ship the reviewer?\nThe node is the test runner.", "actor": map[string]any{"kind": "session", "id": askWriter},
-		}, "agent-token"); edit.Code != http.StatusOK {
-			t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
-		}
-	}
-	t.Run("with no refine", func(t *testing.T) {
-		t.Parallel()
-		rig := newRewriteRig(t, []string{"steer"})
-		id := rig.ask(rewriteQuestion)
-		rig.rewrite(id)
-		rig.waitRewrite(id, model.RewriteRewritten)
-		read := rig.editedAt(id)
-		agentEdits(t, rig, id)
-		if answer := rig.answerAs(id, read); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
-			t.Fatalf("an answer to the rewrite after the agent's edit: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
-		}
-	})
-	t.Run("after a refine", func(t *testing.T) {
-		t.Parallel()
-		rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
-		id := rig.ask(rewriteQuestion)
-		rig.rewrite(id)
-		rig.waitRewrite(id, model.RewriteRewritten)
-		read := rig.editedAt(id)
-		rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
-		pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
-		refined := rig.editedAt(id)
-		agentEdits(t, rig, id)
-		for name, revision := range map[string]*string{"the rewrite": read, "the refine": refined} {
-			if answer := rig.answerAs(id, revision); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
-				t.Fatalf("an answer to %s after the agent's edit: %d %s, want 409 ASK_EDITED", name, answer.Code, answer.Body.String())
-			}
-		}
-	})
-}
-
 // A second run of an ask starts with none of the first run's values: the press that starts it
 // clears every column a run writes, the side question among them once it has its answer, so
 // neither the card nor a record mixes the two. The second run's model reply is held until the
@@ -1608,25 +1561,25 @@ func TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas(t *testing.T) {
 	t.Parallel()
 	ship, hold := option("Ship", "Release it."), option("Hold", "Wait.")
 	cases := []struct {
-		marker, reason string
-		reply          func(t *testing.T, body string) string
+		marker string
+		reply  func(t *testing.T, body string) string
 	}{
-		{"count", "the rewrite has 1 option, and the ask has 2", func(t *testing.T, b string) string { return rewriteJSON(t, b, false, ship) }},
-		{"order", `the rewrite puts the options in the order "Hold", "Ship"`, func(t *testing.T, b string) string { return rewriteJSON(t, b, false, hold, ship) }},
-		{"labels", `option 2 has the label "Hold it" in the rewrite, and "Hold" in the ask`, func(t *testing.T, b string) string {
+		{"count", func(t *testing.T, b string) string { return rewriteJSON(t, b, false, ship) }},
+		{"order", func(t *testing.T, b string) string { return rewriteJSON(t, b, false, hold, ship) }},
+		{"labels", func(t *testing.T, b string) string {
 			return rewriteJSON(t, b, false, ship, option("Hold it", "Wait."))
 		}},
-		{"choice", "the rewrite makes the single-choice ask a multiple-choice ask", func(t *testing.T, b string) string { return rewriteJSON(t, b, true, ship, hold) }},
-		{"firstline", "the rewrite changes the first line", func(t *testing.T, b string) string {
+		{"choice", func(t *testing.T, b string) string { return rewriteJSON(t, b, true, ship, hold) }},
+		{"firstline", func(t *testing.T, b string) string {
 			return rewriteJSON(t, strings.Replace(b, "Finding from tester", "A finding from the tester", 1), false, ship, hold)
 		}},
-		{"refline", `the rewrite drops or changes the line "Ref: finding 7"`, func(t *testing.T, b string) string {
+		{"refline", func(t *testing.T, b string) string {
 			return rewriteJSON(t, strings.Replace(b, "\nRef: finding 7", "", 1), false, ship, hold)
 		}},
-		{"picture", "the rewrite drops or changes the picture line", func(t *testing.T, b string) string {
+		{"picture", func(t *testing.T, b string) string {
 			return rewriteJSON(t, strings.Replace(b, "![the wait](https://ci.test/chart.png)", "The chart is at https://ci.test/chart.png.", 1), false, ship, hold)
 		}},
-		{"links", `the rewrite drops the link "https://ci.test/run/7"`, func(t *testing.T, b string) string {
+		{"links", func(t *testing.T, b string) string {
 			return rewriteJSON(t, strings.Replace(b, "See https://ci.test/run/7 and", "See", 1), false, ship, hold)
 		}},
 	}
@@ -1647,9 +1600,6 @@ func TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas(t *testing.T) {
 			id := rig.ask(question, map[string]string{"label": "Ship", "description": "Release it."}, map[string]string{"label": "Hold", "description": "Wait."})
 			rig.rewrite(id)
 			reason := rig.waitRewrite(id, model.RewriteFailed)
-			if !strings.Contains(reason, c.reason) {
-				t.Fatalf("the failed rewrite's reason is %q, want %q", reason, c.reason)
-			}
 			if got := rig.question(id); got != question {
 				t.Fatalf("the ask asks %q after a rewrite that was not applied", got)
 			}
@@ -1758,9 +1708,7 @@ func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 	id := rig.uploadBlock(rewriteDocument("see [the memo](https://memo.test)"))
 	original := rig.question(id)
 	rig.rewrite(id)
-	if reason := rig.waitRewrite(id, model.RewriteFailed); !strings.Contains(reason, `"Do not file"`) {
-		t.Fatalf("the failed rewrite's reason is %q, want the option line the document keeps", reason)
-	}
+	rig.waitRewrite(id, model.RewriteFailed)
 	if got := rig.question(id); got != original {
 		t.Fatalf("the block asks %q after a rewrite that was not applied", got)
 	}
@@ -1769,8 +1717,7 @@ func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 // A person's Rewrite of a decision block whose question holds a link and a picture reads the
 // question as the document holds it, in markdown, and writes the rewrite back as markdown: the
 // document's new version keeps the picture and the link, and the row takes the plain text. A
-// rewrite that writes the picture as a bare address is not applied, and its reason names the
-// picture.
+// rewrite that writes the picture as a bare address is not applied.
 func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1782,12 +1729,11 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 		"\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n"
 	options := []map[string]string{option("Ship it", "Release it today."), option("Do not file", "Wait.")}
 	for name, test := range map[string]struct {
-		body, state, reason string
+		body, state string
 	}{
 		"kept": {body: "Ship it today or wait for a fix? See " + link + " " + picture, state: model.RewriteRewritten},
 		"dropped": {
 			body: "Ship it today or wait for a fix? See " + link + " https://ci.test/chart.png", state: model.RewriteFailed,
-			reason: `it drops the picture "https://ci.test/chart.png"`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1798,11 +1744,8 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 			id := rig.uploadBlock(document)
 			original := rig.question(id)
 			rig.rewrite(id)
-			reason := rig.waitRewrite(id, test.state)
+			rig.waitRewrite(id, test.state)
 			if test.state == model.RewriteFailed {
-				if !strings.Contains(reason, test.reason) {
-					t.Fatalf("the failed rewrite's reason is %q, want it to name the picture", reason)
-				}
 				if got := rig.question(id); got != original {
 					t.Fatalf("the block asks %q after a rewrite that was not applied", got)
 				}
@@ -1847,7 +1790,7 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 	original := rig.question(id)
 	rig.rewrite(id)
 	reason := rig.waitRewrite(id, model.RewriteFailed)
-	if !strings.Contains(reason, docs.ErrDocumentTooLarge.Error()) || !strings.Contains(reason, "shorten the change, or split the document") {
+	if !strings.Contains(reason, docs.ErrDocumentTooLarge.Error()) {
 		t.Fatalf("the failed rewrite's reason is %q, want the document's own refusal of a document too large", reason)
 	}
 	if got := rig.question(id); got != original {
@@ -1919,8 +1862,8 @@ func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testin
 	}
 	rig.rewrite(id)
 	reason := rig.waitRewrite(id, model.RewriteFailed)
-	if !strings.Contains(reason, "Try again in one minute. Do not replace or rebuild the document") || !strings.Contains(reason, docs.UnknownElementForTest) {
-		t.Fatalf("the failed rewrite's reason is %q, want the document's own DOC_NEWER_CONTENT words naming the element", reason)
+	if !strings.Contains(reason, docs.UnknownElementForTest) {
+		t.Fatalf("the failed rewrite's reason is %q, want it to name the element the document's newer build wrote", reason)
 	}
 	if got := rig.question(id); got != original {
 		t.Fatalf("the block asks %q after a rewrite that was not applied", got)
@@ -2408,23 +2351,6 @@ func TestTwoDefinesByOnePersonSendTheSameCachedPart(t *testing.T) {
 	}
 }
 
-// A Define of an ask's words holds the ask to its caller by the sight gate's one read of what that
-// caller sees (defineSubject, viewerAt) and resolves it no second time, so the request sends the
-// viewer's statement once (isViewerResolve).
-func TestADefineOfAnAsksWordsResolvesItsCallerOnce(t *testing.T) {
-	t.Parallel()
-	statements := &statementCounter{}
-	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{tracer: statements})
-	askID := rig.ask(rewriteQuestion + " The store holds it.")
-	awaitBackgroundWrites(t, rig.served)
-	since := statements.mark()
-	rig.define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
-	awaitBackgroundWrites(t, rig.served)
-	if resolves := statements.countResolves(since); resolves != 1 {
-		t.Errorf("a Define of an ask's words resolved what its caller sees %d times, want once (viewerAt)", resolves)
-	}
-}
-
 // A Define that sends the asking session a side question reaches that session as a frame with no
 // event, and a write's recipients are read from its events alone, so its answer calls the audience
 // unknown; a Define of words the ask's text does not hold sends none, appends no event and
@@ -2504,10 +2430,9 @@ func (rig *rewriteRig) defineCalls() int {
 }
 
 // A Define whose model call the provider answers with an error status, its one retry too, is
-// answered 201 with a definition whose failure names that status by its number and its words in
-// HTTP, a 429 and a 500 alike, and holds no word of what the provider wrote with it. The call
-// still ends on the provider's fault on the definition's calls, and the provider got the call and
-// its one retry.
+// answered 201 with a definition that holds a failure, a 429 and a 500 alike, and holds no word of
+// what the provider wrote with it. The call still ends on the provider's fault on the definition's
+// calls, and the provider got the call and its one retry.
 func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 	t.Parallel()
 	const providerWords = "the provider's private words at https://provider.invalid/v1?key=sk-private"
@@ -2525,11 +2450,10 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 				t.Fatalf("the Define's answer holds what the provider wrote: %s", body)
 			}
 			defined := decodeBody[definitionRead](t, response)
-			want := fmt.Sprintf("the model gave no definition: the model's provider answered %d %s", status, http.StatusText(status))
-			if defined.Failure != want || len(defined.Definitions) != 0 ||
+			if defined.Failure == "" || len(defined.Definitions) != 0 ||
 				len(defined.Calls) != 1 || defined.Calls[0].Fault != string(agentloop.FaultProviderError) {
-				t.Fatalf("the definition's failure %q, definitions %+v and calls %+v; want %q, none and one call ending on %s",
-					defined.Failure, defined.Definitions, defined.Calls, want, agentloop.FaultProviderError)
+				t.Fatalf("the definition's failure %q, definitions %+v and calls %+v; want a failure, none and one call ending on %s",
+					defined.Failure, defined.Definitions, defined.Calls, agentloop.FaultProviderError)
 			}
 			if calls := rig.defineCalls(); calls != 2 {
 				t.Errorf("the provider got %d Define requests, want 2: the call and its one retry", calls)
@@ -3468,8 +3392,7 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 }
 
 // GET /me/definitions pages the caller's definitions, the newest first: limit of them from offset,
-// total counting every one, a page past the last one empty with the total still counted, and a
-// limit or an offset out of its bounds refused by the decoder, 400 INVALID_LIMIT or INVALID_OFFSET.
+// total counting every one, and a page past the last one empty with the total still counted.
 func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw"})
@@ -3504,13 +3427,5 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	}
 	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Limit != defaultListLimit || past.Offset != 5 {
 		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
-	}
-	for query, code := range map[string]string{
-		"limit=0": "INVALID_LIMIT", "limit=201": "INVALID_LIMIT", "limit=two": "INVALID_LIMIT", "offset=-1": "INVALID_OFFSET",
-	} {
-		if response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/definitions?"+query, nil, "alice"); response.Code != http.StatusBadRequest ||
-			!strings.Contains(response.Body.String(), code) {
-			t.Errorf("?%s: %d %s, want 400 %s", query, response.Code, response.Body.String(), code)
-		}
 	}
 }

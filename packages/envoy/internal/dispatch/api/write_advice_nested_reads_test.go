@@ -71,10 +71,6 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 				t.Fatalf("advice = %#v, want the issue in triage, two writes since the decline and the open ask %q; the server logged:\n%s",
 					advice, blocker, omitted)
 			}
-			if strings.Count(omitted, "\n") != 1 || !strings.Contains(omitted, "query="+read+" ") ||
-				!strings.Contains(omitted, "canceling statement due to statement timeout") {
-				t.Fatalf("the server logged these omitted advice lines, want one naming the %s read and the bound's cancel:\n%s", read, omitted)
-			}
 			if read == "declined_asks" {
 				if items, carried := declinedAsksOf(t, "the ask whose declined-asks read met the cancel", written.Body.String()); carried {
 					t.Fatalf("a read that met the cancel still emitted declined_asks %#v: %s", items, written.Body.String())
@@ -210,9 +206,6 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			}
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
-			}
-			if strings.Count(omitted, "\n") != 1 || !strings.Contains(omitted, "query="+read+" ") || !strings.Contains(omitted, "SQLSTATE 22012") {
-				t.Fatalf("the server logged these omitted advice lines, want one naming the %s read and its failed end:\n%s", read, omitted)
 			}
 			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {

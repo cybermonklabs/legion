@@ -450,35 +450,6 @@ func storeLatestVersionMarkdown(t *testing.T, database *store.Store, artifactID,
 	}
 }
 
-// A question line beginning `:::` was refused while the renderer wrote it unescaped, which left
-// the canonical markdown unparseable. The renderer escapes a directive opener now, so the block
-// carries the line and the document still reads back.
-func TestEditBlockAskCarriesAQuestionWithADirectiveLine(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask directive", "decision", transportAsk, "Which transport?")
-
-	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
-		"question": "Which transport?\n\n::: not a block",
-		"actor":    sessionActor(),
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit with a directive line: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-directive-line")
-
-	if ask := readBlockAsk(t, handler, askID); ask.Question != "Which transport?\n\n::: not a block" {
-		t.Fatalf("question = %q", ask.Question)
-	}
-	markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID)
-	if !strings.Contains(markdown, "\\::: not a block") {
-		t.Fatalf("the document must escape the directive opener:\n%s", markdown)
-	}
-	if _, err := pmdoc.Parse(markdown); err != nil {
-		t.Fatalf("the document no longer parses: %v\n%s", err, markdown)
-	}
-}
-
 // A question's single newline is carried as a hard break, and the line after one read as a block
 // marker - a setext underline, a tilde fence, an HTML block opener, a table delimiter row - so
 // the block refused it. The renderer escapes each now and the route carries the question written.
@@ -493,6 +464,7 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 		"Which transport?\n:--",
 		"Which transport?\n-:",
 		"Which transport?\\\nnext",
+		"Which transport?\n\n::: not a block",
 	} {
 		t.Run(question, func(t *testing.T) {
 			handler, _ := blockAskHandler(t)
@@ -865,90 +837,6 @@ func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 	if after.Anchor == nil || after.Anchor.Orphaned {
 		t.Fatalf("the urgency-only edit orphaned the comment's anchor: %#v", after.Anchor)
 	}
-}
-
-// Re-sending the values the block already holds writes nothing, which the live path reports as
-// ErrNoChanges. That is the ask the caller asked for, not a server fault (LEGION-265 review,
-// PROBE A2).
-func TestRepeatingABlockAskEditSucceeds(t *testing.T) {
-	t.Parallel()
-	handler, _ := blockAskHandler(t)
-	_, askID := seedBlockAsk(t, handler, "Block ask repeat", "decision", transportAsk, "Which transport?")
-
-	for round := range 2 {
-		edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
-			"question": "Which transport ships first?", "actor": sessionActor(),
-		})
-		if edited.Code != http.StatusOK {
-			t.Fatalf("round %d edit: status=%d body=%s", round, edited.Code, edited.Body.String())
-		}
-	}
-	if ask := readBlockAsk(t, handler, askID); ask.Question != "Which transport ships first?" {
-		t.Fatalf("question after two identical edits = %q", ask.Question)
-	}
-}
-
-// A rewritten body is the children the markdown pipeline produces, so the bullet list carries the
-// list attributes every other document write gives it rather than a hand-built node's defaults.
-func TestBlockAskOptionsEditWritesAParsedList(t *testing.T) {
-	t.Parallel()
-	handler, database := blockAskHandler(t)
-	issue, askID := seedBlockAsk(t, handler, "Block ask list attrs", "decision", transportAsk, "Which transport?")
-	seeded := askBlockListAttrs(t, database, issue.PrimaryArtifactID)
-
-	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
-		"options": []map[string]string{{"label": "REST", "description": "Now"}, {"label": "Queue"}},
-		"actor":   sessionActor(),
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("options edit: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-options")
-
-	ask := readBlockAsk(t, handler, askID)
-	if len(ask.Options) != 2 || ask.Options[0].Description != "Now" || ask.Options[1].Label != "Queue" ||
-		ask.Options[1].Description != "" {
-		t.Fatalf("options = %#v", ask.Options)
-	}
-	if written := askBlockListAttrs(t, database, issue.PrimaryArtifactID); written != seeded {
-		t.Fatalf("the rewritten list attributes = %s, want the parser's own %s", written, seeded)
-	}
-}
-
-// askBlockListAttrs is the ask block's bullet-list attributes as the stored document holds them.
-func askBlockListAttrs(t *testing.T, database *store.Store, artifactID string) string {
-	t.Helper()
-	var markdown string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`,
-		artifactID).Scan(&markdown); err != nil {
-		t.Fatalf("read the settled document: %v", err)
-	}
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse the settled document: %v", err)
-	}
-	attrs := "(no list)"
-	var walk func(*pmdoc.Node)
-	walk = func(node *pmdoc.Node) {
-		if node.Type == "bullet_list" {
-			list, _ := node.Attrs.Core.(pmdoc.BulletListAttrs)
-			switch spread, held := list.Spread.Get(); {
-			case held:
-				attrs = fmt.Sprintf("spread=%t", spread)
-			case list.Spread.Present():
-				attrs = "spread=<nil>"
-			default:
-				attrs = ""
-			}
-			return
-		}
-		for _, child := range node.Children {
-			walk(child)
-		}
-	}
-	walk(tree)
-	return attrs
 }
 
 // An idempotent retry re-sends the whole ask. A field it names but does not change is not

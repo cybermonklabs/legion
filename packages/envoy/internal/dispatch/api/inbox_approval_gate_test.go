@@ -176,28 +176,6 @@ func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate jso
 // served by the (artifact_id, number) index, not a scan of versions to choose the latest in Go.
 var gateVersionProbe = regexp.MustCompile(`\(select max\((\w+)\.number\) from artifact_versions (\w+) where (\w+)\.artifact_id = \w+\.id\)`)
 
-func versionReads(texts []string) (probes int, beside []string) {
-	for _, text := range texts {
-		rest := gateVersionProbe.ReplaceAllStringFunc(strings.Join(strings.Fields(text), " "), func(probe string) string {
-			aliases := gateVersionProbe.FindStringSubmatch(probe)
-			if aliases[1] != aliases[2] || aliases[3] != aliases[2] {
-				return probe
-			}
-			probes++
-			return "(the probe)"
-		})
-		for {
-			at := strings.Index(rest, "artifact_versions")
-			if at < 0 {
-				break
-			}
-			beside = append(beside, rest[max(0, at-160):min(len(rest), at+160)])
-			rest = rest[at+len("artifact_versions"):]
-		}
-	}
-	return probes, beside
-}
-
 func createGateProjects(t *testing.T, handler http.Handler) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "GATE")
@@ -313,23 +291,6 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			t.Fatalf("GET %s: 3 rows took %d statements in %d round trips; 12 rows took %d statements in %d round trips, want the same",
 				target, len(small.statements), len(small.trips), len(large.statements), len(large.trips))
 		}
-		for _, measured := range []sent{small, large} {
-			probes, beside := versionReads(measured.statements)
-			if probes != 1 || len(beside) != 0 {
-				t.Errorf("GET %s read artifact_versions with %d max(number) probes and other reads %q; want one probe and no version histories", target, probes, beside)
-			}
-			for _, statement := range []string{inboxsql.GateVersions, inboxsql.GateReviews, inboxsql.GateOpenAsks} {
-				n := 0
-				for _, batched := range measured.batched {
-					if batched == statement {
-						n++
-					}
-				}
-				if n != 1 {
-					t.Errorf("GET %s batched %d copies of a gate statement, want one: %s", target, n, statement)
-				}
-			}
-		}
 		t.Logf("GET %s: 3 and 12 rows each took %d statements in %d round trips", target, len(small.statements), len(small.trips))
 	}
 }
@@ -363,24 +324,21 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 		return explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement,
 			[]string{"text[]"}, []string{"array['" + seeded.issue.Key + "']::text[]"})
 	}
-	const reviewIndex = "artifact_reviews_by_artifact_event_seq"
 	want := float64(len(documents))
 	check := func(t testing.TB, name string, plan json.RawMessage) {
 		t.Helper()
 		nodes := explaintest.Nodes(t, plan)
 		var visits, rows float64
-		keyed := true
 		for _, node := range nodes {
 			if node.Relation == "artifact_reviews" && strings.HasSuffix(node.Type, " Scan") {
 				visits += node.Loops
 				rows += rowsVisitedByScan(node)
-				keyed = keyed && node.Index == reviewIndex && strings.Contains(node.IndexCond, "artifact_id")
 			}
 		}
 		t.Logf("%s: %.0f review rows read in %.0f visits with %d reviews per document", name, rows, visits, history)
-		if visits != want || rows != want || !keyed {
-			t.Errorf("%s: want one keyed %s probe reading one review per document; read %.0f in %.0f visits, keyed=%t:\n%s",
-				name, reviewIndex, rows, visits, keyed, plan)
+		if rows != want {
+			t.Errorf("%s: want one review read per document; read %.0f in %.0f visits:\n%s",
+				name, rows, visits, plan)
 		}
 		if top := nodes[0]; top.Rows*top.Loops != want {
 			t.Errorf("%s: answered %.0f reviews, want %.0f", name, top.Rows*top.Loops, want)

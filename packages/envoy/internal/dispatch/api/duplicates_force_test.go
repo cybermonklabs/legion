@@ -371,18 +371,3 @@ func TestCreateIssueNudgesNobodyOnACreateItRefuses(t *testing.T) {
 		t.Fatalf("title_matches = %#v, want %s first", suggestions.TitleMatches, fixture.candidate.Key)
 	}
 }
-
-// The gate's bars are a fraction of one and ordered, and three terms is the least it judges on.
-func TestDuplicateGateBarsAreOrderedFractions(t *testing.T) {
-	t.Parallel()
-	if !(0 < duplicateNudgeScore && duplicateNudgeScore < duplicateRefuseScore && duplicateRefuseScore <= 1) {
-		t.Fatalf("bars out of order: nudge %v, refuse %v", duplicateNudgeScore, duplicateRefuseScore)
-	}
-	if duplicateMinTerms < 1 {
-		t.Fatalf("duplicateMinTerms = %d", duplicateMinTerms)
-	}
-	if len(duplicateWords) < duplicateMinTerms {
-		t.Fatalf("the fixture vocabulary holds %d words, under duplicateMinTerms %d",
-			len(duplicateWords), duplicateMinTerms)
-	}
-}

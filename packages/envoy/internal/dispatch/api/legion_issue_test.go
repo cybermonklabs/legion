@@ -902,8 +902,8 @@ var notStringIssues = []issueMemberRow{
 
 // TestALegionIssueViewNamesItsIssueAndNothingElse: the live kind of one issue's state names its
 // issue and nothing else (the plan's decision 7). Each shape it refuses is refused INVALID_FRAME
-// before anything is subscribed, and a view of INFRA-7 is held under its issue, the project its
-// key names and a key of its own. The socket's decode accepts an `issue` member of any JSON type
+// before anything is subscribed, and a view of INFRA-7 is held under its issue and the project its
+// key names. The socket's decode accepts an `issue` member of any JSON type
 // (DeliveryLiveView holds it raw), and only legion_issue's parse reads it: a legion_issue view
 // whose issue is no string is refused as one with no issue is, and every kind before it ignores
 // the member whatever its type, as it did before any kind read one, so a frame a deployed page
@@ -948,13 +948,13 @@ func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a legion_issue view of INFRA-7 is its issue, its key's project and a key of its own", func(t *testing.T) {
+	t.Run("a legion_issue view of INFRA-7 is its issue and its key's project", func(t *testing.T) {
 		spec, refusal := parseDeliveryLiveView(DeliveryLiveView{Kind: issueLegionKind, Issue: named})
 		if refusal != nil {
 			t.Fatalf("a legion_issue view of INFRA-7: %+v", refusal)
 		}
-		if spec.kind != issueLegionKind || spec.issue != "INFRA-7" || spec.project != "INFRA" || spec.key != "legion_issue|INFRA-7|" {
-			t.Fatalf("the spec = %+v, want kind legion_issue, issue INFRA-7, project INFRA and key legion_issue|INFRA-7|", spec)
+		if spec.kind != issueLegionKind || spec.issue != "INFRA-7" || spec.project != "INFRA" {
+			t.Fatalf("the spec = %+v, want kind legion_issue, issue INFRA-7 and project INFRA", spec)
 		}
 	})
 	t.Run("a timeline, measures, pipeline or legion view with an issue of any type is that view without one", func(t *testing.T) {

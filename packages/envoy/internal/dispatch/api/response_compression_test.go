@@ -10,8 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	gws "github.com/gorilla/websocket"
 )
 
 // answerUnder is a GET of target as alice, sending encoding as the request's Accept-Encoding, and
@@ -362,46 +360,6 @@ func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	client := rig.dialBuild(t, "dev", header)
 	client.send(t, deliverySubscribe("live", presetView(deliveryLiveTimeline, 7, "")))
 	client.snapshot(t, "live")
-}
-
-// A handler that takes the connection reaches the connection through this layer: the upgrade's
-// own answer goes out, and the frames after it are the socket's.
-func TestAHandlerThatHijacksReachesTheConnection(t *testing.T) {
-	t.Parallel()
-	upgrader := gws.Upgrader{}
-	upgrades := make(chan error, 1)
-	server := httptest.NewServer(compressAnswers(func(w http.ResponseWriter, r *http.Request) {
-		socket, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			upgrades <- err
-			return
-		}
-		defer socket.Close()
-		upgrades <- socket.WriteMessage(gws.TextMessage, []byte("a frame"))
-	}))
-	defer server.Close()
-
-	conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Accept-Encoding": {"gzip"}})
-	if err != nil {
-		t.Fatalf("upgrade through the compression layer: %v", err)
-	}
-	defer conn.Close()
-	if response.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("upgrade: status=%d, want 101", response.StatusCode)
-	}
-	if got := response.Header.Get("Content-Encoding"); got != "" {
-		t.Errorf("upgrade: Content-Encoding = %q, want none on a socket", got)
-	}
-	kind, frame, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("read the socket's frame: %v", err)
-	}
-	if kind != gws.TextMessage || string(frame) != "a frame" {
-		t.Errorf("the socket carried kind %d %q, want a text frame of %q", kind, frame, "a frame")
-	}
-	if err := <-upgrades; err != nil {
-		t.Fatalf("the handler's own write: %v", err)
-	}
 }
 
 // BenchmarkCompressingAnAnswer measures what this layer costs on one answer of about 100 KB - an

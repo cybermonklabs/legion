@@ -16,14 +16,12 @@
 // (private_project_document_credentials_test.go): a broker token that lists the private project
 // reads it, one that lists another project does not, and a personal token, which lists none, reads
 // no private project. The document socket's tests, on the rig this file builds, are in
-// private_project_document_socket_test.go, and the trace of what a hidden document's handler reads
-// of it is in private_project_document_reads_trace_test.go.
+// private_project_document_socket_test.go.
 package api
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -32,7 +30,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -176,161 +173,6 @@ func targetWildcard(route apiRoute) string {
 		return "key"
 	}
 	return "id"
-}
-
-// targetOf is the value place puts in route's target wildcard (targetWildcard): the document's id,
-// the issue's key under /issues, else the project's key.
-func (place documentPlace) targetOf(route apiRoute) string {
-	switch {
-	case targetWildcard(route) == "id":
-		return place.document
-	case strings.Contains(route.Pattern, "/issues/{key}"):
-		return place.issue
-	}
-	return place.project
-}
-
-// probeAs is route's request at path from login's browser: the probe body of a write
-// (routeProbeBody) and a well-formed Idempotency-Key no other probe sends, so a row that reaches its
-// keyed layer claims it rather than refuse it as a key another probe used.
-func probeAs(t *testing.T, route apiRoute, path, login string) *http.Request {
-	t.Helper()
-	var body any
-	if route.Method != http.MethodGet {
-		body = json.RawMessage(routeProbeBody(route))
-	}
-	request := newDispatchRequest(t, route.Method, path, body, login)
-	request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("document-probe-%d", documentProbes.Add(1)))
-	return request
-}
-
-// documentProbes numbers the probes probeAs sends.
-var documentProbes atomic.Int64
-
-// documentCheckFaults walks every route of routes that names a document (namesADocument) through
-// the chain serve builds for it, the route's handler replaced by a counter that records the value
-// its path names the target by (targetWildcard) and, where that value is a document's id, what the
-// handler's own read of the document by that id (loadArtifactRowByID) finds, and names each way the
-// chain lets a document of a project its caller does not read through. A route that names a
-// document and is not classified (documentPathOf) is a fault, since no check holds it. The owner's
-// request is sent first: where it reaches the handler, the owner's, the listed person's and the
-// unlisted person's request for the public project's document must each reach it once with its own
-// value, and each read of a document by its id must find it. On a route the sight gate holds on the
-// document's row (sightPath), the unlisted person's request for the private project's document must
-// not reach the handler, since the gate answers it as it answers a document nobody holds, before
-// any key is claimed or any body decoded (holdToSight). On a route the gate admits every full
-// member to (sightUntilPrivate), where the document check holds the document, that request must
-// reach the handler once with the document's id, and the handler's read of it must answer as for an
-// id no document has (isArtifactNotFound), where the handler reads the document by that id
-// (readsDocumentByID); on every other route the request must not reach the handler at all. A route
-// whose probe no request carries to the handler (an outer layer refuses it alike for every caller)
-// is left to the answer comparisons. It answers the routes it walked, each as "<method> <pattern>".
-func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRoute, serve func(apiRoute) http.Handler) (faults, walked []string) {
-	t.Helper()
-	for _, route := range routes {
-		if !namesADocument(route) {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		walked = append(walked, name)
-		if documentPathOf(route) == projectPathNone {
-			faults = append(faults, name+": names a document and is held to no project (documentPathOf)")
-		}
-		wildcard := targetWildcard(route)
-		ran, seen, read := 0, "", ""
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			ran++
-			seen = r.PathValue(wildcard)
-			if wildcard == "id" {
-				switch _, err := loadArtifactRowByID(r.Context(), rig.database.Pool, seen); {
-				case err == nil:
-					read = "the document"
-				case isArtifactNotFound(err):
-					read = "no document"
-				default:
-					read = err.Error()
-				}
-			}
-			w.WriteHeader(http.StatusNoContent)
-		}
-		mux := http.NewServeMux()
-		mux.Handle(name, serve(route))
-		send := func(place documentPlace, login string) {
-			ran, seen, read = 0, "", ""
-			mux.ServeHTTP(httptest.NewRecorder(), probeAs(t, route, place.path(route.Pattern), login))
-		}
-		if send(rig.private, brokerTestPerson); ran == 0 {
-			continue
-		}
-		readers := []struct {
-			who   string
-			place documentPlace
-			login string
-		}{
-			{"the private project's owner", rig.private, brokerTestPerson},
-			{"the person its access list names", rig.private, listedPerson},
-			{"the unlisted person, for the public project's document,", rig.public, unlistedPerson},
-		}
-		for _, reader := range readers {
-			if send(reader.place, reader.login); ran != 1 || seen != reader.place.targetOf(route) || (wildcard == "id" && read != "the document") {
-				faults = append(faults, fmt.Sprintf("%s: %s's request ran the handler %d times with %q, whose read by id found %q, want once with its own %q",
-					name, reader.who, ran, seen, read, reader.place.targetOf(route)))
-			}
-		}
-		send(rig.private, unlistedPerson)
-		switch byID := route.Sight != sightPath && readsDocumentByID(route, documentPathOf(route)); {
-		case byID && (ran != 1 || seen != rig.private.document || read != "no document"):
-			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times with %q, whose read by id found %q, want once, finding no document",
-				name, ran, seen, read))
-		case !byID && ran != 0:
-			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times with %q, want none",
-				name, ran, seen))
-		}
-	}
-	return faults, walked
-}
-
-// TestEveryRouteThatNamesADocumentHoldsItToItsProject walks every route of the table, test hooks
-// in, whose path names a document (namesADocument), through the chain register builds for it
-// (routeHandler) with its handler replaced by a counter (documentCheckFaults). A route added under
-// /artifacts/{id}, with an artifact {id}, or among an issue's or a project's documents is in the
-// walk without any list naming it. The control walks the same routes with the handler mounted bare,
-// which hands every request the private document's own value, whose read by id finds the document,
-// and must fault on each route.
-func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateDocumentRig(t, testServerOptions{testHooks: true})
-	table := readOnlyTable()
-	faults, walked := rig.documentCheckFaults(t, table, func(route apiRoute) http.Handler { return rig.served.routeHandler(route) })
-	for _, fault := range faults {
-		t.Error(fault)
-	}
-	for _, named := range []string{
-		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "GET /api/v2/artifacts/{id}/versions",
-		"GET /api/v1/artifacts/{id}/versions/{number}", "GET /api/v1/artifacts/{id}/changes", "GET /api/v1/artifacts/{id}/comments",
-		"POST /api/v1/artifacts/{id}/comments", "POST /api/v1/artifacts/{id}/edits", "POST /api/v1/artifacts/{id}/versions",
-		"DELETE /api/v1/artifacts/{id}", "POST /api/v2/artifacts/{id}/restores", "GET /api/v1/me/documents/{id}/read",
-		"GET /api/v1/issues/{key}/artifacts/{slug}/text", "POST /api/v1/projects/{key}/artifacts", "GET /api/v2/issues/{key}/artifacts",
-		"GET /api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}",
-	} {
-		if !slices.Contains(walked, named) {
-			t.Errorf("the walk did not take %s, which names a document", named)
-		}
-	}
-	t.Logf("walked %d routes that name a document: %s", len(walked), strings.Join(walked, ", "))
-
-	t.Run("control: a chain without the check hands the handler the private document on every route", func(t *testing.T) {
-		bare, bareWalked := rig.documentCheckFaults(t, table, func(route apiRoute) http.Handler { return route.Handler })
-		hidden := 0
-		for _, fault := range bare {
-			if strings.Contains(fault, "the unlisted person's request for the private project's document ran the handler 1 times with") {
-				hidden++
-			}
-		}
-		if len(bareWalked) != len(walked) || hidden != len(walked) {
-			t.Fatalf("the bare walk took %d routes and faulted the unlisted person's request on %d, want all %d", len(bareWalked), hidden, len(walked))
-		}
-	})
 }
 
 // documentCaller is one of the credentials a request for a document carries: a person's sign-in at

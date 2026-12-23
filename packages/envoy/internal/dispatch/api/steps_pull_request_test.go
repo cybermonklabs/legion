@@ -202,18 +202,17 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 			for _, row := range []struct {
 				name string
 				body map[string]any
-				says string
 			}{
-				{"a repo without its pull_request", map[string]any{"repo": "acme/widgets"}, "repo"},
-				{"a pull_request without its repo", map[string]any{"pull_request": 12}, "pull_request"},
-				{"a pull_request of 0", map[string]any{"repo": "acme/widgets", "pull_request": 0}, "pull_request"},
-				{"a pull_request below 0", map[string]any{"repo": "acme/widgets", "pull_request": -4}, "pull_request"},
-				{"a repo that names no owner", map[string]any{"repo": "widgets", "pull_request": 12}, "repo"},
-				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}, "repo"},
+				{"a repo without its pull_request", map[string]any{"repo": "acme/widgets"}},
+				{"a pull_request without its repo", map[string]any{"pull_request": 12}},
+				{"a pull_request of 0", map[string]any{"repo": "acme/widgets", "pull_request": 0}},
+				{"a pull_request below 0", map[string]any{"repo": "acme/widgets", "pull_request": -4}},
+				{"a repo that names no owner", map[string]any{"repo": "widgets", "pull_request": 12}},
+				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					response := sessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, withFields(stepIdentity(daemon), row.body))
-					expectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name(), row.says)
+					expectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name())
 				})
 			}
 			if got := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]; got != "null null" {

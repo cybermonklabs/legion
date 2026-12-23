@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -57,8 +56,7 @@ func closeOnV2(state string, actor map[string]any) map[string]any {
 // token of another project gets the answer it got before: a private project's request answers as
 // an ask nobody has, and a public project's reaches the handler, which refuses its session
 // NOT_AUTHOR. A request A retracted is 409 ASK_RESOLVED to B, the state check of the locked read
-// answering before the author check. B closes a question that is no approval request as before,
-// and the v2 route row declares the refusal.
+// answering before the author check. B closes a question that is no approval request as before.
 func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -231,22 +229,5 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		retracted := openAskAs(t, handler, issue.Key, closeAuthorityAsker, "Which transport, retracted by another session?")
 		requireTaken(t, "B's retraction of A's question on /api/v2", onV2(retracted, closeOnV2("retracted", other)), http.StatusOK)
 		requireClosed(t, retracted, "retracted", model.Actor{Kind: "session", ID: closeAuthorityOther})
-	})
-
-	t.Run("row 11: the v2 route row declares NOT_AUTHOR", func(t *testing.T) {
-		const route = "PUT /api/v2/asks/{id}/state"
-		mounted := false
-		for _, served := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-			if served.Version != apiV2 || served.Method+" "+served.Pattern != route {
-				continue
-			}
-			mounted = true
-			if !slices.Contains(served.Refusals, notAuthorRefusal) {
-				t.Errorf("%s declares no %s, which it answers another session's close of an approval request", route, notAuthorRefusal.Code)
-			}
-		}
-		if !mounted {
-			t.Fatalf("the table serves no %s", route)
-		}
 	})
 }

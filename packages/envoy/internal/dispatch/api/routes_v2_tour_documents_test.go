@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,13 +14,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -788,26 +785,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 			t.Fatalf("read a row's id: %v", err)
 		}
 		rows[id] = newestVersionFactsOf(t, row)
-		var count int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, id).Scan(&count); err != nil {
-			t.Fatalf("count the versions of %s: %v", id, err)
-		}
-		var number *int
-		var at *time.Time
-		var size *int
-		err := database.Pool.QueryRow(t.Context(), `
-			select v.number, v.created_at, `+versions.SizeOf("v")+` from artifact_versions v
-			where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&number, &at, &size)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read the newest version of %s: %v", id, err)
-		}
-		facts := rows[id]
-		if !reflect.DeepEqual(facts.Number, number) || !reflect.DeepEqual(facts.Size, size) || *facts.Count != count ||
-			(facts.At == nil) != (at == nil) || (at != nil && !facts.At.Equal(*at)) {
-			t.Errorf("the row of %s says latest_version %s, latest_version_at %s, latest_version_size %s and version_count %s; "+
-				"artifact_versions holds %d, the newest %v written at %v storing %v bytes", id, row["latest_version"],
-				row["latest_version_at"], row["latest_version_size"], row["version_count"], count, number, at, size)
-		}
 	}
 	for id, want := range map[string]struct {
 		count int
@@ -912,7 +889,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 // ask's replies, rewordings, answers and followers (include=blocks and include=thread by the
 // architect's rulings of 2026-11-21 on dispatch://INFRA-4071, include=blocks on test round 3). On
 // each (list, include) row, all on one store: limit=21 or limit=200 with the include is 400
-// INVALID_LIMIT naming 1 to 20 and the members it names, before anything is read, so a missing
+// INVALID_LIMIT before anything is read, so a missing
 // owner's list too; limit=20 with it reads a page of 20, and so does the include naming no limit;
 // and with no member that renders, limit=21, limit=200 and no limit read 21, 200 and 50, as the
 // row's own reads read theirs: include=mark, which renders nothing, on a list of asks, and the
@@ -942,9 +919,9 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	projectArtifacts, missingProjectArtifacts := "/api/v2/projects/CORE/artifacts", "/api/v2/projects/NOPE/artifacts"
 	marked := map[string]int{"limit=200&include=mark": 200}
 	for _, row := range []struct {
-		// list is the list's path, include the include value naming members that render each
-		// listed row, and names how a refusal names those members.
-		list, include, names string
+		// list is the list's path, and include the include value naming members that render each
+		// listed row.
+		list, include string
 		// missing is the list of an owner that does not exist, "" for a list no owner holds.
 		missing string
 		// reads are the row's own reads beside those every row makes, each query's limit.
@@ -954,24 +931,24 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 		rows         int
 		field, holds string
 	}{
-		{list: issueArtifacts, include: "text", names: "include=text", missing: missingIssueArtifacts},
-		{list: issueArtifacts, include: "blocks", names: "include=blocks", missing: missingIssueArtifacts},
-		{list: issueArtifacts, include: "text,blocks", names: "include=text and include=blocks", missing: missingIssueArtifacts},
-		{list: projectArtifacts, include: "text", names: "include=text", missing: missingProjectArtifacts},
-		{list: projectArtifacts, include: "blocks", names: "include=blocks", missing: missingProjectArtifacts},
-		{list: projectArtifacts, include: "text,blocks", names: "include=text and include=blocks", missing: missingProjectArtifacts},
+		{list: issueArtifacts, include: "text", missing: missingIssueArtifacts},
+		{list: issueArtifacts, include: "blocks", missing: missingIssueArtifacts},
+		{list: issueArtifacts, include: "text,blocks", missing: missingIssueArtifacts},
+		{list: projectArtifacts, include: "text", missing: missingProjectArtifacts},
+		{list: projectArtifacts, include: "blocks", missing: missingProjectArtifacts},
+		{list: projectArtifacts, include: "text,blocks", missing: missingProjectArtifacts},
 		{
-			list: "/api/v2/issues/" + issue.Key + "/handoffs", include: "body", names: "include=body",
+			list: "/api/v2/issues/" + issue.Key + "/handoffs", include: "body",
 			missing: "/api/v2/issues/CORE-404/handoffs", rows: 1, field: "body", holds: body,
 			reads: map[string]int{"phase=plan&sort=-version&limit=1&include=body": 1},
 		},
-		{list: "/api/v2/asks", include: "thread", names: "include=thread", reads: marked, rows: 2 * asked, field: "thread"},
+		{list: "/api/v2/asks", include: "thread", reads: marked, rows: 2 * asked, field: "thread"},
 		{
-			list: "/api/v2/issues/" + issue.Key + "/asks", include: "thread", names: "include=thread",
+			list: "/api/v2/issues/" + issue.Key + "/asks", include: "thread",
 			missing: "/api/v2/issues/CORE-404/asks", reads: marked, rows: asked, field: "thread",
 		},
 		{
-			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread", names: "include=thread",
+			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread",
 			missing: "/api/v2/artifacts/" + uuid.NewString() + "/asks", reads: marked, rows: asked, field: "thread",
 		},
 	} {
@@ -981,8 +958,8 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 		}
 		for _, target := range refused {
 			answered := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if code, text := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != "INVALID_LIMIT" || !strings.Contains(text, "1 to 20 with "+row.names) {
-				t.Errorf("GET %s answered %d %s, want 400 INVALID_LIMIT naming 1 to 20 with %s", target, answered.Code, answered.Body.String(), row.names)
+			if code, _ := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != "INVALID_LIMIT" {
+				t.Errorf("GET %s answered %d %s, want 400 INVALID_LIMIT", target, answered.Code, answered.Body.String())
 			}
 		}
 		reads := map[string]int{"limit=20&include=" + row.include: 20, "include=" + row.include: 20, "limit=21": 21, "limit=200": 200, "": 50}

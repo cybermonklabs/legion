@@ -48,9 +48,7 @@ type routeOwnerLockCase struct {
 
 // routeFixture is what a row's ready builds its server on: options, to which the row adds what
 // it needs of its own, and spec, the spec of the issue the row files where the row needs none of
-// its own ("A spec.\n" when empty). The lock test builds every row on the zero value; the xid
-// window table (route_xid_window_test.go) builds its rows on a traced pool and a spec the size of
-// the load harness's large ones.
+// its own ("A spec.\n" when empty). The lock test builds every row on the zero value.
 type routeFixture struct {
 	options testServerOptions
 	spec    string
@@ -511,7 +509,7 @@ func readyDesignGates(t *testing.T, base routeFixture) lockedItemWrite {
 }
 
 // roleHolderRouteWrite drives a role-holder write route at path, its {key} filled with the issue's
-// key, as its owner-lock and xid-window fixtures ask of it: it seeds the issue's tester with ses-a
+// key, as its owner-lock fixture asks of it: it seeds the issue's tester with ses-a
 // through the route, publishes ses-b, and asserts the one fold row and that ses-b holds the tester.
 // holder builds the body's one holder from a session, the shape the route's PUT takes.
 func roleHolderRouteWrite(t *testing.T, base routeFixture, path string, holder func(session string) any) lockedItemWrite {

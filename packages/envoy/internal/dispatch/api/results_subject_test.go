@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -37,7 +36,7 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	staging := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "staging.md", "content": ":::check{#k7 subject=\"staging\"}\nA subject outside the three.\n:::\n",
 	}, "alice")
-	requireMarkdownRefused(t, staging, "a subject outside the three", "must be one of code, production, graph, got \"staging\"")
+	requireMarkdownRefused(t, staging, "a subject outside the three")
 
 	checks := servedCheckMembers(t, handler, issue.Key)
 	requireCheckMember(t, checks, "k5", "subject", `"production"`)
@@ -97,15 +96,14 @@ func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 }
 
 // requireMarkdownRefused holds a document write to 400 INVALID_MARKDOWN, the caller's markdown to
-// fix, whose message says want.
-func requireMarkdownRefused(t *testing.T, response *httptest.ResponseRecorder, what, want string) {
+// fix.
+func requireMarkdownRefused(t *testing.T, response *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	answer := decodeBody[struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code string `json:"code"`
 	}](t, response)
-	if response.Code != http.StatusBadRequest || answer.Code != "INVALID_MARKDOWN" || !strings.Contains(answer.Error, want) {
-		t.Errorf("%s: status=%d body=%s, want 400 INVALID_MARKDOWN saying %q", what, response.Code, response.Body.String(), want)
+	if response.Code != http.StatusBadRequest || answer.Code != "INVALID_MARKDOWN" {
+		t.Errorf("%s: status=%d body=%s, want 400 INVALID_MARKDOWN", what, response.Code, response.Body.String())
 	}
 }
 

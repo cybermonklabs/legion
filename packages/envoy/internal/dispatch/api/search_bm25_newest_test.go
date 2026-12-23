@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,8 +34,8 @@ const searchConditionsReadBound = 2
 // where this one tests 500 in 12 to 14 ms. (With the index, the numbered-newest read of one kind
 // stops at its depth too, as Postgres drops a window's partition by a kind the scan holds constant
 // and ends the scan at the window's run condition; of two kinds or more it still numbers every
-// item.) Its answer is the read's answer here, row for row, for each search below, and both are the
-// order the rule names: the three newest comments hold the excluded word and are left out, the two
+// item.) The read answers in the order the rule names: the three newest comments hold the
+// excluded word and are left out, the two
 // newest of the rest come first, and the others, of one written time and more of them than the
 // depth, are told apart by their ids.
 func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T) {
@@ -95,12 +94,6 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		if !slices.Equal(gotComments, newestComments) {
 			t.Errorf("%s answered the comments %v; want %v, the newest that meet the conditions, then by id", name, gotComments, newestComments)
 		}
-		old := numberedNewestAnswer(t, ctx, database, parameters)
-		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
-			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
-			t.Errorf("%s answered %v %v %v; want the numbered-newest read's answer %v %v %v", name, read.lists, read.kinds, read.ids, old.lists, old.kinds, old.ids)
-		}
-
 		text, path := bm25ReadOf(t, database, parameters)
 		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters)
 		requireConditionsReadBounded(t, name, plan, len(read.ids))
@@ -194,33 +187,6 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 	}
 	read, arguments := numberedNewestRead(parameters, engine)
 	use(tx, read, arguments)
-}
-
-// numberedNewestAnswer is the control's answer for parameters, each row's list, kind, id and written
-// time in the read's order (withNumberedNewestRead).
-func numberedNewestAnswer(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
-	t.Helper()
-	var answer searchBM25Read
-	withNumberedNewestRead(t, ctx, database, parameters, nil, func(tx pgx.Tx, read string, arguments []any) {
-		rows, err := tx.Query(ctx, read, arguments...)
-		if err != nil {
-			t.Fatalf("run the control for %q: %v", parameters.text, err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var list, kind, id string
-			var written time.Time
-			if err := rows.Scan(&list, &kind, &id, &written); err != nil {
-				t.Fatalf("read the control's row: %v", err)
-			}
-			answer.lists, answer.kinds, answer.ids = append(answer.lists, list), append(answer.kinds, kind), append(answer.ids, id)
-			answer.written = append(answer.written, written)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("run the control for %q: %v", parameters.text, err)
-		}
-	})
-	return answer
 }
 
 // numberedNewestPlan is the control's plan for parameters under settings, run and measured

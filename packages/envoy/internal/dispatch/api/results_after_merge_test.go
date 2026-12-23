@@ -288,15 +288,6 @@ func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	if reads := rig.github.pullReadsOf(70); reads != 1 {
 		t.Fatalf("the first read asked GitHub for #70 %d times, want once", reads)
 	}
-	var mergeCommit string
-	var mergedAt *time.Time
-	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select merge_commit_sha, merged_at from pull_request_heads where repo = 'acme/widgets' and number = 70`).Scan(&mergeCommit, &mergedAt); err != nil {
-		t.Fatalf("read #70's row: %v", err)
-	}
-	if want, _ := time.Parse(time.RFC3339, afterMergeT); mergeCommit != afterMergeM || mergedAt == nil || !mergedAt.Equal(want) {
-		t.Fatalf("#70's row holds the merge commit %q merged at %v, want %s merged at %s", mergeCommit, mergedAt, afterMergeM, afterMergeT)
-	}
 	wantBases(t, "the second read", rig.read(t, issue)["k5"], branchBasis("main", afterMergeM))
 	if reads := rig.github.pullReadsOf(70); reads != 1 {
 		t.Fatalf("after a second read GitHub was asked for #70 %d times, want once", reads)

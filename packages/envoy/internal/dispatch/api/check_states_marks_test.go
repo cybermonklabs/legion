@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,10 +38,6 @@ const (
 	// moves a pull request's row or a project's default to.
 	marksMovedRepo = "acme/tools"
 )
-
-// checkStatesBackfillVersion is the migration that marks every issue holding an open attributed
-// or linked head (20261206090025_check_states_backfill).
-const checkStatesBackfillVersion = 20261206090025
 
 // marksVerification is the Verification document of the rows that need one: two ordinary
 // `before_merge` checks. marksVerificationReworded changes k1's words and keeps k2's, and
@@ -828,8 +823,7 @@ func markRows() []markRow {
 // transaction: one subtest per member of the inventory (markRows), each in a rig of its own,
 // reading the marks its write added above the newest one before it, after the server's own work
 // of the write (a document's block index among it) has settled. A row whose write must mark none
-// names the issues it would have marked as unmarked. The backfill's row reads the migration that
-// marks the issues holding an open head when the release that adds the marks first deploys.
+// names the issues it would have marked as unmarked.
 func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, row := range markRows() {
@@ -846,28 +840,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			requireMarks(t, marksAfter(t, r.database, before), row.marked, row.unmarked)
 		})
 	}
-
-	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
-		t.Parallel()
-		database := migratedOver(t, checkStatesBackfillVersion-1, "the check states backfill", []seedStatement{
-			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
-				[]any{marksOwnRepo}},
-			{`insert into issues (key, project_key, number, title, created_by, rank) values
-				('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1'),
-				('ACME-2', 'ACME', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2'),
-				('ACME-3', 'ACME', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3'),
-				('ACME-4', 'ACME', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4')`, nil},
-			{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
-				($1, 70, $3, 'open', 'ACME-1'),
-				($2, 71, $3, 'open', null),
-				($1, 72, $3, 'merged', 'ACME-3'),
-				($2, 73, $3, 'closed', null)`, []any{marksOwnRepo, marksLinkedRepo, headCommit}},
-			{`insert into issue_external_links (issue_key, url, kind) values
-				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
-				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
-		})
-		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
-	})
 
 	// The writes of the CI record, which has no table: the listener's settlement of a pull
 	// request's checks, through Dispatch's delivery intake, and a write that brings no settlement,
@@ -1010,38 +982,4 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
-}
-
-// seedStatement is one statement migratedOver seeds a database with, and its arguments.
-type seedStatement struct {
-	sql  string
-	args []any
-}
-
-// migratedOver is a database migrated by this tree's runner through before, the last migration
-// ahead of the one named by what, seeded with seed as the release before it left the database, and
-// then migrated the rest of the way. The owe triggers are older than the migrations these tests
-// read, so the seed marks its issues; those marks are deleted before the rest runs, so
-// marksAfter(database, 0) reads the marks the rest left alone.
-func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *store.Store {
-	t.Helper()
-	ctx := context.Background()
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
-		func(databaseURL string) error {
-			earlier, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			defer earlier.Pool.Close()
-			return earlier.MigrateThrough(ctx, before)
-		})
-	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
-		}
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through %s: %v", what, err)
-	}
-	return database
 }

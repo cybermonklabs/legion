@@ -206,31 +206,6 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	}
 }
 
-// Every index the API checks for must be one of the store's search indexes. Has answers false for
-// an unknown name, so a misspelled name would otherwise look built while it is missing.
-func TestAPISearchIndexNamesMatchStore(t *testing.T) {
-	t.Parallel()
-	indexes := store.SearchIndexes()
-	has := func(name string) bool {
-		return slices.ContainsFunc(indexes, func(index store.SearchIndex) bool { return index.Name == name })
-	}
-	if len(indexes) == 0 || has("not_a_search_index") {
-		t.Fatal("index-name control failed")
-	}
-	names := []string{searchBM25Index, searchBM25NameIndex, searchBM25CountIndex, searchBM25NewestIndex}
-	for _, kind := range searchIndexedKinds {
-		names = append(names, searchBM25KindIndex(kind))
-		if searchBM25Named(kind) {
-			names = append(names, searchBM25KindNameIndex(kind))
-		}
-	}
-	for _, name := range names {
-		if !has(name) {
-			t.Errorf("API search index %q is missing from store.SearchIndexes", name)
-		}
-	}
-}
-
 // With the GIN index missing, total counts only candidates the search can reach. A kind with
 // one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {

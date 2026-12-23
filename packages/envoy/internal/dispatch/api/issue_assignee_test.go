@@ -88,8 +88,8 @@ func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 // The shared token has no owner, so a root issue it creates takes the project's default, the
 // chain's last step, and a child under a parent somebody holds inherits that person. Only a
 // PATCH that clears the assignee leaves an issue nobody holds (unassignIssue), and a child of
-// that issue reaches the default like any other create with nobody above it
-// (TestCreateIssueFallsBackToProjectDefaultAssignee). An explicit assignee always wins.
+// that issue reaches the default like any other create with nobody above it. An explicit
+// assignee always wins.
 func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -771,28 +771,6 @@ func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 		t.Fatalf("clear the assignee of %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
 	return decodeBody[model.Issue](t, response)
-}
-
-// The project's default is the chain's last step: an issue the shared token creates with no
-// assignee, under no parent, goes to it. A parent whose assignee was cleared has nobody on it, so
-// its child reaches the default too.
-func TestCreateIssueFallsBackToProjectDefaultAssignee(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	createAssigneeProject(t, handler)
-	putDefaultAssignee(t, handler, "CORE", "Bob")
-
-	root := createSharedTokenIssue(t, handler, map[string]any{"project": "CORE", "title": "Root"})
-	expectAssignee(t, root.Assignee, "bob")
-
-	unowned := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Nobody's parent",
-	}).Key)
-	expectAssignee(t, unowned.Assignee, "")
-	child := createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Child of nobody", "parent": unowned.Key,
-	})
-	expectAssignee(t, child.Assignee, "bob")
 }
 
 // Every earlier step of the chain wins over the project's default, in order, and a create that

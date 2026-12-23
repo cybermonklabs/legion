@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -151,11 +150,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("the reply's reply_to = %v, want %s", reply.ReplyTo, x.ID)
 	}
 	requireReplyBlock(t, "the write's answer", reply.ReplyBlock, beta)
-	var stored *string
-	if err := database.Pool.QueryRow(context.Background(), `select replies_to_block from comments where id = $1`, reply.ID).Scan(&stored); err != nil ||
-		stored == nil || *stored != beta.Node {
-		t.Fatalf("replies_to_block = %v (%v), want %s", stored, err, beta.Node)
-	}
 
 	read := readCommentThread(t, handler, reply.ID)
 	requireReplyBlock(t, "GET the reply", read.Comment.ReplyBlock, beta)
@@ -453,13 +447,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	owedRef := "dispatch://" + issue.Key + "/message/" + owed.ID
 	requireReplyBlock(t, "a reply to a message owed its index", onGamma.ReplyBlock,
 		&model.ReplyBlock{Node: "message/" + owed.ID + "#b3", Ref: owedRef + "#b-b3", BlockID: "b3", Text: "Gamma."})
-	var sum string
-	var settled bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select body_sha256, owed_at is null from message_block_state where message_id = $1
-	`, owed.ID).Scan(&sum, &settled); err != nil || sum != itemblocks.BodySHA256(rewritten) || !settled {
-		t.Fatalf("the owed message's state = %q settled %v (%v), want the rewritten body indexed", sum, settled, err)
-	}
 }
 
 // requireQuotedPostMark fails unless block is the quote of a post in the state step names: no

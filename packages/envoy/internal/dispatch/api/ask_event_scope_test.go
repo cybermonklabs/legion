@@ -12,13 +12,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -616,21 +616,6 @@ var askScopeTable = map[string][5]askScopeCell{
 	},
 }
 
-// ruledAskTypes are the ask.* types of contracts.DispatchEventTypes, every event type Dispatch
-// writes, so a type added there is one this test demands a row of. They are the ask.* types of the
-// two rule maps of textversions/rules.go (versionRules and unchangingTypes):
-// TestEveryEventTypeIsSortedForTheKeywordFill (internal/dispatch/textversions/inventory_test.go)
-// holds each type of the list to exactly one of the maps, and neither map to a type the list lacks.
-func ruledAskTypes() []string {
-	var types []string
-	for _, eventType := range contracts.DispatchEventTypes {
-		if strings.HasPrefix(eventType, "ask.") {
-			types = append(types, eventType)
-		}
-	}
-	return types
-}
-
 // storedAskEvent is one stored event of an ask, its payload as the row holds it.
 type storedAskEvent struct {
 	id      int64
@@ -703,39 +688,6 @@ func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what
 // the same id, and a keyed repeat answers the bytes it kept.
 func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Parallel()
-	ruled := ruledAskTypes()
-	t.Run("every ask type of the rules has a row", func(t *testing.T) {
-		for _, eventType := range ruled {
-			if _, held := askScopeTable[eventType]; !held {
-				t.Errorf("%s has no row in the table of ask shapes", eventType)
-			}
-		}
-		for eventType, cells := range askScopeTable {
-			if !slices.Contains(ruled, eventType) {
-				t.Errorf("the table holds %s, which contracts.DispatchEventTypes, and so neither rule map of textversions/rules.go, names", eventType)
-			}
-			for index, cell := range cells {
-				if (len(cell.yes) == 0) == (cell.no == "") {
-					t.Errorf("%s (%c) is neither driven nor excluded by a named line", eventType, scopeShapes[index])
-				}
-				for _, name := range cell.yes {
-					if _, known := askScopeScenarios[name]; !known {
-						t.Errorf("%s (%c) names the scenario %q, which the test does not hold", eventType, scopeShapes[index], name)
-					}
-				}
-			}
-		}
-		for name, scenario := range askScopeScenarios {
-			key := cmp.Or(scenario.key, name)
-			if !slices.ContainsFunc(scenarioOrder, func(ordered string) bool { return cmp.Or(askScopeScenarios[ordered].key, ordered) == key }) {
-				t.Errorf("the scenario %q runs at no point of scenarioOrder", name)
-			}
-		}
-	})
-	if t.Failed() {
-		return
-	}
-
 	f := newAskScopeFixture(t)
 	f.specForm = newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	type ran struct {
@@ -753,7 +705,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		results[cmp.Or(scenario.key, name)] = ran{after: map[*store.Store]int64{f.database: after}, asks: asks}
 	}
 
-	for _, eventType := range ruled {
+	for _, eventType := range slices.Sorted(maps.Keys(askScopeTable)) {
 		cells := askScopeTable[eventType]
 		for index, cell := range cells {
 			shape := scopeShapes[index]

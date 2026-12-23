@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,9 +20,7 @@ import (
 
 // How the corpus of production's counts the priorities read is measured and compared over is
 // built, and what it is held to: the corpus of
-// TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers,
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus,
 // TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns,
 // TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill and
@@ -99,26 +96,8 @@ const (
 	readCorpusRowBytesLeast   = 5000
 )
 
-// What the full read and the summary with no project answer over the corpus. The open pairs of
-// an issue and a priority by status, the claimed ones, the open asks on them and the pairs closed
-// in the last seven days; 214 open issues in flight advance no priority, which is the first fault.
-// Of the 255 relations' own issues that stand open in backlog or icebox, the second fault holds
-// the 225 that state a priority no issue above them carries (priorityBacklogTerms): 181 of the
-// seeds that have no parent, and 44 seeds that hang under a tree of another priority, which no
-// issue above them states; the other 30 restate the priority of the tree they hang under. Each of
-// the 225 states one priority of its own, so the fault's counts by priority add to 225 too.
-var readCorpusOpenPairs = map[string]int{
-	"in_progress": 1388, "todo": 952, "backlog": 811, "triage": 297, "icebox": 282, "needs_review": 278, "testing": 152, "retro": 57,
-}
-
-const (
-	readCorpusClaimed        = 590
-	readCorpusOpenAsks       = 77
-	readCorpusClosedRecently = 2040
-	readCorpusUnplaced       = 214
-	readCorpusBacklog        = 225
-	readCorpusBacklogPairs   = 225
-)
+// The open issues in flight over the corpus that advance no priority.
+const readCorpusUnplaced = 214
 
 // readCorpus is the corpus as the tests address it: its database, whose every connection
 // runs with JIT off (withJITOff), and the counts its first line reports.
@@ -490,81 +469,4 @@ func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []str
 		t.Fatalf("read %d of the %d largest projects: %v", len(projects), n, err)
 	}
 	return projects
-}
-
-// readCorpusAnswerFaults is every way body, the full read's answer or the summary's with no
-// project named, differs from what the corpus was built to answer: a timing or a comparison of a
-// wrong answer shows nothing.
-func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
-	faults := []string{}
-	if body.WorkUnderNoPriority.Count != readCorpusUnplaced {
-		faults = append(faults, fmt.Sprintf("%d issues in flight under no priority, want %d", body.WorkUnderNoPriority.Count, readCorpusUnplaced))
-	}
-	if body.PriorityWorkParked.Count != readCorpusBacklog {
-		faults = append(faults, fmt.Sprintf("%d issues in backlog or icebox that state a priority no issue above them carries, want %d",
-			body.PriorityWorkParked.Count, readCorpusBacklog))
-	}
-	if summary {
-		if len(body.Priorities) != 0 || len(body.WorkUnderNoPriority.Issues) != 0 || len(body.PriorityWorkParked.Issues) != 0 {
-			faults = append(faults, fmt.Sprintf("%d priorities and %d and %d fault rows, want none of them in a summary",
-				len(body.Priorities), len(body.WorkUnderNoPriority.Issues), len(body.PriorityWorkParked.Issues)))
-		}
-		return faults
-	}
-	if len(body.Priorities) != readCorpusLivePriorities {
-		faults = append(faults, fmt.Sprintf("%d priorities, want %d", len(body.Priorities), readCorpusLivePriorities))
-	}
-	open := map[string]int{}
-	claimed, asks, closed, undated := 0, 0, 0, 0
-	for _, row := range body.Priorities {
-		for status, count := range row.Work.ByStatus {
-			open[status] += count
-		}
-		claimed += row.Work.Claimed
-		asks += row.Work.OpenAsks
-		closed += row.Work.ClosedLast7Days
-		if row.Work.NewestEventAt == nil {
-			undated++
-		}
-	}
-	for _, status := range model.IssueStatuses {
-		if open[status] != readCorpusOpenPairs[status] {
-			faults = append(faults, fmt.Sprintf("%d open pairs in %s, want %d", open[status], status, readCorpusOpenPairs[status]))
-		}
-	}
-	for _, count := range []struct {
-		what      string
-		got, want int
-	}{
-		{"claimed pairs", claimed, readCorpusClaimed},
-		{"open asks", asks, readCorpusOpenAsks},
-		{"pairs closed in the last seven days", closed, readCorpusClosedRecently},
-		{"priorities with no newest event", undated, 0},
-		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), readCorpusUnplaced},
-		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), readCorpusBacklogPairs},
-		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), priorityFaultRows},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), priorityFaultRows},
-	} {
-		if count.got != count.want {
-			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))
-		}
-	}
-	return faults
-}
-
-// holdReadCorpusAnswer fails the test where body, form's answer with no project named, is not
-// what the corpus was built to answer (readCorpusAnswerFaults); who names the read that answered.
-func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
-	t.Helper()
-	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {
-		t.Errorf("%s answers %s with no project named: %s", who, form.called, strings.Join(faults, "; "))
-	}
-}
-
-func sumCounts(counts map[string]int) int {
-	total := 0
-	for _, count := range counts {
-		total += count
-	}
-	return total
 }

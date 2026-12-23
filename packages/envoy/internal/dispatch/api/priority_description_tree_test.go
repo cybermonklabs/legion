@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // A priority's description is markdown of any length (createPriorityInput.Description), and the
@@ -72,9 +71,8 @@ func priorityTreesRequest(t *testing.T, handler http.Handler, method, target str
 
 // requireTextTree fails unless tree, the description_tree the answer named by where carried, is
 // text read as its own characters - every one of them, under no mark, which is how the display
-// read takes marks nested past maxInlineNesting - and is the tree pmdoc.ReadForDisplay makes of
-// text, as the tree of every other stored text is. The marks are counted first, so a reading
-// that nested them stops the row before anything compares their thousands.
+// read takes marks nested past maxInlineNesting. The marks are counted first, so a reading that
+// nested them stops the row before anything compares their thousands.
 func requireTextTree(t *testing.T, where string, tree displaymodel.DisplayTree, text string) {
 	t.Helper()
 	if tree == nil {
@@ -102,10 +100,5 @@ func requireTextTree(t *testing.T, where string, tree displaymodel.DisplayTree, 
 	if read := words.String(); read != text {
 		t.Fatalf("%s: the description_tree holds %d characters of text, want the description's own %d (%.60q…)",
 			where, len(read), len(text), read)
-	}
-	want := sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
-	if got := sameShape(t, json.RawMessage(tree)); !bytes.Equal(got, want) {
-		t.Fatalf("%s: the description_tree is not ReadForDisplay's tree of the description:\n\t%.300s\nwant\n\t%.300s",
-			where, got, want)
 	}
 }

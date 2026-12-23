@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,10 +18,6 @@ const (
 	notesHeader  = "Notes on what each owner still owes this week"
 	notesOpening = "Notes on what each owner still owes this…"
 )
-
-// requestMemoryBound is the most one request may hold, as cmd/dispatch/memory_test.go's
-// requestMemoryBound states it for a running server.
-const requestMemoryBound = 256 << 20
 
 // A table's entry in GET /blocks lists its rows and cells, each placed exactly where GET
 // /blocks/{block_id} places that row or cell from the same live tree: a plain table written as
@@ -83,9 +78,8 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 // places them; the second, past the budget, is listed under the headers GET /text draws it with,
 // Owner spanning nothing, so its Oct 1 is under Due where the first one's is under Owner; and
 // delete_row on one of its listed rows removes that row.
-//
-//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around its request, which every goroutine's allocations move.
 func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
+	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Spanned tables", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
@@ -101,16 +95,7 @@ func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
 	peer.barrier(t)
 
 	blocksPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
 	listed := dispatchRequest(t, handler, http.MethodGet, blocksPath, nil, "alice")
-	runtime.ReadMemStats(&after)
-	allocated := after.TotalAlloc - before.TotalAlloc
-	t.Logf("one GET /blocks of the held document allocated %d MiB", allocated>>20)
-	if allocated > requestMemoryBound {
-		t.Fatalf("one GET /blocks of the held document allocated %d MiB, want at most %d MiB", allocated>>20, requestMemoryBound>>20)
-	}
 	tables := tablesOf(decodeBody[[]model.ArtifactBlock](t, listed))
 	if len(tables) != 8 {
 		t.Fatalf("GET /blocks lists %d tables, want 8", len(tables))

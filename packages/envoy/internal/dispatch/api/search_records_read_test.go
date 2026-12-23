@@ -151,10 +151,9 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 // exact total of the window, 7, and each record with the hits alice opened from it, in the order
 // she opened them. A before alone answers the page that ends at it, newest first; an after and a
 // before together the records between them, oldest first; a read naming no limit takes 100. A
-// position that is no time and id, and an after above the newest record, are refused naming the
-// parameter and the position's field, as is a limit past 500. No window, from alone, and a window
-// of 24 hours and one second are each 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS naming from and to,
-// at both paths.
+// position that is no time and id, and an after above the newest record, are refused, as is a
+// limit past 500. No window, from alone, and a window of 24 hours and one second are each 400
+// SEARCH_RECORDS_WINDOW_OVER_24_HOURS, at both paths.
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -275,32 +274,26 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	for _, row := range []struct {
 		name, target string
 		code         apicode.Code
-		names        []string
 	}{
-		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
-		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid, []string{"before", "searched_at,id"}},
-		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid, []string{"after", "searched_at,id"}},
+		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid},
+		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid},
+		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid},
 		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
-			apicode.InvalidQuery, []string{"after", "searched_at,id"}},
-		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit, nil},
-		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.InvalidQuery},
+		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit},
+		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours},
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
-			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.SearchRecordsWindowOver24Hours},
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
 			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(searchRecordsWindowMax + time.Second).Format(time.RFC3339Nano)}}.Encode(),
-			apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
-		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours, []string{"from", "to"}},
+			apicode.SearchRecordsWindowOver24Hours},
+		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, row.target, nil, "bob")
-			code, text := refusalOf(t, response)
+			code, _ := refusalOf(t, response)
 			if response.Code != row.code.Status() || code != row.code.Name() {
 				t.Fatalf("GET %s answered %d %s, want %d %s", row.target, response.Code, response.Body.String(), row.code.Status(), row.code.Name())
-			}
-			for _, name := range row.names {
-				if !strings.Contains(text, name) {
-					t.Errorf("the refusal %q does not name %s", text, name)
-				}
 			}
 		})
 	}

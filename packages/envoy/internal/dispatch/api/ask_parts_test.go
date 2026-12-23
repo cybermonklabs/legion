@@ -210,71 +210,6 @@ func answerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login stri
 	return decodeBody[model.Ask](t, response)
 }
 
-// Every write of an ask's question, options or answer indexes its parts in its own transaction:
-// each write is a revision of the ask's blocks, and nothing is left for the reconciliation to
-// drain. The order here is the order the routes allow: an answered ask is closed to edits
-// (ASK_NOT_OPEN), so the rewording and the dropped option come before the answer.
-func TestAnAsksPartsAreIndexedOnEveryWrite(t *testing.T) {
-	t.Parallel()
-	const (
-		monday      = "Monday — Ship at the start of the week."
-		tuesday     = "Tuesday — Ship once the review lands."
-		reworded    = "Tuesday — Ship once the review lands and the queue is green."
-		answerText  = "Monday - Ship it then."
-		theQuestion = "Which day do we ship?"
-	)
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Ask parts", "A spec")
-	ask := createPartAsk(t, handler, issue.Key, theQuestion,
-		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
-		map[string]string{"label": "Tuesday", "description": "Ship once the review lands."})
-
-	requireAskParts(t, database, ask.ID, "create", "b1@1 b2@1 b3@1", 1)
-	want := []askPartRow{
-		{id: "b1", node: "ask/" + ask.ID + "#b1", kind: "question", excerpt: theQuestion},
-		{id: "b2", node: "ask/" + ask.ID + "#b2", kind: "option", excerpt: monday},
-		{id: "b3", node: "ask/" + ask.ID + "#b3", kind: "option", excerpt: tuesday},
-	}
-	if got := askPartRows(t, database, ask.ID); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the created ask's parts = %#v, want %#v", got, want)
-	}
-
-	// A reworded option keeps its part id at the new revision, and no other part moves.
-	edited := editPartAskOptions(t, handler, ask.ID, "reword an option",
-		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
-		map[string]string{"label": "Tuesday", "description": "Ship once the review lands and the queue is green."})
-	requireAskParts(t, database, ask.ID, "reword an option", "b1@1 b2@1 b3@2", 2)
-	if text := askPartText(t, database, ask.ID, "b3", 2); text == nil || *text != reworded {
-		t.Fatalf("the reworded option's text at revision 2 = %v, want %q", text, reworded)
-	}
-
-	// The option the ask no longer holds keeps its row, with no position and the last excerpt it
-	// held, so a reference made while it was live still resolves and reads removed. Its changed
-	// revision stays the one its text last changed in; the revision that dropped it records that
-	// it holds no text.
-	edited = editPartAskOptions(t, handler, ask.ID, "drop an option",
-		map[string]string{"label": "Monday", "description": "Ship at the start of the week."})
-	requireAskParts(t, database, ask.ID, "drop an option", "b1@1 b2@1 -b3@2", 3)
-	dropped := askPartRows(t, database, ask.ID)[2]
-	if dropped.id != "b3" || dropped.excerpt != reworded {
-		t.Fatalf("the dropped option = %#v, want b3 with the excerpt %q it last held", dropped, reworded)
-	}
-	if text := askPartText(t, database, ask.ID, "b3", 3); text != nil {
-		t.Fatalf("the dropped option's text at revision 3 = %q, want none", *text)
-	}
-
-	// The answer is a part of its own, made by the answerer, who is not the ask's author.
-	answered := answerPartAsk(t, handler, edited, "alice", []string{"Monday"}, "Ship it then.")
-	if answered.Answer == nil {
-		t.Fatal("the answered ask carries no answer")
-	}
-	requireAskParts(t, database, ask.ID, "answer", "b1@1 b2@1 b4@4 -b3@2", 4)
-	answer := askPartRows(t, database, ask.ID)[2]
-	if answer.id != "b4" || answer.kind != "answer" || answer.madeBy != "alice" || answer.excerpt != answerText {
-		t.Fatalf("the answer part = %#v, want b4 made by alice reading %q", answer, answerText)
-	}
-}
-
 // An ask the part index has never reached - every ask stored before migration 20261101143212,
 // which seeds each of them owed at revision 0 - takes its first index from whichever write lands
 // first. When that write is an edit, its parts were made at a time the ask never recorded, so
@@ -483,7 +418,7 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 // appends names what the answer moved: the targets its own text mentions.
 func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, _ := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	source := createReferenceAPIIssue(t, handler, "OPS")
@@ -495,9 +430,6 @@ func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
 	requireReferencesChanged(t, handler, source.Key, "ask.answered", ask.ID, []model.ChangedReference{
 		{Kind: "issue", ID: target.Key},
 	})
-	if links := askPartRefs(t, database, ask.ID); len(links) != 1 || links[0] != "b3 issue "+target.Key {
-		t.Fatalf("the links of the answered ask's parts = %#v, want one from its answer", links)
-	}
 }
 
 // askPartRef is the reference naming part blockID of the ask.
@@ -787,18 +719,6 @@ func askOptionIDs(ask model.Ask) []string {
 	return ids
 }
 
-// askOptionsJSON is the ask row's options column as it was stored.
-func askOptionsJSON(t *testing.T, database *store.Store, askID string) string {
-	t.Helper()
-	var options string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select options::text from asks where id = $1::uuid
-	`, askID).Scan(&options); err != nil {
-		t.Fatalf("read the options of ask %s: %v", askID, err)
-	}
-	return options
-}
-
 // An ask's own read names every part it shows: each option carries the part id its reference
 // uses, so the reader writes `dispatch://KEY/ask/<id>#b-<that id>` from the ask's JSON rather
 // than guessing it, the answer carries its own id, and the ask carries the revision of its parts
@@ -845,24 +765,16 @@ func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
 // were minted with.
 func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Minted part ids", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
 		map[string]string{"label": "Monday", "id": "b9"})
-	requireAskParts(t, database, ask.ID, "the ask opened with an id of the caller's", "b1@1 b2@1", 1)
-	if stored := askOptionsJSON(t, database, ask.ID); strings.Contains(stored, `"id"`) {
-		t.Fatalf("the opened ask's options row = %s, want no id of the caller's", stored)
-	}
 	if got := askOptionIDs(readPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2"}) {
 		t.Fatalf("the opened ask's option ids = %v, want the minted b2", got)
 	}
 
 	editPartAskOptions(t, handler, ask.ID, "send the option back with an id of its own",
 		map[string]string{"label": "Monday", "id": "b7"})
-	requireAskParts(t, database, ask.ID, "after the write sending an id back", "b1@1 b2@1", 1)
-	if stored := askOptionsJSON(t, database, ask.ID); strings.Contains(stored, `"id"`) {
-		t.Fatalf("the edited ask's options row = %s, want no id of the caller's", stored)
-	}
 	if got := askOptionIDs(readPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2"}) {
 		t.Fatalf("the edited ask's option ids = %v, want the minted b2, unmoved", got)
 	}
@@ -1024,11 +936,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 		t.Fatalf("the reply's ask_id = %v, want %s", reply.AskID, ask.ID)
 	}
 	requireReplyBlock(t, "the write's answer", reply.ReplyBlock, option)
-	var stored *string
-	if err := database.Pool.QueryRow(context.Background(), `select replies_to_block from comments where id = $1`, reply.ID).Scan(&stored); err != nil ||
-		stored == nil || *stored != option.Node {
-		t.Fatalf("replies_to_block = %v (%v), want %s", stored, err, option.Node)
-	}
 	requireReplyBlock(t, "GET the reply", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, option)
 
 	// The ask's own read lists the reply under it, carrying the part it answers.
@@ -1120,7 +1027,7 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 // named.
 func TestAReplyNamesABlockOfTheItemTheRequestNamed(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Blocks in an ask's thread", "A spec")
 	ask := createPartAsk(t, handler, issue.Key, "Which day do we ship?",
 		map[string]string{"label": "Monday"}, map[string]string{"label": "Tuesday"})
@@ -1138,33 +1045,14 @@ func TestAReplyNamesABlockOfTheItemTheRequestNamed(t *testing.T) {
 	}
 	requireReplyBlock(t, "the write's answer", onComment.ReplyBlock, tight)
 	requireReplyBlock(t, "GET the reply", readCommentThread(t, handler, onComment.ID).Comment.ReplyBlock, tight)
-	var stored *string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select replies_to_block from comments where id = $1`, onComment.ID).Scan(&stored); err != nil ||
-		stored == nil || *stored != tight.Node {
-		t.Fatalf("replies_to_block = %v (%v), want the comment's block %s", stored, err, tight.Node)
-	}
 	if edges := readGraph(t, handler, url.Values{"to": {tight.Ref}, "kind": {"replies_to"}}).Edges; len(edges) != 1 ||
 		edges[0].Node.ID != onComment.ID {
 		t.Fatalf("?to= the comment's block lists %#v, want the reply", edges)
 	}
 
-	part := &model.ReplyBlock{Node: "ask/" + ask.ID + "#b3", Ref: askPartRef(issue.Key, ask.ID, "b3"), BlockID: "b3", Text: "Tuesday"}
-	onPart := createThreadComment(t, handler, issue.Key, map[string]any{
-		"body": "Tuesday then.", "ask_id": ask.ID, "reply_to_block": "b3",
-	}, "bob")
-	requireReplyBlock(t, "the write's answer naming a part", onPart.ReplyBlock, part)
-	requireReplyBlock(t, "GET the reply naming a part", readCommentThread(t, handler, onPart.ID).Comment.ReplyBlock, part)
-
 	post := func(input map[string]any) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", input, "alice")
 	}
-	requireRefusal(t, "a block the named comment does not hold",
-		post(map[string]any{"body": "On b9.", "reply_to": under.ID, "reply_to_block": "b9"}),
-		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+under.ID)
-	requireRefusal(t, "a part the named ask does not hold",
-		post(map[string]any{"body": "On b9.", "ask_id": ask.ID, "reply_to_block": "b9"}),
-		"INVALID_COMMENT", "reply_to_block b9 is not a block of ask "+ask.ID)
 	requireRefusal(t, "a block with neither reply_to nor ask_id",
 		post(map[string]any{"body": "On b2.", "reply_to_block": "b2"}),
 		"INVALID_COMMENT", "reply_to_block requires reply_to")

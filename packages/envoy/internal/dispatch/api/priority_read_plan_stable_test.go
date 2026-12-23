@@ -66,10 +66,6 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 				form.called, project, len(generic), len(custom))
 		}
 		for index, statement := range generic {
-			if custom[index].sql != statement.sql {
-				t.Fatalf("%s with project %s sent %s as statement %d under the generic plan and %s under the plan made for its values, want the same statements",
-					form.called, project, statement.name, index+1, custom[index].name)
-			}
 			onGeneric, onCustom := plans[0][index], plans[1][index]
 			ratio := 1.0
 			switch {

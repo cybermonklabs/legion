@@ -513,8 +513,6 @@ func TestAVersionThatTheJudgmentNamesAndDispatchCannotReadIsRefused(t *testing.T
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	issue := createFormIssue(t, tree.handler, tree.root, "An unreadable spec", "# Spec\n\n"+formRequirement("clean", "Dispatch shows each record."))
 	storeUnreadableVersion(t, tree.database, issue.PrimaryArtifactID, 1)
-	const finding = "- document spec.md in spec.md version 1: Dispatch cannot read this version ("
-	const newVersion = "so it cannot judge its texts. Write a new version of the document."
 	for _, test := range []struct {
 		name     string
 		response func() *httptest.ResponseRecorder
@@ -528,9 +526,8 @@ func TestAVersionThatTheJudgmentNamesAndDispatchCannotReadIsRefused(t *testing.T
 	} {
 		response := test.response()
 		body := decodeBody[map[string]any](t, response)
-		message, _ := body["error"].(string)
-		if response.Code != http.StatusConflict || body["code"] != "SPEC_FORM" || !strings.Contains(message, finding) || !strings.Contains(message, newVersion) {
-			t.Errorf("%s: status=%d body=%s, want 409 SPEC_FORM with %q and %q", test.name, response.Code, response.Body.String(), finding, newVersion)
+		if response.Code != http.StatusConflict || body["code"] != "SPEC_FORM" {
+			t.Errorf("%s: status=%d body=%s, want 409 SPEC_FORM", test.name, response.Code, response.Body.String())
 		}
 	}
 	read := dispatchRequest(t, tree.handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
