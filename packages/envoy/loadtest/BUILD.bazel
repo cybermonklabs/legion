@@ -323,7 +323,6 @@ go_test(
     deps = ["@com_github_google_pprof//profile"],
 )
 
-# Exercise reference seed planning and idempotent writes against a local HTTP server.
 # gazelle:exclude ref_seed_cases_test.go
 # keep
 go_test(
