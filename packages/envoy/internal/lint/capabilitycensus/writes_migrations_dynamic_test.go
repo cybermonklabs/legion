@@ -97,8 +97,9 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 // statement of a PL/pgSQL body, as Postgres's PL/pgSQL parser reads it, a variable of a table's
 // row type among its declarations, an execute's SQL the census puts together, and a statement of
 // an SQL function's body. A detach, a no inherit, a drop of a trigger and an enable or a disable of
-// one there, which would take away or change what the census holds, report themselves, where a
-// drop of a table and an enable of a trigger that change nothing it holds are none.
+// a trigger or of a rule there, which would take away or change what the census holds, report
+// themselves, where a drop of a table and an enable of a trigger that change nothing it holds are
+// none.
 func TestABodyAddsAChildAsAStatementDoesAndReportsWhatItTakesAway(t *testing.T) {
 	t.Parallel()
 	const legacy = auditedFunction + `
@@ -134,6 +135,8 @@ create trigger legacy_used after update of last_used_at on tokens_legacy for eac
 			"makes tokens_legacy no longer inherit agent_tokens"},
 		{"a do block's disable of a trigger", legacy + "do $$ begin alter table tokens_legacy disable trigger legacy_used; end $$;",
 			"enables or disables a trigger on tokens_legacy"},
+		{"a do block's disable of a rule", legacy + "create rule legacy_quiet as on delete to tokens_legacy do instead nothing;\n" +
+			"do $$ begin alter table tokens_legacy disable rule legacy_quiet; end $$;", "enables or disables a rule on tokens_legacy"},
 		{"a do block's drop of a trigger", legacy + "do $$ begin drop trigger legacy_used on tokens_legacy; end $$;", "drops the trigger tokens_legacy.legacy_used"},
 		{"a do block's drop of a table that holds nothing", legacy + "do $$ begin drop table if exists scratch; end $$;", ""},
 		{"a do block's enable of an enabled trigger", legacy + "do $$ begin alter table tokens_legacy enable trigger legacy_used; end $$;", ""},
