@@ -340,6 +340,8 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 // own statement and only when the statement wrote a row, so every Dispatch process hears it once
 // the write commits and none hears a write that did not. It carries no payload. A project's owner,
 // visibility or access list and a group announce on store.AccessChangedChannel instead.
+// Both announcements invalidate socket viewers, since the session tie can change
+// the person whose project grants a socket reads.
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the

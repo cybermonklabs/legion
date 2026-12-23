@@ -618,12 +618,9 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 	}
 }
 
-// page reads the committed events in (after, through] while the event at after still carries
-// afterAt: the relay's one read of the event log's rows (readEventsAfterIDOnLog). An events
-// subscription's catch-up pages through the same rows (readEventsAfterID).
-//
-// The relay reads one page for every subscriber at once and resolves no credential, so it reads
-// as one that proves no author (refs' visibility registry).
+// The relay's cursor belongs to the global log, not to any socket reader. A
+// subscriber catches up from that cursor with its own read context after an
+// overflow or an access change.
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {

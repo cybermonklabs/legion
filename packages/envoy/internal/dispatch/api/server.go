@@ -1390,6 +1390,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
+		invalidate := func(string) { s.socketAccess.Invalidate() }
+		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1781,7 +1785,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
