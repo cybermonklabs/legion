@@ -1,35 +1,8 @@
 #!/usr/bin/env bash
-# Harness for the memory cap of a with_tools_test (race_memory_limit_kb, bazel/tools/defs.bzl):
-# with-tools.sh runs the wrapped test under race_memory.py when LEGION_RACE_MEMORY names it, with
-# the cap RACE_MEM_LIMIT_KB, over stand-in wrapped tests:
-#   over the cap    a test that passes but whose process grows past a low cap fails, naming the cap,
-#                   its peak and the test its framing lines said was running;
-#   a process below the test
-#                   a test that stays small while a process it started grows past a low cap fails,
-#                   since a rules_go test binary under Bazel runs its tests in a child of its own;
-#   under the cap   the same test under a higher cap passes, with its arguments and environment as
-#                   the wrapper was given them, and its output whole, and names its peak;
-#   failing test    a test that fails keeps its own status, under the cap or over it, and a
-#                   signalled one reports as a shell does;
-#   no cap          without LEGION_RACE_MEMORY the test runs alone, unsampled;
-#   the sampler's own directory
-#                   a module that shadows one the sampler imports, beside race_memory.py or on
-#                   PYTHONPATH, does not run, and the sampler still runs the test and names its peak;
-#   bad cap         a cap that is unset or not a number of kB above 0 fails with status 2, and the
-#                   test never runs;
-#   TERM            a deadline's TERM to the whole group leaves the sampler reading: what the test
-#                   writes after it, as a Go test binary's own failure under a deadline, reaches the
-#                   output, and the test's status is the target's.
-#
-# Each case runs the real with-tools.sh and race_memory.py, from a runfiles tree of this harness's
-# own, so with-tools.sh resolves the stand-in as it resolves a target's inner test.
-#
-# Run from anywhere: bash bazel/tools/race-memory-cap.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {
@@ -56,10 +29,6 @@ runfiles=$work/runfiles
 mkdir -p "$runfiles/_main/bazel/tools"
 cp "$script_dir/with-tools.sh" "$script_dir/race_memory.py" "$runfiles/_main/bazel/tools/"
 
-# The stand-in wrapped test: framing lines, as a rules_go test binary writes them, that leave one
-# test running (one paused, one ended); a line of the test's own output that reads like one; its
-# arguments and GODEBUG; a line with no newline. When sampled, the harness lets it allocate
-# after it has read the framing, and lets it exit after a sample has seen the allocation.
 cat > "$runfiles/_main/grower" <<'SH'
 #!/usr/bin/env bash
 exec python3 -B -c '
@@ -85,17 +54,12 @@ if gate:
 sys.exit(int(os.environ.get("STATUS", "0")))
 ' "$@"
 SH
-# The stand-in of a test binary under a deadline: it outlives the TERM and writes its own failure.
 cat > "$runfiles/_main/late" <<'SH'
 #!/usr/bin/env bash
 trap 'echo "written after the TERM"; exit 5' TERM
 echo ready > "$TERM_READY"
 read -r _ < "$TERM_PARK" || :
 SH
-# The stand-in of a test binary whose tests run in a process below it, as a rules_go test binary under
-# Bazel runs them in a child of its own: it stays small, and its grandchild holds $GROW_MIB MiB
-# until a sample sees it. The middle process starts the grandchild from a different thread,
-# as Go can fork from the thread on which a goroutine runs.
 cat > "$runfiles/_main/tree" <<'SH'
 #!/usr/bin/env bash
 python3 -B -c '
@@ -114,8 +78,6 @@ sys.exit(done[0])
 SH
 chmod +x "$runfiles/_main/grower" "$runfiles/_main/late" "$runfiles/_main/tree"
 
-# capped <wrapped> <cap, or '' for none> <arguments...>: with-tools.sh over the runfile <wrapped>,
-# its merged output in $out and its status in $status.
 capped() {
   local wrapped=$1 cap=$2
   shift 2
@@ -159,7 +121,6 @@ hold_until_sample() {
     fi
   done < "$stream"
   if [ "$reached" = false ]; then
-    # A missing sample must fail the harness, not accidentally agree with a failing-command case.
     printf '\n\n' >&"$release"
     wait "$pid" || true
     status=125
@@ -214,7 +175,6 @@ check "the test ran" "$(contains "$out" '^arg: -test.v$')"
 check "no sampler ran" "$(is "$(contains "$out" 'race memory:')" false)"
 
 echo "case: the sampler's own directory"
-# The shadow module is subprocess, since the sampler starts no test without it.
 shadow='print("shadow module ran"); raise SystemExit(97)'
 printf '%s\n' "$shadow" > "$runfiles/_main/bazel/tools/subprocess.py"
 GROW_MIB=1 capped grower 8388608
@@ -246,9 +206,6 @@ check "an unset cap fails with status 2" "$(is "$status" 2)"
 check "an unset cap runs no test" "$(is "$(contains "$out" '=== RUN')" false)"
 
 echo "case: TERM"
-# The wrapper in a session of its own, as deadline.sh's timeout runs a test in a group of its own,
-# so the TERM to that group reaches the sampler and the test and not this harness. in-session
-# writes the session's id, its own pid, before it becomes with-tools.sh.
 cat > "$work/in-session" <<'SH'
 #!/usr/bin/env bash
 echo "$$" > "$1"

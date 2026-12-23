@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# bun-checkout.sh publish's check of an existing install, on a scratch install of two members,
-# node_modules and packages/a/node_modules. It refuses every change of a member: a dependency's
-# bytes (the first refusal case, so a later pass is not a check that sees nothing) and an extra
-# entry, such as the .vite-temp directory, empty or holding a bundled config, that a Vite load
-# leaves in the nearest node_modules where it writes its bundle there. This repository's Vite writes
-# it outside the checkout (patches/vite@5.4.21.patch), so the check holds no exception for it. A
-# publication that fails partway leaves no staging directory beside the checkout.
-#
-# Run from anywhere: bash bazel/tools/bun-checkout.test.sh
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tool=$here/bun-checkout.sh
@@ -26,7 +17,6 @@ printf 'packages/a\n' >"$deps/workspaces.txt"
 
 cases=0
 failures=0
-# expect WANT NAME: publish the install into the checkout and hold its exit status to WANT.
 expect() {
   local want=$1 name=$2 got=0
   cases=$((cases + 1))
@@ -40,8 +30,6 @@ expect() {
   fi
 }
 
-# A publication that fails partway, here at a member whose workspace directory the checkout lacks,
-# leaves no staging directory beside the checkout.
 cases=$((cases + 1))
 if bash "$tool" publish "$deps/install.tar" "$root" >"$work/publish.log" 2>&1; then
   echo "FAIL: a checkout without packages/a was published"

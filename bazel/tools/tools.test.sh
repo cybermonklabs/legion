@@ -1,48 +1,4 @@
 #!/usr/bin/env bash
-# tools.test.sh <tool> [<row file>...]: the control of one tool of bazel/tools/defs.bzl, run by
-# //bazel/tools:tool_<tool>_test under with-tools.sh (tool_harness_test), from the harness's copy
-# of the runfiles' main tree.
-#
-# It fails unless:
-# - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
-#   this test: a program of that name first on the PATH the test was given (a host go, a planted
-#   one that exits 1) answers nothing;
-# - the program runs, and if it has a row file, prints the release that file (the repository's ci_tools_row.txt,
-#   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
-#   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
-#   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
-#   18.18.6-sami.<date>);
-# - for watchman, which prints a stamp of the commit it was built from (YYYYMMDD.HHMMSS.N) and not
-#   its release, whose date need not be the release's (v2026.11.30.00 was built from a commit of
-#   2026-11-29): the program is the bytes its row file's digest names, and it prints a stamp of
-#   that shape;
-# - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
-# - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
-#   release its row file names, whether or not the host holds a yaml of its own;
-# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
-#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
-#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
-#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
-#   download, so no network source stands behind it; its caches are this test's own;
-# - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
-#   one unlisted;
-# - for Git: the declared executable clones a local repository through its upload-pack helper;
-# - for the C compiler: the declared compiler builds and runs a C program;
-# - for the strace recorder: the declared recorder captures an executable that it runs;
-# - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
-# - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
-#   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
-#   reads it;
-# - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it;
-# - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
-#   runs the command it was given.
-# For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
-# $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
-# other (so not this package's BUILD.bazel, which the test does not declare), from which
-# bazel/sh/checkout.sh runs, not from the live checkout; for source_tree it is no git repository,
-# and for source_tree_git it is one of one commit by the fixed author and date, which tracks every
-# file of the tree and leaves none changed.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -58,7 +14,6 @@ if [ "$#" -ge 2 ]; then
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
 
-# declared <program>: the path PATH answers for <program>, which must be a runfile.
 declared() {
   local found
   found=$(command -v "$1") || fail "PATH answers nothing for $1"
@@ -68,11 +23,6 @@ declared() {
   esac
 }
 
-# prints [--commit] <wanted> <command...>: the command exits 0 and its output names <wanted> as a
-# whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
-# build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
-# With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then
@@ -90,8 +40,6 @@ prints() {
   fi
 }
 
-# names <variable> <program>: the variable is set, and holds the runfile PATH answers for the
-# program.
 names() {
   local value=${!1:-} found
   [ -n "$value" ] || fail "$1 is unset"
@@ -118,7 +66,6 @@ case $tool in
   git)
     names LEGION_TEST_GIT git
     git init -q --bare "$TEST_TMPDIR/remote"
-    # Disabling local clone optimization makes Git invoke its upload-pack helper.
     git -c protocol.file.allow=always clone -q --no-local "$TEST_TMPDIR/remote" "$TEST_TMPDIR/clone"
     [ "$(git -C "$TEST_TMPDIR/clone" rev-parse --is-inside-work-tree)" = true ] ||
       fail "the declared Git did not create a working tree"
@@ -145,7 +92,6 @@ case $tool in
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
   omp)
     names LEGION_TEST_OMP omp
-    # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
     prints "${version%%-*}" omp --version
     ;;
   pulumi)
@@ -155,8 +101,6 @@ case $tool in
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
-    # The import as the tree checks make it, with the host's site directories still on sys.path
-    # after PYTHONPATH: yaml must come from the declared directory, not from a python3-yaml there.
     imported=$(python3 -c 'import yaml; print(yaml.__file__, yaml.__version__)') || fail "python3 could not import yaml with PYTHONPATH=$PYTHONPATH"
     read -r file got <<<"$imported"
     case $file in "$PYTHONPATH"/yaml/*) ;; *) fail "python3 imported yaml from $file, outside PYTHONPATH=$PYTHONPATH" ;; esac
@@ -173,7 +117,6 @@ case $tool in
     [ -n "${QUINT_HOME:-}" ] || fail "QUINT_HOME is unset"
     case $QUINT_HOME in "$runfiles"/*) ;; *) fail "QUINT_HOME is $QUINT_HOME, which is no runfile directory" ;; esac
     [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
-    # A simulation on the Rust backend runs that evaluator; Quint would fetch one it cannot find.
     model=$TEST_TMPDIR/control.qnt
     printf 'module control {\n  var n: int\n  action init = n'"'"' = 0\n  action step = n'"'"' = n + 1\n}\n' > "$model"
     out=$(cd "$TEST_TMPDIR" && quint run --backend=rust --max-samples=1 --max-steps=2 --verbosity=1 "$model" 2>&1) ||
@@ -204,12 +147,9 @@ case $tool in
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
     [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
     echo "tools.test.sh $tool: tmux -V printed: $out"
-    # A socket path holds at most 107 bytes, which $TEST_TMPDIR can pass: the server's goes under
-    # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
     tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
-    # tmux forks before the pane process has exec'd sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
@@ -252,7 +192,6 @@ case $tool in
     [ "$got" = "$want" ] || fail "the tree's files differ from the runfiles' main tree:"$'\n'"$(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") || true)"
     cmp -s "$tree/bazel/tools/tools.test.sh" "$runfiles/_main/bazel/tools/tools.test.sh" ||
       fail "the tree's bazel/tools/tools.test.sh is not the runfile's bytes"
-    # A file of this package the target does not declare: no runfile, so not in the tree either.
     [ ! -e "$runfiles/_main/bazel/tools/BUILD.bazel" ] || fail "bazel/tools/BUILD.bazel is a runfile, so its absence from the tree proves nothing"
     [ ! -e "$tree/bazel/tools/BUILD.bazel" ] || fail "the tree holds bazel/tools/BUILD.bazel, which the target does not declare"
     ran=$(bash "$runfiles/_main/bazel/sh/checkout.sh" -- pwd -P) || fail "bazel/sh/checkout.sh failed: $ran"
@@ -261,7 +200,6 @@ case $tool in
       [ ! -e "$tree/.git" ] || fail "the source_tree tree is a git repository"
     else
       [ "$(git -C "$tree" rev-list --count HEAD)" = 1 ] || fail "the tree's history is not one commit"
-      # 946684800 is 2000-01-01T00:00:00Z, the date with-tools.sh fixes.
       stamp=$(git -C "$tree" log -1 --format='%an <%ae> %at | %cn <%ce> %ct')
       [ "$stamp" = "source-tree <source-tree@example.invalid> 946684800 | source-tree <source-tree@example.invalid> 946684800" ] ||
         fail "the tree's commit is not by the fixed author and date: $stamp"
@@ -276,8 +214,6 @@ case $tool in
     go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
-    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
-    # every .go file of a package it loads, its _test.go files among them.
     sdk=$(realpath "$go_link")
     sdk=${sdk%/*/*}
     copy=${go_link%/*/*}
@@ -298,11 +234,8 @@ case $tool in
       case $value in "$TEST_TMPDIR"/*) ;; *) fail "go env $variable is $value, outside this test's TEST_TMPDIR" ;; esac
     done
     [ "$(go env GOTOOLCHAIN)" = local ] || fail "go env GOTOOLCHAIN is $(go env GOTOOLCHAIN), not local"
-    # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
     (cd packages/envoy && GOWORK=off go mod download) || fail "go mod download of packages/envoy alone failed against the declared tree"
-    # The release forced-order.sh builds a hooked copy of that no module links, downloaded as it
-    # downloads it: from a directory with no go.mod, with no workspace.
     for release in v2.10.29; do
       (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
         fail "nats-server $release did not download from the declared tree"
@@ -310,7 +243,6 @@ case $tool in
     zips=$(find "$(go env GOMODCACHE)/cache/download" -name '*.zip' | wc -l)
     [ "$zips" -gt 0 ] || fail "go mod download left no module zip in $(go env GOMODCACHE): it read nothing"
     echo "tools.test.sh $tool: the workspace's modules downloaded from the declared tree: $zips zips"
-    # A module the tree lacks: go asks the tree alone and fails, naming it.
     if out=$(go mod download example.com/declared-tree-lacks-this@v1.0.0 2>&1); then
       fail "a module the declared tree lacks downloaded: $out"
     fi

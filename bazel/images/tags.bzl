@@ -17,8 +17,6 @@ IMAGE_TAGS = {
     "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
 }
 
-# A listed label must be made by built_image_loader. A target that happens to end in the same
-# suffix is not a loader just because it has that name.
 BUILT_IMAGE_LOADERS = [
     "//bazel/images/testdata/built:probe_built_load",
 ]

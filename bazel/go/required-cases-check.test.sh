@@ -1,29 +1,9 @@
 #!/usr/bin/env bash
-# Harness for bazel/go/required-cases-check.sh, the check (bazel/go/defs.bzl, `check`) a Go test
-# runs after its tests pass to hold its declared cases, over fixture test.xml reports in the shape
-# rules_go writes:
-#   passed          every declared case of the target passed, a subtest spelt with underscores;
-#                   an undeclared case that failed is not the proof's, and TEST_TARGET's @@ is
-#                   dropped;
-#   missing         a declared case not in the report, as when it was renamed or removed;
-#   skipped, failed, error
-#                   a declared case that skipped, failed or erred;
-#   filtered        each spelling of -test.run and -test.skip among the test's arguments, and
-#                   TESTBRIDGE_TEST_ONLY, which --test_filter sets, refused before the report is read;
-#   refused env     a variable the declaration's check refuses (--refuse-env), set, is refused; a
-#                   variable it does not name is not;
-#   unjudged        without GO_TEST_WRAP_TESTV=1 the report holds no passed case: in CI that fails,
-#                   elsewhere the check says so and passes;
-#   cannot judge    a target the declaration does not name, an unreadable report, a report that is
-#                   not a testsuites document, a repeated case, and a call without the test log.
-#
-# Run from anywhere: bash bazel/go/required-cases-check.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 checker=$script_dir/required-cases-check.sh
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {
@@ -59,8 +39,6 @@ cat > "$work/cases.json" <<JSON
 }
 JSON
 
-# report <file> <case>[=skipped|=failure|=error]...: a rules_go testsuites report holding each
-# case, with the given element inside it.
 report() {
   local file=$1 entry name state
   shift
@@ -81,10 +59,6 @@ report() {
 }
 report "$work/passed.xml" TestAlpha TestAlpha/one_case TestBravo TestUndeclared=failure
 
-# run <name> [<variable>=<value>...] -- [<check option>...] -- <check argument>...: runs the check
-# with only PATH, the given variables and GO_TEST_WRAP_TESTV=1, TEST_TARGET=$target and
-# XML_OUTPUT_FILE=$work/passed.xml unless given; its stderr in $work/<name>.err, its stdout in
-# $work/<name>.out and its status in $work/<name>.status.
 run() {
   local name=$1 status=0
   shift

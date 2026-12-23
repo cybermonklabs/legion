@@ -94,8 +94,6 @@ _ARCHIVES = {
     ),
 }
 
-# Ubuntu noble's release pocket, whose files never change once the release is out; the CPU type's
-# archive and Debian architecture are filled in.
 _LIBEVENT = "{ubuntu}/pool/main/libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2_{arch}.deb"
 _LIBCARES = "{ubuntu}/pool/main/c/c-ares/libcares2_1.27.0-1.0ubuntu1_{arch}.deb"
 _LOCALES = "{ubuntu}/pool/universe/g/glibc/locales-all_2.39-0ubuntu8_{arch}.deb"
@@ -176,8 +174,6 @@ def _postgresql_impl(rctx):
     if rctx.attr.pgvector_url:
         data = _deb_data(rctx, "pgvector.deb", rctx.attr.pgvector_url, rctx.attr.pgvector_sha256)
 
-        # As pg_textsearch's below: the library, control file and versioned SQL files go to the
-        # tree's own lib/ and share/extension/, and the package's license beside them.
         rctx.extract(data, output = "lib", stripPrefix = "usr/lib/postgresql/18/lib")
         rctx.extract(data, output = "share/extension", stripPrefix = "usr/share/postgresql/18/extension")
         rctx.extract(data, output = "share/licenses/pgvector", stripPrefix = "usr/share/doc/postgresql-18-pgvector")
@@ -191,9 +187,6 @@ def _postgresql_impl(rctx):
     if rctx.attr.pg_textsearch_url:
         data = _deb_data(rctx, "pg_textsearch.deb", rctx.attr.pg_textsearch_url, rctx.attr.pg_textsearch_sha256)
 
-        # The library, control file and versioned SQL files go to the tree's own lib/ and
-        # share/extension/, where its relocated pg_config points. Keep the package's extension
-        # files and license together.
         rctx.extract(data, output = "lib", stripPrefix = "usr/lib/postgresql/18/lib")
         rctx.extract(data, output = "share/extension", stripPrefix = "usr/share/postgresql/18/extension")
         rctx.extract(data, output = "share/licenses/pg_textsearch", stripPrefix = "usr/share/doc/postgresql-18-pg-textsearch")
@@ -211,8 +204,6 @@ def _postgresql_impl(rctx):
         rctx.extract(locales, output = "share/licenses/locales", stripPrefix = "usr/share/doc/locales-all")
         libc_bin = _deb_data(rctx, "libc-bin.deb", rctx.attr.libc_bin_url, rctx.attr.libc_bin_sha256)
         rctx.extract(libc_bin, output = "share/locale/C.utf8", stripPrefix = "usr/lib/locale/C.utf8")
-        # glibc checks the requested spelling in its system directory before trying normalized
-        # spellings in LOCPATH. Materialize each supported spelling so host files cannot win.
         cp = rctx.which("cp")
         if not cp:
             fail("%s: cp is required to materialize locale spellings" % rctx.name)
@@ -226,7 +217,6 @@ def _postgresql_impl(rctx):
                 result = rctx.execute([cp, "-a", "share/locale/" + source, "share/locale/" + alias])
                 if result.return_code:
                     fail("%s: cannot create locale spelling %s: %s" % (rctx.name, alias, result.stderr))
-        # Key the service on both source archives, even when the selected locale bytes match.
         rctx.file(
             "share/locale-input.sha256",
             rctx.attr.locales_sha256 + "\n" + rctx.attr.libc_bin_sha256 + "\n",

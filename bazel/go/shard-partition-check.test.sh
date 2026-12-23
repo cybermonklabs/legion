@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Harness for bazel/go/shard-partition-check.sh, over a stand-in test binary that lists its seven
-# tests as rules_go's test main deals them (position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX),
-# and BenchmarkListing in every shard, as rules_go deals no benchmark, each name only where it
-# matches the -test.list pattern, as Go lists them, unless FAKE_MODE plants a fault:
-#   good     the deal holds: it passes, printing each shard's count and the total of the tests
-#            alone, since the check lists no benchmark (CI's first run of the API's binary listed
-#            its fifteen benchmarks in all eight shards before it did);
-#   drop     shard 1 leaves TestE out (the control the deal's test must fail on): it fails, naming it;
-#   example  an example lists in every shard, as rules_go deals no example: it fails, naming it;
-#   fuzz     a fuzz target lists in every shard, and its seed corpus runs in each: it fails;
-#   ignore   every shard lists every test (a binary that reads no shard): it fails;
-#   unknown  a shard lists a name the binary does not declare: it fails, naming it;
-#   empty    the binary lists nothing: it fails as UNKNOWN, never as a pass;
-# and a count of shards below 2 is refused.
-#
-# Run from anywhere: bash bazel/go/shard-partition-check.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -64,8 +48,6 @@ exit 0
 SH
 chmod +x "$work/binary"
 
-# run <name> <mode> <shards>: the check over the stand-in, its output in $work/<name>.out and its
-# status in $work/<name>.status.
 run() {
   local status=0
   FAKE_MODE=$2 TEST_TMPDIR=$work "$check_script" "$work/binary" "$3" > "$work/$1.out" 2>&1 || status=$?

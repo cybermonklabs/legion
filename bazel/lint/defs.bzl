@@ -14,8 +14,6 @@ _TREE = "//:tree"
 _ATTRIBUTES = "//bazel/lint:gitattributes"
 _INVENTORY = "//bazel/lint:tracked_paths"
 
-# A graph-side superset, not a Git attribute parser. The path inventory lets
-# Git verify that the content subset does not omit any file of the named class.
 _CLASS_FILES = {
     "javascript": {"name_suffixes": [".js", ".jsx", ".mjs", ".cjs"]},
     "markdown": {"name_suffixes": [".md", ".mdx"]},
@@ -82,8 +80,6 @@ def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = 
         if tool != "shellcheck" or files_class != "shell" or stage:
             fail("%s: per_file requires ShellCheck over the shell class without staging" % name)
         reports = name + "_reports"
-        # Only explicitly supplied data is eligible for -x. A target with no
-        # sourced inputs keys each action on its file alone.
         extra = [label for label in data if native.package_relative_label(label) != Label(_TREE)]
         sources = None
         if extra:
@@ -118,8 +114,6 @@ def lint_baseline_test(name, tool, baseline, flags = "flags.txt", files_class = 
         size = size,
     )
 
-    # Use the same tool resolver and materialized inputs as the test. Only the
-    # output baseline is a path in the developer's workspace.
     baseline_label = native.package_relative_label(baseline)
     baseline_path = (baseline_label.package + "/" if baseline_label.package else "") + baseline_label.name
     declared = tool_attributes(tools)
