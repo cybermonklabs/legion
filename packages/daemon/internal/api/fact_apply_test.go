@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The places in the default steps where a step runs (workflow's placeOnWalk), which a start
-// records its agent under.
 var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
 	testingPlace      = record.StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -33,15 +31,11 @@ var (
 	retroPlace        = record.StepPlace{Task: "default", Kind: "retro", Place: 0}
 )
 
-// streamWait is one wait for an agent's stream (Options.AwaitStream): the claim, and how many
-// facts had applied when it began.
 type streamWait struct {
 	claim   claim.Token
 	applied int
 }
 
-// awaitRig is a server whose facts land in a recorder, never in the workflow, and whose waits for
-// an agent's stream are kept in the order they were made.
 type awaitRig struct {
 	h        *harness
 	facts    *factRecorder
@@ -70,18 +64,12 @@ func newAwaitRig(t *testing.T) *awaitRig {
 	return r
 }
 
-// made is every wait made so far.
 func (r *awaitRig) made() []streamWait {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.waits)
 }
 
-// runs records agent's start of the step at place on issue as the daemon's start writes it
-// (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
-// then a run inserted at the place's next count, with the claim and the moment), on the stored task
-// of the issue's own generation, so the record names agent the claim of that step's open run,
-// whichever claim the issue's seed opened it under (recordtest.SeedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -116,17 +104,11 @@ func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agen
 	}
 }
 
-// agentRequest is one request of an agent's: the agent's claim and the request.
 type agentRequest struct {
 	agent claim.Token
 	send  func() *httptest.ResponseRecorder
 }
 
-// agentRoute is what one route of the table does with a fact of an agent's own request. waits,
-// for a route whose fact names an issue an agent can run a step of, sets up the record naming
-// the requesting agent the agent of a run on the fact's issue that is not ended — for a route
-// whose fact ends the requester's own step, the request that ends it — and answers the requests
-// to send. none says why the route applies no such fact.
 type agentRoute struct {
 	waits func(t *testing.T, r *awaitRig) []agentRequest
 	none  string
@@ -223,9 +205,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/defects/report": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// The implementer reports a defect in the retro it runs. The report ends no step, and
-			// it waits for the implementer's stream all the same, as every fact of an agent whose
-			// run the record holds open on the fact's issue does (apply).
 			seedIssueAt(t, r.h, "LEGION-208", phase.Retro)
 			implementer := newLiveClaim(t, r.h, "LEGION-208", claim.RoleImplementer)
 			r.runs(t, "LEGION-208", retroPlace, implementer.token)
@@ -234,7 +213,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/defects/withdraw": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// The owning architect withdraws a defect while it runs the root's accepting.
 			seedIssueAt(t, r.h, "LEGION-208", phase.Accepting)
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
@@ -246,9 +224,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
 		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// A failure of the architect's claim holds an issue in accepting, whose role is the
-			// architect's (workflow's claimFailed), and the held run is the step of the phase its
-			// hold is from (record.StandsAt).
 			seedTree(t, r.h, "LEGION-208", "LEGION-209")
 			setIssue(t, r.h, "LEGION-209", func(issue *record.Issue) {
 				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Accepting}
@@ -274,7 +249,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/plans/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// A later version of the plan, given while the architect runs the root's accepting.
 			r.statuses.documents = map[string]string{planDoc: "LEGION-208"}
 			r.statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}}
 			r.statuses.plans = map[string]dispatch.DocumentVersion{}
@@ -288,7 +262,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// A stop at accepting ends the architect's own step.
 			seedTree(t, r.h, "LEGION-208")
 			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
@@ -317,8 +290,6 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
 
-		// The confirmation of the release of an issue pod that no path can read writes the store's
-		// own table, and the reads of an issue's records read it.
 		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
 		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
 		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},

@@ -90,10 +90,6 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 	}
 }
 
-// streamPublisher runs the CAPTURE daemon's intake consumers over pool for sjawhar/legion, with
-// engine as their handler. It answers a publish that sends one envelope from source with payload
-// on subject, waits until the GitHub consumer has acknowledged it, and returns the envelope's
-// event id, the id ApplyFact marks a fact of a source other than a webhook delivery under.
 func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subject, source string, payload map[string]any) string {
 	t.Helper()
 	return streamPublisherWith(t, pool, engine, nil, intake.ConsumerSpec{
@@ -101,9 +97,6 @@ func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subj
 	})
 }
 
-// streamPublisherWith is streamPublisher for the consumers spec opens, whose index of linked pull
-// requests holds linked, so the events of those pull requests decode as the daemon's would once it
-// loaded them.
 func streamPublisherWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, linked []intake.LinkedPullRequest, spec intake.ConsumerSpec) func(subject, source string, payload map[string]any) string {
 	t.Helper()
 	js := testJetStream(t)

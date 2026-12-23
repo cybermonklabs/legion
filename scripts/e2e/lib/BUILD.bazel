@@ -17,6 +17,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_github_relay",
+    size = "small",
+    srcs = ["github-relay.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
+    data = [
+        "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],

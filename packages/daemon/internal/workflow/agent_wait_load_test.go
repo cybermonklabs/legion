@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loadCoreState is the state the workflow core's adapter over engine loads for key in tx, for a
-// settle at the runner's time, with what the runner keeps of key.
 func loadCoreState(ctx context.Context, tx pgx.Tx, engine *Engine, key string) (coreworkflow.State, error) {
 	var kept corerun.Kept[coreworkflow.Effect]
 	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, workflowcore.Name, key).
@@ -51,7 +49,6 @@ func loadCoreState(ctx context.Context, tx pgx.Tx, engine *Engine, key string) (
 	return workflowcore.New(adapterStore(engine), engine).Load(ctx, tx, key, coreworkflow.NewSettle(at), kept)
 }
 
-// committedCoreState is loadCoreState in a transaction of its own, of what the facts committed.
 func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) coreworkflow.State {
 	t.Helper()
 	var s coreworkflow.State

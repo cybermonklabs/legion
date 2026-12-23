@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// stderrToken is the fake credential these tests put in a URL; no real token is ever used.
 const stderrToken = "FAKEtok3nZQ9x"
 
 // What `legion gh` prints itself passes the URL rule on its way to stderr (newRoot). It refuses a

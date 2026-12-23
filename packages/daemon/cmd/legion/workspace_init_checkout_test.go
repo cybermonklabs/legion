@@ -19,10 +19,6 @@ func fixtureTreeFile(i int) (rel, body string) {
 	return fmt.Sprintf("d%02d/s%02d/f%04d.txt", i/100, (i/10)%10, i), fmt.Sprintf("file %04d body line\n", i)
 }
 
-// withFixtureTree gives the volume a bare remote whose defaultBranch holds one commit containing
-// nestedCount files in nested directories, an executable file, a symlink, an empty file and a
-// 5 MiB file. It writes the commit directly through `git fast-import`, so 3,000+ files commit in
-// one process. It returns the total number of tree entries and the 5 MiB file's bytes.
 func (v *issueVolume) withFixtureTree(t *testing.T, defaultBranch string, nestedCount int) (int, []byte) {
 	t.Helper()
 	dir := t.TempDir()

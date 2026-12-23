@@ -30,7 +30,6 @@ func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(
 	seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 	plannerCompletes.seed(t, pool, reviveChild)
 	seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-	// The start re-admission queued while the child stood in planning, still waiting.
 	left := record.SuperviseRequest{Op: "start", Tree: reviveRoot, Role: claim.RoleArchitect, Generation: 1, Phase: phase.Planning}
 	row, err := record.NewOutboxRow(reviveChild, left, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 	if err != nil {

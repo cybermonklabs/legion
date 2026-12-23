@@ -30,28 +30,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// releaseRoot is the live tree every release of these tests belongs to.
 const releaseRoot = "LEGION-208"
 
-// releaseHarness is release_children over the daemon's whole handler chain (daemon/workflow.go,
-// releaseHandlers): the mirror first, so the one fact that records a released child also records
-// what Dispatch says it waits on, then the engine, then admission. The tree is live, its design
-// gate approved only when open says so — the gate, not a blocker, is what holds every child of a
-// tree whose design is not approved yet.
-//
-// Admission is in the chain because nothing else starts a released child any more: a child is an
-// issue the admission cap counts, so its first phase begins when the waiting line gives it a slot
-// (record.LineFirstPhase), not when the release records it. A harness without admission would
-// answer every release "started nothing", which says nothing about the release. The cap is large
-// enough that no wave of these tests queues behind it.
 func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
 	statuses := &statusRecorder{}
-	// The server is given both names of the one project, and they differ: the claims it reads are
-	// filed under the claim token, the issues and the mirror under the Dispatch key, and a route
-	// that confuses them reads an empty mirror here.
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
@@ -82,8 +67,6 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	return h, statuses
 }
 
-// releaseHandlers is the handler chain the release harness's server applies facts with, and the one
-// the Dispatch consumer applies a delivered event with: the mirror, then the engine.
 func releaseHandlers() []intake.Handler {
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -91,9 +74,6 @@ func releaseHandlers() []intake.Handler {
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 8, testDispatchProject, log)}
 }
 
-// deliverEcho applies the todo event a release's write made, as the Dispatch consumer delivers it
-// later: decoded from the event Dispatch published, with the daemon's own session as its actor, at
-// the sequence Dispatch answered the write with, through the same handlers.
 func deliverEcho(t *testing.T, h *harness, written dispatch.Issue) {
 	t.Helper()
 	parent := ""
@@ -110,7 +90,6 @@ func deliverEcho(t *testing.T, h *harness, written dispatch.Issue) {
 	settleOwedPasses(t, h.store.Pool(), handlers...)
 }
 
-// outboxRows is every outbox row queued on issue, by kind: what the workflow started or told for it.
 func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 	t.Helper()
 	rows := map[string]int{}
@@ -135,23 +114,17 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 	return rows
 }
 
-// todoChild is a child Dispatch already shows todo, so the release records it from that view and
-// the workflow decides there and then whether its first phase starts (enterTodoChild).
 func todoChild(key string, waits ...string) dispatch.Issue {
 	parent := releaseRoot
 	return dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Parent: &parent, LastSeq: 7, BlockedBy: waits}
 }
 
-// backlogChild is a child Dispatch shows in backlog, so the release writes it todo and records it
-// from that write, in the same request (recordOwnStatusWrite).
 func backlogChild(key string, waits ...string) dispatch.Issue {
 	child := todoChild(key, waits...)
 	child.Status = "backlog"
 	return child
 }
 
-// seedMirrorRow writes what Dispatch says of an issue the release's own children wait on, as the
-// mirror handler writes one from that issue's event.
 func seedMirrorRow(t *testing.T, h *harness, key, status string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -162,8 +135,6 @@ func seedMirrorRow(t *testing.T, h *harness, key, status string) {
 	}
 }
 
-// releaseWave posts one accepted release_children and keeps its body, which the answer's arrays
-// are read back from unparsed.
 func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string) (WaveReleaseResponse, string) {
 	t.Helper()
 	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": issues}, nil)
@@ -194,7 +165,7 @@ func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testin
 
 	want := WaveReleaseResponse{
 		Released: []string{held, free, waiting},
-		Started:  []string{}, // The fixture answers rank after the wave response.
+		Started:  []string{},
 		Held:     []HeldChild{{Issue: held, BlockedBy: []string{"LEGION-300"}}, {Issue: waiting, BlockedBy: []string{"LEGION-302"}}},
 	}
 	if !reflect.DeepEqual(response, want) {
@@ -288,10 +259,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	if wantWrites := []statusWrite{{blocked, "todo", 7}, {free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, wantWrites)
 	}
-	// The free child enters planning after the rank read. The child held at admitted stays todo.
 	wantPhase := map[string]phase.Phase{blocked: phase.Admitted, free: phase.Planning}
-	// The held child keeps the todo the release wrote, since admitted has no status of its own;
-	// the free child's entry into planning writes in_progress over it.
 	wantStatus := map[string]string{blocked: "todo", free: "in_progress"}
 	before := map[string]record.Issue{}
 	rowsBefore := map[string]map[string]int{}
@@ -582,7 +550,6 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
 }
 
-// labelledChild is a child of parent carrying the legion label, in Dispatch status status.
 func labelledChild(key, parent, status string) dispatch.Issue {
 	child := todoChild(key)
 	child.Parent, child.Status, child.HandedOver, child.Labels = &parent, status, true, []string{"legion"}
@@ -643,8 +610,6 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
 }
 
-// The rank read runs after the whole wave commits. Each open child now holds its parent's
-// first phase, so close the leaves in order and require each released member to start.
 func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -710,9 +675,6 @@ func TestWaveReleaseDoesNotRecordAChildFromAWriteALaterEventOvertook(t *testing.
 	h, statuses := releaseHarness(t, true)
 	child := "LEGION-209"
 	statuses.issues[child] = backlogChild(child)
-	// The person's backlog, one event after the release's write (sequence 8), already applied: the
-	// copy holds it as an issue fact the daemon applied (record.DispatchReading.Applied, as
-	// blockers.Mirror writes an event), and the workflow recorded nothing for a child in backlog.
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: child, Project: testDispatchProject, Seq: 9,
 			Status: record.Carry("backlog"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil), Applied: true})
@@ -752,7 +714,6 @@ func TestWaveReleaseRetryRecordsATodoChildOnceItsParentIsRecorded(t *testing.T) 
 	if got := recordedChild(t, h, child); got != nil {
 		t.Fatalf("the child before its parent is recorded = %#v, want none", got)
 	}
-	// The parent's own todo event, from its release by someone else, reaches the daemon.
 	statuses.issues[parentKey] = dispatch.Issue{Key: parentKey, ResolvedRepo: "acme/widgets", Title: parentKey, Status: "todo", Parent: &root, LastSeq: 3}
 	deliverEcho(t, h, statuses.issues[parentKey])
 
