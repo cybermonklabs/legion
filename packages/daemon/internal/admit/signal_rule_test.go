@@ -52,7 +52,6 @@ func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map
 
 // aPass is one kind of admission pass, applied through the daemon's own chain of handlers: the pass
 // of an event (the resume's fact, which promotes as every fact but the tick does), of a signal's
-// deadline (intake.SignalDeadline) and of the reconciliation tick.
 type aPass struct {
 	name  string
 	apply func(t *testing.T, pool *pgxpool.Pool, admission *Admission)

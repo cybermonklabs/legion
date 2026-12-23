@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// slotsProject is the project used by the CLI's capacity fixtures.
 const slotsProject = "ACME"
 
 // slotsStateSource is the state route's source for that test's daemon: the daemon's own

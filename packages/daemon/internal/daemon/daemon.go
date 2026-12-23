@@ -713,7 +713,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
-	// A capability gap is logged at boot and remains readable in legion state.
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.reconcileCapabilities = func() { s.reportCapabilities() }

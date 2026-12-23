@@ -390,7 +390,6 @@ func (r *mnwRig) slotted(key string) bool {
 	return held
 }
 
-// tick runs a reconciliation tick at the rig's clock, including the Dispatch reads.
 func (r *mnwRig) tick() {
 	r.t.Helper()
 	r.w.applyReconcileTick(r.ctx, r.clock())

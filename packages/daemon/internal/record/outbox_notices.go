@@ -123,7 +123,6 @@ type Notice struct {
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
-	// Retained for decoding a queued or published tick from an older daemon.
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Question is an agent-question notice's account of the question the answer loop passed on,
 	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
@@ -132,9 +131,7 @@ type Notice struct {
 	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
 	// passed on, and absent from every other kind; the notice's Role is the agent's.
 	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
-	// Retained with Held, Silent and Slots for the old tick payload.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	// Held uses the same shape as admission.held in legion state.
 	Held []HeldIssue `json:"held,omitempty"`
 	Silent []SilentIssue `json:"silent,omitempty"`
 	Slots *SlotsReading `json:"slots,omitempty"`

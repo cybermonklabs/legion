@@ -125,7 +125,6 @@ type rigOptions struct {
 	shared *rig
 	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
 	listenerBinary string
-	// checkoutListenerGrant lets a mixed-version cutover exercise the checkout listener's grant.
 	checkoutListenerGrant bool
 	// listenerEnv configures the listener process for the proof.
 	listenerEnv []string

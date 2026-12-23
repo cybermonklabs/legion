@@ -261,8 +261,6 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 // (supervise.StallBackstopStop.StopUnconfirmed) is told to the controller as well, in a row of
 // its own: every notice of the tree that no child's own architect takes reaches that architect,
 // whose claim has failed, so nobody inside the tree is left to open the finding for a process
-// that may still be running. If the runtime confirmed the stop, or the claim remains able
-// to act on its task, the architect alone receives the stall notice.
 func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop, found string) (bool, error) {
 	notice := record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: found}
 	rows := []record.OutboxPayload{notice}

@@ -1148,8 +1148,6 @@ type TodoSource struct {
 // ReconcileTick is a synthetic fact applied every controller_wake_interval_seconds. The mirror
 // writes its observations before the workflow and admission handlers judge from them.
 type ReconcileTick struct {
-	// Observed carries readings made before the transaction so that a blocker whose closing
-	// event never arrived can be caught on this pass rather than at next boot.
 	Observed []IssueStatus
 }
 

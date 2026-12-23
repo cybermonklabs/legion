@@ -60,7 +60,6 @@ func (r *controllerWithdrawalRig) claim(t *testing.T, holder string) {
 	}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
-	// The predecessor must have a known consumer floor even though no process reads its inbox.
 	subjects := []string{contracts.LegacyAgentSubject(holder)}
 	if _, err := r.deps.consumers.consumers.Ensure(testwait.Context(t), holder, subjects, 1); err != nil {
 		t.Fatalf("create %s's unread inbox: %v", holder, err)
@@ -76,8 +75,6 @@ func (r *controllerWithdrawalRig) claim(t *testing.T, holder string) {
 func (r *controllerWithdrawalRig) stageTakeover(t *testing.T, previous, holder string) {
 	t.Helper()
 	cfg := r.deps.delivery
-	// Stop between the takeover's copy and the retained drain so the next claim cannot
-	// pass by checking only the predecessor's inbox.
 	setTakeoverFaults(t, *cfg, takeoverFaultSet{skipClaimHandover: func(role string) bool { return role == r.role }})
 	r.claim(t, holder)
 	cfg.takeoverFaults.set.Store(nil)
@@ -228,7 +225,6 @@ func testControllerWithdrawal(t *testing.T, stage bool) {
 	issuer := newClusterIssuer(t)
 	dispatch := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: listenerRigLogger(t, "listener auth")}, rig.routes)
 	bearer := "Bearer " + issuer.token(t, rigDispatchPrincipal)
-	// The role mark lets the ordinary addressed send follow the role after its first recipient.
 	const sendID = "addressed-without-sending-session"
 	sendRequest := listenerwire.SendRequest{
 		MessageBody:   listenerwire.MessageBody{Message: "A message to the controller", IdempotencyKey: sendID},
@@ -245,8 +241,6 @@ func testControllerWithdrawal(t *testing.T, stage bool) {
 
 	topic := contracts.RoleTopicPrefix + rig.role
 	oldSubject := contracts.LegacyAgentSubject(old)
-	// Use the same original key and payload as the daemon tick. Only the new listener's
-	// authenticated stamp can distinguish it from this unstamped frame.
 	legacy := contracts.MessageEnvelope(contracts.Message{Text: "Unstamped tick", Payload: &tickPayload}, topic, contracts.RoleForwardDedupePrefix+withdrawalTickKey)
 	if err := rig.deps.client.PublishStoredAs(testwait.Context(t), oldSubject, legacy, bus.ForwardMsgID(legacy.EventID, oldSubject)); err != nil {
 		t.Fatalf("store the pre-upgrade forward: %v", err)
@@ -290,7 +284,6 @@ func testControllerWithdrawal(t *testing.T, stage bool) {
 		}
 	}
 
-	// Check the inbox before the HTTP status, so an older listener exposes the leaked tick.
 	response := rig.withdraw(t, withdrawalDaemonAuth, rig.role, withdrawalTickKey, agentKey,
 		"agent."+old+"."+sendID, bus.PublishDedupePrefix+post.IdempotencyKey, feedKey)
 	rig.claim(t, next)
@@ -361,8 +354,6 @@ func TestAWithdrawalHoldsBackNoFrameOfAnotherSender(t *testing.T) {
 	rig.claim(t, a)
 	tick := rig.notice(t, "tick", withdrawalTickKey)
 	rig.claim(t, b)
-	// HTTP role publishes to the same holder deduplicate on key. After the first takeover,
-	// the tick's copy has a new delivery key, so the agent can publish under the exact original key.
 	agent := rig.agentPublish(t, withdrawalTickKey, withdrawalNoticePayload(t, "tick", withdrawalTickKey))
 	if agent == tick {
 		t.Fatal("the repeat returned the tick's event ID instead of storing the agent's distinct frame")

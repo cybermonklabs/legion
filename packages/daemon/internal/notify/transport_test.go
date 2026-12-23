@@ -203,7 +203,6 @@ func TestWithdrawDistinguishesMissingBrokerTransportFromHTTPForbidden(t *testing
 		t.Fatalf("unsupported publishers made %d requests, want none", got)
 	}
 
-	// Explicit configuration is not proof that the transport actually authenticates.
 	publisher := NewWithBrokerTransport(listener.URL, http.DefaultTransport)
 	err := publisher.Withdraw(t.Context(), role, keys)
 	var refusal *WithdrawalRefused

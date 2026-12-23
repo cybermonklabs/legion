@@ -1210,7 +1210,6 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
-// triageNotices counts old-style wakes so the handover proof can reject them after a label write.
 func (r *personHandoverRig) triageNotices(key string) int {
 	r.t.Helper()
 	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))

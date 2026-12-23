@@ -100,7 +100,6 @@ if [ "$scenario" = s7 ]; then
   (
     live_rig_proof 'controller inbound rig' controller-inbound-s7 "$pattern" "$evidence_dir" pass standin
   )
-  # The rig's verdict checks the parent test, which can pass without a matching subtest.
   if ! grep -Eq '^[[:space:]]*--- PASS: TestControllerInboundLive/s7 \(' "$evidence_dir/proof.log"; then
     say "FAIL controller inbound rig: the S7 subtest did not run (evidence: $evidence_dir)" >&2
     exit 1

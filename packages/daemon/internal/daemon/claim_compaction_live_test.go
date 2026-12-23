@@ -1782,8 +1782,6 @@ func (s *paneStandin) holdTurnWithPrompt(marker string) <-chan struct{} {
 	return s.promptHeld
 }
 
-// Envoy can append another user message to the same request. Look at the
-// unanswered group only, so a marker from a finished turn cannot hold a new one.
 func panePromptContains(body, marker string) bool {
 	var request struct {
 		Messages []struct {

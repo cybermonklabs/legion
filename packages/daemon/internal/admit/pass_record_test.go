@@ -98,7 +98,6 @@ func (failingHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result
 	return intake.Result{}, errors.New("the fact fails after the admission pass ran in its transaction")
 }
 
-// tickRolledBack applies a reconciliation tick through the daemon's own chain of handlers with
 // failingHandler behind admission, so the pass runs and its fact rolls back, and fails t where
 // the fact applied.
 func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {

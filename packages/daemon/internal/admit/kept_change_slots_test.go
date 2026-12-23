@@ -19,7 +19,6 @@ import (
 )
 
 // A request kept on a child in verifying (workflow's KeepRequest) starts the child's next change at
-// the reconciliation tick once the root no longer lingers, whether or not the tree runs: of the tree,
 // the judge's start of a change asks only whether its root lingers (workflow's startChangeIfDue).
 // The change then runs no phase worker before admission gives it a slot: it stands at admitted, and
 // its first phase starts only from the waiting line (record.Waiting's LineFirstPhase), which offers
@@ -98,7 +97,6 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 	return live, lingers
 }
 
-// ksTick is the reconciliation tick through the daemon's whole chain (Handlers): the workflow's
 // status repair, whose judge of each issue in verifying (workflow's judgeEachOnChecks) reaches
 // startChangeIfDue, and then admission's pass, which promotes from the waiting line.
 func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {

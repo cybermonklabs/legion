@@ -810,7 +810,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
-			// A direct frame marked for this role is a role copy too (takenFrame).
 			item := frame.envelope()
 			if cfg.messageWithdrawn(ctx, frame.role, item) {
 				letter, msgID := keptRoleDeadLetter(frame.role, message, item, cfg.now(), keptRoleDrop{reason: deadLetterWithdrawn})

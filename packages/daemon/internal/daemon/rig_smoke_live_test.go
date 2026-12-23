@@ -59,8 +59,6 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
 	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})
-	// Reconciliation must still run once the controller holds its role, but it
-	// must not send the controller a tick.
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.cfg.ControllerWakeInterval = 30 * time.Second
 	r.boot()

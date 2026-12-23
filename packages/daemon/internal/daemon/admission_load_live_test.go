@@ -114,7 +114,6 @@ type loadRun struct {
 }
 
 // loadTick is one controller tick the daemon applied: its processed event
-// (reconcile-tick:<project>:<boot>:<ns>, daemon's applyReconcileTick) and the start of the
 // transaction that applied it.
 type loadTick struct {
 	EventID string    `json:"eventId"`
@@ -172,7 +171,6 @@ func (r *loadRig) settleBoot() {
 }
 
 // awaitFirstTick waits up to 5 minutes for the last boot's first controller tick, which the daemon
-// applies a minute after its runtime starts (firstReconcileTick), and answers it. It fails the
 // run where none applies.
 func (r *loadRig) awaitFirstTick() loadTick {
 	var tick loadTick

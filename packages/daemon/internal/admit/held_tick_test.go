@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// registerControllerFor registers the controller under the project's role token, not its Dispatch key.
 func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -89,7 +88,6 @@ func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 		Status: "triage", Rank: "E", HandedOver: true})
 	seedGate(t, pool, record.DesignGate{Issue: triaged, ArtifactID: "artifact-triaged", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	putIssue(t, pool, member(triagedMember, triaged, phase.Admitted, "todo"))
-	// An unfinished blocker leaves its root in the queue, not among the held issues.
 	seedWaiting(t, pool, blockedRoot, "D")
 	seedMirror(t, pool, blockedRoot, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")

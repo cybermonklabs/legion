@@ -36,7 +36,6 @@ func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Blockers: waits}, engineStub{})
 }
 
-// observedTick sees a blocker's close even when Dispatch's closing event never arrived.
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), testProject)

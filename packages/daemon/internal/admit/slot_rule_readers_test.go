@@ -278,9 +278,6 @@ func statusIn(stands phase.Phase) string {
 // cap, and under before-p0, record.MainRule with that choice alone changed (beforeP0Rule): admit's
 // capLets, in the promotion and in lineCanMove, which lets a P0 entry through under the P0 bound
 // and no other through but under the cap; promoteHolds, whose count of the holders leaves a P0
-// holder out of the cap's and whose line of each start and refusal names it; and lineCanMove,
-// whose count of the holders is the promotion's. Intake, admission and the engine carry the
-// priority to the record without reading a slot rule.
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
@@ -757,7 +754,6 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 	settleOwedPasses(t, pool, admission)
 }
 
-// tickThrough is one reconciliation tick through the daemon's own chain of handlers, which is one
 // admission pass.
 func tickThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()

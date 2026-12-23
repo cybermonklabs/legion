@@ -4082,9 +4082,6 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 	return err == nil, err
 }
 
-// controllerNotice publishes a notice that still belongs to the controller on its role topic.
-// Retired board notices settle without publishing. The daemon state holds the board facts, and
-// the root architect's own notice carries its failure.
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
 // publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
@@ -4104,8 +4101,6 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
 // then the row waits on its backoff, with no time bound, and a row that waited is published once
 // the registered controller session holds the controller's role live, whatever its age. The rules
-// that decide whether a controller row is written while no controller is registered stay with
-// its writer.
 //
 // The listener resolves the role at the publish itself (sendToRole,
 // packages/envoy/cmd/listener/confirmed.go): it stores the notice on the live holder's own agent

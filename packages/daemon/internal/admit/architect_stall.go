@@ -350,7 +350,6 @@ func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record
 		return true, nil
 	case workflow.RelaunchNone:
 		if root.ReleasedForWaitAt == nil && !record.MainRule.InSlotlessPhase(root) {
-			// A root that needs a slot is outside the sweep until it takes one.
 			var slotted bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, root.Key).Scan(&slotted); err != nil || !slotted {
 				return false, err

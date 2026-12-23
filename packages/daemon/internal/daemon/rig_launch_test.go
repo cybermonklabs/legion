@@ -512,8 +512,6 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 	return req, nil
 }
 
-// The row codecs still decode retired kinds and accept some kinds on both paths.
-// Check the audience independently so a launch cannot publish a notice to the wrong role.
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
 	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,

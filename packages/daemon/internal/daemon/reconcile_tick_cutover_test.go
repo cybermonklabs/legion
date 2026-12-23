@@ -40,8 +40,6 @@ func TestAReconcileTickStartsAndClosesAChildWithNoController(t *testing.T) {
 			seedTickMirror(t, pool, root, "in_progress", 1)
 			seedTickMirror(t, pool, blocker, "in_progress", 1)
 
-			// The fact release_children applies once the architect's todo write lands in Dispatch.
-			// A blocker keeps the child admitted without a slot, so applying the release cannot start it.
 			release := dispatch.Issue{Key: child, Project: "CAPTURE", Title: child, Status: "todo", Parent: new(root),
 				Rank: "B", ResolvedRepo: "acme/widgets", LastSeq: 2, BlockedBy: []string{blocker}}
 			fact := intake.ObservedIssue(release)
@@ -55,15 +53,11 @@ func TestAReconcileTickStartsAndClosesAChildWithNoController(t *testing.T) {
 				t.Fatalf("admission slots with %s waiting for its child and %s blocked = %v, want none", root, child, slots)
 			}
 
-			// S5 wakes a registered controller when the parent frees its slot and when an
-			// unlabelled issue moves to todo while that slot is still free.
 			applyFact(t, pool, "dispatch", "unlabelled-todo", intake.DispatchIssue{
 				Key: unrelated, Title: unrelated, Type: "issue.updated", Status: "todo", Seq: 1,
 				ResolvedRepo: "acme/widgets", Rank: "C",
 			}, w.handlers...)
 
-			// No event arrives for the blocker's close. The same tick mirrors the new listing
-			// and starts the child from its existing release. No rank reader runs between them.
 			seedFixtureRank(t, pool, "CAPTURE", nil, []string{child}, nil)
 			listed := dispatch.IssueSummary{Key: child, Title: child, Status: "todo", Parent: new(root), Rank: "B",
 				LastSeq: 3, ResolvedRepo: "acme/widgets", BlockedBy: []string{blocker}}
@@ -90,8 +84,6 @@ func TestAReconcileTickStartsAndClosesAChildWithNoController(t *testing.T) {
 				t.Fatalf("child start: the tick queued no planner start for %s", child)
 			}
 
-			// Skip the intervening work, not the close: the recorded merge and its fresh
-			// checks answer leave a verifying child that only the next tick will judge.
 			seedReconcileCutoverClose(t, pool, started)
 			listed.Status, listed.LastSeq, listed.BlockedBy = "testing", 4, nil
 			client.summaries = []dispatch.IssueSummary{listed}
@@ -113,8 +105,6 @@ func TestAReconcileTickStartsAndClosesAChildWithNoController(t *testing.T) {
 				t.Fatalf("child close: %d queued Dispatch writes of done for %s, want one", writes, child)
 			}
 
-			// Read the pending automatic board wakes, not other outbox rows such as
-			// router reports, architect notices or messages someone sent directly.
 			pending, err := store.ReadOnly(ctx, pool, "read pending controller board wakes", func(ctx context.Context, tx pgx.Tx) ([]record.NoticeKind, error) {
 				var kinds []record.NoticeKind
 				for _, kind := range []record.NoticeKind{"slot-free", "tick", "todo"} {

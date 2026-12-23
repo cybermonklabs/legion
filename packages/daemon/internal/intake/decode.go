@@ -227,7 +227,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	}
 	source := envelope.Source
 	if report {
-		// Reports must not share the processed mark namespace of the original delivery.
 		source = "envoy-controller-report"
 		eventID = project + ":" + eventID + ":" + envelope.SourceDedupeKey
 	}
@@ -294,7 +293,6 @@ func (e envoyEnvelope) factID() string {
 }
 
 // legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and a filter of the wake durable (OpenConsumers). It is a leaf under
 // notifications.legion.>, which the stream already carries, so it needs no stream change and no
 // new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
 // A role report names its project in its token, so a daemon decodes another project's role

@@ -37,8 +37,6 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 		{4, "OTHER", "tick", time.Minute},
 		{5, "LEGION", "tick", store.PublishedControllerNoticeRetention + time.Minute},
 	} {
-		// Keep the expired control in the database when staging it. Sorting the fixture
-		// writes by id means no later retention prune can remove this last row.
 		payload, err := json.Marshal(markedNotice{Notice: record.Notice{Kind: fixture.kind}, Origin: "daemon", Key: keyOf(fixture.id)})
 		if err != nil {
 			t.Fatal(err)

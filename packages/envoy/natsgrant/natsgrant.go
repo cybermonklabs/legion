@@ -664,8 +664,6 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 	return calls
 }
 
-// withdrawalBucketCalls cover the open, replica repair, leader read and single-key write of
-// the listener's withdrawal records. No watcher, direct read or purge is needed.
 func withdrawalBucketCalls() []string {
 	stream := kvStream + bus.WithdrawalBucket
 	return []string{

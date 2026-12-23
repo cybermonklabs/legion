@@ -326,8 +326,6 @@ type Config struct {
 	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	// ControllerWakeInterval is the reconciliation period (controller_wake_interval_seconds,
-	// one hour by default), including the repair of Dispatch statuses.
 	ControllerWakeInterval time.Duration
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.

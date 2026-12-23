@@ -398,7 +398,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // an idle claim does (the architect's ruling on this change).
 //
 // Why the daemon's own judgement and not one of this measure's: the claim is named silent by
-// workflow.SilentPhaseWorker over the role's run, with the same bound as the silence handler.
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
@@ -416,8 +415,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // working states are never read; and a tree another claim keeps at work is at work whatever its
 // worker in ready is, so that worker is not judged either.
 //
-// The claim check batches phase worker runs and reuses claims from quietTrees so a
-// candidate tree does not add a database round trip.
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
@@ -754,7 +751,6 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //     which is a blocker like one in another project and waits by design for the same reason
 //     (the architect's ruling on cybermonklabs/legion#3715). The controller still sees that
 //     wait: the waiter stands in the state's `admission.waiting`, its `waitingLine` kind
-//     `waiting_on_issue` in `admission.blocked`.
 //
 // An issue standing in held — held from a phase that keeps a slot, which gave its slot back
 // because it waits on work outside its tree as above — waits on that work like the three above,

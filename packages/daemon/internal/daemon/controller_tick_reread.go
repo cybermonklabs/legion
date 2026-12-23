@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// applyReconcileTick reads Dispatch before applying the fact because handlers perform no I/O.
-// It repairs a missing blocker close before the next boot and reconciles children and
-// foreign basis seeds whose events this daemon may never see.
 func (w *workflowRuntime) applyReconcileTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("reconcile-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
 	fact := intake.ReconcileTick{Observed: w.observeWaitedOn(ctx)}
@@ -36,12 +33,9 @@ func (w *workflowRuntime) applyReconcileTick(ctx context.Context, at time.Time) 
 // observeWaitedOn is what Dispatch says now about the issues this daemon is holding something
 // back for, and about the children of every issue whose phases have started or whose first phase
 // waits on its children. It is empty on a turn where nothing waits and no such issue stands —
-// nothing read from Dispatch at all. Each
 // todo it reads of a closed member past that member's record carries the source the turn read for
 // it (sourceTodoReadings).
 //
-// A failed read never costs the reconciliation pass: the pass can still recover work
-// whose state is already known.
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) []intake.IssueStatus {
 	keys, parents, err := w.waitedOn(ctx)
 	if err != nil {
@@ -190,10 +184,8 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // subject key is another project's to no fact, or, where admission's rank read watches the key, to
 // a rank input that writes no mirror row (intake.ForeignIssue), so a foreign blocker's close
 // reaches the mirror only at the daemon's next turn: the first turn comes about a minute after the
-// runtime starts (firstReconcileTick), then one every controller_wake_interval_seconds, so the
 // close arrives at most one interval after it, and a link to a foreign issue already done counts
 // as unfinished until that turn too (blockers.Unfinished). The cost is one request per
-// foreign key, sequential, outside the tick's transaction: it is zero for a
 // project waiting on its own issues alone, and begins with the first foreign link.
 //
 // A key whose read fails is logged and left out, and so is one Dispatch no longer serves, which
