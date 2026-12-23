@@ -210,8 +210,8 @@ func TestWaitsOnChildrenReadsTheIssuesWaitFromTheRecord(t *testing.T) {
 
 // waitOnAnOpenChild records parent, which seedWorkflowTree recorded at the phase it stands in, as
 // waiting on its open children at awaiting_children, holding the start of that phase, with child
-// filed under it in Dispatch and never released: the open child every admission pass reads
-// (record.LineFacts.StartedParentWaits), so no pass takes the parent back from the wait.
+// filed under it in Dispatch and open: the open child every admission pass reads
+// (record.LineFacts.StartedParentWaits), so no pass takes the parent back while it stays open.
 func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, child string) {
 	t.Helper()
 	records := record.NewStore()
@@ -234,14 +234,16 @@ func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, chil
 // of the wait into every machine it builds (plan.waitsOnChildren, supervise.Deps.WaitsOnChildren),
 // and only a daemon run with the workflow open reads both wiring lines. The implementer is idle on
 // the process it records when the daemon boots, holding no task, and the fake runtime's sweep then
-// reports that process gone.
+// reports that process gone. Once Dispatch shows the child closed, the daemon's own controller tick
+// takes the parent back (workflow.Engine.ReturnFromChildren, from the admission pass), and the
+// outbox's start of the retired claim resumes the same implementer in the session it kept.
 func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		waiting bool
 	}{
-		{"the parent waits on an open child: the implementer is retired and nothing is launched", true},
+		{"the parent waits on an open child: the implementer is retired, and resumed once the child closes", true},
 		{"the control: the parent does not wait, and the implementer is relaunched", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,6 +288,26 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 			if stored := storedClaim(t, cfg, implementer); stored.State != supervise.StateRetired || stored.Session != worker.Session || stored.Locator != nil {
 				t.Fatalf("the store holds %s as %s over the session %q, recording %+v; want it retired over %q with no process",
 					implementer, stored.State, stored.Session, stored.Locator, worker.Session)
+			}
+
+			// The child closes. The next tick's admission pass reads it closed in the mirror and
+			// ends the wait, and the start its return writes reaches the retired claim.
+			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: cfg.Project, Seq: 2,
+					Status: record.Carry("done"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
+			}); err != nil {
+				t.Fatalf("show %s closed in the Dispatch mirror: %v", child, err)
+			}
+			testwait.Eventually(t, "the return out of the wait to launch "+string(implementer)+" again", func() bool {
+				return len(launchesOf(rt, implementer)) > 0
+			})
+			launches, resumes = launchesOf(rt, implementer), resumesOf(rt, implementer)
+			if len(launches) != 1 || len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != worker.SessionFile {
+				t.Fatalf("after %s closed the runtime launched %s %d times, %d of them resumes (%+v), want one resume of %q and no spawn: the return starts the retired implementer in its kept session",
+					child, implementer, len(launches), len(resumes), resumes, worker.SessionFile)
+			}
+			if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
+				t.Fatalf("%s stands at %s after its child closed, want %s: the return starts the phase the wait held", root, stands, phase.Implementing)
 			}
 		})
 	}
