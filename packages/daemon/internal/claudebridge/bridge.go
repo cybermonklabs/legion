@@ -859,14 +859,6 @@ type contentBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
-func blocksOf(message json.RawMessage) []contentBlock {
-	var m struct {
-		Content []contentBlock `json:"content"`
-	}
-	_ = json.Unmarshal(message, &m)
-	return m.Content
-}
-
 // assistant shows each tool call of the message on the pane through the shim, and names the model
 // that wrote the message as Oh My Pi's message_end does (message.provider and message.model), which
 // is what the daemon records as the model that served a step. A message no model wrote names none:
@@ -881,8 +873,6 @@ func blocksOf(message json.RawMessage) []contentBlock {
 // shim is told of each response once, at its first line. A line with no id is a response of its
 // own.
 func (b *bridge) assistant(message json.RawMessage, subagent bool) {
-	// One decode for both: an error leaves what did decode, as blocksOf's does, so the model a
-	// message names is read even where its content is not a list of blocks.
 	var m struct {
 		Content []contentBlock `json:"content"`
 		Model   string         `json:"model"`
