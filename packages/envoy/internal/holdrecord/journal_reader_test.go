@@ -10,11 +10,13 @@ import (
 
 // readerRows are TestTheHoldJournal's rows of the journal's reader (Done.Latest, Entry.Left): what
 // the writers wrote reads back typed, so no caller reads the journal's strings itself.
-func TestHoldJournalRecordReader(t *testing.T) {
-	t.Parallel()
+func readerRows(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("each stop's record of what it left round-trips through the reader, LeftUnchanged included", func(t *testing.T) {
+		// Five stops of one command, LeftUnchanged first, one with nothing recorded (AppendStop), and
+		// the last at index 11, so a reader that orders the abort's records as strings ("left.11"
+		// before "left.3") fails, as does one that drops an item, the last among them.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID, command = "h-reader", "create-bucket"
@@ -79,7 +81,7 @@ func TestHoldJournalRecordReader(t *testing.T) {
 		c := r.client(t)
 		const holdID, command = "h-reader-cut", "create-bucket"
 		hold(t, c, holdID, holdrecord.WorkflowCutover, nil)
-		for range 2 {
+		for range 2 { // the second admission is the rerun of a run cut after its intent
 			if _, err := c.Admit(ctx, holdID, cmd(command), nil); err != nil {
 				t.Fatal(err)
 			}
@@ -94,6 +96,7 @@ func TestHoldJournalRecordReader(t *testing.T) {
 	})
 }
 
+// set0 is the journal's first entry, hold set's intent.
 func set0(d holdrecord.Done) holdrecord.Entry {
 	return holdrecord.Entry{Index: 0, Operation: d.Ops[0]}
 }
