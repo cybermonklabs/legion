@@ -4517,8 +4517,10 @@ func r4OutputsMetricEntry(obs r4Observation) map[string]string {
 // r4OutputsMetricsConfig binds, in cfg, which compares left with right, each series of their
 // metrics entries that times a side's run (r4OutputsMetricTiming) to that side's own run as a
 // non-negative number, a bucket also to its histogram (r4OutputsMetricTimingHolds), as an access
-// line's timings bind. Every other series, counts and every histogram's _count among them, stays
-// exact, every label set too, and a series one side lacks differs.
+// line's timings bind, and each count of the github_rate publications both sides serve to a whole
+// number of 0 or more on its own side (wtobWB86Counts). Every other series, counts and every
+// histogram's _count among them, stays exact, every label set too, and a series one side lacks
+// differs.
 func r4OutputsMetricsConfig(cfg *r4ComparisonConfig, left, right r4Observation) {
 	lSamples, rSamples := r4OutputsMetricEntry(left), r4OutputsMetricEntry(right)
 	if lSamples == nil || rSamples == nil {
@@ -4528,7 +4530,14 @@ func r4OutputsMetricsConfig(cfg *r4ComparisonConfig, left, right r4Observation) 
 		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
 	}
 	for series := range lSamples {
-		if _, both := rSamples[series]; !both || !r4OutputsMetricTiming(series, lSamples) || !r4OutputsMetricTiming(series, rSamples) {
+		if _, both := rSamples[series]; !both {
+			continue
+		}
+		if wtobWB86Series(series) {
+			cfg.LogRunScopedAttrs[r4OutputsMetricsStream+"."+series] = wtobWB86Counts
+			continue
+		}
+		if !r4OutputsMetricTiming(series, lSamples) || !r4OutputsMetricTiming(series, rSamples) {
 			continue
 		}
 		cfg.LogRunScopedAttrs[r4OutputsMetricsStream+"."+series] = func(string, string) error {

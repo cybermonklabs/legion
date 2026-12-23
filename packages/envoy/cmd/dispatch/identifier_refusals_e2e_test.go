@@ -3109,6 +3109,18 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	s.countRequests(s.HTTPClient)
 }
 
+// dispatchPIDs is the pid of each Dispatch process s launched, the ones a relaunch replaced first,
+// which a window's delta carries (identifierRequestEffectDelta.DispatchPIDs).
+func (s *identifierRoleStack) dispatchPIDs() []int {
+	var pids []int
+	for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+		if process != nil {
+			pids = append(pids, process.Cmd.Process.Pid)
+		}
+	}
+	return pids
+}
+
 // identifierLaunchSpans is, by identifierDatabaseKey, each Dispatch process a stack launched on the
 // database: the role of its build and the span from its launch to its first healthy answer, inside
 // which it ran each migration of its build that the database did not hold.
@@ -15322,6 +15334,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 			delta.Settings[name] = value
 		}
 	}
+	delta.DispatchPIDs = s.dispatchPIDs()
 	out := s.Process.Output.String()
 	from := min(c.logFrom, len(out))
 	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])

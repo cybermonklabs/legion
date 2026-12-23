@@ -13705,6 +13705,10 @@ type identifierRequestEffectDelta struct {
 	// it named (identifierActedEvent).
 	Tokens   []identifierWindowToken `json:"-"`
 	Projects map[string]string       `json:"-"`
+	// DispatchPIDs is the pid of each Dispatch process the stack launched, a relaunch's replaced
+	// ones among them, by the window's close: a github_rate message names the process that sent it
+	// by host and pid, and WB-85 holds that process to the side's own (identifierGitHubRateMessages).
+	DispatchPIDs []int `json:",omitempty"`
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -19658,8 +19662,9 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	}
 }
 
-// applyTakeOuts takes the comparison's W-to-B list take-outs out of copies of each side's delta
-// (identifierApplyTakeOuts), and keeps each side's counters as compared apart from the delta's.
+// applyTakeOuts takes the comparison's W-to-B list take-outs, and in a B-to-H comparison each
+// side's own github_rate messages (identifierGitHubRateOwnTakeOuts), out of copies of each side's
+// delta (identifierApplyTakeOuts), and keeps each side's counters as compared apart from the delta's.
 func (c *identifierEffectContext) applyTakeOuts(res *identifierComparisonResult) {
 	left, right := *c.left, *c.right
 	var sides [2]*identifierTakeOutSide
@@ -19668,7 +19673,8 @@ func (c *identifierEffectContext) applyTakeOuts(res *identifierComparisonResult)
 		c.probes[i], c.marked[i] = maps.Clone(d.Probes), map[int]string{}
 		sides[i] = &identifierTakeOutSide{tables: d.Tables, calls: d.Calls, probes: c.probes[i], marked: c.marked[i]}
 	}
-	identifierApplyTakeOuts(c.cfg.CompatTakeOuts, sides, c.cfg, res)
+	own := identifierGitHubRateOwnTakeOuts(c.cfg.Mode, [2]*identifierRequestEffectDelta{c.left, c.right}, res)
+	identifierApplyTakeOuts(slices.Concat(c.cfg.CompatTakeOuts, own), sides, c.cfg, res)
 	c.left, c.right = &left, &right
 }
 
