@@ -251,6 +251,15 @@ private theorem alternatingNativeNeeds (merge : OpaqueMerge.State) {p selects}
   | retire id => exact (alternatingRetirementServices merge id 0).1
   | recoverReady id => exact (alternatingSavedReadyServices merge id).1
   | retireReady id => exact (alternatingSavedReadyServices merge id).2
+  | carriedWorkerNudge attempt owed =>
+    intro n recurring
+    obtain ⟨m, _, label, next, chosen, move, _⟩ := recurring n (Nat.le_refl _)
+    subst label
+    have absent := alternatingNoWorkerCancellation merge m attempt
+    cases move
+    expose_names
+    obtain ⟨_, recorded, _⟩ := allowed
+    cases absent.symm.trans recorded
   | commitAsk id => exact alternatingTimedFamily merge (fun _ known => ⟨_, known, Or.inr (Or.inr (Or.inl ⟨id, rfl⟩))⟩)
   | session attempt seq => exact (alternatingFinalizationServices merge ⟨0, 0, 0⟩ .rejected attempt seq).2.2
   | workerSource attempt since => exact (alternatingWorkerServices merge attempt since).2.2

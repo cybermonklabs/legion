@@ -1134,9 +1134,11 @@ private structure QuietFiles where
   duties : NativeDuties.State
   finalization : NativeFinalization.State
   choice : NativeChoice.State
+  workerCancellations : Table SessionId NativeDrain.WorkerCancellation
 
 private def quietFiles (s : RuleRunner.State) : QuietFiles :=
-  ⟨s.request, s.fleet.starts, s.native.savedReady, s.native.duties, s.native.finalization, s.native.choice⟩
+  ⟨s.request, s.fleet.starts, s.native.savedReady, s.native.duties, s.native.finalization, s.native.choice,
+    s.native.drain.workerCancellations⟩
 
 private theorem quietGapFiles (s : RuleRunner.State) (e : GapControls.Event) (g : GapControls.State)
     (direct : e = .disconnect ∨ ∃ mark, e = .reconnect mark) (starts : g.fleet.starts = s.fleet.starts) :
@@ -1148,7 +1150,8 @@ private theorem quietTickFiles (s : RuleRunner.State) (c : GapControls.Cursor) :
     quietFiles (tickedState s c) = quietFiles s := by
   cases cfg : s.native.limits <;>
     simp [quietFiles, tickedState, trackedFleet, RuleRunner.NativeState.captureFleet,
-      RuleRunner.NativeState.afterFleet, NativeChoice.observesFleet, NativeDuties.State.captureFleet, cfg]
+      RuleRunner.NativeState.afterFleet, NativeChoice.observesFleet, NativeDuties.State.captureFleet,
+      NativeDrain.State.afterFleet, cfg]
 
 private theorem phaseFiles (w : OfflineWindow) (phase : Nat) : quietFiles (phaseState w phase) = quietFiles w.state := by
   have online : quietFiles (onlineState w) = quietFiles w.state :=
@@ -1254,6 +1257,13 @@ theorem alternatingCutFacts (merge : OpaqueMerge.State) (n : Nat) :
   intro key since candidate
   exact releasedHasNoCandidate merge key since ((congrArg (fun f : QuietFiles => f.choice.candidate key since) files).mp candidate)
 
+theorem alternatingNoWorkerCancellation (merge : OpaqueMerge.State) (n attempt : Nat) :
+    ((alternatingSettledTail merge).state n).native.drain.workerCancellations attempt = none := by
+  have files := (phaseFiles (windows merge (n / 5)) (n % 5)).trans (windowFiles merge (n / 5))
+  exact (congrArg (fun f : QuietFiles => f.workerCancellations attempt) files).trans rfl
+
+#print axioms alternatingNoWorkerCancellation
+
 private theorem noTrackedStartInCycle (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
     (id : SessionId) (same : key.issue = 0) (t : RuleRunner.State) :
     ¬ RuleRunner.Step Original ((alternatingSettledTail merge).state n) .daemon (.gap (.fleet (.start key id))) t := by
@@ -1337,6 +1347,11 @@ theorem alternatingScopedServices (merge : OpaqueMerge.State) {selects}
   | dutyDisposition i ep duty =>
     obtain ⟨record, _, allowed⟩ := selected
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := facts.noDraining i
+    cases active.symm.trans draining
+  | preTicketCancellation i attempt source =>
+    obtain ⟨successor, _, enabled⟩ := selected
+    obtain ⟨_, _, _, draining⟩ := enabled.1
     obtain ⟨_, active⟩ := facts.noDraining i
     cases active.symm.trans draining
   | rejectDecision obligation decision =>

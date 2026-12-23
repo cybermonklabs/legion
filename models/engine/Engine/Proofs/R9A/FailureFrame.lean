@@ -94,6 +94,7 @@ private theorem failureOnNative {s t : RuleRunner.State} {p e} (step : RuleRunne
     | exact Or.inl rfl
     | exact failureOnTimed (by assumption)
     | contradiction
+    | (expose_names; cases successor <;> exact Or.inl rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
