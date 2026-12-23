@@ -219,12 +219,11 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files(exclude = []):
+def all_files(include_sleep_rule = True, exclude = []):
     """The package's filegroups and their recursive aggregates, once.
 
-    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope.
-
     Args:
+      include_sleep_rule: declare the sleep rule test for eligible packages.
       exclude: patterns no aggregate holds, such as a local Lake build's `.lake/**`.
     """
     if not native.existing_rule("all_files"):
@@ -261,7 +260,7 @@ def all_files(exclude = []):
         )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()

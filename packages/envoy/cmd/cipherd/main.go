@@ -458,6 +458,14 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	// This process's row of policy_replicas at the address its callers reach, and the wait of a
+	// process whose commit of a higher profile generation waits (policyReplica). The address is
+	// the configured BROKER_PUBLIC_URL's, before a port-0 address is resolved below, so every
+	// process of one setting records one address.
+	address, err := servingAddress(cfg.PublicURL)
+	fatal(err)
+	replica := newPolicyReplica(st, address)
+	loader.Activation = replica
 	if persons != nil {
 		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
 		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
@@ -531,8 +539,9 @@ func main() {
 		// The metrics port, bound by the same boot after the others, on every deployment.
 		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
 		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		// A staged process's Refresh prepares its candidate again rather than publish it.
+		Catchup: func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:     slog.Default(),
 	})
 	fatal(err)
 	// A boot signalled before it had bound anything answers no serving context, having logged the
@@ -756,8 +765,7 @@ func main() {
 		}
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
-	go sweeper.Run(ctx)
-	// The client check, beside the sweeper and on the same context: at boot and every hour
+	// The client check, on the context the sweeper (started below) runs on: at boot and every hour
 	// after, one token request asking the sign-in provider whether it still accepts the
 	// broker's own client, written into the row GET /signin/status answers. It never refuses a
 	// boot and never stops the process - a provider that is down stops nobody signing in later,
@@ -834,6 +842,9 @@ func main() {
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
+	// A pod behind a head it cannot reach leaves readiness once a pod of that head serves at its
+	// address (policyReplica.Ready): it would refuse every decision.
+	deps.PolicyReady = replica.Ready
 	api.Register(mux, deps)
 	// The answer recorder wraps the mux itself, inside the request deadline, which writes no
 	// answer, so it sees every answer a handler of this port writes, whichever writer wrote it:
@@ -931,51 +942,20 @@ func main() {
 		WriteTimeout:      srv.WriteTimeout,
 		IdleTimeout:       srv.IdleTimeout,
 	}
-	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
-	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
-	// a drain whose job is finishing them. Closing serveStarted before srv.Serve starts is what
-	// makes the watchdog's exit line true: a decision that finds it open is one taken before
-	// srv.Serve could have answered a single request.
-	close(serveStarted)
-	// The serving clock starts only now, beside srv.Serve: a beat says a broker is serving, and a
-	// boot that fails above (the OAuth secret, the exchange's issuers, the provider) answers
-	// nothing, so a fleet crash-looping there must read as no broker serving rather than have its
-	// leases that run out swept. It beats on serving, not ctx: this pod still answers renewals
-	// through its drain, so it is still a broker serving, and a gap in the beats there would read
-	// as an outage.
-	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
-	go clock.Run(serving)
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("broker: serve", "error", err)
-			stopNotify()
-		}
-	}()
-	if proxyServer != nil {
-		go func() {
-			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: airlock proxy serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
-	if edgeServer != nil {
-		go func() {
-			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("broker: edge serve", "error", err)
-				stopNotify()
-			}
-		}()
-	}
+	// The metrics port serves from here, before the activation below: a staged process that waits
+	// there is alive, and answers its liveness and startup probes, while it serves no caller.
 	go func() {
 		if err := metricsServer.Serve(started.MetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: metrics serve", "error", err)
 			stopNotify()
 		}
 	}()
-	// The NATS auth service starts once the broker serves, so a connection it admits can trade
-	// and introspect against a broker that answers; it answers in the replicas' queue group until
-	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
+	// The NATS auth service starts before the activation below, since its start can refuse the
+	// process (a seed file it cannot read) and a process counts at its address only once nothing
+	// of its start can fail. Its decisions read no policy, and a connection it admits trades and
+	// introspects against the brokers its address serves, the older ones while this one is staged.
+	// It answers in the replicas' queue group until the drain begins. BROKER_NATS_SERVICES alone
+	// starts none (config.Load), and the record says
 	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
 	// account it places each client in (BROKER_NATS_ACCOUNT). It reads a session's token back as
 	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
@@ -1013,6 +993,78 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	// The last step before this process serves, once everything above that can fail has
+	// succeeded: the listeners bound, the NATS auth service started, and, for a staged process,
+	// its policy prepared and its proxy holding the intermediate it signs with. It records this
+	// process's candidacy at its address, so only a process ready to take traffic ever lets the
+	// store commit a higher profile generation; a staged process waits there until every address
+	// has one, then commits or adopts the head with no read of the secret store, preparing again
+	// first if its candidate is older than policy.PrepareEvery (policy.Current.Activate). The first
+	// signal ends that wait, and a process stopped there leaves having served nobody, its row
+	// deleted. Any other failure refuses the start, its row deleted first.
+	replica.serving = serving
+	if current.Staged() && airlockCA != nil {
+		for airlockCA.Ready() != nil && ctx.Err() == nil {
+			pause := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				pause.Stop()
+			case <-pause.C:
+			}
+		}
+	}
+	if err := current.Activate(serving, ctx); err != nil {
+		started.EndServing()
+		replica.Ended()
+		if errors.Is(err, policy.ErrActivationStopped) {
+			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
+			return
+		}
+		fatal(err)
+	}
+	// The sweeper decides under the live policy, so it starts once there is one to decide under.
+	go sweeper.Run(ctx)
+	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
+	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
+	// a drain whose job is finishing them. Closing serveStarted before srv.Serve starts is what
+	// makes the watchdog's exit line true: a decision that finds it open is one taken before
+	// srv.Serve could have answered a single request.
+	close(serveStarted)
+	// The serving clock starts only now, beside srv.Serve: a beat says a broker is serving, and a
+	// boot that fails above (the OAuth secret, the exchange's issuers, the provider) answers
+	// nothing, so a fleet crash-looping there must read as no broker serving rather than have its
+	// leases that run out swept. It beats on serving, not ctx: this pod still answers renewals
+	// through its drain, so it is still a broker serving, and a gap in the beats there would read
+	// as an outage.
+	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
+	go clock.Run(serving)
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("broker: serve", "error", err)
+			stopNotify()
+		}
+	}()
+	// The row says this process serves once its API answers its own readiness check, so an older
+	// process at its address leaves readiness only for one that passes it (policyReplica.Ready),
+	// and stops saying so at the signal that begins the drain, when that check starts refusing.
+	go replica.HandOver(ctx, listener.Addr().String())
+	context.AfterFunc(ctx, func() { replica.Draining(serving) })
+	if proxyServer != nil {
+		go func() {
+			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: airlock proxy serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
+	if edgeServer != nil {
+		go func() {
+			if err := edgeServer.Serve(started.EdgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: edge serve", "error", err)
+				stopNotify()
+			}
+		}()
+	}
 
 	<-ctx.Done()
 	// The auth service leaves the queue group first, so the hub sends the next authorization to
@@ -1032,7 +1084,8 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		// The row is deleted before the store behind it closes (policyReplica.Ended).
+		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -2196,13 +2249,21 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // live policy current and the store secretStore at every operation, and signed and sent by
 // githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
 // serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
-// delay the start of a broker whose sockets are already bound.
+// delay the start of a broker whose sockets are already bound. The check starts once current has
+// a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
+// so every binding would read as unresolved against it.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
 	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
 	for _, account := range unscopedAppAccounts(cfg) {
 		logger.Warn(AppOperationUnscopedMessage, "account", account)
 	}
-	go checkAppOperations(serving, cfg, executor, logger)
+	go func() {
+		select {
+		case <-current.Activated():
+			checkAppOperations(serving, cfg, executor, logger)
+		case <-serving.Done():
+		}
+	}()
 	return executor
 }
 
@@ -2400,13 +2461,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runPolicyConfig(args[1:], stdout, stderr)
 	case policyHeadCommand:
 		return runPolicyHead(ctx, args[1:], stdout, stderr)
+	case policyAddressesCommand:
+		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, policyAddressesForm)
 	return 2
 }
 
