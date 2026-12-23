@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -16,8 +24,8 @@ const hostUname = hostTool("uname");
 type ClientMachine = "x86_64" | "aarch64";
 
 /** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
- *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
- *  and none of the checkout it runs in. Returns the unpacked runner's path. */
+ *  unpacked into `dir`/tools, so the runner sources the port reporter beside it and nothing of the
+ *  checkout it runs in. Returns the unpacked runner's path. */
 function stagedRunner(dir: string): string {
   const tools = join(dir, "tools");
   mkdirSync(tools, { recursive: true });
@@ -144,6 +152,11 @@ case "$*" in
 esac
 `;
 
+/** The fixture checkout's packages/envoy/go.mod and go.sum. */
+const fixtureEnvoyMod =
+  "module example.test/envoy\n\ngo 1.24\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n";
+const fixtureEnvoySum = "github.com/nats-io/nats-server/v2 v2.15.4/go.mod h1:fixture=\n";
+
 // A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
 // `files` are more files of its one commit, by path.
 function checkout(
@@ -158,6 +171,10 @@ function checkout(
   mkdirSync(join(e2e, "lib"), { recursive: true });
   mkdirSync(join(repo, "packages/daemon"), { recursive: true });
   writeFileSync(join(repo, "packages/daemon/go.mod"), "module example.test/daemon\n\ngo 1.24\n");
+  // The module files the client builds the Job's nats-server from, and keys its copy by.
+  mkdirSync(join(repo, "packages/envoy"), { recursive: true });
+  writeFileSync(join(repo, "packages/envoy/go.mod"), fixtureEnvoyMod);
+  writeFileSync(join(repo, "packages/envoy/go.sum"), fixtureEnvoySum);
   for (const file of [
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
@@ -170,12 +187,12 @@ function checkout(
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
   }
-  // The fetch files daemon_go_tools_tar puts in tools.tar beside the runner.
-  mkdirSync(join(repo, ".github/scripts"), { recursive: true });
+  // The files the client reads from its own checkout: the manifest whose jj row it fetches and the
+  // ci-tools.sh it reads that row with, CI's Postgres service command and the pg_stat server's
+  // arguments.
   for (const file of [
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
-    ".github/scripts/fetch-ci-tool.sh",
     ".github/scripts/go_name_lists.py",
     ".github/scripts/go_build_tags.py",
     ".github/scripts/postgres-service-settings.sh",
@@ -1045,27 +1062,39 @@ test("a history walk limited to a path reads no object from GitHub", () => {
   expect(walked.stdout.toString().trim().split("\n")).toEqual([v2, v1]);
 });
 
-test("the client reads the nats-server digest as ci-tools.sh reads it, quoted and below a comment", () => {
-  const dir = scratch();
-  const repo = checkout(dir);
-  const manifest = join(repo, ".github/ci-tools.yaml");
-  const text = readFileSync(manifest, "utf8");
-  const row = /\n {2}- name: nats-server\n((?: {4}.*\n)*?) {4}digest: ([0-9a-f]{64})\n/.exec(text);
-  if (!row) throw new Error("the manifest has no nats-server row with a digest");
-  const digest = row[2];
-  writeFileSync(
-    manifest,
-    text.replace(
-      row[0],
-      `\n  - # the daemon Job's server\n    name: nats-server\n${row[1]}    digest: "${digest}"\n`
-    )
+/** The client's arguments for one step of packages/daemon with NATS on, its output at `out`. */
+function natsClientArgs(out: string): string[] {
+  return [
+    "--ref",
+    "HEAD",
+    "--step",
+    "packages/daemon:./internal/intake:TestExample",
+    "--session",
+    "abc",
+    "--session-title",
+    "fixture",
+    "--out",
+    out,
+  ];
+}
+
+/** Runs the client of `repo` with NATS on, in a directory of its own under `dir`, up to its read of
+ *  the nats-server copy, which the fixture bucket holds, and stops it where the run pack's upload
+ *  fails. Its go is natsBuild's, with `release` as the Go release `go env GOVERSION` names, and the
+ *  caller's GOWORK is auto. Returns the key in the copy's object name, the configuration the run
+ *  wrote, and the directory natsBuild keeps its record in. */
+function natsCopyRun(dir: string, repo: string, release: string) {
+  const run = join(
+    dir,
+    `copy-run-${readdirSync(dir).filter((name) => name.startsWith("copy-run-")).length}`
   );
-  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
-  fixtureGit(repo, ["commit", "-qm", "quote the tested tree's NATS digest"]);
-  writeFileSync(manifest, text.replace(row[0], row[0].replace(digest, "e".repeat(64))));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const calls = join(dir, "calls");
+  const bin = join(run, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash\n${natsBuild(run, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
+    { mode: 0o755 }
+  );
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -1078,83 +1107,248 @@ ${straceAnswers}
 `,
     { mode: 0o755 }
   );
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "out"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
-  const natsCalls = readFileSync(calls, "utf8")
+  const calls = join(run, "calls");
+  const result = client(repo, natsClientArgs(join(run, "out")), {
+    LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+    CALLS: calls,
+    GO_RELEASE: release,
+    GOWORK: "auto",
+    PATH: `${bin}:${process.env.PATH}`,
+  });
+  if (result.exitCode !== 3) {
+    throw new Error(
+      `the client ended ${result.exitCode}, not at the run pack's upload:\n${result.stderr}`
+    );
+  }
+  const read = readFileSync(calls, "utf8")
     .split("\n")
     .filter((line) => line.includes("/nats-server/"));
-  expect(natsCalls).toHaveLength(1);
-  expect(natsCalls[0]).toContain(`objects describe gs://`);
-  expect(natsCalls[0]).toContain(`/nats-server/${digest}/nats-server `);
-  expect(natsCalls[0]).not.toContain("--custom-time");
-  const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
-  expect(config.nats_server).toMatchObject({ generation: "7", sha256: "c".repeat(64) });
-  expect(config.nats_server.object).toEndWith(`/nats-server/${digest}/nats-server`);
-});
+  const key =
+    read.length === 1
+      ? /objects describe gs:\/\/\S+\/nats-server\/([0-9a-f]{64})\/nats-server /.exec(read[0])?.[1]
+      : undefined;
+  if (!key) throw new Error(`the client read no one nats-server copy:\n${read.join("\n")}`);
+  // The copy is fixed, as every shared executable is: no Custom-Time, which only the snapshot and
+  // the module cache renew.
+  if (read.some((line) => line.includes("--custom-time"))) {
+    throw new Error(`the client set a Custom-Time on the nats-server copy:\n${read.join("\n")}`);
+  }
+  return {
+    key,
+    config: JSON.parse(readFileSync(join(run, "out/config.json"), "utf8")),
+    record: join(run, "nats-build"),
+  };
+}
 
-test("the client refuses with exit 2 where the manifest has no nats-server row", () => {
+/** Runs `measure` with the first `from` in `file` replaced by `to`, and puts the file back after. */
+function withEdit<T>(file: string, from: string, to: string, measure: () => T): T {
+  const text = readFileSync(file, "utf8");
+  if (!text.includes(from)) throw new Error(`${file} holds no ${JSON.stringify(from)}`);
+  writeFileSync(file, text.replace(from, to));
+  try {
+    return measure();
+  } finally {
+    writeFileSync(file, text);
+  }
+}
+
+/** Runs `measure` at a commit of `repo` whose `path` holds `body`, then commits `path` as it was. */
+function withCommitted<T>(repo: string, path: string, body: string, measure: () => T): T {
+  const text = readFileSync(join(repo, path), "utf8");
+  const commit = (content: string, message: string) => {
+    writeFileSync(join(repo, path), content);
+    fixtureGit(repo, ["add", path]);
+    fixtureGit(repo, ["commit", "-qm", message]);
+  };
+  commit(body, `${path} moved`);
+  try {
+    return measure();
+  } finally {
+    commit(text, `${path} back`);
+  }
+}
+
+// Each thing that shapes the client's build of the Job's nats-server is in the copy's key: the text
+// of the client's daemon_go_nats_copy and of the runner's daemon_go_nats_build, the Go release that
+// build selects, and the tested tree's packages/envoy go.mod and go.sum. A change to any of them
+// names another copy. A run that changes none of them names the same copy, and so does one that
+// changes go.mod only in the working tree, which the Job does not test.
+test("the key of the client's nats-server copy moves with each thing that shapes the copy's build, and with nothing else", () => {
   const dir = scratch();
   const repo = checkout(dir);
-  const manifest = join(repo, ".github/ci-tools.yaml");
-  const text = readFileSync(manifest, "utf8");
-  expect(text).toContain("\n  - name: nats-server\n");
-  writeFileSync(
-    manifest,
-    text.replace("\n  - name: nats-server\n", "\n  - name: nats-server-renamed\n")
+  const runner = join(repo, "scripts/e2e/lib/daemon-go-job-run.sh");
+  const wrapper = join(repo, "scripts/e2e/daemon-go-job.sh");
+  const keyAt = (release = "go1.27.3") => natsCopyRun(dir, repo, release).key;
+  const first = natsCopyRun(dir, repo, "go1.27.3");
+  const keys = {
+    "the Go release": keyAt("go1.27.4"),
+    "daemon_go_nats_build's text": withEdit(
+      runner,
+      "daemon_go_nats_build() {\n",
+      "daemon_go_nats_build() {\n  : another build\n",
+      () => keyAt()
+    ),
+    "daemon_go_nats_copy's text": withEdit(
+      wrapper,
+      "daemon_go_nats_copy() {\n",
+      "daemon_go_nats_copy() {\n  : another wrapper\n",
+      () => keyAt()
+    ),
+    "the tested go.mod": withCommitted(
+      repo,
+      "packages/envoy/go.mod",
+      `${fixtureEnvoyMod}require example.test/other v1.0.0\n`,
+      () => keyAt()
+    ),
+    "the tested go.sum": withCommitted(
+      repo,
+      "packages/envoy/go.sum",
+      `${fixtureEnvoySum}example.test/other v1.0.0/go.mod h1:other=\n`,
+      () => keyAt()
+    ),
+    "go.mod in the working tree alone": withEdit(
+      join(repo, "packages/envoy/go.mod"),
+      fixtureEnvoyMod,
+      `${fixtureEnvoyMod}// not committed\n`,
+      () => keyAt()
+    ),
+    nothing: keyAt(),
+  };
+  expect(
+    Object.fromEntries(Object.entries(keys).map(([what, key]) => [what, key === first.key]))
+  ).toEqual({
+    "the Go release": false,
+    "daemon_go_nats_build's text": false,
+    "daemon_go_nats_copy's text": false,
+    "the tested go.mod": false,
+    "the tested go.sum": false,
+    "go.mod in the working tree alone": true,
+    nothing: true,
+  });
+  // The run names the copy it read in the Job's configuration and builds none. It reads the Go
+  // release where the build selects it: in the tested tree's packages/envoy, with no workspace.
+  expect(first.config.nats_server).toEqual({
+    object: expect.stringMatching(new RegExp(`/nats-server/${first.key}/nats-server$`)),
+    generation: "7",
+    sha256: "c".repeat(64),
+  });
+  expect(existsSync(join(first.record, "args"))).toBe(false);
+  const releaseReads = join(first.record, "release-reads");
+  expect(existsSync(releaseReads) ? readFileSync(releaseReads, "utf8") : "").toMatch(
+    /^\/\S+\/nats-tree\/packages\/envoy GOWORK=off\n$/
   );
-  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
-  fixtureGit(repo, ["commit", "-qm", "omit the tested tree's NATS row"]);
-  writeFileSync(manifest, text);
+}, 120_000);
+
+/** Lines that make the go stand-in fail one call before natsBuild answers it: the build, or the
+ *  read of the Go release the build selects. */
+const goFails = {
+  build: `if [ "$1" = -C ] && [ "$3" = build ]; then echo 'go: the fixture build fails' >&2; exit 1; fi\n`,
+  release: `if [ "$1" = -C ] && [ "$3" = env ] && [ "$4" = GOVERSION ]; then echo 'go: the fixture names no Go release' >&2; exit 1; fi\n`,
+};
+
+/** Runs the client with NATS on where the bucket holds no copy of the nats-server: its go is
+ *  natsBuild's, which keeps its record in `dir`/nats-build, and fails the call `fails` names;
+ *  gcloud records each call in CALLS, answers the first read of the copy as absent and a read
+ *  after an upload with the uploaded file's digest, keeps the uploaded file, and fails the run
+ *  pack's upload, so the run ends once config.json is written. The caller's CGO_ENABLED, GOWORK
+ *  and GOFLAGS are other values than the build's, so the build's own show in what it records. */
+function runNatsBuildClient(fails?: keyof typeof goFails) {
+  const dir = scratch();
+  const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
+  const uploaded = join(dir, "uploaded-nats-server");
   writeFileSync(
-    join(bin, "gcloud"),
-    `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n${straceAnswers}\nexit 1\n`,
+    join(bin, "go"),
+    `#!/bin/bash\n${fails ? goFails[fails] : ""}${natsBuild(dir, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
     { mode: 0o755 }
   );
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "out"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *"objects describe"*"/nats-server/"*)
+    [ -f "$UPLOADED" ] || exit 1
+    printf '7\\t%s\\n' "$(sha256sum "$UPLOADED" | cut -d ' ' -f1)"; exit 0;;
+  *"storage cp"*"/nats-server/"*) cp "$5" "$UPLOADED"; exit 0;;
+  *"objects describe"*"/legion-snapshot/"*) printf '7\\t%s\\n' ${"c".repeat(64)}; exit 0;;
+  *"storage cp"*"/legion.pack"*) exit 1;;
+esac
+${straceAnswers}
+`,
+    { mode: 0o755 }
   );
+  const result = client(repo, natsClientArgs(join(dir, "out")), {
+    LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+    CALLS: calls,
+    UPLOADED: uploaded,
+    CGO_ENABLED: "1",
+    GOWORK: "auto",
+    GOFLAGS: "-mod=readonly",
+    PATH: `${bin}:${process.env.PATH}`,
+  });
+  return { dir, result, calls, record: join(dir, "nats-build"), uploaded };
+}
+
+test("the client builds the nats-server the tested tree's packages/envoy/go.mod names where the bucket holds no copy, with no cgo, and uploads it under its key", () => {
+  const { dir, result, calls, record, uploaded } = runNatsBuildClient();
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
+  expect(readFileSync(join(record, "env"), "utf8")).toBe(
+    "CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n"
+  );
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(fixtureEnvoyMod);
+  const digest = new Bun.CryptoHasher("sha256").update(readFileSync(uploaded)).digest("hex");
+  const made = readFileSync(calls, "utf8").split("\n");
+  const uploads = made.filter(
+    (line) => line.includes("storage cp") && line.includes("/nats-server/")
+  );
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0]).toContain(`--if-generation-match=0 --custom-metadata=sha256=${digest} `);
+  const object = uploads[0].split(" ").at(-1) ?? "";
+  expect(object).toMatch(/\/nats-server\/[0-9a-f]{64}\/nats-server$/);
+  // The two reads of the copy, before the build and after the upload, name the object it uploaded.
+  const read = made.filter(
+    (line) => line.includes("objects describe") && line.includes("/nats-server/")
+  );
+  expect(read).toHaveLength(2);
+  expect(read.every((line) => line.includes(`${object} `))).toBe(true);
+  const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
+  expect(config.nats_server).toEqual({ object, generation: "7", sha256: digest });
+  expect(result.stderr.toString()).toContain(
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4\n"
+  );
+});
+
+test("the client refuses with exit 2 where the nats-server the tested tree's packages/envoy/go.mod names does not build, and uploads no copy", () => {
+  const { dir, result, calls } = runNatsBuildClient("build");
   expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain(".github/ci-tools.yaml names no nats-server digest");
-  expect(readFileSync(calls, "utf8")).not.toContain("/nats-server/");
+  const stderr = result.stderr.toString();
+  expect(stderr).toContain("go: the fixture build fails\n");
+  expect(stderr).toContain(
+    "the nats-server packages/envoy/go.mod names could not be built (above)\n"
+  );
+  expect(stderr).toContain("no copy of nats-server at gs://");
+  const made = readFileSync(calls, "utf8");
+  expect(made).not.toContain("--custom-metadata");
+  expect(made).not.toContain("/legion.pack");
+  expect(existsSync(join(dir, "out/config.json"))).toBe(false);
+});
+
+// The copy's key holds the Go release the build selects, so a client that cannot read that release
+// names no copy: it stops before it reads, builds or uploads one.
+test("the client refuses with exit 2 where go cannot name the Go release that builds the nats-server, before it reads, builds or uploads a copy", () => {
+  const { dir, result, calls, record } = runNatsBuildClient("release");
+  expect(result.exitCode).toBe(2);
+  const stderr = result.stderr.toString();
+  expect(stderr).toContain("go: the fixture names no Go release\n");
+  expect(stderr).toContain(
+    "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
+  );
+  expect(existsSync(calls) ? readFileSync(calls, "utf8") : "").not.toContain("/nats-server/");
+  expect(existsSync(join(record, "args"))).toBe(false);
+  expect(existsSync(join(dir, "out/config.json"))).toBe(false);
 });
 
 /** The digest the `jj` row of the manifest text pins: the jj binary's own sha256. */
@@ -1248,7 +1442,7 @@ test("the client refuses before any upload where the bucket's jj copy records an
   expect(existsSync(join(dir, "out/config.json"))).toBe(false);
 });
 
-test("the client refuses an aarch64 NATS cache miss before fetching or staging NATS", () => {
+test("the client refuses an aarch64 NATS run before it builds or stages NATS", () => {
   const dir = scratch();
   const repo = checkout(dir, {}, "aarch64");
   const bin = join(dir, "bin");
@@ -1266,33 +1460,18 @@ exit 1
     { mode: 0o755 }
   );
   writeFileSync(
-    join(repo, ".github/scripts/fetch-ci-tool.sh"),
-    '#!/bin/sh\nprintf "%s\\n" "unexpected fetch: $*" >> "$CALLS"\nexit 1\n',
+    join(bin, "go"),
+    `#!/bin/sh\nprintf 'unexpected go: %s\\n' "$*" >> "$CALLS"\nexit 1\n`,
     { mode: 0o755 }
   );
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      out,
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
+  const result = client(repo, natsClientArgs(out), {
+    LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+    CALLS: calls,
+    PATH: `${bin}:${process.env.PATH}`,
+  });
   expect(result.exitCode).toBe(2);
   expect(result.stderr.toString()).toContain(
-    "the build nodes are x86_64, and this aarch64 machine would fetch another nats-server"
+    "the build nodes are x86_64, and this aarch64 machine would build another nats-server"
   );
   // The recorder's four calls and the read of the jj copy, which the build nodes' jj row names on
   // any client: nothing of NATS.
@@ -1304,7 +1483,7 @@ exit 1
   expect(existsSync(join(out, "config.json"))).toBe(false);
 });
 
-// ci-tools.sh reads the jj row of every run, and the nats-server row of a NATS run, with PyYAML.
+// ci-tools.sh reads the jj row of every run, with NATS or without, with PyYAML.
 test("the client refuses a run, with or without NATS, before any bucket call where python3 has no PyYAML", () => {
   // The fake delegates to the interpreter itself, read before bin shadows PATH: a version
   // manager's shim (mise's) runs the next python3 on PATH, which is this fake once bin is ahead,
@@ -4539,50 +4718,129 @@ test("the client refuses an empty --memory rather than taking a default", () => 
   expect(result.stderr.toString()).toContain("--memory is not a quantity");
 });
 
-/**
- * Writes a ci-tools manifest beside `dir` whose nats-server rows name release tarballs of `server`,
- * at the github.com addresses of the real rows, which the CI_TOOLS_GITHUB_BASE seam set to
- * `file://${release}` serves from `release`. With `wrongDigest`, each row's digest is that of
- * other bytes. Returns the manifest's path.
- */
-function natsManifest(dir: string, server: string, release: string, wrongDigest = false): string {
-  const rows = [
-    ["nats-server", "amd64"],
-    ["nats-server-aarch64", "arm64"],
-  ].map(([row, arch]) => {
-    const top = `nats-server-v2.15.3-linux-${arch}`;
-    mkdirSync(join(dir, "tarball", top), { recursive: true });
-    copyFileSync(server, join(dir, "tarball", top, "nats-server"));
-    const path = `nats-io/nats-server/releases/download/v2.15.3/${top}.tar.gz`;
-    mkdirSync(dirname(join(release, path)), { recursive: true });
-    const packed = Bun.spawnSync([
-      "tar",
-      "-czf",
-      join(release, path),
-      "-C",
-      join(dir, "tarball"),
-      top,
-    ]);
-    if (packed.exitCode !== 0) throw new Error(`tar: ${packed.stderr.toString()}`);
-    const bytes = wrongDigest ? Buffer.from("other bytes") : readFileSync(join(release, path));
-    const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    return `  - name: ${row}
-    version: 2.15.3
-    digest: "${digest}"
-    primary_source: github-release
-    primary: https://github.com/${path}
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-`;
-  });
-  const manifest = join(dir, "ci-tools.yaml");
-  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
-  return manifest;
+/** The nats-server a REF's packages/envoy/go.mod names: the version its require gives, where it
+ *  has one, and the module and version its replace gives where it has one. */
+interface NatsPin {
+  version?: string;
+  replacement?: string;
 }
 
+/** packages/envoy/go.mod's pin where it replaces nats-server with the fork. */
+const forkPin: NatsPin = {
+  version: "v2.15.4",
+  replacement: "github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee",
+};
+
+/** A checkout at `dir`/ref that holds nothing but packages/envoy's go.mod, which names `pin`, and
+ *  its go.sum. Returns its path and the two files' text. */
+function envoyCheckout(dir: string, pin: NatsPin) {
+  const ref = join(dir, "ref");
+  const goMod =
+    "module github.com/sjawhar/envoy\n\ngo 1.27.3\n" +
+    (pin.version ? `\nrequire github.com/nats-io/nats-server/v2 ${pin.version}\n` : "") +
+    (pin.replacement ? `\nreplace github.com/nats-io/nats-server/v2 => ${pin.replacement}\n` : "");
+  const goSum = pin.version
+    ? `github.com/nats-io/nats-server/v2 ${pin.version}/go.mod h1:fixture=\n`
+    : "github.com/klauspost/compress v1.21.0/go.mod h1:fixture=\n";
+  mkdirSync(join(ref, "packages/envoy"), { recursive: true });
+  writeFileSync(join(ref, "packages/envoy/go.mod"), goMod);
+  writeFileSync(join(ref, "packages/envoy/go.sum"), goSum);
+  return { ref, goMod, goSum };
+}
+
+/**
+ * Lines for a `go` stand-in that answer the runner's nats-server build of `pin` and keep what the
+ * build received in `dir`/nats-build. `go mod edit -json <file>` prints the module, requires and
+ * replaces of <file> as Go's JSON names them, and `go mod edit -require=<module>@<version> <file>`
+ * sets <module>'s require in <file> to <version>, adding one where <file> has none; each writes its
+ * arguments as a line of edits.
+ * `go -C <module> build -modfile=<file> -o <path> <package>` writes its arguments to args, its
+ * CGO_ENABLED, GOWORK and GOFLAGS to env, the path -modfile names to modfile, that file and the
+ * go.sum beside it, as the build found them, to go.mod and go.sum, and the version that file
+ * requires nats-server at to version. It then adds a line to each file, as -mod=mod adds a
+ * requirement and its sum, and writes at <path> a stand-in server. The server answers --version
+ * with the version the build read; started, it writes its own path to started and prints the lines
+ * the runner reads its readiness and ports from. `go version -m <path>` prints the build
+ * information Go records in a server built from that version, replaced as `pin` says.
+ * `go -C <dir> env GOVERSION` prints GO_RELEASE, go1.27.3 where it is unset, and adds
+ * `<dir> GOWORK=<GOWORK>` to release-reads.
+ */
+function natsBuild(dir: string, pin: NatsPin): string {
+  const record = join(dir, "nats-build");
+  const at = (name: string) => JSON.stringify(join(record, name));
+  mkdirSync(record, { recursive: true });
+  writeFileSync(
+    join(record, "server"),
+    `#!/bin/sh
+if [ "$1" = --version ]; then echo "nats-server: $(cat ${at("version")})"; exit 0; fi
+printf '%s\\n' "$0" > ${at("started")}
+echo 'Starting http monitor on 127.0.0.1:8222'
+echo 'Listening for client connections on 127.0.0.1:4222'
+echo 'Server is ready'
+exec sleep 30
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(record, "build-info"),
+    [
+      "\tpath\tgithub.com/nats-io/nats-server/v2",
+      pin.replacement
+        ? `\tmod\tgithub.com/nats-io/nats-server/v2\t@VERSION@\t\n\t=>\t${pin.replacement.replace(" ", "\t")}\th1:fork=`
+        : "\tmod\tgithub.com/nats-io/nats-server/v2\t@VERSION@\th1:release=",
+      "\tdep\tgithub.com/klauspost/compress\tv1.21.0\th1:compress=",
+      "\tbuild\tCGO_ENABLED=1",
+      "",
+    ].join("\n")
+  );
+  return `if [ "\${1-}" = -C ] && [ "\${3-}" = env ] && [ "\${4-}" = GOVERSION ] && [ "$#" -eq 4 ]; then
+  printf '%s GOWORK=%s\\n' "$2" "\${GOWORK-unset}" >> ${at("release-reads")}
+  printf '%s\\n' "\${GO_RELEASE:-go1.27.3}"; exit 0
+fi
+if [ "\${1-}" = version ] && [ "\${2-}" = -m ]; then printf '%s: go1.27.3\\n' "$3"; sed "s/@VERSION@/$(cat ${at("version")})/" ${at("build-info")}; exit 0; fi
+if [ "\${1-}" = mod ] && [ "\${2-}" = edit ] && [ "$#" -eq 4 ]; then
+  printf '%s\\n' "$*" >> ${at("edits")}
+  case $3 in
+    -json)
+      jq -nR '[inputs | [splits(" +")]] as $lines | def rows($kind): [$lines[] | select(.[0] == $kind)];
+        def list: if . == [] then null else . end;
+        {Module: {Path: rows("module")[0][1]},
+         Require: (rows("require") | map({Path: .[1], Version: .[2]}) | list),
+         Replace: (rows("replace") | map({Old: {Path: .[1]}, New: {Path: .[3], Version: .[4]}}) | list)}' "$4" ;;
+    -require=*@*)
+      wanted=\${3#-require=}
+      if grep -q "^require \${wanted%@*} " "$4"; then
+        sed -i "s|^require \${wanted%@*} .*|require \${wanted%@*} \${wanted#*@}|" "$4"
+      else
+        printf 'require %s %s\\n' "\${wanted%@*}" "\${wanted#*@}" >> "$4"
+      fi ;;
+    *) echo "the stand-in answers no go $*" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+if [ "\${1-}" = -C ] && [ "\${3-}" = build ]; then
+  printf '%s\\n' "$*" > ${at("args")}
+  printf 'CGO_ENABLED=%s GOWORK=%s GOFLAGS=%s\\n' "\${CGO_ENABLED-unset}" "\${GOWORK-unset}" "\${GOFLAGS-unset}" > ${at("env")}
+  out='' modfile=''
+  while [ "$#" -gt 0 ]; do
+    case $1 in -o) out=$2; shift ;; -modfile=*) modfile=\${1#-modfile=} ;; esac
+    shift
+  done
+  printf '%s\\n' "$modfile" > ${at("modfile")}
+  cp "$modfile" ${at("go.mod")}
+  cp "\${modfile%.mod}.sum" ${at("go.sum")}
+  awk '$1 == "require" && $2 == "github.com/nats-io/nats-server/v2" { print $3 }' "$modfile" > ${at("version")}
+  echo 'require example.test/added v1.0.0' >> "$modfile"
+  echo 'example.test/added v1.0.0 h1:added=' >> "\${modfile%.mod}.sum"
+  cp ${at("server")} "$out"
+  exit 0
+fi`;
+}
+
+/** Runs the runner from tools.tar with NATS on and one step, on an x86_64 node, where the
+ *  configuration names the client's copy of the nats-server in the bucket, held to its digest when
+ *  `valid` and to another otherwise. The go stand-in touches BUILD_MARKER where it is asked to build
+ *  the server, which a run with a copy must not do. */
 function runWithNatsCopy(valid: boolean) {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -4596,6 +4854,7 @@ function runWithNatsCopy(valid: boolean) {
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
+if [ "$1" = -C ] && [ "$3" = build ]; then touch "$BUILD_MARKER"; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
@@ -4641,12 +4900,7 @@ fi
     })
   );
   const staged = stagedRunner(dir);
-  const fetchMarker = join(dir, "fetch-called");
-  writeFileSync(
-    join(dirname(staged), ".github/scripts/fetch-ci-tool.sh"),
-    '#!/bin/sh\ntouch "$FETCH_MARKER"\nexit 1\n',
-    { mode: 0o755 }
-  );
+  const buildMarker = join(dir, "build-called");
   const copyMarker = join(dir, "copy-called");
   const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
     // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
@@ -4655,23 +4909,23 @@ fi
       ...process.env,
       NATS_COPY: binary,
       COPY_MARKER: copyMarker,
-      FETCH_MARKER: fetchMarker,
+      BUILD_MARKER: buildMarker,
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",
     stderr: "pipe",
   });
-  return { result, out, remote, work, fetchMarker, copyMarker, contents, object };
+  return { result, out, remote, work, buildMarker, copyMarker, contents, object };
 }
 
-test("the runner uses the configured nats-server copy without running the fetch helper", () => {
-  const { result, remote, work, fetchMarker, copyMarker, contents, object } = runWithNatsCopy(true);
+test("the runner uses the configured nats-server copy without building one", () => {
+  const { result, remote, work, buildMarker, copyMarker, contents, object } = runWithNatsCopy(true);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
     stderr: "",
   });
   expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
-  expect(existsSync(fetchMarker)).toBe(false);
+  expect(existsSync(buildMarker)).toBe(false);
   expect(readFileSync(join(work, "bin/nats-server"), "utf8")).toBe(contents);
   expect(readFileSync(join(remote, "artifacts/go-ran.txt"), "utf8")).toBe("ran\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
@@ -4680,29 +4934,35 @@ test("the runner uses the configured nats-server copy without running the fetch 
 });
 
 test("the runner refuses a configured nats-server copy with the wrong digest before any step", () => {
-  const { result, out, remote, work, fetchMarker, copyMarker, object } = runWithNatsCopy(false);
+  const { result, out, remote, work, buildMarker, copyMarker, object } = runWithNatsCopy(false);
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain("the nats-server copy is not the binary of sha256");
   expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
-  expect(existsSync(fetchMarker)).toBe(false);
+  expect(existsSync(buildMarker)).toBe(false);
   expect(existsSync(join(work, "bin/nats-server"))).toBe(false);
   expect(existsSync(join(out, "artifacts/go-ran.txt"))).toBe(false);
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
 
-test("the runner refuses a nats-server tarball of another digest and starts no step", () => {
+test("a nats-server packages/envoy/go.mod names that Go cannot build stops the runner before any step", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
+  const out = join(dir, "out");
   const remote = join(dir, "remote");
   mkdirSync(bin);
   mkdirSync(remote);
   fakePostgres(bin);
-  writeFileSync(join(bin, "nats-server"), "#!/bin/sh\necho 'Server is ready'\nexec sleep 30\n", {
-    mode: 0o755,
-  });
+  // The go stand-in fails the build, and reads packages/envoy's go.mod for the runner as
+  // natsBuild's does, so the runner sees the fork's replace the checkout's go.mod holds.
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
+if [ "$1" = -C ] && [ "$3" = build ]; then
+  echo 'go: downloading github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee'
+  echo 'go: github.com/sjawhar/nats-server/v2@v2.0.0-20261220173909-151face59cee: unknown revision' >&2
+  exit 1
+fi
+${natsBuild(dir, forkPin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
 `,
@@ -4713,8 +4973,7 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
     '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
     { mode: 0o755 }
   );
-  const release = join(dir, "release");
-  const manifest = natsManifest(dir, join(bin, "nats-server"), release, true);
+  const { ref } = envoyCheckout(dir, forkPin);
   const config = join(dir, "run.json");
   writeFileSync(
     config,
@@ -4728,24 +4987,21 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
     })
   );
   const work = join(dir, "work");
-  const result = Bun.spawnSync(
-    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        CI_TOOLS_MANIFEST: manifest,
-        CI_TOOLS_GITHUB_BASE: `file://${release}`,
-        PATH: `${bin}:${process.env.PATH}`,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
+  const result = Bun.spawnSync(["bash", stagedRunner(dir), config, out, remote, work], {
+    cwd: ref,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toBe(
+    "go: downloading github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee\n" +
+      "go: github.com/sjawhar/nats-server/v2@v2.0.0-20261220173909-151face59cee: unknown revision\n" +
+      "the nats-server packages/envoy/go.mod names could not be built (above)\n"
   );
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr.toString()).toContain("could not be fetched");
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
-  expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
+  expect(existsSync(join(out, "step-1.log"))).toBe(false);
+  expect(existsSync(join(out, "artifacts", "go-ran.txt"))).toBe(false);
 });
 test("a step list past the 128 KiB argument limit reaches the Job's configuration whole", () => {
   const dir = scratch();
@@ -4805,20 +5061,9 @@ test("a later step cannot change an earlier verdict or step status", () => {
     'echo "the runner ran legion-testpg, whose database is not the one CI runs: $*" >&2; exit 1'
   );
   program(
-    "nats-server",
-    `echo 'Starting http monitor on 127.0.0.1:8222'
-echo 'Listening for client connections on 127.0.0.1:4222'
-echo 'Server is ready'
-exec sleep 30`
-  );
-  // The runner takes the nats-server release .github/ci-tools.yaml pins through ci-tools.sh, which
-  // holds it to that row's digest: here a manifest whose rows name tarballs of the stand-in above,
-  // served from a directory through the CI_TOOLS_GITHUB_BASE seam.
-  const release = join(dir, "release");
-  const manifest = natsManifest(dir, join(bin, "nats-server"), release);
-  program(
     "go",
     `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
+${natsBuild(dir, forkPin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 test -z "\${OUTPUT+x}\${INPUT+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
@@ -4857,8 +5102,9 @@ esac`
   const result = Bun.spawnSync(
     ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
     {
-      // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
-      cwd: dir,
+      // packages/envoy's module files alone: the runner builds its nats-server from them, and the
+      // checkout holds no NATS image helper, so it builds none (the helper's own test).
+      cwd: envoyCheckout(dir, forkPin).ref,
       env: {
         ...process.env,
         LEGION_EXAMPLE: "value with spaces",
@@ -4866,8 +5112,6 @@ esac`
         OUTPUT: "private-output",
         INPUT: "private-input",
         CGO_ENABLED: "0",
-        CI_TOOLS_MANIFEST: manifest,
-        CI_TOOLS_GITHUB_BASE: `file://${release}`,
         PATH: `${bin}:${process.env.PATH}`,
       },
       stdout: "pipe",
@@ -4917,30 +5161,21 @@ esac`
   });
 });
 
-// The Job checks out REF and runs the runner from tools.tar: a REF from before the fetch helper
-// holds no .github/scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
-test("the runner fetches nats-server with the files beside it, from a checkout that has none", () => {
+/** Runs the runner from tools.tar with NATS on and one step, in a checkout that holds nothing but
+ *  packages/envoy's go.mod, which names `pin`, and its go.sum, under a `go` stand-in that builds
+ *  nats-server as natsBuild says and passes the step's test. */
+function runFromEnvoyCheckout(pin: NatsPin) {
   const dir = scratch();
   const bin = join(dir, "bin");
   const remote = join(dir, "remote");
-  const ref = join(dir, "ref");
+  const work = join(dir, "work");
   mkdirSync(bin);
   mkdirSync(remote);
-  mkdirSync(join(ref, "packages/daemon"), { recursive: true });
   fakePostgres(bin);
-  writeFileSync(
-    join(bin, "nats-server"),
-    `#!/bin/sh
-echo 'Starting http monitor on 127.0.0.1:8222'
-echo 'Listening for client connections on 127.0.0.1:4222'
-echo 'Server is ready'
-exec sleep 30
-`,
-    { mode: 0o755 }
-  );
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
+${natsBuild(dir, pin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
 `,
@@ -4951,8 +5186,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
     '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
     { mode: 0o755 }
   );
-  const release = join(dir, "release");
-  const manifest = natsManifest(dir, join(bin, "nats-server"), release);
+  const checkout = envoyCheckout(dir, pin);
   const config = join(dir, "run.json");
   writeFileSync(
     config,
@@ -4965,41 +5199,176 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
     })
   );
-  const work = join(dir, "work");
   const result = Bun.spawnSync(
     ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
     {
-      cwd: ref,
-      env: {
-        ...process.env,
-        CI_TOOLS_MANIFEST: manifest,
-        CI_TOOLS_GITHUB_BASE: `file://${release}`,
-        PATH: `${bin}:${process.env.PATH}`,
-      },
+      cwd: checkout.ref,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
       stdout: "pipe",
       stderr: "pipe",
     }
   );
-  expect(existsSync(join(ref, ".github"))).toBe(false);
+  return { ...checkout, result, record: join(dir, "nats-build"), remote, work };
+}
+
+test("the runner builds the nats-server packages/envoy/go.mod names from a copy of it, and starts that build", () => {
+  const { result, ref, goMod, goSum, record, remote, work } = runFromEnvoyCheckout(forkPin);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
     stderr: "",
   });
-  expect(result.stdout.toString()).toContain("nats-server 2.15.3, the nats-server");
-  expect(existsSync(join(work, "bin", "nats-server"))).toBe(true);
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  const server = join(work, "bin", "nats-server");
+  expect(readFileSync(join(record, "args"), "utf8")).toBe(
+    `-C packages/envoy build -modfile=${modfile} -o ${server} github.com/nats-io/nats-server/v2\n`
+  );
+  expect(readFileSync(join(record, "env"), "utf8")).toBe(
+    "CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n"
+  );
+  // The build read a copy of the module's two files, outside the checkout, which the runner
+  // removed after the build.
+  expect(modfile.startsWith(`${ref}/`)).toBe(false);
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(goMod);
+  expect(readFileSync(join(record, "go.sum"), "utf8")).toBe(goSum);
+  // The runner read the copy's require and replace, and raised nothing: the replace keeps the fork.
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(`mod edit -json ${modfile}\n`);
+  expect(existsSync(dirname(modfile))).toBe(false);
+  // The stand-in added a line to each file it read, and the checkout's files are as they were.
+  expect(readFileSync(join(ref, "packages/envoy/go.mod"), "utf8")).toBe(goMod);
+  expect(readFileSync(join(ref, "packages/envoy/go.sum"), "utf8")).toBe(goSum);
+  expect(readFileSync(join(record, "started"), "utf8")).toBe(`${server}\n`);
+  expect(result.stdout.toString()).toContain(
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4 => github.com/sjawhar/nats-server/v2 v2.0.0-20261220173909-151face59cee\n"
+  );
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/intake\n"
   );
 });
 
+// The Job checks out REF and runs the runner from tools.tar, so the runner reads nothing of REF
+// but packages/envoy's module files, and a REF whose go.mod replaces nothing gets the release it
+// requires where that release is not older than the stock v2.15.4.
+test("the runner needs nothing of the checkout but packages/envoy's go.mod and go.sum", () => {
+  const { result, ref, goMod, record, remote, work } = runFromEnvoyCheckout({ version: "v2.15.4" });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readdirSync(ref, { recursive: true }).sort()).toEqual([
+    "packages",
+    "packages/envoy",
+    "packages/envoy/go.mod",
+    "packages/envoy/go.sum",
+  ]);
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(`mod edit -json ${modfile}\n`);
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(goMod);
+  expect(result.stdout.toString()).toContain(
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4\n"
+  );
+  expect(readFileSync(join(record, "started"), "utf8")).toBe(
+    `${join(work, "bin", "nats-server")}\n`
+  );
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/intake\n"
+  );
+});
+
+// A go.mod with no replace can require a release older than the oldest server the daemon's NATS
+// test pool accepts (oldestServer). The runner builds v2.15.4, the daemon testnats Release, there,
+// and raises the require only in its copy.
+test("the runner raises a require older than the stock v2.15.4 in its copy, and the checkout keeps its own", () => {
+  const { result, ref, goMod, goSum, record, remote } = runFromEnvoyCheckout({
+    version: "v2.15.1",
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const modfile = readFileSync(join(record, "modfile"), "utf8").trim();
+  expect(readFileSync(join(record, "edits"), "utf8")).toBe(
+    `mod edit -json ${modfile}\nmod edit -require=github.com/nats-io/nats-server/v2@v2.15.4 ${modfile}\n`
+  );
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(
+    "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n"
+  );
+  expect(readFileSync(join(ref, "packages/envoy/go.mod"), "utf8")).toBe(goMod);
+  expect(goMod).toContain("require github.com/nats-io/nats-server/v2 v2.15.1\n");
+  expect(readFileSync(join(ref, "packages/envoy/go.sum"), "utf8")).toBe(goSum);
+  expect(result.stdout.toString()).toContain(
+    "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4, raised from v2.15.1 to the stock v2.15.4 the daemon pool accepts\n"
+  );
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/intake\n"
+  );
+});
+
+// The order is semantic versioning's: a lexical one puts v2.9.29 after v2.15.4, and one that drops
+// the prerelease puts v2.15.4-RC.1 level with it. A replace keeps the fork whatever the require.
+// A go.mod that requires no nats-server, as packages/envoy's did before 2026-10-25, would leave
+// `go build -mod=mod` to take whatever release the module proxy calls newest on the day the Job
+// runs, so the runner requires the stock v2.15.4 in its copy there too.
+test("the runner raises a missing require or one older than v2.15.4, and only where go.mod replaces nothing", () => {
+  const cases: [NatsPin, string][] = [
+    [{ version: "v2.9.29" }, "v2.15.4"],
+    [{ version: "v2.15.3" }, "v2.15.4"],
+    [{ version: "v2.15.4-RC.1" }, "v2.15.4"],
+    [{ version: "v2.15.4" }, "v2.15.4"],
+    [{ version: "v2.15.5" }, "v2.15.5"],
+    [{ version: "v2.16.0" }, "v2.16.0"],
+    [{ ...forkPin, version: "v2.15.1" }, "v2.15.1"],
+    [{}, "v2.15.4"],
+  ];
+  for (const [pin, built] of cases) {
+    const dir = scratch();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    mkdirSync(join(dir, "server"));
+    writeFileSync(join(bin, "go"), `#!/bin/bash\n${natsBuild(dir, pin)}\nexit 2\n`, {
+      mode: 0o755,
+    });
+    const { ref, goMod } = envoyCheckout(dir, pin);
+    const result = Bun.spawnSync(
+      ["bash", "-c", 'source "$1" && daemon_go_nats_server "$2"', "_", runner, join(dir, "server")],
+      {
+        cwd: ref,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const replaced = pin.replacement ? ` => ${pin.replacement}` : "";
+    const raised =
+      built === pin.version
+        ? ""
+        : `, raised from ${pin.version ?? "no require"} to the stock v2.15.4 the daemon pool accepts`;
+    expect({
+      pin,
+      code: result.exitCode,
+      stderr: result.stderr.toString(),
+      stdout: result.stdout.toString(),
+      read: readFileSync(join(dir, "nats-build", "version"), "utf8"),
+      checkout: readFileSync(join(ref, "packages/envoy/go.mod"), "utf8"),
+    }).toEqual({
+      pin,
+      code: 0,
+      stderr: "",
+      stdout: `nats-server: ${built}, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 ${built}${replaced}${raised}\n`,
+      read: `${built}\n`,
+      checkout: goMod,
+    });
+  }
+});
+
 // The pod has no Docker, so a test of a nats-server release itself (testnats.StartContainer) runs
-// the release binary through the tested tree's image helper; a tree without the helper gets none.
+// the nats-server the runner built through the tested tree's image helper; a tree without the
+// helper gets none.
 test("the runner builds the tested tree's NATS image helper and names it and the release's binary to each step", () => {
   for (const name of ["with-helper", "without-helper"]) {
     const dir = join(scratch(), name);
     const bin = join(dir, "bin");
     const remote = join(dir, "remote");
-    const ref = join(dir, "ref");
+    const { ref } = envoyCheckout(dir, forkPin);
     const work = join(dir, "work");
     const builds = join(dir, "builds");
     mkdirSync(bin, { recursive: true });
@@ -5010,22 +5379,12 @@ test("the runner builds the tested tree's NATS image helper and names it and the
     }
     fakePostgres(bin);
     writeFileSync(
-      join(bin, "nats-server"),
-      `#!/bin/sh
-if [ "$1" = --version ]; then echo 'nats-server: v2.15.3'; exit 0; fi
-echo 'Starting http monitor on 127.0.0.1:8222'
-echo 'Listening for client connections on 127.0.0.1:4222'
-echo 'Server is ready'
-exec sleep 30
-`,
-      { mode: 0o755 }
-    );
-    writeFileSync(
       join(bin, "go"),
       `#!/bin/bash
+if [ "$3" = build ] && [ "$5" = "$WORK/bin/natsimage" ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
+${natsBuild(dir, forkPin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-if [ "$3" = build ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
-printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_3-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
+printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_4-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
 `,
       { mode: 0o755 }
@@ -5035,8 +5394,6 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
       '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
       { mode: 0o755 }
     );
-    const release = join(dir, "release");
-    const manifest = natsManifest(dir, join(bin, "nats-server"), release);
     const config = join(dir, "run.json");
     writeFileSync(
       config,
@@ -5059,8 +5416,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
         env: {
           ...env,
           BUILDS: builds,
-          CI_TOOLS_MANIFEST: manifest,
-          CI_TOOLS_GITHUB_BASE: `file://${release}`,
+          WORK: work,
           PATH: `${bin}:${process.env.PATH}`,
         },
         stdout: "pipe",

@@ -19,6 +19,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
+# The migration gate checks that it can read the exact auth.conf that Render writes.
+# keep
+exports_files(
+    ["testdata/authorization-callout.golden"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
