@@ -169,13 +169,14 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 }
 
 // The operator's retry of a worker (`legion claims retry`, intake.RestartPhase) gives a task its
-// owner stopped no work: the workflow core refuses it 409 PHASE_NOT_RESTARTED, since no running
-// task works the step of the role it names, and it changes nothing: the hold stays with its reason,
-// no role starts and no notice is written. A later version of the plan that changes the task, or a
-// person's todo on the root, starts it again (startAtFirstStep). The control is the twin, an issue
-// on today's plan in testing, whose retry starts its tester.
+// owner stopped no work: the workflow refuses it 409 TASK_STOPPED, naming the stop and what starts
+// the task again (intake.RetryOfStoppedTask), as main answered it, and it changes nothing: the hold
+// stays with its reason, no role starts and no notice is written. A later version of the plan that
+// changes the task, or a person's todo on the root, starts it again (startAtFirstStep). The control
+// is the twin, an issue on today's plan in testing, whose retry starts its tester.
 func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	t.Parallel()
+	stopped := intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}
 	for _, h := range heldWorks {
 		if h.from != phase.Testing {
 			continue
@@ -194,8 +195,8 @@ func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 			starts, held := superviseRowsOf(t, pool, root.Key, "start"), noticesOf(t, pool, root.Key, "held")
 			if h.held() {
 				want := record.Hold{From: h.from, Reason: h.reason}
-				if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
-					t.Fatalf("the operator's retry of %s = %+v, want 409 PHASE_NOT_RESTARTED", h.name, result.Refusal)
+				if result.Refusal == nil || result.Refusal.Status != stopped.Status || result.Refusal.Code != stopped.Code || result.Refusal.Message != stopped.Message {
+					t.Fatalf("the operator's retry of %s = %+v, want %+v", h.name, result.Refusal, stopped)
 				}
 				if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || len(starts) != 0 || len(held) != 0 {
 					t.Fatalf("the refused retry changed %s: %s with hold %+v, starts %+v, held notices %+v; want held %+v still, nothing started, nobody told",

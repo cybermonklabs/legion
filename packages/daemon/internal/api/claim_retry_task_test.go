@@ -265,3 +265,112 @@ func TestRetryRejectsTheWrongRoleOrPlanTask(t *testing.T) {
 		}
 	}
 }
+
+// stoppedTaskRetry is the retry harness (retryHarness) with LEGION-209's implementer registered,
+// ready and then stopped by the operator, so its claim is retired and keeps its session, and
+// LEGION-209 on today's plan (recordtest.SeedAt) with its admission slot. Where stopped, the issue
+// is held from implementing for its task's stop (record.HoldTaskStopped): its owner stopped task
+// default at its implementer's step, which ended that step's run. Otherwise, the twin, the task
+// runs at that step on its open run.
+func stoppedTaskRetry(t *testing.T, stopped bool) (*harness, *factRecorder, claim.Token) {
+	t.Helper()
+	h, facts := retryHarness(t)
+	const root = "LEGION-208"
+	token, _ := h.launchIn(root, retryIssue, claim.RoleImplementer)
+	h.ready(token, "ses_implementer", 1)
+	parent := root
+	issue := record.Issue{Key: retryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Parent: &parent, Project: testProject, Title: retryIssue, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}
+	if stopped {
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
+	}
+	h.recordIssue(issue)
+	slotOf(t, h, retryIssue)
+	if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); got.Code != http.StatusOK {
+		t.Fatalf("retire %s = %d: %s", token, got.Code, got.Body)
+	}
+	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
+		t.Fatalf("%s is %s recording session %q, want it retired on ses_implementer", token, got.State, got.Session)
+	}
+	if starts := retryStarts(t, h); len(starts) != 0 {
+		t.Fatalf("fixture already queued starts: %+v", starts)
+	}
+	return h, facts, token
+}
+
+// A retry of the worker of a task its owner stopped is answered as main answered it: 409
+// TASK_STOPPED, the stop's sentence and what starts the task again (intake.RetryOfStoppedTask), at
+// each door a retry of a phase worker comes through (restartWorkedPhase, intake.RestartPhase). The
+// operator's `legion claims retry` and the controller's retry answer it as their refusal; the
+// operator's `legion claims retry --fresh-session` and the controller's fresh_session, which left
+// the claim's session behind first, answer it in their sentence (refusedAfterTheForget). Nothing
+// starts and the hold stays. The workflow core alone answers PHASE_NOT_RESTARTED there: it reads
+// the stopped task as a task its role does not work (retryJudge). The control is the twin, the
+// same worker of the task running at that step, whose retry is not refused and starts the
+// implementer.
+func TestARetryOfAnOwnerStoppedTaskAnswersItsStop(t *testing.T) {
+	const stop = "task default of LEGION-209 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."
+	plain := []freshSessionDoor{
+		{"the operator's retry", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, _ http.Header) *httptest.ResponseRecorder {
+			t.Helper()
+			return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(freshSessionToken(t, issue, role))+"/retry", nil)
+		}},
+		{"the controller's retry", supervise.SuspendedByController, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
+			t.Helper()
+			return h.request(http.MethodPost, "/legion/v1/agents/retry",
+				ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, stated)
+		}},
+	}
+	for _, fresh := range []bool{false, true} {
+		doors := plain
+		if fresh {
+			doors = freshSessionDoors()
+		}
+		for _, door := range doors {
+			for _, stopped := range []bool{true, false} {
+				name := door.name + "/the twin, running"
+				if stopped {
+					name = door.name + "/a task its owner stopped"
+				}
+				t.Run(name, func(t *testing.T) {
+					h, facts, token := stoppedTaskRetry(t, stopped)
+
+					recorder := door.ask(t, h, retryIssue, claim.RoleImplementer, nil)
+
+					wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: retryIssue, Role: claim.RoleImplementer, Claim: token, FreshSession: fresh})
+					starts := retryStarts(t, h)
+					if !stopped {
+						if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+							t.Fatalf("%s = %d, want 200 or 202; body %s", door.name, recorder.Code, recorder.Body)
+						}
+						if fresh {
+							if note := freshSessionNote(t, recorder); note != "" {
+								t.Errorf("%s says %q, want no phase left unrestarted", door.name, note)
+							}
+						}
+						if len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
+							t.Fatalf("%s queued %+v, want the implementer's start", door.name, starts)
+						}
+						return
+					}
+					if fresh {
+						if recorder.Code != http.StatusOK {
+							t.Fatalf("%s = %d, want 200: the forget changed the claim; body %s", door.name, recorder.Code, recorder.Body)
+						}
+						if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", stop, supervise.StateRetired); got != want {
+							t.Errorf("%s says %q, want %q", door.name, got, want)
+						}
+					} else {
+						wantRefusal(t, recorder, http.StatusConflict, stop)
+					}
+					if len(starts) != 0 {
+						t.Errorf("the refused %s queued %+v, want no start", door.name, starts)
+					}
+					if issue := readIssue(t, h, retryIssue); issue == nil || !record.HeldFor(*issue, record.HoldTaskStopped) || issue.Hold.From != phase.Implementing {
+						t.Errorf("after the refused %s, %s = %+v, want it still held from implementing for its stop", door.name, retryIssue, issue)
+					}
+				})
+			}
+		}
+	}
+}
