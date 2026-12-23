@@ -662,9 +662,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// dashboard's own files, served by staticHandler, write none. The mounts beside the API table
 	// that resolve a caller (POST /auth/logout, GET /auth/whoami, the RUM forward and the GitHub
 	// proxy through r.login, and the GitHub account link's start and completion through
-	// readBrowserPrincipal; a write resolves it once, before its attempts) sit inside
-	// background.TimeAuth just outside their access-log line, as every row of the table does, so
-	// each is observed once as its line is written. The sign-in flow
 	// (/auth/start, /auth/callback and /auth/_dev/signin), the GitHub link's callback and relay, and
 	// the CSP report intake (cspReportsPath) resolve no caller and are not timed.
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
@@ -901,9 +898,6 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 
 type writeMountLoginKey struct{}
 
-// resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
-// belongs to the request's identity, not to the logout, proxy or RUM forward work that might run
-// again.
 func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		email, ok := r.login(w, req)

@@ -1,4 +1,3 @@
-// Package writeguards supplies code the static checks must refuse. It is never run.
 package writeguards
 
 import (
@@ -52,7 +51,6 @@ func writeThroughInterface(ctx context.Context, db beginner) error {
 	})
 }
 
-// batchSender and execer are satisfied by a raw pool or connection as well as by the store.
 type batchSender interface {
 	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
 }
@@ -91,8 +89,6 @@ func SelfContainedReadThroughAnInterface(ctx context.Context, conn batchSender) 
 	return conn.SendBatch(ctx, batch).Close()
 }
 
-// compactionConn hands out the compaction pool behind an interface, so the trace finds the raw
-// value that reaches the statements above only through its result.
 func compactionConn(db *store.Pool) (interface {
 	batchSender
 	execer
@@ -125,10 +121,6 @@ func RawPoolIntoAFunctionValue(ctx context.Context, db *store.Pool, use func(any
 	return use(pool)
 }
 
-// ExceptedSourceIntoHelpers makes a raw pool under the self-check's exception and hands it on: to
-// helpers that write on it, one of them on a transaction it begins on it, and into a function
-// value, which the exception covers; and to writeOnAPoolPassedOrTaken, which it does not cover, as
-// that function is taken as a value too.
 func ExceptedSourceIntoHelpers(ctx context.Context, db *store.Pool, use func(any) error) error {
 	pool, err := db.Compaction()
 	if err != nil {
@@ -165,8 +157,6 @@ func writeOnAPoolPassedOrTaken(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-// withPool hands fn a pool no exception covers, through a function-typed parameter whose bodies
-// the trace cannot read.
 func withPool(ctx context.Context, db *store.Pool, fn func(context.Context, *pgxpool.Pool) error) error {
 	pool, err := db.Compaction()
 	if err != nil {
@@ -179,9 +169,6 @@ func TakesAWriterAsAValue(ctx context.Context, db *store.Pool) error {
 	return withPool(ctx, db, writeOnAPoolPassedOrTaken)
 }
 
-// WritePool is taken as a value through the interface poolWriter, and SweepPool through a type
-// parameter that poolSweeper constrains, so withPool runs interfaceWriter's and
-// parameterSweeper's methods with its pool.
 type poolWriter interface {
 	WritePool(context.Context, *pgxpool.Pool) error
 }
@@ -212,8 +199,6 @@ func WriteThroughATypeParameterMethodValue[S poolSweeper](ctx context.Context, d
 	return withPool(ctx, db, s.SweepPool)
 }
 
-// PassesAPool makes a raw pool no exception covers and hands it to writeOnAPassedPool, which only
-// this caller calls.
 func PassesAPool(ctx context.Context, db *store.Pool) error {
 	pool, err := db.Compaction()
 	if err != nil {
@@ -227,8 +212,6 @@ func writeOnAPassedPool(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-// OpensAPoolIntoATupleArgument passes the pool pgxpool.New opens to beginOnATupleArgument as the
-// first of New's results, the call's sole argument.
 func OpensAPoolIntoATupleArgument(ctx context.Context, dsn string) error {
 	return beginOnATupleArgument(pgxpool.New(ctx, dsn))
 }
@@ -269,8 +252,6 @@ func (w *worker) write(pool *pgxpool.Pool) error {
 	return tx.Commit(ctx)
 }
 
-// compactionWorker keeps the compaction pool its excepted Start makes; Handle, a write handler,
-// writes on that pool and hands it on.
 type compactionWorker struct{ pool *pgxpool.Pool }
 
 func (w *compactionWorker) Start(db *store.Pool) error {
@@ -289,8 +270,6 @@ func (w *compactionWorker) Handle(ctx context.Context, use func(any) error) erro
 	return use(w.pool)
 }
 
-// acquireOrPool is excepted, which covers the connection it acquires, but the pool it is passed
-// and may return is its caller's.
 func acquireOrPool(ctx context.Context, pool *pgxpool.Pool, acquire bool) (execer, error) {
 	if acquire {
 		conn, err := pool.Acquire(ctx)
@@ -315,8 +294,6 @@ func WriteOnAPoolAnExceptedHelperReturns(ctx context.Context, db *store.Pool) er
 	return err
 }
 
-// fieldWriter holds writes in function-typed fields: NewFieldWriter assigns assigned, and no code
-// assigns unassigned, so a raw value passed to unassigned reaches no code.
 type fieldWriter struct {
 	assigned, unassigned func(context.Context, execer) error
 }
@@ -346,7 +323,6 @@ func writeThroughAnAssignedField(ctx context.Context, db execer) error {
 	return err
 }
 
-// positionalWriter's write is assigned without a key, and tupleWriter's from a tuple.
 type positionalWriter struct {
 	write func(context.Context, execer) error
 }
@@ -393,14 +369,11 @@ func writeThroughATupleField(ctx context.Context, db execer) error {
 	return err
 }
 
-// WriteOnAParameterNoServerCodePasses writes on a raw pool only its callers can make, and no code
-// calls it.
 func WriteOnAParameterNoServerCodePasses(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, `delete from artifacts where id = 'parameter'`)
 	return err
 }
 
-// withConnection hands a connection of the compaction pool to fn, as a lock helper does.
 func withConnection(ctx context.Context, db *store.Pool, fn func(*pgxpool.Conn) error) error {
 	pool, err := db.Compaction()
 	if err != nil {
@@ -414,8 +387,6 @@ func withConnection(ctx context.Context, db *store.Pool, fn func(*pgxpool.Conn) 
 	return fn(conn)
 }
 
-// WriteInACallbackThroughAFunctionParameter opens a raw write transaction in a literal that
-// withConnection runs through its function-typed parameter.
 func WriteInACallbackThroughAFunctionParameter(ctx context.Context, db *store.Pool) error {
 	return withConnection(ctx, db, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -517,8 +488,6 @@ func ReworkHandler(ctx context.Context, db *store.Pool) error {
 	return tx.Commit(ctx)
 }
 
-// OutsideAttemptHandler begins transactions on contexts that carry no write attempt, which a new
-// attempt begins again.
 func OutsideAttemptHandler(ctx context.Context, db *store.Pool) error {
 	if err := pgx.BeginFunc(store.WithoutAttempt(ctx), db, func(pgx.Tx) error { return nil }); err != nil {
 		return err

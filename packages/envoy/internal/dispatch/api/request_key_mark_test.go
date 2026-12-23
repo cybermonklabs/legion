@@ -100,8 +100,6 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		{name: "rolled-back-savepoint", run: savepointWrite(false)},
 		{name: "zero-rows-without-id", run: exec(zeroRows)},
 		{name: "taken-over", run: write, takeover: true},
-		// Work the handler hands off (detachedFrom) carries no attempt: its write commits while
-		// the handler runs and still marks nothing, whatever context its commit is given.
 		{name: "no-attempt", inserted: true, noAttempt: true, run: write},
 		{name: "failed-outer-commit", sqlState: "23503", run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {
@@ -126,7 +124,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		func(requestRun int32, w http.ResponseWriter, r *http.Request) {
 			defer answerRun(requestRun, w, r)
 			if repeating {
-				return // The repeat takes over but does not write, so its key remains unmarked.
+				return
 			}
 			begin := r.Context()
 			if noAttempt {
@@ -156,12 +154,6 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 				}
 			}
 			if id == 1 {
-				// The recorder holds every connection of the store. The server's own work (an event
-				// mark, say) can send on another connection while this transaction commits, and can
-				// take this one as soon as the commit gives it back to the pool, so the window keeps
-				// this transaction's connection alone, up to its COMMIT. It starts at from, read after
-				// Begin returned: the transaction has held its connection since its begin, so what the
-				// pool's earlier work sent on it was answered, and recorded, before from.
 				conn, recorded := storetest.SentConn(store.InnerConnForTest(tx))
 				if !recorded {
 					operationErr = errors.New("the recorder does not wrap the transaction's connection")
@@ -182,8 +174,6 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			commitErr = tx.Commit(r.Context())
 		})
 	rig.server.requestKeyRenewal = pastTheRun
-	// The fixture overloads a name the migrations classify as a writer. The tagged body moves
-	// the row in the function case; the trigger case leaves its target untouched.
 	if _, err := database.Pool.Exec(ctx, `
 		create schema mark_fixture;
 		create table mark_items (id integer primary key, payload integer not null default 0);

@@ -22,7 +22,6 @@ type SentStatements struct {
 	mu    sync.Mutex
 	sent  []SentStatement
 	blind []string
-	// conns is how many connections the recorder has wrapped: the id of the last (SentStatement.Conn).
 	conns uint64
 }
 
@@ -98,7 +97,6 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Unlock()
 }
 
-// nextConn is the id of a connection the recorder wraps now: one more than the last.
 func (r *SentStatements) nextConn() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -106,8 +104,6 @@ func (r *SentStatements) nextConn() uint64 {
 	return r.conns
 }
 
-// SentConn is the id the recorder gave conn's connection (SentStatement.Conn), or false when conn
-// is not a connection of a store SentStore opened.
 func SentConn(conn *pgx.Conn) (uint64, bool) {
 	wrapped, ok := conn.PgConn().Conn().(*sendingConn)
 	if !ok {
@@ -185,7 +181,6 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	}
 }
 
-// record records statement as one this connection sent.
 func (c *sendingConn) record(statement SentStatement) {
 	statement.Conn = c.id
 	c.recorder.record(statement)

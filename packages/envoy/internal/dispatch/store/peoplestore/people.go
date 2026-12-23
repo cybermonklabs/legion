@@ -209,22 +209,10 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	return run, nil
 }
 
-// Membership reads email's membership through the store's pool (MembershipOn).
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	return s.MembershipOn(ctx, s.pool, email)
 }
 
-// MembershipOn reads email's membership through q, a pool or a transaction; found is false for a
-// person who never signed in. The confirmation's age is the database's: clock_timestamp() minus
-// confirmed_at, both on its clock, so no server process's clock takes part and every process judges
-// a confirmation alike. It is clock_timestamp(), the moment of the read, not now(), which inside a
-// transaction is the moment the transaction began and so would keep a confirmation young for as
-// long as the transaction waits. A refresh token that does not open (sealed under no key of the
-// signing key set, for another person, or stored in plain text) is no refresh token: the read
-// answers none, so the person signs in again, and logs that without the value. The read writes
-// nothing: the next boot retires a token stored in plain text (RetirePlainRefreshTokens), and the
-// person's next sign-in replaces whatever the row holds. The subject is read whatever the refresh
-// token holds.
 func (s *PgPeopleStore) MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration

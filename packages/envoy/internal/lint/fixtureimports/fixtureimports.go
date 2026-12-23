@@ -6,9 +6,6 @@
 // package of the module its non-test files import, directly or through another (package
 // program's summary of each package's own imports), and the tests import the fixtures by design.
 // Each import, by a package of that program, of a package in the directory of such a writer's
-// file or below it that declares a function is reported at the import. Counting both fixtures,
-// and holding the server program to package api, which serves every request, prevents the
-// check from passing without examining either fixture or without reading the server.
 package fixtureimports
 
 import (
@@ -23,8 +20,6 @@ import (
 )
 
 // Analyzer reports, in the pass of cmd/dispatch, each import of the package of a writer
-// issuecolumns.Writers exempts as imported by no server package, and a server program that holds
-// no package api.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 const (

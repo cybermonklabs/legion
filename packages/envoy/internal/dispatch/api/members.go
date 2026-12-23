@@ -63,9 +63,6 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
 		return
 	}
-	// The refusal that names projects reads the caller's viewer (writeMemberOwns) before the
-	// transaction opens: resolving a bearer caller can reach the token broker over HTTP, which no
-	// write transaction may wait on.
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

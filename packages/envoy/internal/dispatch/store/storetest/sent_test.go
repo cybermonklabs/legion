@@ -386,11 +386,6 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 	}
 }
 
-// Each connection the recorder wraps has an id of its own: two connections' statements carry
-// different ids, one connection's statements share its id, and SentConn names the id a
-// connection's statements carry. A connection the recorder does not wrap has none. A test keeps
-// one transaction's statements apart from what the store's other connections send meanwhile by
-// that id.
 func TestSentStatementsNameTheConnectionThatSentEach(t *testing.T) {
 	ctx := context.Background()
 	database := Open(t)

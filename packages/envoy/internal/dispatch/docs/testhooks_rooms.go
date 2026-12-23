@@ -106,8 +106,6 @@ func newTestHooks() *testHooks {
 	}
 }
 
-// HoldFailedEviction runs hold before the next failed eviction of artifactID on this process.
-// A nil hold clears one that has not been used.
 func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
 	if s.hooks == nil {
 		return ErrTestHooksOff

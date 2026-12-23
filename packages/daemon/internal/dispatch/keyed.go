@@ -44,8 +44,6 @@ const (
 	// under the key ever will.
 	Refused
 	// Committed is KEY_COMMITTED: a transaction of the key's request committed and its answer was
-	// lost. It does not say which transaction, so the request's status write may not be among what
-	// committed, and the caller reads the issue's event log to tell.
 	Committed
 )
 

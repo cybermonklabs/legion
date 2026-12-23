@@ -109,15 +109,9 @@ type writeRecipientWriter struct {
 	server  *server
 	request *http.Request
 	capture *writeEventCapture
-	// named is the success answer that names its write's recipients, held from writeJSON until
-	// the handler has returned (answerNamed).
-	named *namedAnswer
+	named   *namedAnswer
 }
 
-// namedAnswer is a success answer writeJSON holds for answerNamed: the handler's status, its body
-// as encoded when the handler answered, and the events the answer names and whether they are all
-// the write reached, as they stood then. A handler that changes what it answered with before it
-// returns changes none of them.
 type namedAnswer struct {
 	status            int
 	encoded           []byte
@@ -185,10 +179,6 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	w.named = &namedAnswer{status: status, encoded: encoded, ids: ids, complete: w.capture.complete, object: object, preferred: preferred}
 }
 
-// answerNamed writes the success answer writeJSON held, with the audience of the events it named.
-// nameWriteRecipients calls it once the handler has returned, because reading that audience asks
-// the Envoy listener (writeRecipients), and a handler can write its answer while a transaction of
-// its own is still open: the read runs after every transaction the handler opened has ended.
 func (w *writeRecipientWriter) answerNamed() {
 	answer := w.named
 	if answer == nil {
@@ -204,9 +194,6 @@ func (w *writeRecipientWriter) answerNamed() {
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})
-	// An answer a keyedAnswer holds - every write attempt's, and a keyed request's - keeps its
-	// canonical value, and the recipients beside it, which deliverWriteAnswer negotiates once the
-	// answer is chosen.
 	if keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer); keepsAnswer {
 		keyed.recipients = recipients
 		if answer.status == http.StatusNoContent {
@@ -469,10 +456,6 @@ func takeStoredWriteRecipients(headers http.Header) *model.WriteRecipients {
 	return recipients
 }
 
-// mergeWriteVary adds the members of lines to header's Vary, each once whatever its case, and
-// keeps every member header already names: the layers outside a write's answer
-// (compressAnswers, varyOnDisplayTrees) named on the client's header what every answer's body
-// depends on. Each member goes on a Vary line of its own.
 func mergeWriteVary(header http.Header, lines []string) {
 	var members []string
 	for _, group := range [2][]string{header.Values("Vary"), lines} {
@@ -492,10 +475,6 @@ func mergeWriteVary(header http.Header, lines []string) {
 	}
 }
 
-// deliverWriteAnswer applies representation negotiation after the keyed layer stored its
-// canonical answer. Prefer is not part of a write's identity or recovery point. The answer's
-// headers go on the client's with its Vary merged into the client's (mergeWriteVary), so the Vary
-// values the layers outside the answer named stay.
 func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
 	for key, values := range headers {
 		switch {

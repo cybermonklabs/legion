@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A conflict in the request's own transaction starts no Rewrite and records no request. The
-// successful second attempt starts one run and records the person's request once.
 func TestARewriteRetriedAfterItsOwnConflictRecordsOneRequest(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{testHooks: true})
@@ -17,7 +15,7 @@ func TestARewriteRetriedAfterItsOwnConflictRecordsOneRequest(t *testing.T) {
 	path := "/api/v1/asks/" + id + "/rewrites"
 	fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", 1, store.BeforeFirstWrite, 1, "")
 
-	answer := rig.rewrite(id) // Asserts HTTP 202 through the real API route.
+	answer := rig.rewrite(id)
 	if !answer.Started || answer.AskID != id || answer.Rewrite.State != model.RewriteRewriting ||
 		answer.Rewrite.By != model.RewriteByPerson || answer.Rewrite.Original.Body != rewriteQuestion {
 		t.Fatalf("the retried Rewrite answered %+v, want the person's run started", answer)
@@ -56,7 +54,6 @@ func TestARewriteRetriedAfterItsOwnConflictRecordsOneRequest(t *testing.T) {
 	}
 }
 
-// Exhausted attempts answer WRITE_CONFLICT without a run or an audit row: none started a Rewrite.
 func TestARewriteWhoseAttemptsAllConflictRecordsNoRequest(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{testHooks: true})

@@ -633,11 +633,6 @@ go_coverage_test_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
-# The write guards on the plain binary (shared), in //go:build !race files: they list and
-# type-check Dispatch's packages, their test support and the guard fixtures (buildCopyLockGraph)
-# with the declared go and module proxy in the tree of the module's files (source_tree).
-# //:go_work is the root workspace that go list runs in. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_write_guards_test",
@@ -705,9 +700,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# The command the write guards list and type-check with the declared go (cmd/dispatch via
-# `go list`), as its sources (bazel/go:srcs.bzl): they run no binary Bazel built, so a run of them
-# compiles none.
 # keep
 go_srcs(
     name = "commands_go_srcs",

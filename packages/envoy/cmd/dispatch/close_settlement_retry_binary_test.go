@@ -18,26 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict holds a keyed close of an issue whose
-// spec still owes its settlement to the write attempts' contract. The close settles the spec in a
-// transaction of its own before it writes (settleIssueBeforeClose), and that transaction is no
-// write of the request's: its commit marks no Idempotency-Key and makes nothing durable. So when the
-// close's own transaction meets a serialization failure at its first write, the request runs a
-// second attempt, which settles only what is still owed and closes the issue once, the key is
-// marked by the close's own commit, and a repeat under the key is answered the first answer. A
-// document room the settlement fails is still the request's to wait for: the second attempt starts
-// only once that room has recovered. Each case runs through the plain PATCH and through the marked
-// status write.
-//
-// The conflict is armed at the attempt's first writing transaction, which is the close's own only
-// because the settlement's transaction is no writing transaction of the attempt: where the
-// settlement carries the request's attempt, the conflict meets the settlement, which runs again
-// and commits, the close commits in that same attempt, and no second attempt runs.
 func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		// The spec owes its settlement until the close settles it.
 		SettleDelay: time.Hour,
 		Env:         map[string]string{"DISPATCH_TEST_HOOKS": "1"},
 	})
@@ -89,11 +73,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 				key, artifact := process.createIssueIn(t, project, "Close after its settlement: "+name, spec)
 				waitForSettlementOwed(t, database, artifact, true)
 				if failsRoom {
-					// A browser's edit drops the paragraph's block id, so the settlement stamps one into
-					// the room and stores the stamp, and the stamp's commit fails: the settlement
-					// fails the room. The text stays as it was, so the settlement writes no version
-					// and appends no event, and the marked write's expected_sequence still holds.
-					// The editor stays connected until then, as a departure would settle the spec.
 					editor := process.openEditor(t, artifact, spec+"\n")
 					before := storedDocumentHead(t, database, artifact)
 					if err := rewriteDocument(editor, func(tree *pmdoc.Node) error {
@@ -121,7 +100,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 				clearBinaryConflict(t, process, fault)
 				requireBinaryAnswer(t, first, http.StatusOK)
 
-				// The fault fired in the first attempt, which the request ran again.
 				attempts := requireRetriedBinaryWrite(t, process, route.method, path, "40001", "", fault, http.StatusOK)
 				if attempts[0].WritingTransactions != 1 || len(attempts[0].DurableReasons) != 0 {
 					t.Fatalf("the first attempt counted %d writing transactions and was made durable by %q; want the close's own "+
@@ -143,7 +121,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 					}
 				}
 
-				// The settlement committed, the issue closed once, and the close's own commit marked the key.
 				if settlementOwed(t, database, artifact) {
 					t.Fatalf("%s still owes its settlement after the close answered", artifact)
 				}
@@ -171,7 +148,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 	}
 }
 
-// storedDocumentHead is the version of the document's latest durable update.
 func storedDocumentHead(t *testing.T, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	var head int64
@@ -179,13 +155,6 @@ func storedDocumentHead(t *testing.T, database *store.Store, artifactID string) 
 	return head
 }
 
-// failFirstSettlementCommit makes the first commit of a settlement that stores an update of
-// artifactID's document fail at that commit, in the form of failDocumentUpdateCommits: a constraint
-// trigger on doc_updates deferred to the commit, for a row of the document that a settlement's
-// transaction inserts, which names itself docs.SettlementApplicationName where the test hooks are
-// on. A sequence counts the commits the trigger meets, and its count is outside every transaction,
-// so the commit it fails keeps the count and every later settlement commits. name names the
-// sequence, the function and the trigger, which stay in the test's own database until it goes.
 func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, name string) {
 	t.Helper()
 	for _, statement := range []string{
@@ -211,13 +180,8 @@ func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, 
 	}
 }
 
-// roomRecoveryHold is how long the failed room's eviction is held, so its recovery comes at least
-// that long after its failure, and a second attempt that did not wait for it would start before it.
 const roomRecoveryHold = 2 * time.Second
 
-// holdFailedRoomRecovery holds the next failed eviction of the document's room on the process for
-// hold, which delays the room's recovery by as much (POST
-// /api/v1/artifacts/_test/recovery-holds); zero clears a hold no eviction used.
 func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
 	t.Helper()
 	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds",

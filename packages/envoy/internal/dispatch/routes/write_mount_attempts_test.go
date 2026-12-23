@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// mountAttempts records the write attempts of the browser mount at path, and arms a serialization
-// failure before the first write of each of its attempts that conflict names, as PostgreSQL
-// answers one inside the mount's own store write (store.ConflictFault). Every other write passes.
 type mountAttempts struct {
 	path     string
 	mu       sync.Mutex
@@ -48,10 +45,6 @@ func (m *mountAttempts) ran() []int {
 	return slices.Clone(m.numbers)
 }
 
-// mountConflictRouter is a cookie-identity server at linkOrigin over a database of its own, whose
-// sessions are the database's, binding linkPrincipal to linkEmail at linkRun, with GitHub
-// linking configured and attempts recording every write mount's attempts; the sessions; and the
-// cookies a verified sign-in left alice's browser.
 func mountConflictRouter(t *testing.T, attempts *mountAttempts) (http.Handler, *peoplestore.PgSessionStore, []*http.Cookie) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -81,8 +74,6 @@ func mountConflictRouter(t *testing.T, attempts *mountAttempts) (http.Handler, *
 	return handler, sessions, signedInAt(t, generation)
 }
 
-// postAt answers a same-origin POST of target with body from handler, for a browser holding
-// cookies.
 func postAt(handler http.Handler, target string, body io.Reader, cookies []*http.Cookie) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, linkOrigin+target, body)
 	request.Header.Set("Origin", linkOrigin)
@@ -95,13 +86,6 @@ func postAt(handler http.Handler, target string, body io.Reader, cookies []*http
 	return response
 }
 
-// A browser mount that answers its own store failure hands a conflict PostgreSQL returned to its
-// write attempt to the attempt (api.WriteMountFailure), so the mount runs again: a link start
-// whose pending flow's write conflicts on its first attempt starts on its second, a link
-// completion whose take of its flow conflicts takes it, exchanges the code once and links the
-// account on its second, and a logout whose revoke of the sessions conflicts revokes them once, on
-// its second. A conflict on every attempt is answered 503 WRITE_CONFLICT after the third, having
-// revoked nothing.
 func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 	t.Parallel()
 	once := func(number int) bool { return number == 1 }
@@ -177,14 +161,6 @@ func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 	})
 }
 
-// A link completion whose take of its flow conflicts on every attempt is the attempt runner's 503
-// WRITE_CONFLICT with Retry-After: 1 after the third, having exchanged no code, and that answer
-// still ends the flow in its browser, as every answer of the completion does: it deletes the flow
-// cookie once, at the cookie's own path, and sends Cache-Control: no-store and Referrer-Policy:
-// no-referrer, which the completion sets on the outer writer before its attempts
-// (clearingGitHubLinkFlow). The test reads them from the answer the client receives (Result()).
-// The relay page does not send the code again after a 503, so a cookie left in place would keep
-// the flow's PKCE verifier in the browser for nothing.
 func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	t.Parallel()
 	attempts := &mountAttempts{path: githubLinkCompletePath, conflict: func(int) bool { return true }}
@@ -217,12 +193,6 @@ func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	}
 }
 
-// A link completion whose form cannot be read, its body ending in a read error, is answered its
-// own refusal, 400 GITHUB_LINK_PARAMS_INVALID for the form it could not read, with the headers the
-// completion sets before its attempts (clearingGitHubLinkFlow): the flow cookie's deletion,
-// Cache-Control: no-store and Referrer-Policy: no-referrer. The attempt runner keeps a mount's own
-// refusal when the body cannot be replayed. The form names a code and a state, so a form read whole
-// would be refused for its state instead.
 func TestACompletionWhoseFormCannotBeReadKeepsItsRefusalAndHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})

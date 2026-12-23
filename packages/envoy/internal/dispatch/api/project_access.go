@@ -152,13 +152,6 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (ac
 	return writer, mayChangeAccess(w, r, writer, owner)
 }
 
-// mayChangeAccess reports whether writer changes the access of the project whose owner is owner,
-// and writes the refusal where they do not: a caller who is a restricted member, or neither an
-// administrator nor the project's owner, is 403 PROJECT_OWNER_REQUIRED. The caller's own member
-// kind, as the request's viewer reads it, decides the first: a stored owner who is now a
-// restricted member, as the access migration's fill may store one, is refused as any restricted
-// caller is. A key no project holds is refused before, 404 PROJECT_NOT_FOUND, by the read of its
-// owner (the sight gate answered a project the caller does not see already).
 func mayChangeAccess(w http.ResponseWriter, r *http.Request, writer accessWriter, owner *string) bool {
 	if writer.restricted || !writer.admin && (owner == nil || *owner != writer.by.ID) {
 		writeError(w, r, apicode.ProjectOwnerRequired,

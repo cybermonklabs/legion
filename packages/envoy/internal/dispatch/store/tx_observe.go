@@ -17,10 +17,8 @@ import (
 var writeOracle txrecord.Oracle
 var classCensus *txrecord.Census
 
-// SetWriteOracleForTest installs the commit oracle. Only storetest's TestMain setup may call it.
 func SetWriteOracleForTest(oracle txrecord.Oracle) { writeOracle = oracle }
 
-// SetClassCensusForTest installs the statement census for the lifetime of a test binary.
 func SetClassCensusForTest(c *txrecord.Census) { classCensus = c }
 
 func recordClassedText(s RanStatement) {
@@ -31,16 +29,12 @@ func recordClassedText(s RanStatement) {
 
 func observingCensus() bool { return classCensus != nil && classCensus.Sample != nil }
 
-// releaseCensus has the census close its own connection to pool's database, so a pool's close
-// leaves the database with no session of the census's either.
 func releaseCensus(pool *pgxpool.Pool) {
 	if observingCensus() && classCensus.Release != nil {
 		classCensus.Release(pool.Config().ConnConfig)
 	}
 }
 
-// recordBareTag records the command tag of a bare statement the census cannot run in its own
-// transaction, which is its observation, or reports the statement failed.
 func recordBareTag(sql string, tag pgconn.CommandTag, err error) {
 	if !observingCensus() || sql == "" {
 		return
@@ -52,7 +46,6 @@ func recordBareTag(sql string, tag pgconn.CommandTag, err error) {
 	classCensus.Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
 }
 
-// recordUnobserved tells census why it holds no observation of statement.
 func recordUnobserved(census *txrecord.Census, statement RanStatement, cause txrecord.Unobserved) {
 	if census != nil && census.Unobserved != nil && statement.SQL != "" {
 		census.Unobserved(statement, cause)
@@ -97,13 +90,6 @@ func startObservation(ctx context.Context, conn connectionSource, statement RanS
 	return observeStatement(classCensus, ctx, conn, statement)
 }
 
-// observeStatement samples the statement's backend before the statement runs. The census reads the
-// backend through a connection of its own (Census.Sample), so neither sample sends anything on the
-// statement's connection. Both samples, this one and finish's, run on ctx without its
-// cancellation: they are no part of the statement, and a statement's deadline or a cancel that ends
-// it would otherwise end a sample and fail the census run. The statement itself still runs on ctx
-// and answers its own deadline. A sample that fails is reported to the census (Census.Failed),
-// which fails the census run naming the statement, and the statement is left unobserved.
 func observeStatement(census *txrecord.Census, ctx context.Context, conn connectionSource, statement RanStatement) *statementObservation {
 	source := conn.Conn()
 	s := &statementObservation{census: census, sampling: context.WithoutCancel(ctx), statement: statement}
@@ -151,9 +137,6 @@ func captureObservation(census *txrecord.Census, statement RanStatement, tag pgc
 	census.Record(statement, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected(), XID: xid, Locks: gained})
 }
 
-// A bare command frees its statement's locks and XID as it answers. In census mode, keep
-// the transaction open until it is sampled for commands whose behavior is the same in a
-// transaction. Commands that require autocommit (such as VACUUM) stay on their normal path.
 func canObserveBare(sql string) bool {
 	return observingCensus() && runsAlikeInATransaction(sql)
 }

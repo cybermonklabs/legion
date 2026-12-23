@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// TestNoServerCodeTakesAStoreTransactionsConnection refuses each use of a transaction's Conn or
-// LargeObjects, and of its rows' Conn, in the non-test code of Dispatch's packages, the store's
-// subpackages among them, outside the store itself, which holds the transaction type. The store's
-// transaction and rows refuse each of them with a panic at run time, so a use that no test drives
-// would first surface in production.
 func TestNoServerCodeTakesAStoreTransactionsConnection(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
@@ -30,10 +25,6 @@ func TestTheConnectionCheckSeesWhatItGuards(t *testing.T) {
 		"writeguards.ConnOfATransactionsRows: Conn of a transaction's rows")
 }
 
-// transactionConns names each selection of those methods in checked, a method value included.
-// Outside the store a transaction is a pgx.Tx whose origin is often a parameter, so the check reads
-// the interface that declares the method, not where the value came from; a backend's pid is
-// store.BackendPID's.
 func (s *writeGuardGraph) transactionConns(checked []*lockFunction) []guardDiagnostic {
 	var out []guardDiagnostic
 	for _, fn := range checked {

@@ -1275,8 +1275,6 @@ func (a *keyedAnswer) deliver() {
 }
 
 func (a *keyedAnswer) transferTo(outer *keyedAnswer) {
-	// The attempt chooses the answer; the keyed layer settles it. Move the buffer
-	// rather than copying the bytes into a second holder.
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
@@ -1286,9 +1284,6 @@ func (a *keyedAnswer) transferTo(outer *keyedAnswer) {
 	a.w = outer.w
 }
 
-// ClientWriter lets logging recognize the client's cancellation of an unkeyed attempt without
-// letting a handler reach the connection through Unwrap. A write whose answer a key keeps does not
-// follow its client, so it names no writer.
 func (a *keyedAnswer) ClientWriter() (http.ResponseWriter, bool) {
 	return a.w, a.followsClient
 }

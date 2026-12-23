@@ -571,16 +571,6 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	}
 }
 
-// A plan's claim of an issue a session holds is judged by the listener's answer about that
-// session, which the call reads with no transaction open, before its first build. A live holder
-// keeps the issue, so the plan is refused and nothing is stored; a holder the listener knows
-// nothing of holds nothing, so the plan is stored. moves is the claim's holder after each read the
-// listener answers, in turn: "session:<id>", "user:<login>", or "" for none. A holder that lets the
-// issue go, or that moves to a person or to the caller, while the listener is asked is judged as
-// it stands, with no read of a holder that is no session; a holder that moves to another session
-// is read once more and judged on the second build, even where the read of the first holder failed,
-// since that failure speaks for the first holder alone; one that moves again is refused as
-// contended.
 func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -678,11 +668,6 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	}
 }
 
-// A build whose change fails answers that failure, though a claim before it has a holder the call
-// holds no listener answer for: of a plan's three claims, the first one's session holder moves to
-// another session each time the listener is asked about it, and the read of the second one's holder
-// fails, so the call answers the failed read, CALL_FAILED, and not the contended refusal. The
-// failed read already decides the call, so the listener is asked about no later holder.
 func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	t.Parallel()
 	next := map[string]string{"s-moving-1": "s-moving-2", "s-moving-2": "s-moving-3", "s-moving-3": "s-moving-4"}
@@ -739,9 +724,6 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	}
 }
 
-// claimPermitted asks the taking rule before it uses what the call read about a claim's holder: a
-// release by a credential that holds the person scope acts over any holder, so a failed read of
-// that holder does not refuse it.
 func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 	t.Parallel()
 	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
@@ -754,11 +736,6 @@ func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 	}
 }
 
-// The holders a plan call reads before its first build are those of issues the person can see,
-// once an issue, and only for a proposal Build's count and argument checks accept: a private,
-// session-held issue, a key no issue has, a proposal of more changes than a plan holds, and one with
-// an argument Build refuses make no request of the listener, and two changes naming one issue make
-// one.
 func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -961,10 +938,6 @@ func e4CallPlanAsynchronously(ctx context.Context, client agentwire.Client, req 
 
 func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.T) {
 	t.Parallel()
-	// held is the transaction's recheck of the membership that a case holds while it ends the
-	// sign-in: 1 is the first, as the transaction begins to build, so a membership the person lost
-	// after the call confirmed it, before its transaction, is refused inside it; 2 is the one after
-	// the plan event's append; 0 holds no recheck but the append itself.
 	for _, tc := range []struct {
 		name, end, code, reason string
 		held                    int32
@@ -1070,12 +1043,9 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
 			case "end the membership":
-				// As the end of a sign-in leaves the person's row (identity.Membership.end).
 				seedExec(t, db, "end the person's membership after the call confirmed it",
 					`update people set refresh_token = null, confirmed_at = null where email = $1`, login)
 			case "sign in under another key":
-				// A sign-in through a server that seals refresh tokens under a key this one does not
-				// hold renews the confirmation and leaves the generation as it was.
 				other := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("another-signing-key"), nil)
 				if err := other.SignIn(ctx, login, "another-refresh-token", "Alice"); err != nil {
 					t.Fatal(err)
@@ -1085,11 +1055,8 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					t.Fatalf("the sign-in under another key moved the generation: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
 			case "age the confirmation":
-				// An hour and a second old at the plan transaction's start.
 				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start - make_interval(secs => $2) - interval '1 second'`)
 			case "age the confirmation since the transaction began":
-				// Halfway between the plan transaction's start and now, less the bound: older than
-				// the bound at any later read, younger than it at the transaction's start.
 				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start + (clock_timestamp() - plan.xact_start) / 2 - make_interval(secs => $2)`)
 			case "sign out":
 				ended, err := people.EndSubject(ctx, login, "")
@@ -1380,9 +1347,6 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 	}
 }
 
-// e4AgeConfirmation dates login's confirmation at, an expression of plan.xact_start, the start of
-// the plan call's transaction (the one that holds the run's grant for share), and of $2, the
-// bound in seconds, and requires that it found that transaction.
 func e4AgeConfirmation(t *testing.T, ctx context.Context, db *store.Store, login, at string) {
 	t.Helper()
 	tag, err := db.Pool.Exec(ctx, `update people p set confirmed_at = `+at+`
@@ -1396,9 +1360,6 @@ func e4AgeConfirmation(t *testing.T, ctx context.Context, db *store.Store, login
 	}
 }
 
-// e4HoldPlanEvents holds the insert of every plan event in db behind the transaction it answers,
-// whose rollback lets the insert go on. The insert holds after its transaction wrote both rows of a
-// two-row proposal, and errors instead of holding at any other step.
 func e4HoldPlanEvents(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx {
 	t.Helper()
 	seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
@@ -1424,8 +1385,6 @@ func e4HoldPlanEvents(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx
 	return holder
 }
 
-// e4AwaitHeldPlanEvent waits until the plan call that answers on result waits behind holder
-// (e4HoldPlanEvents) to insert its plan event.
 func e4AwaitHeldPlanEvent(t *testing.T, ctx context.Context, db *store.Store, holder pgx.Tx, result <-chan e4PlanCallResult) {
 	t.Helper()
 	holderPID := store.BackendPID(holder)

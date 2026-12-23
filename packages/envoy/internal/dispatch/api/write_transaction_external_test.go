@@ -13,8 +13,6 @@ import (
 
 var transactionExternalExceptions = map[guardSite]string{}
 
-// TestNoCallLeavesPostgresInsideAWriteTransaction rejects HTTP, GitHub and model calls
-// inside write transactions.
 func TestNoCallLeavesPostgresInsideAWriteTransaction(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
@@ -67,8 +65,6 @@ func outboundKind(f *types.Func) string {
 			return "model client"
 		}
 	case pkg == guardDispatch+"files":
-		// Start at the Store interface even if its implementation is supplied by a caller.
-		// Count reads as well: an object store read also waits for the network.
 		if receiver == pkg+".Store" || (receiver != "" && (name == "Put" || name == "Get" || name == "Healthy")) {
 			return "file store"
 		}
@@ -183,8 +179,6 @@ func (s *writeGuardGraph) externalInTransaction(checked []*lockFunction, reasons
 			if s.opensWrite(call) {
 				s.inTransaction(fn, nil, call, from)
 			}
-			// For the driver helpers the callback runs after Begin and before Commit. Taking the
-			// transaction as a parameter also seeds direct callbacks; this covers function values.
 			for _, f := range s.symbols(call.Fun) {
 				if _, _, callback := s.beginCall(call, f); callback && !s.readOnlyOptions(call) {
 					from(fn, call)
@@ -195,8 +189,6 @@ func (s *writeGuardGraph) externalInTransaction(checked []*lockFunction, reasons
 	return out
 }
 
-// Follow the paths on which this transaction may remain open. A deferred rollback does not
-// close it at registration, and an end on one branch cannot close it on another branch.
 func (s *writeGuardGraph) inTransaction(fn *lockFunction, tx *types.Var, opener *ast.CallExpr, visit func(*lockFunction, *ast.CallExpr)) {
 	flow := s.flow(fn)
 	if opener != nil {
@@ -212,8 +204,6 @@ func (s *writeGuardGraph) inTransaction(fn *lockFunction, tx *types.Var, opener 
 	if tx != nil {
 		aliases[tx] = true
 	}
-	// The document ledger takes ownership of the exact transaction passed to Join. Its Commit
-	// and Discard end that transaction, not a different transaction held by the caller.
 	for changed := true; changed; {
 		changed = false
 		for _, block := range flow.Blocks {

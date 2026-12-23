@@ -50,7 +50,6 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
-// stringLiterals is the set of the values of the string literals of a Go source.
 func stringLiterals(t *testing.T, name string, source []byte) map[string]bool {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
@@ -71,7 +70,6 @@ func stringLiterals(t *testing.T, name string, source []byte) map[string]bool {
 	return values
 }
 
-// namesNotIn is the names of names that in lacks, sorted.
 func namesNotIn(names, in map[string]bool) []string {
 	var missing []string
 	for name := range names {

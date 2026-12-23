@@ -205,7 +205,6 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s record %q: %v", corpus, record, err)
 		}
-		// Trust classcorpus label's column: normalizing large texts is slow, and classcorpus diff normalizes census texts without an exact match.
 		sql, normalized, written := record[textCol], record[normalizedCol], record[classCol]
 		records++
 		if first, ok := classesByNormalized[normalized]; ok {

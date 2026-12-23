@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// guardedRows keeps the connection private and records errors returned while consuming rows.
-// A pool cursor additionally releases the caller's connection mark when its rows close.
 type guardedRows struct {
 	pgx.Rows
 	attempt     *Attempt
@@ -129,17 +127,8 @@ func (b guardedBatch) Close() error {
 	return err
 }
 
-// Tx never exposes a raw pgx transaction, and has none to hand out: checkBatch refuses a batch whose
-// text begins one, and guardCallbacks drops the options pgx.Batch.BeginTx sets.
 func (b guardedBatch) Tx() pgx.Tx { return nil }
 
-// checkBatch classes each item of batch before any of it is sent, and reports whether an item
-// writes (Write or Copy). An error refuses the whole batch, so none of its items runs.
-//
-// Every item is classed on its own (checkedClass), which refuses an item of transaction control,
-// begin and commit included, on the bare pool as in a transaction, and in a Snapshot (snapshot)
-// what a Snapshot refuses. A bare batch may hold writes, as a batch in a transaction may outside a
-// Snapshot.
 func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
 	var wrote bool
 	for _, item := range batch.QueuedQueries {
@@ -152,9 +141,6 @@ func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
 	return wrote, nil
 }
 
-// guardCallbacks passes the same guarded results to a pgx callback as to a caller.
-// A new Batch also strips pgx.Batch.BeginTx's private options, which could otherwise
-// make the driver hand out a raw transaction even after all SQL passes preflight.
 func guardCallbacks(batch *pgx.Batch, attempt *Attempt) *pgx.Batch {
 	cloned := &pgx.Batch{QueuedQueries: batch.QueuedQueries}
 	copied := false
@@ -177,8 +163,6 @@ func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
 	batch.QueuedQueries[index] = &pgx.QueuedQuery{SQL: conflictSQL(sqlstate), Fn: batch.QueuedQueries[index].Fn}
 }
 
-// SendBatch classifies each item separately and records Write and Copy at the active
-// savepoint level.
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := t.refusal(); err != nil {
 		return errBatchResults{err: err}
@@ -192,8 +176,6 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		s.sent = true
 	}
 	batch = guardCallbacks(batch, s.attempt)
-	// Preflight already read every item. Without a test observer or fault, the
-	// aggregate is all the record needs and we need not read those classes again.
 	if !s.atCut && s.observer == nil && writeOracle == nil && classCensus == nil && !s.attempt.hasFault() {
 		if wrote {
 			s.active.wrote = true
@@ -222,7 +204,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 			} else {
 				replaceWithConflict(batch, i, fault)
 			}
-			break // PostgreSQL cannot execute the statements after a refusal in this batch.
+			break
 		}
 		s.record(statement)
 		if bound != nil {

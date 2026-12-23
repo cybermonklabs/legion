@@ -263,8 +263,6 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	// The runner begins the migration's transaction on a connection it holds, outside the store's
-	// transaction type (inMigrationLockTx), since the lock runner reads that transaction's Conn.
 	conn, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for %s: %v", migration.Name, err)

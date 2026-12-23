@@ -108,18 +108,8 @@ func (c goingGrantCheck) lock() string {
 	return ""
 }
 
-// goingMembershipCheck checks that login may still use Dispatch, as the deployment's cookie
-// identity checks each request: a membership that ended is goingGrantMembershipEnded, and one the
-// sign-in issuer could not confirm now is an error matching identity.ErrSignInUnavailable.
-// goingMembershipConfirmed is the check with no transaction open, and goingMembershipRecorded the
-// one inside a write transaction, q. Each call site names its check as an argument, not a field of
-// goingGrantCheck, so the external-call guard (TestNoCallLeavesPostgresInsideAWriteTransaction)
-// sees which check each transaction runs.
 type goingMembershipCheck func(ctx context.Context, q queryer, login string) error
 
-// goingGrantCaller rechecks run's grant, where check says, when the agent calls Dispatch, not
-// just when a person creates the run: the stored grant contains no credential that can outlive
-// revocation.
 func (s *server) goingGrantCaller(
 	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, run string, budgetEnds time.Time,
 ) (resolvedCaller, error) {
@@ -173,8 +163,6 @@ func (s *server) goingSignInStands(ctx context.Context, check goingGrantCheck, m
 	return nil
 }
 
-// goingSignInCurrent judges a sign-in grant by the generation of the person's sign-ins as q reads
-// it and by the cookie's expiry.
 func goingSignInCurrent(ctx context.Context, q queryer, grant goingGrant) error {
 	generation, found, err := peoplestore.SessionGenerationOn(ctx, q, grant.login)
 	if err != nil {
@@ -197,9 +185,6 @@ func (s *server) goingMembership() *identity.Membership {
 	return people.Membership
 }
 
-// goingMembershipConfirmed is the membership check with no transaction open: identity's
-// Membership.Confirm, which reads through the people store's own pool and may refresh the
-// person's sign-in with the issuer over HTTP.
 func (s *server) goingMembershipConfirmed(ctx context.Context, _ queryer, login string) error {
 	membership := s.goingMembership()
 	if membership == nil {

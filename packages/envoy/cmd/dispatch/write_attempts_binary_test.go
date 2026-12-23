@@ -81,8 +81,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		}
 		requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions+1, edited)
 
-		// Recovery closes the failed browser connection; a fresh connection must see the
-		// committed edit and be able to append text to the document.
 		testwait.Receive(t, "the failed room's browser connection to end", browser.Ended)
 		browser = process.openEditor(t, artifact, edited)
 		const withBrowserEdit = "Before the edit. Appended by the browser.\n\nMade by the API.\n"
@@ -294,8 +292,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				userAgent := "write-attempts-half-close-" + edit.name
 				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
 
-				// Wait for the first conflict before closing the sending half, so the close
-				// interrupts the room recovery wait rather than the unkeyed handler.
 				testwait.Until(t, "the first edit attempt to conflict", func() ([]binaryWriteAttempt, bool) {
 					attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 					if len(attempts) == 0 {
@@ -329,7 +325,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			t.Run(edit.name, func(t *testing.T) {
 				key, artifact := issue(t, "Edit from a client that half-closes before the conflict")
 				path := "/api/v1/artifacts/" + artifact + "/edits"
-				// Let the initial document settle so only the edit can wait on this issue's lock.
 				waitForSettlementOwed(t, database, artifact, false)
 				before := readAttemptDocument(t, database, artifact)
 				holder := lockIssue(t, database, key)
@@ -337,18 +332,14 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
-					// If COMMIT fails before the server reads EOF, the retry waits for room
-					// recovery outside the transaction, where it still watches for EOF.
 					holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
 					defer holdFailedRoomRecovery(t, process, artifact, 0)
 				}
 				userAgent := "write-attempts-half-close-" + edit.name
 				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
-				// The edit takes the issue's owner lock before writing, so it cannot reach COMMIT yet.
 				storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
 				closeBinaryRequestWrite(t, conn)
 				if edit.requestKey != "" {
-					// The detached handler has no close signal of its own and must reach COMMIT to answer.
 					if err := holder.Rollback(t.Context()); err != nil {
 						t.Fatalf("release the issue's owner lock: %v", err)
 					}
@@ -357,8 +348,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 				requireBinaryAttemptRequest(t, attempts, "", 1)
 				if edit.requestKey == "" {
-					// The lock is still held. Cancellation of the owner-lock read takes the
-					// handler's ordinary 500 INTERNAL path without reaching COMMIT.
 					if answer.status != http.StatusInternalServerError || answer.code() != "INTERNAL" {
 						t.Fatalf("answered %s, want the handler's 500 INTERNAL", answer)
 					}
@@ -388,8 +377,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 2, "before_first_write")
 			conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, body, "write-attempts-half-close-status-change",
 				asKeyed(dispatchTestLogin, requestKey))
-			// The keyed handler runs on a detached context, so it can commit the parent
-			// even when the client closes its sending half as soon as it sends the body.
 			answer := closeWriteAndReadBinaryAnswer(t, conn)
 			requireBinaryAnswer(t, answer, http.StatusInternalServerError)
 			requireBinaryStatusChanges(t, answer, parent)
@@ -420,8 +407,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 	})
 }
 
-// sendBinaryHalfCloseRequest writes a full HTTP/1.1 request and leaves both halves of its
-// connection open so the test can choose when to close the sending half.
 func sendBinaryHalfCloseRequest(t *testing.T, process *dispatchProcess, method, path, body, userAgent string, headers http.Header) *net.TCPConn {
 	t.Helper()
 	host := strings.TrimPrefix(process.url(""), "http://")
@@ -448,7 +433,6 @@ func sendBinaryHalfCloseRequest(t *testing.T, process *dispatchProcess, method, 
 	return conn.(*net.TCPConn)
 }
 
-// closeWriteAndReadBinaryAnswer signals EOF to Dispatch while leaving the client able to read the answer.
 func closeWriteAndReadBinaryAnswer(t *testing.T, conn *net.TCPConn) httpAnswer {
 	t.Helper()
 	closeBinaryRequestWrite(t, conn)

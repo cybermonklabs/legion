@@ -14,10 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The two conditions use the same keyed path and database. Only the number of locks another
-// backend holds differs; neither changing that number nor checking it is part of a sample.
 func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
-	// Not parallel: it times commits, and other tests' statements on the same instance would skew them.
 	if os.Getenv("DISPATCH_MARK_COST_MEASURE") != "1" {
 		t.Skip("set DISPATCH_MARK_COST_MEASURE=1 to measure keyed commit cost")
 	}
@@ -34,8 +31,6 @@ func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
 	var elapsed time.Duration
 	rig := newWritingRigWith(t, testServerOptions{store: storetest.SentStore(t, database, sent)},
 		func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
-			// The rig calls this seam after INSERT, immediately before tx.Commit. Its deferred
-			// rollback of the closed transaction sends nothing to Postgres.
 			var start time.Time
 			err := write(r.Context(), func() { start = time.Now() })
 			elapsed = time.Since(start)
@@ -91,11 +86,6 @@ func TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks(t *testing.T) {
 	}
 }
 
-// Each timed cell starts after the rig's insert and ends at COMMIT on the same connection. The
-// requests run serially, so those statements delimit the timed cells without polling or copying
-// the recorder mid-run. The recorder holds every connection of the store, and the server's own
-// work can send on another one inside a cell, so a cell reads its own connection's statements
-// alone: another connection's COMMIT neither ends it nor hides a pg_locks read of the commit.
 func countCommitLockReads(t *testing.T, statements []storetest.SentStatement, wantCommits int) int {
 	t.Helper()
 	readsLocks := regexp.MustCompile(`(?i)\bpg_locks\b`)

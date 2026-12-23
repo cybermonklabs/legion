@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// writeConflictHook is process-local and exists only when the private hooks are mounted.
 type writeConflictHook struct {
 	mu       sync.Mutex
 	cases    []writeConflictCase
@@ -49,7 +48,7 @@ type roomRecoveryHoldInput struct {
 type writeConflictCase struct {
 	id      string
 	route   string
-	attempt int // Zero means every attempt.
+	attempt int
 	fault   store.ConflictFault
 }
 
@@ -167,7 +166,6 @@ func (h *writeConflictHook) start(r *http.Request, id string, number int, starte
 	defer h.mu.Unlock()
 	for _, c := range slices.Backward(h.cases) {
 		if c.route == key && (c.attempt == 0 || c.attempt == number) {
-			// armWriteConflict validated this fault before storing it.
 			_ = attempt.SetConflictFault(c.fault)
 			trace.CaseID = c.id
 			break
@@ -176,8 +174,6 @@ func (h *writeConflictHook) start(r *http.Request, id string, number int, starte
 	return trace
 }
 
-// record publishes a finished handler before any waits. Its returned function adds the recovery
-// times once the runner has waited, so a test can see the failure while it holds the eviction.
 func (h *writeConflictHook) record(r *http.Request, trace writeAttemptTrace, status int, attempt *store.Attempt) func() {
 	trace.Status = status
 	trace.Refusals = attempt.Refusals()

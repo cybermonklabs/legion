@@ -43,8 +43,6 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 			gid := fmt.Sprintf("meaning_stall_%d", pid)
 			prepared := false
 			if tc.prepared {
-				// The store's transaction and pool refuse transaction control sent as text, so the
-				// prepare goes through the connection the transaction wraps.
 				if _, err := InnerConnForTest(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 					t.Fatal(err)
 				}

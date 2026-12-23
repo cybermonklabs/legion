@@ -80,8 +80,6 @@ func LeaseCall() (context.Context, context.CancelFunc) {
 	return LeaseCallOn(clock.Real())
 }
 
-// LeaseCallFrom is LeaseCall with ctx's values but not its cancellation, so shutdown does not
-// interrupt a statement the pass started on the lease's own connection.
 func LeaseCallFrom(ctx context.Context) (context.Context, context.CancelFunc) {
 	return clock.Real().WithTimeout(context.WithoutCancel(ctx), leaseCallTimeout)
 }

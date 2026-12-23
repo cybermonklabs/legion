@@ -1606,19 +1606,13 @@ func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// SetTestParallelismForTest sets the package's default -parallel. The external TestMain
-// (tx_test.go) calls it before storetest.Run takes the binary's slots of the server's test
-// connection budget (testdb.MainSlots), which counts that many of its tests at work.
 func SetTestParallelismForTest() {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 }
 
-// RunStoreTestsForTest runs the package's tests, then drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
-// The external TestMain (tx_test.go) invokes it inside the shared storetest harness, which has
-// taken the binary's slots.
 func RunStoreTestsForTest(m *testing.M) int {
 	started := time.Now()
 	code := testwait.Run(m)

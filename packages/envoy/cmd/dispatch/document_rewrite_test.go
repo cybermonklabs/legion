@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// rewriteDocument changes the editor's document as one transaction - change edits the tree it
-// reads, and pmdoc writes the difference back - and sends the room the update.
 func rewriteDocument(editor *docstest.Peer, change func(*pmdoc.Node) error) error {
 	fragment := editor.Doc.GetXmlFragment("prosemirror")
 	var changeErr error

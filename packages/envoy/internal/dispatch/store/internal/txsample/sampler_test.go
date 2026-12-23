@@ -9,17 +9,10 @@ import (
 	"time"
 )
 
-// terminate reads the end of the census's own connection from the server: the end of the stream
-// after Terminate, or a reset on the write or on the read after it, which the server's kernel
-// sends once the backend has closed its socket, as a drop of the database with force or a
-// terminated backend leaves it. A connection the server never ends, and one this process closed
-// itself, are not ended by the server, and terminate reports them.
 func TestTerminateReadsTheServersEndAndOnlyThat(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// peer is the server's side of the connection; client runs on the census's side before
-		// terminate.
+		name    string
 		peer    func(t *testing.T, conn *net.TCPConn)
 		client  func(t *testing.T, conn net.Conn)
 		wantErr bool
@@ -34,7 +27,6 @@ func TestTerminateReadsTheServersEndAndOnlyThat(t *testing.T) {
 		{
 			name: "the server resets before Terminate",
 			peer: func(t *testing.T, conn *net.TCPConn) { reset(t, conn) },
-			// The census's side reads the reset before it sends Terminate, so the write answers it.
 			client: func(t *testing.T, conn net.Conn) {
 				if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
 					t.Fatalf("read before Terminate: %v, want the peer's reset", err)
@@ -106,7 +98,6 @@ func TestTerminateReadsTheServersEndAndOnlyThat(t *testing.T) {
 	}
 }
 
-// readTerminate reads the Terminate message the census sends.
 func readTerminate(t *testing.T, conn *net.TCPConn) {
 	t.Helper()
 	message := make([]byte, 5)
@@ -119,7 +110,6 @@ func readTerminate(t *testing.T, conn *net.TCPConn) {
 	}
 }
 
-// reset closes conn so that its kernel sends a reset in place of the end of the stream.
 func reset(t *testing.T, conn *net.TCPConn) {
 	t.Helper()
 	if err := conn.SetLinger(0); err != nil {

@@ -1,5 +1,3 @@
-// Command sqlfunctions regenerates the Dispatch store's SQL function inventory and the keyed-write
-// rule's list of writing SQL functions, from the directory of the store.
 package main
 
 import (

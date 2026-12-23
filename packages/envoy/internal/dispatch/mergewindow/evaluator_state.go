@@ -68,22 +68,12 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	return s, err
 }
 
-// bulkLeaseWriteBound bounds a lease write whose size the backlog sets rather than a key: the
-// journal of Dispatch's recorded changes, which after an outage holds up to dispatchChangeLife of
-// them, and a decision of up to journalReadLimit rows. duty.LeaseCallFrom's bound is sized for rows
-// written by their key; a bulk write that outlasts it has its statement cut and the lease's session
-// closed, so the next pass meets the same backlog.
 const bulkLeaseWriteBound = 2 * time.Minute
 
-// inLeaseTx runs key-sized writes on the session that holds the advisory lock, bounded by
-// duty.LeaseCallFrom. Once started, the writes still belong to this pass even during shutdown.
-// Detach from the pass's cancellation because pgx closes the session if begin or commit meets a
-// cancelled context.
 func inLeaseTx(ctx context.Context, lease *pgxpool.Conn, fn func(context.Context, pgx.Tx) error) error {
 	return leaseTx(ctx, lease, duty.LeaseCallFrom, fn)
 }
 
-// inBulkLeaseTx is inLeaseTx for a bulk write, bounded by bulkLeaseWriteBound.
 func inBulkLeaseTx(ctx context.Context, lease *pgxpool.Conn, fn func(context.Context, pgx.Tx) error) error {
 	return leaseTx(ctx, lease, func(ctx context.Context) (context.Context, context.CancelFunc) {
 		return clock.Real().WithTimeout(context.WithoutCancel(ctx), bulkLeaseWriteBound)
@@ -121,7 +111,6 @@ func execBulkLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, ar
 	})
 }
 
-// execLeaseWrite is execLeaseWrite for a statement j binds to its tables and check (bind).
 func (j publicationJournal) execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, query string, args ...any) error {
 	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := j.exec(ctx, tx, query, args...)

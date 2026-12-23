@@ -1,4 +1,3 @@
-// classcorpus labels the SQL text census and detects new texts after it was labeled.
 package main
 
 import (
@@ -67,8 +66,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return label(texts, corpus, *tsv, stdout)
 }
 
-// readTexts reads every census text file (*.txt) in the tree under dir, its subdirectories
-// included, and answers the texts with the number of files it read.
 func readTexts(dir string) (map[string]sqlclass.Class, int, error) {
 	corpus := make(map[string]sqlclass.Class)
 	files := 0
@@ -106,7 +103,6 @@ func readTextFile(path string, corpus map[string]sqlclass.Class) error {
 		if data == "" && err == io.EOF {
 			return nil
 		}
-		// A text no run observed carries a third column, its causes, which the label does not read.
 		text, rest, _ := strings.Cut(data, "\t")
 		observed, _, _ := strings.Cut(rest, "\t")
 		var sql string
@@ -133,8 +129,6 @@ func readTextFile(path string, corpus map[string]sqlclass.Class) error {
 	}
 }
 
-// Prefer an observed effect to runs where the same text did less (for example,
-// a writing function that found no row). Missing observations are distinct from Read.
 const noObservation sqlclass.Class = 255
 
 var evidenceOrder = [...]sqlclass.Class{sqlclass.Read, sqlclass.Lock, sqlclass.Bookkeeping, sqlclass.Write, sqlclass.Copy}
@@ -148,8 +142,6 @@ func evidence(obs txrecord.Observation) sqlclass.Class {
 	for _, lock := range obs.Locks {
 		switch {
 		case lock.Type == "relation" && lock.Mode == "RowExclusiveLock" && lock.Unresolved:
-			// The census cannot resolve this relation's kind. It may be a table, an index, a
-			// TOAST table or a sequence. Write can overstate the effect but cannot understate it.
 			return sqlclass.Write
 		case lock.Type == "relation" && (lock.RelKind == "r" || lock.RelKind == "p") && lock.Mode == "RowExclusiveLock":
 			if !sqlclass.IsBookkeepingTable(lock.Relation) {

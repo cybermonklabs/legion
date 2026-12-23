@@ -95,17 +95,11 @@ const statementTimeout = 3 * time.Second
 
 // defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
 // wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
-// bounds its own publish too, but a client that is still dialling or reconnecting must not hold
-// the publisher's lock, and with it every other process's publish, for longer than this: the
 // next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
-// publishPassTimeout bounds a publishing pass as a whole, so a database link that stalls mid-pass
-// ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
-// announceLock is an advisory lock a pass takes for its announcing transaction, and again on
-// its connection without a transaction while it publishes, so one process at a time does either: two
 // processes finding the fleet agreeing at once insert one row, and two with a connected bus
 // publish it once. A pass that finds the lock held, when it would announce or when it would
 // publish, does neither and retries (announceRetry): the holder decides only for the commit it
@@ -455,7 +449,6 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	}
 	var locked bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
-		// Without an answer we do not know whether Postgres took the session lock.
 		dead := conn.Hijack()
 		closeCtx, cancelClose := duty.LeaseCall()
 		defer cancelClose()
@@ -507,8 +500,6 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	if published == 0 {
 		return true, failed
 	}
-	// The session lock still orders publishers. Only now open the transaction that records
-	// acknowledgements: a broker that does not answer cannot hold a Postgres transaction open.
 	tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 	if err != nil {
 		return true, errors.Join(failed, err)

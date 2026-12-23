@@ -112,8 +112,6 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	// The store's transaction refuses Conn and transaction control sent as text, so the PID and
-	// the prepare go through the connection it wraps.
 	inner := InnerConnForTest(tx)
 	gid := fmt.Sprintf("meaning_owner_repair_%d", inner.PgConn().PID())
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
@@ -144,8 +142,6 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	repairRun(t, db, 10, 1)
 }
 
-// preparedControl ends a prepared transaction on a raw pooled connection: the pool refuses
-// transaction control sent as text, as the store's transaction does.
 func preparedControl(t *testing.T, ctx context.Context, db *Store, what, sql string) {
 	t.Helper()
 	conn, err := db.Pool.Acquire(ctx)

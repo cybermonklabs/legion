@@ -13,8 +13,6 @@ import (
 	"golang.org/x/tools/go/cfg"
 )
 
-// Each entry explains why the whole effect is safe to perform again, or why it does not run
-// until retry has already become impossible. A new site needs its own reason.
 var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.checkSourceAccess"}:               "Checks repository rights, takes an installation token, and reads the branch; none changes the repository before the source is saved.",
 	{"api", "server.putUploadedFile"}:                 "Put is keyed by the SHA-256 of the same uploaded bytes. It keeps the existing object without writing it again.",
@@ -87,8 +85,6 @@ var attemptReworkReasons = map[guardSite]string{
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
 
-// optionalActor inside a write route reads resolvedCaller. The broker decision, the
-// pre-spool authentication and the keyed claim resolve credentials outside the attempts.
 var attemptReadBoundaries = map[guardSite]string{
 	{"api", "server.optionalActor"}:       "The route middleware resolves and caches the writer's identity before attempts, including the broker's proof check and upstream discovery.",
 	{"routes", "router.browserPrincipal"}: "The GitHub link writes resolve and cache the browser principal before attempts (resolveWriteMountPrincipal), including the issuer refresh and discovery that Login can make.",
@@ -96,10 +92,6 @@ var attemptReadBoundaries = map[guardSite]string{
 
 const goHandoff = "go statement"
 
-// A hand-off needs a launch record or a join unless an entry here exempts its kind (exempt): the
-// document service's own work, which is not the attempt's, and the bus's bounded waits, which
-// start no Dispatch transaction. An exemption names the kind of hand-off, not every launch in its
-// function.
 var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"api", "server.goReadWorker"}:                  {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
 	{"api", "server.ensureSearchTermStats"}:         {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
@@ -142,7 +134,6 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 		}
 	}
 
-	// A transaction begun outside the request's attempt is work a new attempt begins again.
 	outside := []*lockFunction{s.named["writeguards.OutsideAttemptHandler"]}
 	assertGuardFinds(t, s.attemptRework(outside, nil),
 		"writeguards.OutsideAttemptHandler: missing retry reason for work outside the attempt (store.WithoutAttempt)",
@@ -190,8 +181,6 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		}
 		return next
 	})
-	// A recorded launch or an exempt hand-off (attemptHandoffs) can start its own workers without
-	// adding work to the attempt. Keep following their effects in reached above.
 	needsLaunch := s.walk(roots, func(fn *lockFunction, call *ast.CallExpr) []*lockFunction {
 		if launch := goSites[call]; launch != nil && (s.launchBefore(fn, launch) || exemptHandoff(fn, goHandoff)) {
 			return nil
@@ -200,7 +189,6 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			if s.launchBefore(fn, call) || exemptHandoff(fn, handoff.Name()) {
 				return nil
 			}
-			// The clock's implementation is not a second hand-off.
 			var passed []*lockFunction
 			for _, arg := range call.Args {
 				passed = append(passed, s.bodies(arg)...)
@@ -209,7 +197,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		}
 		f := s.called(call.Fun)
 		if guardMethod(f, guardDispatch+"api.server", "goReadWorker") {
-			return s.direct(call) // Verify the helper's record; it owns its callback's lifetime.
+			return s.direct(call)
 		}
 		return edges(fn, call)
 	})
@@ -240,8 +228,6 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			if outside := s.outsideAttempt(call); outside != "" {
 				why(call, "work outside the attempt ("+outside+")")
 			}
-			// Every raw value counts, as no exception applies here; the store, whose types hold raw
-			// values by design, is judged by assignment alone.
 			if op, ok := s.sqlCallBy(call, guardJudge{assignmentsOnly: exemptStore(fn.path)}); ok {
 				if op.raw && op.method == "CopyFrom" {
 					why(call, "CopyFrom on a separate pool")
@@ -281,10 +267,6 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 	return out
 }
 
-// outsideAttempt names the store call that derives a context carrying no attempt
-// (store.WithoutAttempt, store.AsideFromAttempt), or "" for any other call. A transaction begun on
-// such a context neither marks the request's key nor makes its attempt durable, so a new attempt
-// does that work again.
 func (s *writeGuardGraph) outsideAttempt(call *ast.CallExpr) string {
 	f := s.called(call.Fun)
 	if guardPackage(f) != guardStore || guardReceiver(f) != "" || (f.Name() != "WithoutAttempt" && f.Name() != "AsideFromAttempt") {
@@ -316,8 +298,6 @@ func (s *writeGuardGraph) recordsLaunch(call *ast.CallExpr) bool {
 	return guardMethod(s.called(call.Fun), guardStore+".Attempt", "RecordLaunch")
 }
 
-// launchBefore asks whether a path reaches the hand-off without recording a launch. It cuts a
-// path when the record is made; a RecordLaunch on another branch cannot protect this one.
 func (s *writeGuardGraph) launchBefore(fn *lockFunction, target ast.Node) bool {
 	return s.callBefore(fn, target, s.recordsLaunch)
 }
@@ -398,7 +378,6 @@ func (s *writeGuardGraph) doneGroup(call *ast.CallExpr) *types.Var {
 	return nil
 }
 
-// joined requires a Wait on the same group on every path from this launch to the return.
 func (s *writeGuardGraph) joined(fn *lockFunction, start ast.Node, group *types.Var) bool {
 	if group == nil {
 		return false

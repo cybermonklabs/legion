@@ -11,20 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// A savepoint whose RollbackAndRelease met SQLSTATE 57014 is ended once more by its caller's
-// second RollbackAndRelease, which sends the list again, and by nothing else: a statement on it,
-// or a third end, answers pgx.ErrTxClosed and sends nothing. Until that end, the transaction
-// refuses a statement, a savepoint and a commit on the savepoint's parent too (EndOwedError): the
-// failed end left the savepoint's level aborted, so Postgres answers a statement or a savepoint
-// sent then with SQLSTATE 25P02 and takes a commit as the rollback of the whole transaction. An
-// end that failed with any other error cannot be sent again. A
-// second end that succeeds puts the record back as a first one would have: the savepoint's write
-// is gone, so the before-commit steps see none, and a write the parent made before the savepoint
-// stays, so they run.
-//
-// The stand-in is the transaction's driver (cancelledEnds), under the type, where the type sends
-// its list: it answers the first lists with an error without sending them, and aborts the
-// savepoint's level as that error does in Postgres; it sends every other statement.
 func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -35,22 +21,13 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 	cancelled := &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
 	other := &pgconn.PgError{Code: "22012", Message: "division by zero"}
 	for _, row := range []struct {
-		name string
-		// fail answers the first failures lists, without sending them.
-		fail     error
-		failures int
-		// owed is whether the outer transaction is refused a statement, a savepoint and a commit
-		// after the first end failed.
-		owed bool
-		// ends is how many lists the stand-in is given in all, and ended whether the savepoint
-		// is gone afterwards.
-		ends  int
-		ended bool
-		// stepsRan is whether the before-commit steps run at the commit, which they do only for a
-		// transaction whose record holds a write.
-		stepsRan bool
-		// parentWrites is whether the outer transaction writes a row before it opens the
-		// savepoint.
+		name         string
+		fail         error
+		failures     int
+		owed         bool
+		ends         int
+		ended        bool
+		stepsRan     bool
 		parentWrites bool
 	}{
 		{name: "a cancelled end ends on its second", fail: cancelled, failures: 1, ends: 2, ended: true},
@@ -119,15 +96,11 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 			}
 			name := opened.(*classedTx).inner.(*savepoint).name
 			if !row.ended {
-				// The savepoint is still in place, its level aborted, so a rollback to it is what
-				// Postgres takes.
 				if _, err := driver.Tx.Exec(ctx, "rollback to savepoint "+name); err != nil {
 					t.Fatalf("roll back to the savepoint after its ends: %v, want it still in place", err)
 				}
 				return
 			}
-			// A release of a savepoint that is gone fails and aborts the transaction, so it runs in a
-			// savepoint of the test's own, which the rollback to it then ends.
 			if _, err := driver.Tx.Exec(ctx, "savepoint probe"); err != nil {
 				t.Fatalf("open the probe's savepoint: %v", err)
 			}
@@ -162,10 +135,6 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 	}
 }
 
-// cancelledEnds is a transaction's driver under the type: it begins a real transaction on conn and
-// answers the first failures lists that end a savepoint with fail, without sending them, after it
-// aborts the savepoint's level with a statement that fails there, as the error does in Postgres;
-// it sends every other statement. ends counts the lists it was given.
 type cancelledEnds struct {
 	pgx.Tx
 	conn     *pgxpool.Conn

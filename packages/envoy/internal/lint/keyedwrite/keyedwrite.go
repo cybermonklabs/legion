@@ -227,14 +227,11 @@ const detachedField = report.ModulePath + "/internal/dispatch/api.serverDelivery
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
 // the one space it holds.
 var (
-	// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
 	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
 	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = writingCallOf(WritingSQLFunctions)
 )
 
-// writingCallOf matches a call of any of functions, each name matched as written: a character a
-// regular expression reads apart, as a schema's dot, matches only itself.
 func writingCallOf(functions []string) *regexp.Regexp {
 	quoted := make([]string, 0, len(functions))
 	for _, name := range functions {

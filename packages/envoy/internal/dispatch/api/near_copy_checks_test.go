@@ -414,10 +414,6 @@ func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 	}
 }
 
-// A refusal's row whose COMMIT got no answer may have landed (CutAfterCommit forwards the COMMIT),
-// so it makes the request's attempt durable, and no new attempt follows it with a create under
-// another row id. A refusal's row whose write timed out before its COMMIT landed nothing, and the
-// attempt stays free to run again.
 func TestNearCopyChecksARefusalRowWhoseCommitHadNoAnswerMakesTheAttemptDurable(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, nearCopyVerdictOptions(t))

@@ -373,11 +373,6 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
-// selected is what a call of fn runs where selection, when not nil, selects it on a value or a
-// type (targetOf): an interface method resolves at the interface type of that value, where that
-// is an interface that embeds the one that declares the method, so a call reaches the types that
-// implement the interface it is made through. Selected on a value of any other type (a struct
-// that embeds the interface, a type parameter), it resolves at the interface that declares it.
 func (b *builder) selected(fn *types.Func, selection *types.Selection) target {
 	t := b.targetOf(fn)
 	if t.iface == nil || selection == nil {
@@ -471,9 +466,6 @@ func (b *builder) readEffects(n *node) {
 	})
 	projections := n.object != nil || n.declaring != nil
 	inner := map[*ast.BinaryExpr]bool{}
-	// cleared is each selector that is the whole left side of a plain assignment of the universe's
-	// nil (r.Form = nil): it empties what it selects and reads nothing of it, where an index of it
-	// on the left (r.Form["key"] = nil) or a read on the right still reads it.
 	cleared := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
@@ -996,9 +988,6 @@ func (b *builder) recordTypes() {
 	}
 }
 
-// recordType writes named's pointer's method set as a Type called name, where it holds a method
-// a call can run something through. Each method is matched by its signature as named
-// instantiates it, and runs the function its generic declaration's body is.
 func (b *builder) recordType(name string, named *types.Named) {
 	set := types.NewMethodSet(types.NewPointer(named))
 	recorded := Type{Name: name}
@@ -1025,10 +1014,6 @@ func (b *builder) recordType(name string, named *types.Named) {
 	}
 }
 
-// instances is each instance of a generic named type of the module that is no interface and that
-// an expression of the package's non-test files holds, as itself or as its pointer, sorted by
-// types.TypeString: a generic declaration has a method set an interface can hold only once it is
-// instantiated, so the instances the source makes are its candidates for an interface call.
 func (b *builder) instances() []*types.Named {
 	found := map[string]*types.Named{}
 	for expression, held := range b.pass.TypesInfo.Types {

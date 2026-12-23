@@ -585,15 +585,6 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	}
 }
 
-// A write's answer varies on what a read's does, and on Prefer where Prefer changes it: an array
-// or bodiless answer, which Prefer turns into an object that names the write's recipients. The
-// layers outside the write (compressAnswers, varyOnDisplayTrees) name Accept-Encoding and
-// Dispatch-Trees on the client's header; the answer the write's attempt and its key hold names
-// Prefer on a header of its own, which delivery adds to the client's (copyAnswerHeaders). The
-// array is the sync of every architecture source, unkeyed, keyed and replayed under its key. The
-// bodiless answer is a session's follow of an ask, unkeyed (/api/v1 keys no PUT), and its unfollow
-// under /api/v2, keyed and replayed. Each is asked for in gzip, and each keyed answer names its key
-// back, so the keyed layer judged it.
 func TestEveryWriteAnswerVariesOnTheEncodingTheTreesHeaderAndPrefer(t *testing.T) {
 	t.Parallel()
 	handler, _ := newArchitectureSourceServer(t, twoSourceFake())
@@ -623,7 +614,6 @@ func TestEveryWriteAnswerVariesOnTheEncodingTheTreesHeaderAndPrefer(t *testing.T
 		t.Run(step.name, func(t *testing.T) {
 			request := newDispatchRequest(t, step.method, step.target, step.body, "alice")
 			if step.body != nil {
-				// The follow and the unfollow are the session's own, under the agent credential.
 				request.Header.Del("X-Dispatch-User")
 				request.Header.Set("Authorization", "Bearer agent-token")
 			}

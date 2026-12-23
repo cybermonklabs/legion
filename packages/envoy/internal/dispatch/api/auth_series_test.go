@@ -167,10 +167,6 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if resolved := logins.looked.Load() - looked; resolved != 2 {
 			t.Errorf("the request resolved its caller %d times, want 2: the row shows one observation of several resolutions", resolved)
 		}
-		// A write whose cookie caller no gate in front of it resolves (a sightDeployment row that
-		// states no scope), whose first attempt meets an armed serialization failure: the caller
-		// is resolved once, before the attempts (resolveCallerBeforeWriteAttempts), and both
-		// attempts read that one caller.
 		const agePath, agedRepository = "/api/v1/github/_test/age", "example/aged"
 		seedExec(t, database, "record a repository's visibility for the age hook to age", `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
@@ -366,8 +362,6 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		})(response, r)
 		return response
 	}
-	// A handler that signs in twice under one TimeAuth, as a request that resolves its caller at
-	// several places does: the request is still observed once.
 	serveTwice := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {

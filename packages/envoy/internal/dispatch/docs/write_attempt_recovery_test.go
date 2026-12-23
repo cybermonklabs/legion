@@ -37,7 +37,6 @@ func TestALedgersFailedRoomsAreAwaitedOutsideTheTransaction(t *testing.T) {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(attemptCtx, tx)
 	defer ledger.Discard()
-	// A flush left the room's cursor ahead of durable history even without a live write of its own.
 	ledger.flushes = []*RoomFlush{
 		{room: room, versions: []persistence.Version{1}},
 		{room: room, versions: []persistence.Version{2}},

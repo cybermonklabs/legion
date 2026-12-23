@@ -2,9 +2,6 @@ package keyedwrite
 
 import "testing"
 
-// A writing SQL function's name is matched as written: a dot in it matches a dot alone, so a
-// statement that calls another function whose name differs there is no call of it, and the
-// name's own call is.
 func TestAWritingFunctionsNameIsMatchedAsWritten(t *testing.T) {
 	t.Parallel()
 	call := writingCallOf([]string{"audit.log_row"})

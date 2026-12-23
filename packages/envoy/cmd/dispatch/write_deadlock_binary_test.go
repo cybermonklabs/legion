@@ -20,8 +20,6 @@ import (
 
 const daemonStatusRoute = "PATCH /api/v1/issues/{key}"
 
-// The same file runs at the base: the request must fail there at the HTTP status assertion,
-// after PostgreSQL has counted the deadlock. No conflict is armed on either build.
 func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -46,12 +44,6 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	// The request must be the first backend to check the completed cycle: PostgreSQL aborts
-	// the detector, not necessarily the oldest waiter. Where allowed, give our transaction a
-	// longer deadlock timeout. With the same timeout, its check is due later because its wait
-	// starts once the request's has lasted 200 ms (pg_locks.waitstart). In either case, leave
-	// time to send the second lock request before the server's first check, even if the test's
-	// poll woke late.
 	if canSetTimeout {
 		if _, err := holder.Exec(ctx, `select set_config('deadlock_timeout', $1, true)`, (serverTimeout + 10*time.Second).String()); err != nil {
 			t.Fatalf("extend the row holder's deadlock timeout: %v", err)
@@ -76,8 +68,6 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 		answered <- patchResult{answer, err}
 	}()
 
-	// waitMillis is how long the backend has waited for the row lock (pg_locks.waitstart), and
-	// ageMillis how long its statement has run (query_start), which bounds that wait from above.
 	type rowWait struct {
 		pid        int32
 		waitMillis int64
@@ -140,7 +130,6 @@ func dispatchDeadlocks(t *testing.T, database *store.Store) int64 {
 	return count
 }
 
-// daemonStatusBody is the unkeyed SetStatusAt request from the daemon's Dispatch client.
 func daemonStatusBody(t *testing.T, key string, sequence int64) string {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
@@ -172,7 +161,6 @@ func requireAttemptEvents(t *testing.T, database *store.Store, key, event string
 	}
 }
 
-// These are wire types, so the same deadlock test compiles at the base without the new server code.
 type binaryWriteAttempt struct {
 	RequestID           string    `json:"request_id"`
 	Number              int       `json:"attempt"`

@@ -4,14 +4,6 @@
 // `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, a routeRow that the
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
-// net/http), the pattern (a literal or a constant, through go/types), the handler, the scopes,
-// the versions, the test-hook and INFRA-979 marks, and the query and body types. The handler is
-// the method of the package its Handler names, or, for a route declared with a Recovery binding,
-// which the server serves in place of any Handler, the function that binding's writer factory
-// returns, a method of the package or a function literal (Declared). The routes the server
-// mounts with its test hooks in, which of them register keys, and which the rules of /api/v2
-// bind, are derived from them as routes(), keyedMethod (request_keys.go) and apiRoute.v2Bound
-// (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -46,8 +38,6 @@ import (
 // APIPackage is the package whose route files declare the server's routes.
 const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
-// The fields of a declaration the reader reads. An Unread names each but Recovery: a Recovery the
-// reader cannot read leaves the route's handler unread, so its Unread names Handler.
 const (
 	FieldMethod       = "Method"
 	FieldPattern      = "Pattern"
@@ -204,8 +194,6 @@ func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
 }
 
-// HandlerName names the function that serves the route in a rule's message: Handler, or "the
-// function literal at <HandlerAt>"; empty where the reader could not read it.
 func (d *Declaration) HandlerName() string {
 	if d.HandlerAt != (report.Site{}) {
 		return "the function literal at " + d.HandlerAt.String()
@@ -389,8 +377,6 @@ type Declared struct {
 	Request     types.Type
 }
 
-// HandlerPos is where the function that serves the route is declared: its literal's func keyword,
-// or its method's name; token.NoPos where the reader could not read it.
 func (d *Declared) HandlerPos() token.Pos {
 	switch {
 	case d.Literal != nil:
@@ -426,8 +412,6 @@ type reader struct {
 	pass   *analysis.Pass
 	result *Result
 	values map[*types.Var]ast.Expr
-	// bodies is the body of each function and method of the package's non-test files, by its
-	// object: what the reader reads a Recovery binding's writer factory from.
 	bodies map[*types.Func]*ast.BlockStmt
 }
 
@@ -618,8 +602,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	} else if declaration.Pattern, ok = r.pattern(pattern); !ok {
 		unread(FieldPattern, pattern, "a Pattern that is neither a string literal nor a string constant")
 	}
-	// The server serves a route declared with a Recovery binding with what the binding gives,
-	// whatever Handler names (routeRow.handler, v1Route).
 	recovery, recovered := fields[FieldRecovery]
 	handler, handled := fields[FieldHandler]
 	switch {
@@ -812,10 +794,6 @@ const recoveryForm = "a Recovery the reader cannot read: it knows a Recovery as 
 	"either perhaps ending in .onlyWhen(…), whose writer factory, bindRecoveryRoute's second argument, is a function literal or a function or method of package api " +
 	"whose body is a single return of a function literal or of a method of package api"
 
-// recovery reads the function a Recovery binding serves its route with: what its writer factory,
-// bindRecoveryRoute's second argument, returns, a method of the package or a function literal.
-// Both are nil where the binding, its factory or what the factory returns is in a form the reader
-// does not know (recoveryForm).
 func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
 	binding := ast.Unparen(expression)
 	if wrapper, ok := binding.(*ast.FuncLit); ok {
@@ -872,8 +850,6 @@ func returned(body *ast.BlockStmt) ast.Expr {
 	return ast.Unparen(statement.Results[0])
 }
 
-// function is the function or method of the package that expression names: a function by its
-// name, instantiated or not, or a method value; nil for any other expression.
 func (r *reader) function(expression ast.Expr) *types.Func {
 	expression = ast.Unparen(expression)
 	switch generic := expression.(type) {

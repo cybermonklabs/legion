@@ -692,7 +692,6 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 		t.Fatalf("create %s: %v", pausedXactIDFunction, err)
 	}
 
-	// This fixture exercises two-phase commit, which the request transaction refuses.
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire prepared event writer: %v", err)
@@ -2941,9 +2940,6 @@ const oldestEventWriterSelect = `
 	select (` + oldestWriter + `)::text from writers
 `
 
-// The two production reads of the event writers are constant expressions, which the write guards
-// can read; each must stay eventWritersFrom of its own inputs, the reading the synthetic-lock tests
-// build their reads from, and hold it once.
 func TestTheConstantEventWriterReadsAreEventWritersFromTheirInputs(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct{ read, writers, locks, xmax string }{
@@ -3007,7 +3003,6 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	// The prepared transaction is two-phase commit, which the store's transaction refuses.
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the prepared transaction's connection: %v", err)

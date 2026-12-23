@@ -54,8 +54,6 @@ func (rig keyedAskRig) count(t *testing.T) int {
 	return count
 }
 
-// The ask route stores no recovery point and would insert a new ask on a second run. The
-// request-key mark must keep a repeat from running the route again after it loses its answer.
 func TestAKeyedAskWhoseAnswerIsLostAfterItsCommitIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedAskRig(t)
@@ -82,7 +80,6 @@ func TestAKeyedAskWhoseHolderDiedBeforeItsCommitIsStoredOnceByItsRepeat(t *testi
 	digest := sha256.New()
 	writeRequestFields(digest, request, request.Method, keyedAskPattern, patternWildcards(keyedAskPattern))
 	io.WriteString(digest, keyedAskBody)
-	// A dead holder leaves the admitted request's fingerprint and lease, but no answer or mark.
 	seedExec(t, rig.database, "the dead ask holder's key", `
 		insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at)
 		values ($1, $2, $3, $4, $5, now() - interval '2 minutes')

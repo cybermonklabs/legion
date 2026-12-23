@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction the worker opens runs from its first statement as REPEATABLE READ, under
-// keptCountSettings' two bounds and marked as the worker's. Control: a begin that sets neither
-// leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -180,9 +177,6 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
-// Each of the worker's transactions is armed by keptCountSettings, so a unit something holds ends
-// at a bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds
-// it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
 // statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its

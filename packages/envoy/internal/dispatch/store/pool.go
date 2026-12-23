@@ -49,9 +49,6 @@ func logRefusal() {
 // Pool is the shared Dispatch connection pool. Every way it hands out a connection refuses one
 // asked for while the caller already holds one; see poolguard.ErrNestedAcquire. The pgx pool is private
 // so no caller can reach past the refusal.
-// Begin and BeginTx return classed transactions on the shared pool, or on the relay pool where the
-// context carries the relay mark and the pool has one open (pgxFor), and on the Outbox and
-// TextTrees pools.
 //
 // Under a context that carries a cut (asof.WithCut), the pool binds each statement that it
 // sends to the cut (asof.Bind) before it sends it: a statement of Query, QueryRow, Exec or
@@ -61,11 +58,6 @@ func logRefusal() {
 // read-only, and a statement of Query, QueryRow or Exec, and a batch, run in a read-only
 // transaction of their own (pool_cut.go says what that costs). A statement that Bind refuses is
 // not sent, and the call returns the refusal. The pool refuses a connection that it hands out
-// (Acquire, AcquireFunc, Listener, Dedicated) and a copy (RefusedAtCutError).
-// The separate pools that Rooms, RoomAppends, Compaction and Horizon hand out check no cut
-// themselves. SnapshotOn and BeginOn still open classed transactions that are read-only at a cut
-// and bind each statement to it. Under a context with no cut, the pool sends each statement as
-// the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
@@ -516,8 +508,6 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	return conn.Hijack(), nil
 }
 
-// ListenChannels subscribes a dedicated listener before its caller advertises that it is ready.
-// Leaving this on the listener session avoids opening a transaction on the request pool.
 func ListenChannels(ctx context.Context, conn *pgx.Conn, channels ...string) error {
 	statements := make([]string, len(channels))
 	for i, channel := range channels {
@@ -1135,10 +1125,6 @@ func (p *Pool) pgxFor(ctx context.Context) *pgxpool.Pool {
 }
 
 // compactionPoolSize bounds the pool a document's compaction reads and writes through. A
-// compaction holds one connection at a time - its read transaction, inside which a fold past
-// foldBufferBytes also runs, then its write under the document's lock - so one would serve one
-// compaction; two let a second compaction (a room closing while another compacts) read while the
-// first writes.
 const compactionPoolSize = 2
 
 // Compaction is where a document's compaction takes its connections: the repeatable-read
@@ -1460,8 +1446,6 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 // waits for any in-flight health retirement registered before its pool permit was freed. A
 // caller-supplied BeforeClose hook on a retiring health connection has no context and therefore
 // carries no wall-time bound of its own. Use keeps counting the closing pools' connections. No
-// other separate pool opens or is handed out once Close has begun. Under the class census, Close
-// last has the census close its own connection to the database (txrecord.Census.Release).
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -1555,9 +1539,6 @@ func (p *Pool) guard(ctx context.Context) error {
 	return nil
 }
 
-// hold marks ctx's caller as holding a connection of this pool and returns the release that
-// clears the mark, or nil for a context with no mark, so an untracked statement or transaction
-// carries no release.
 func hold(ctx context.Context) func() {
 	if !poolguard.Tracked(ctx) {
 		return nil
@@ -1778,7 +1759,6 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.begin(ctx, options, false)
 }
 
-// begin is shared by the guarded entry points, so a refusal reports the caller's frame.
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions, snapshot bool) (pgx.Tx, error) {
 	tx, err := beginTransaction(ctx, p.pgxFor(ctx), options, snapshot)
 	if err != nil {

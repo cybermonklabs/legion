@@ -46,7 +46,6 @@ func TestLeaseWriteSurvivesPassCancellation(t *testing.T) {
 			} else {
 				err = inLeaseTx(passCtx, lease, func(txCtx context.Context, tx pgx.Tx) error {
 					_, err := tx.Exec(txCtx, updateRetry, repo, retryAt)
-					// Cancel here so the statement has returned but the commit has not started.
 					cancel()
 					return err
 				})

@@ -28,7 +28,6 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-// cutRefusal retains the binder's refusal when the SQL boundary refuses the same command.
 func cutRefusal(sql string, cut asof.Cut, err error) error {
 	if _, control := err.(*TransactionControlError); control {
 		if _, bindErr := asof.Bind(sql, cut); bindErr != nil {
@@ -98,8 +97,6 @@ func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []a
 	return tag, obs.finish(tag, err)
 }
 
-// failedAtCut tells the census it observed nothing of sql, a statement under a cut that its bind or
-// its transaction's begin refused before it ran, and answers err.
 func failedAtCut(sql string, err error) error {
 	recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
 	return err

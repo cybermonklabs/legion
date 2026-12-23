@@ -27,9 +27,6 @@ type observedConn struct{ conn *pgx.Conn }
 
 func (c observedConn) Conn() *pgx.Conn { return c.conn }
 
-// censusLog is what a census saw: each statement it observed, in order, each sample that failed,
-// and each text the store reported running, or keeping from running, with no observation, with
-// the cause it gave.
 type censusLog struct {
 	mu         sync.Mutex
 	records    []censusRecord
@@ -66,8 +63,6 @@ func (l *censusLog) census(sample func(context.Context, *pgx.Conn) (bool, []txre
 	}
 }
 
-// runObserved runs each statement on conn, under census where census is not nil, and answers what
-// each answered: its SQLSTATE, the error's text for an error that has none, and "" for none.
 func runObserved(ctx context.Context, census *txrecord.Census, conn *pgx.Conn, statements ...string) []string {
 	answers := make([]string, len(statements))
 	for i, statement := range statements {
@@ -93,7 +88,6 @@ func answerOf(err error) string {
 	}
 }
 
-// connectBeside opens a connection of the test's own to database's database, outside its pools.
 func connectBeside(t *testing.T, database *Store) *pgx.Conn {
 	t.Helper()
 	config := database.Pool.Config().ConnConfig
@@ -117,14 +111,6 @@ func newSampler(t *testing.T) *txsample.Sampler {
 	return sampler
 }
 
-// Under census, a transaction that sets its own statement_timeout of 1 ms and then runs a
-// statement that outlasts it does what it does with no census: the statement answers the timeout
-// (57014), and the transaction's next statement answers that the transaction is aborted (25P02).
-// The census reads the backend through a connection of its own (txsample), so none of its
-// statements runs under the test's timeout. The control samples on the observed connection itself,
-// with a sample longer than the timeout, as a read of pg_locks there was whenever it took longer
-// than 1 ms: the timeout ends the sample after the set, which aborts the transaction, and the
-// statement then answers 25P02.
 func TestACensusOfATransactionThatSetsItsOwnStatementTimeoutChangesNothingInIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -164,17 +150,8 @@ func TestACensusOfATransactionThatSetsItsOwnStatementTimeoutChangesNothingInIt(t
 		})
 }
 
-// The sampler reads the observed backend from a connection of its own: a read takes no lock, the
-// advisory lock a statement takes is that statement's, and a statement that takes a transaction ID
-// leaves the transaction holding one. A table the observed transaction created is in no pg_class
-// the sampler's connection reads, so a write into it, even one of no row, holds a RowExclusiveLock
-// marked unresolved, which classcorpus labels Write. Release returns once the server has ended the
-// sampler's connection, so a copy or a drop of the database that follows finds no session of the
-// census's.
 func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testing.T) {
 	t.Parallel()
-	// A database of its own, so no other test's sampler opens or closes a census session there
-	// between the two counts.
 	database := openEmptyTestStore(t)
 	ctx := t.Context()
 	sampler := newSampler(t)
@@ -228,9 +205,6 @@ func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testi
 	}
 }
 
-// The census dials its own connection to the server itself, not through the observed connection's
-// dialer, which a test can wrap to cut the connections it makes (commitfaulttest): once that
-// dialer cut every connection it made, Release still ends the census's session as it ends any.
 func TestACutOfTheObservedConnectionsDialerLeavesTheCensussConnection(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
@@ -272,10 +246,6 @@ func TestACutOfTheObservedConnectionsDialerLeavesTheCensussConnection(t *testing
 	}
 }
 
-// A test can end every other backend of its database (pg_terminate_backend), the census's own
-// among them, as the relay tests of the API do: the server answers the census's next sample there
-// with FATAL and closes the connection. The sampler then samples again on a new connection, so the
-// test's statements stay observed.
 func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
@@ -286,10 +256,6 @@ func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testin
 		t.Fatalf("sample: %v", err)
 	}
 	var ended int
-	// The materialized CTE picks the census's backends of this test's own database, never this
-	// connection's, before any terminate runs: in one WHERE the planner may call pg_terminate_backend
-	// ahead of the other conditions, on every backend. Under a census run the process's census can
-	// hold a connection here too, which the same retry reopens.
 	if err := observed.QueryRow(ctx, `with census as materialized (
 			select pid from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid() and application_name = $1)
@@ -302,12 +268,6 @@ func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testin
 	}
 }
 
-// Under census, a batch's items run one at a time in the transaction its pipeline would run them
-// in, and the census charges each item the locks that item took: in a pipeline the server can run
-// item i+1 while the client reads item i, so a sample from outside it could charge one item's locks
-// to another. A bare batch runs in one transaction under census as its pipeline does: an item that
-// fails leaves nothing of the items before it, and a client's error (a callback's, or a scan's that
-// the callback swallowed) stops the reads and callbacks but not the items, which commit.
 func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
@@ -387,8 +347,6 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 		}
 	})
 
-	// differs runs the batch build makes on the pipeline and under census, each with ids no other
-	// run uses, and answers what each closed with and how many of its rows committed.
 	runs := 0
 	differs := func(t *testing.T, build func(base int) *pgx.Batch) (pipelined, census string) {
 		t.Helper()
@@ -440,25 +398,13 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 	})
 }
 
-// The census is told why it observed nothing of each statement the pool's own paths record and
-// cannot observe. A read sent alone that cannot run in the census's transaction, such as EXPLAIN,
-// runs as sent through Query and QueryRow alike: cause bare. So does each item of a bare batch
-// holding an item that is neither a read nor runs in a transaction, which goes out as a pipeline.
-// A statement whose census transaction cannot begin, a read at a cut that fails, a write at a cut,
-// which its bind refuses through QueryRow and Exec alike, a cut batch's failed statement and the
-// one after it, which it kept from running, and a store transaction's Query that fails: cause
-// failed. A select, which the census's transaction holds, is observed and reported as nothing.
 func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) {
-	// Not parallel: it installs a census of its own as the process's (classCensus), which every
-	// pool reads; the package's parallel tests start only after the tests that are not.
 	ctx := t.Context()
 	database := openTestStore(t)
 	var log censusLog
 	previous := classCensus
 	census := log.census(newSampler(t).Sample)
 	if previous != nil {
-		// Under a census run, the run's census still records these statements, and samples them
-		// when it observes.
 		mine := census
 		census = &txrecord.Census{
 			Record: func(s txrecord.Statement, o *txrecord.Observation) { previous.Record(s, o); mine.Record(s, o) },
@@ -562,12 +508,6 @@ func TestTheCensusIsToldWhyItObservedNothingOfAStatementOfThePool(t *testing.T) 
 	}
 }
 
-// Each of a statement's two samples runs without the statement's cancellation: they are no part of
-// the statement, and a deadline or a cancel that ends the statement would otherwise end a sample and
-// fail the census run. Here each sample takes longer than the statement's context lasts, on a
-// connection of its own as the census's samples run: the sample succeeds, and the statement
-// answers its own result (its own deadline, for the sample before it). A sample that fails is
-// reported to the census naming its statement, and the statement is left unobserved.
 func TestACensusSampleOutlastsTheStatementsContext(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

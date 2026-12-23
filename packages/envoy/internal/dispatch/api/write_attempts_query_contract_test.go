@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The trace handler refuses a request without method or path. Its documents must
-// require both, while an untagged Shape.Params key and the global session stay
-// optional. The deploys handler likewise requires its repository query.
 func TestTheAttemptTraceDocumentsItsRequiredQuery(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

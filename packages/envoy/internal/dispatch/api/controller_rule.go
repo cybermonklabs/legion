@@ -56,8 +56,6 @@ const controllerRuleWrite = " Where the project's daemon runs under dispatch_tok
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
 	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written"
 
-// controllerRuleText names 409 KEY_IN_FLIGHT only for a keyed route: an unkeyed write takes no
-// Idempotency-Key, so no repeat can take one over while it runs.
 func controllerRuleText(keyed bool) string {
 	if keyed {
 		return controllerRuleWrite + ", unless a repeat under the same Idempotency-Key took the key over while " +

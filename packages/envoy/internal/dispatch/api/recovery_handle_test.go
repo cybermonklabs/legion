@@ -33,8 +33,6 @@ func TestEachRecoveryPointRoundTripsThroughItsHandle(t *testing.T) {
 				if first.Code != http.StatusCreated {
 					t.Fatalf("write answered %d %s, want 201", first.Code, first.Body)
 				}
-				// Lose the answer without changing what the writer committed. The next request
-				// must recover the same resource without running the writer again.
 				tag, err := database.Pool.Exec(t.Context(), `
 					update request_keys set status = null, headers = null, response = null, leased_at = null
 					where login = 'alice' and idempotency_key = $1

@@ -18,11 +18,6 @@ const (
 	pointIssue     = "issue"
 )
 
-// statusChangeRecovery records the steps that committed so a repeat can finish the call. The
-// recovery handle writes the event and ask IDs to the key and adds each step's entry and move in
-// that step's transaction. It writes the finished mark and the answer's issue in the transaction
-// that ends the call. The handle reads the entries and moves in commit order and decodes the
-// same members its statements write, leaving unstored members empty.
 type statusChangeRecovery struct {
 	Changed   []statusChangeEntry `json:"changed"`
 	Events    []int64             `json:"events"`

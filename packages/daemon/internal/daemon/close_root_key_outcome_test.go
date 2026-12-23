@@ -45,8 +45,6 @@ type eventsRead struct {
 	sent  int
 }
 
-// Requests that committed nothing keep their stored refusal when the connection ends.
-// Only an answer beside a committed write is cleared to exercise KEY_COMMITTED.
 type lostCloseAnswer struct {
 	dispatch.Client
 	database string
@@ -409,8 +407,6 @@ func assertCloseTaken(t *testing.T, r *causalRig, reading, landedReading, landed
 	}
 }
 
-// Document settlement commits outside the keyed request and must not mark its key.
-// The request's stored refusal therefore survives a lost answer.
 func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r, artifact := newCloseRootRig(t, closeDecisionAsk)
@@ -463,8 +459,6 @@ func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatc
 		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done, at or past %d", mnwRoot, shown, err, again.written.LastSeq)
 	}
 
-	// The close's withdrawal writes the ask's block into the document, which owes a settlement of
-	// that write afresh, so the count owed says nothing of the first settlement here.
 	if _, asks, open := scratchSettlementOf(t, database, artifact, mnwRoot); asks != 1 || open != 0 {
 		t.Fatalf("after the close %s holds %d asks, %d open; want the settlement's one ask, withdrawn by the close", mnwRoot, asks, open)
 	}
@@ -480,8 +474,6 @@ func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatc
 	assertCloseTaken(t, r, reading.LastSeq, again.write.Sequence, again.written.LastSeq, again.write.Key)
 }
 
-// KEY_COMMITTED alone does not prove which write landed.
-// The route must find its own done in the event log before taking the close.
 func TestAKeyCommittedCloseRootFoundInTheLogLandsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r, _ := newCloseRootRig(t, "")

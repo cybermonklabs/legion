@@ -788,8 +788,6 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	return nil
 }
 
-// decodeJSONBytes reads the declared shape from already-bounded bytes. Keep the handler's
-// reader separate so an attempt can use the spool for its body without reading it twice.
 func (d *v2Decoder) decodeJSONBytes(r *http.Request, decoded *v2Request, data []byte) error {
 	body := d.route.Body
 	if body.Optional && len(data) == 0 {

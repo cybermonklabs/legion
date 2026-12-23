@@ -36,11 +36,6 @@ func importsFirst(ctx context.Context) bool {
 }
 
 // Read reads r's page of the reader's Inbox on pool and answers its rows. Its two halves (build)
-// read one snapshot: the ask half's Snapshot exports its snapshot, and the thread half runs on a
-// second connection whose Snapshot imports it (store.ImportSnapshot), or, where that connection
-// is not yet held when the ask statement ends, on the exporter's own transaction; Read refuses an
-// answer whose halves report two snapshots. A read that counts runs its halves side by side on the
-// pool with no transaction (readCounts). A read at the cut ctx carries is the ask half alone, one
 // statement on the pool: it answers the asks open at the cut and no thread and no agent
 // conversation, which user_threads and the agent marks keep no history of.
 func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {

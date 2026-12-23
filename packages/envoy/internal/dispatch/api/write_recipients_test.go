@@ -60,8 +60,6 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	return newRecipientFixtureWith(t, false)
 }
 
-// newRecipientFixtureWith is newRecipientFixture on a server whose test hooks are on where
-// testHooks is set, for a test that arms the write conflict hook (/api/v1/writes/_test/conflicts).
 func newRecipientFixtureWith(t *testing.T, testHooks bool) *recipientFixture {
 	t.Helper()
 	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
@@ -610,9 +608,6 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	}
 }
 
-// A write whose audience read fails is answered with the events it committed all the same, and
-// calls its audience unknown. Here the listener answers 503 to every interest read; a read that
-// runs out of time fails the same way, since writeRecipients takes any error of ListInterests alike.
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -1048,11 +1043,6 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 	}
 }
 
-// A write whose first attempt meets a serialization failure at its commit, after it appended its
-// event, runs again, and its answer names the audience of the attempt that committed alone: each
-// attempt names recipients from a capture of its own (nameWriteRecipients, inside writeAttempts),
-// which hears only committed events (events.WithCommittedObserver). So the event the first attempt
-// appended and rolled back names nobody, and the committed event is named once.
 func TestARetriedWriteNamesTheRecipientsOfTheAttemptThatCommitted(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixtureWith(t, true)
@@ -1073,8 +1063,6 @@ func TestARetriedWriteNamesTheRecipientsOfTheAttemptThatCommitted(t *testing.T) 
 	body := "A comment whose first attempt rolled back."
 	audience := audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{"body": body}, false, "", false))
 
-	// The trace holds every request's attempts on the path, the fixture's own comments among them:
-	// this request's attempts are the ones under the request id of the attempt the case refused.
 	traced := f.request(t, http.MethodGet, "/api/v1/writes/_test/attempts?"+url.Values{"method": {http.MethodPost}, "path": {path}}.Encode(), nil, false, "", false)
 	var trace struct {
 		Attempts []struct {

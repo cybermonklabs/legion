@@ -165,14 +165,12 @@ func TestASavepointsRecordIsDroppedOnRollbackAndKeptOnRelease(t *testing.T) {
 			marks := 0
 			markedCtx := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { marks++; return nil })
 			outer := begin(t, markedCtx, database.Pool)
-			// A bookkeeping write assigns an XID even when the savepoint rolls back.
 			execute(t, ctx, outer, writeBookkeeping, row.name)
 			if row.rootWrite {
 				execute(t, ctx, outer, writeItem, 1)
 			}
 			child := begin(t, ctx, outer)
 			grandchild := begin(t, ctx, child)
-			// PostgreSQL still runs this write at the deepest level when called on a parent handle.
 			execute(t, ctx, outer, writeItem, 2)
 			commit(t, ctx, grandchild)
 			if row.release {
@@ -202,20 +200,12 @@ func TestASavepointsRecordIsDroppedOnRollbackAndKeptOnRelease(t *testing.T) {
 	}
 }
 
-// RollbackAndRelease ends a savepoint both ways in one round trip, whether it is clean or a
-// statement in it failed: the savepoint's `set local` and its writes, and those of the savepoint
-// under it, are undone, no subtransaction stays open (pg_export_snapshot, which Postgres refuses
-// in one, runs on the transaction), and the transaction keeps its own setting and writes, which
-// alone decide whether its before-commit steps run and whether its commit counts as durable. The
-// savepoints it ended refuse everything after it, and it refuses a pgx.Tx that is not such a
-// savepoint, each without sending anything. At a cut it ends a savepoint the same way.
 func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
 	traced := new(storetest.StatementRecorder)
 	p := storetest.Traced(t, database.Pool, traced, nil)
 	sentSince := func(from int) []string { return traced.Statements()[from:] }
-	// Another transaction holds the lock the aborted rows wait for under the savepoint's bound.
 	const heldLock = `select pg_advisory_xact_lock(7304)`
 	execute(t, ctx, begin(t, ctx, database.Pool), heldLock)
 	lockTimeout := func(t *testing.T, tx pgx.Tx) string {
@@ -226,7 +216,6 @@ func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T)
 		}
 		return got
 	}
-	// openSavepoint opens a savepoint on tx and answers the name its SAVEPOINT gave it.
 	openSavepoint := func(t *testing.T, tx pgx.Tx) (pgx.Tx, string) {
 		t.Helper()
 		from := len(traced.Statements())
@@ -241,9 +230,6 @@ func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T)
 		}
 		return savepoint, name
 	}
-	// rollbackAndRelease ends savepoint, which root holds, and requires what that leaves: no
-	// subtransaction (SQLSTATE 25001 refuses pg_export_snapshot in one), root's lock_timeout, and
-	// one round trip, which sent the rollback to the savepoint and its release together.
 	rollbackAndRelease := func(t *testing.T, root, savepoint pgx.Tx, name, rootLockTimeout string) {
 		t.Helper()
 		from := len(traced.Statements())
@@ -334,7 +320,6 @@ func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T)
 			if sent := sentSince(from); len(sent) != 0 {
 				t.Fatalf("the ended savepoints sent %q", sent)
 			}
-			// The transaction goes on: a savepoint it opens next reads only the writes it kept.
 			next, _ := openSavepoint(t, root)
 			var kept []int32
 			if err := next.QueryRow(ctx, `select array(select id from classed_items order by id)`).Scan(&kept); err != nil {
@@ -375,9 +360,6 @@ func TestRollbackAndReleaseUndoesASavepointAndEndsItInOneRoundTrip(t *testing.T)
 			t.Fatalf("lock_timeout in the savepoint = %q, want its own 10ms", got)
 		}
 		rollbackAndRelease(t, root, savepoint, name, before)
-		// At a cut a batch sends each statement when its result is read, through the savepoint's
-		// Exec or Query, so a read after the batch's savepoint ended sends nothing and answers
-		// that the savepoint ended.
 		for _, read := range []struct {
 			name string
 			read func(pgx.BatchResults) error
@@ -518,7 +500,6 @@ func TestTheBarePoolRefusesTransactionControlAndRewrittenArgumentsBeforeSendingT
 		batch.Queue(input.sql, input.args...)
 		requireRefusal(t, p.SendBatch(ctx, &batch).Close())
 	}
-	// A batch that bounds a transaction of its own around reads is refused like any other.
 	var contained pgx.Batch
 	for _, sql := range []string{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(71)", "select 42", "commit"} {
 		contained.Queue(sql)
@@ -542,7 +523,6 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	ctx = store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ran = append(ran, "one")
 		var assigned bool
-		// Read the ID without adding a fixture statement to the class census.
 		if err := storetest.InnerConn(tx).QueryRow(ctx, `select txid_current_if_assigned() is not null`).Scan(&assigned); err != nil {
 			return err
 		}
@@ -618,9 +598,6 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	}
 }
 
-// A transaction that wrote runs the steps of WithBeforeCommit, then its request-write steps, each
-// in registration order, whichever was registered first, and a refusal among them rolls the write
-// back before any later step runs; WithoutRequestWriteCommit takes off only the request-write steps.
 func TestATransactionRunsItsRequestWriteStepsAfterTheOthers(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
@@ -927,11 +904,6 @@ func TestASnapshotReadsOneViewAndRefusesEveryStatementButARead(t *testing.T) {
 	}
 }
 
-// TxStatus answers the transaction status that the store transaction's connection last read: T in
-// the transaction and its savepoint, and E for both once a statement in the savepoint failed. A
-// savepoint that ended refuses with pgx.ErrTxClosed, as its other methods do, and once the
-// transaction ended so do both. At a cut it refuses as Conn does, and so does BackendPID, whose
-// rule it shares.
 func TestTxStatusFollowsTheTransactionAndRefusesOnceItEndedOrAtACut(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
@@ -980,11 +952,6 @@ func TestTxStatusFollowsTheTransactionAndRefusesOnceItEndedOrAtACut(t *testing.T
 	}
 }
 
-// ConnClosed answers false on an open store transaction and its savepoint, and true once the
-// server ended its backend, as a restart or failover does, without handing out the connection.
-// It refuses as TxStatus does: on an ended level with pgx.ErrTxClosed, a savepoint released while
-// its transaction runs on among them, and at a cut as Conn does, whether or not it ended. A
-// pgx.Tx of another type with no connection answers false.
 func TestConnClosedFollowsTheConnectionAndRefusesAsTxStatusDoes(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
@@ -1033,7 +1000,6 @@ func TestConnClosedFollowsTheConnectionAndRefusesAsTxStatusDoes(t *testing.T) {
 	}
 }
 
-// connlessTx is a pgx.Tx of another type whose Conn is nil, as a test's double can be.
 type connlessTx struct{ pgx.Tx }
 
 func (connlessTx) Conn() *pgx.Conn { return nil }

@@ -754,7 +754,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	} else if writeMethod(route.Method) {
 		codes = []apicode.Code{apicode.WriteConflict}
 		if route.Version == apiV2 && route.Scope == scopeProject {
-			// Even test hooks outside the v2 shape rules run behind the project check.
 			codes = append(codes, apicode.ProjectScope)
 		}
 	} else {

@@ -90,9 +90,6 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 	}
 }
 
-// A success answer that names its recipients is held until the handler has returned
-// (answerNamed), and it holds the bytes the handler answered with: a handler that changes the value
-// it answered with before it returns changes nothing of its answer.
 func TestAHeldWriteAnswerKeepsTheValueAsTheHandlerAnsweredIt(t *testing.T) {
 	t.Parallel()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
@@ -111,9 +108,6 @@ func TestAHeldWriteAnswerKeepsTheValueAsTheHandlerAnsweredIt(t *testing.T) {
 	}
 }
 
-// An attempt's answer past writeAttemptAnswerHeld passes through as it comes (writeHeader), and its
-// Vary values join the client's, which compressAnswers and varyOnDisplayTrees named, rather than
-// replacing them (copyAnswerHeaders).
 func TestAnAnswerPastTheHeldBoundKeepsTheClientsVary(t *testing.T) {
 	t.Parallel()
 	client := httptest.NewRecorder()

@@ -63,10 +63,6 @@ func assertGuardFinds(t *testing.T, diagnostics []guardDiagnostic, want ...strin
 	}
 }
 
-// serverFunctions is the code a guard reads: each function of Dispatch's packages and of the server
-// package (guardServer), outside the guard fixtures, that keep accepts. It fails t where that holds
-// no function of the server package as server code: none of them is kept, or the graph counts the
-// package as test support, which each guard skips.
 func (s *writeGuardGraph) serverFunctions(t *testing.T, keep func(*lockFunction) bool) []*lockFunction {
 	t.Helper()
 	var checked []*lockFunction
@@ -100,23 +96,14 @@ type writeGuardGraph struct {
 	incoming        map[*types.Var][]guardArgument
 	batches         map[*types.Var][]*ast.CallExpr
 	queuedCallbacks map[*ast.CallExpr][]ast.Expr
-	// results are the calls whose results a tuple assignment gives each variable, allReturns
-	// each function's return statements, and begunOn the begins whose callback transaction
-	// each parameter is: the paths rawOrigin follows a raw value along beside values and incoming.
-	// results and begunOn leave out the store package (exemptStore).
-	results    map[*types.Var][]guardResult
-	allReturns map[*lockFunction][]*ast.ReturnStmt
-	begunOn    map[*types.Var][]guardBegin
-	// spans are the functions' declarations in the order they start, which enclosingAt searches;
-	// files the source files likewise, with their packages, which packageAt searches.
-	spans []guardSpan
-	files []guardFile
-	// judgedAtCallers are the parameters of a raw type whose every argument the trace sees
-	// (paramsJudgedAtCallers): rawOrigin judges each argument at its caller's source.
+	results         map[*types.Var][]guardResult
+	allReturns      map[*lockFunction][]*ast.ReturnStmt
+	begunOn         map[*types.Var][]guardBegin
+	spans           []guardSpan
+	files           []guardFile
 	judgedAtCallers map[*types.Var]bool
-	// Parallel guards share control-flow graphs built on demand.
-	flowsMu sync.Mutex
-	flows   map[*lockFunction]*cfg.CFG
+	flowsMu         sync.Mutex
+	flows           map[*lockFunction]*cfg.CFG
 }
 
 var sharedWriteGuardGraph = sync.OnceValues(buildWriteGuardGraph)
@@ -244,8 +231,6 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 	return s, nil
 }
 
-// bindFields binds each element a struct literal gives without a key to its field, as bind does a
-// keyed one.
 func (s *writeGuardGraph) bindFields(lit *ast.CompositeLit) {
 	typ := s.info.TypeOf(lit)
 	if typ == nil {
@@ -326,8 +311,6 @@ func (s *writeGuardGraph) argumentOffset(call *ast.CallExpr) int {
 	return 0
 }
 
-// callReceiver is the value call's method runs on: the value its selector selects the method of,
-// or a method expression's first argument.
 func (s *writeGuardGraph) callReceiver(call *ast.CallExpr) ast.Expr {
 	if s.argumentOffset(call) == 1 {
 		return call.Args[0]
@@ -367,8 +350,6 @@ func guardPackage(fn *types.Func) string {
 	return fn.Pkg().Path()
 }
 
-// Each value follows all its assignments. This also preserves driver and standard-library
-// function values, whose declarations have no source body in the graph.
 func (s *writeGuardGraph) functionValues(e ast.Expr, visit func(ast.Expr, *types.Func)) {
 	seen := map[*types.Var]bool{}
 	seenReturns := map[*ast.CallExpr]bool{}
@@ -448,8 +429,6 @@ func (s *writeGuardGraph) direct(call *ast.CallExpr) []*lockFunction { return s.
 
 func (s *writeGuardGraph) callees(call *ast.CallExpr) []*lockFunction {
 	out := slices.DeleteFunc(s.direct(call), func(fn *lockFunction) bool {
-		// Effects of these adapters belong at the call that runs the SQL. Following the
-		// store's adapters into the driver would count shared-pool writes as separate ones.
 		if fn.sig == nil || fn.sig.Recv() == nil {
 			return false
 		}
@@ -473,7 +452,6 @@ func (s *writeGuardGraph) callees(call *ast.CallExpr) []*lockFunction {
 		if len(args) < 2 {
 			return out
 		}
-		// pgx starts these callbacks while the batch results are consumed, not at Queue.
 		for _, queued := range s.batchQueries(args[1], map[*types.Var]bool{}) {
 			for _, value := range s.queuedCallbacks[queued] {
 				out = append(out, s.bodies(value)...)
@@ -538,8 +516,6 @@ func (s *writeGuardGraph) flow(fn *lockFunction) *cfg.CFG {
 	return flow
 }
 
-// guardDescend visits each call after its receiver and arguments, without executing a closure
-// merely because it is declared. Its body is visited through the call graph instead.
 func guardDescend(n ast.Node, visit func(*ast.CallExpr)) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -572,8 +548,6 @@ func writeRouteRoots(t *testing.T, s *writeGuardGraph) []*lockFunction {
 			roots = append(roots, s.bodies(row.handler)...)
 		}
 	}
-	// Read the additional mounts from the router's calls to WrapWriteMount, including logout
-	// and the any-method GitHub proxy. The table cannot account for those mounts.
 	mount := s.named["routes.mount"]
 	if mount == nil {
 		t.Fatal("cannot find routes.mount for write mounts outside the route table")

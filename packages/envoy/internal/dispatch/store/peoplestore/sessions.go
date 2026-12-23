@@ -52,9 +52,6 @@ func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login str
 	return SessionGenerationOn(ctx, s.pool, login)
 }
 
-// SessionGenerationOn reads login's current session generation through q, a pool or a
-// transaction; found is false where login holds none. A missing row does not authenticate a
-// signed browser cookie.
 func SessionGenerationOn(ctx context.Context, q store.Queryer, login string) (generation int64, found bool, err error) {
 	if err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

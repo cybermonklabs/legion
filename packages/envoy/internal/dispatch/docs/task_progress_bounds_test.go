@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction of the reconciliation runs from its first statement as READ COMMITTED, under every
-// bound of taskProgressLimits (runTaskProgressTransaction, taskProgressBounds.settings).
 func TestATaskProgressTransactionRunsReadCommittedUnderItsBounds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

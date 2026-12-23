@@ -274,10 +274,8 @@ type Deps struct {
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
-	LargeFileStorage string
-	TestHooksEnabled bool
-	// BeforeWriteAttemptForTest may refuse an attempt before its route handler runs. It is
-	// called only with TestHooksEnabled, and has no HTTP entry point.
+	LargeFileStorage          string
+	TestHooksEnabled          bool
 	BeforeWriteAttemptForTest func(*http.Request, int) error
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
 	// that makes a delivery, after its write batch and before its commit, with the kind and the
@@ -1089,10 +1087,6 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
-	// WrapWriteMount runs writes mounted outside the API table with the same attempt rules,
-	// except that a mount whose body cannot be read keeps its own refusal unless that refusal is
-	// the attempt's own conflict (writeAttempts).
-	// An empty method names a prefix that accepts more than one method.
 	WrapWriteMount func(method, pattern string, handler http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
@@ -1174,9 +1168,6 @@ func (s *server) waitBackground() {
 	}
 }
 
-// detachedFrom keeps the request's values for background work, but neither its cancellation,
-// access-log line nor attempt. The request records the launch before detached.Go starts the
-// work; the work's statements and refusals belong to neither the request's log nor its attempt.
 func detachedFrom(ctx context.Context) context.Context {
 	return store.WithoutAttempt(accesslog.Detached(context.WithoutCancel(ctx)))
 }
@@ -2974,7 +2965,6 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
-// resolveCallerOnce resolves the caller only when an earlier layer has not already done so.
 func (s *server) resolveCallerOnce(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
 		return r
@@ -3509,9 +3499,6 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	return read.Bytes(), nil
 }
 
-// decodeOneJSON decodes the one JSON value decoder reads into value. read gives the bytes of the
-// body the decoder has read so far, which a dependency list's type fault and a body that checks its
-// own members (validateJSONBody) read.
 func decodeOneJSON(decoder *json.Decoder, value any, tooLarge *apiError, read func() []byte) error {
 	if err := decoder.Decode(value); err != nil {
 		var maxBytes *http.MaxBytesError

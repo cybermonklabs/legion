@@ -206,8 +206,6 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
-	// Nothing joins the transport goroutine, so the attempt records it as a launch that names
-	// the stop request. The coordinator's launch was recorded before detached.Go above.
 	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)

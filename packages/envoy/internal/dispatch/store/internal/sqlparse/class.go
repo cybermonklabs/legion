@@ -1,4 +1,3 @@
-// Package sqlparse classes PostgreSQL parse trees for tests and classcorpus only.
 package sqlparse
 
 import (
@@ -10,12 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
-// Normalize replaces SQL literals with parameters using libpg_query.
 func Normalize(sql string) (string, error) {
 	return pgquery.Normalize(sql)
 }
 
-// Utility reports whether any top-level statement is not a SELECT, INSERT, UPDATE, DELETE or MERGE.
 func Utility(sql string) (bool, error) {
 	var tree struct {
 		Stmts []struct{ Stmt map[string]struct{} }
@@ -35,7 +32,6 @@ func Utility(sql string) (bool, error) {
 	return false, nil
 }
 
-// ClassOf reads the parse tree independently of the production lexer.
 func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
 	var tree struct {
 		Stmts []struct{ Stmt map[string]any }

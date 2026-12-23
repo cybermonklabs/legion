@@ -203,8 +203,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{"step 4, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
-			// The store's transaction refuses a text that holds transaction control before sending it,
-			// so neither the EXPLAIN nor the step runs, and the commit commits nothing.
 			name: "an insert and a commit in one step", project: "ICM", document: "4b6d8f0a-3c5e-4a7b-9d0f-2a4c6e8b0d3f",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
@@ -269,9 +267,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code:  1, says: []string{"step 5, a statement: SELECT 1 is not an insert, an update or a delete; nothing of the plan is written"},
 		},
 		{
-			// Sent unprepared with no parameter, the step's $1 reaches Postgres, which refuses the Bind
-			// that supplies none. A mode that prepares or describes the step first would have pgx
-			// refuse it on the client instead, an error that is not the server's answer (exit 3).
 			name: "a step that holds a parameter", project: "PRM", document: "a8b97415-308d-4b04-a4d8-22cef09aa118",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ($1, 'Parameter', 'a@example.test')`))

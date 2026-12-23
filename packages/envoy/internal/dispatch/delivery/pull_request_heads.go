@@ -1743,10 +1743,6 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // could make each wait for the other. A process that stops between the commit and this write
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
-// The mark commits in a transaction of the shared pool of its own, which carries no attempt
-// (store.WithoutAttempt), so it takes no commit step of a keyed request's: it is the reconcile's
-// bookkeeping of a write that has committed and marked its request's Idempotency-Key, and no part
-// of that write.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	if len(repos) == 0 {

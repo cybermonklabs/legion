@@ -827,10 +827,6 @@ func requireJournalled(t *testing.T, r *verdictRig, kind, sourceID string, numbe
 	}
 }
 
-// A pass's journal of Dispatch's recorded changes is a bulk write: after an outage its backlog can
-// keep it running past the bound of a key-sized lease write. Here another transaction holds the
-// recorded change's row, so the journal waits past that bound, and it still commits once the row
-// is free, and the pass decides the row it journalled.
 func TestAJournalThatOutlastsTheLeaseCallBoundStillCommits(t *testing.T) {
 	t.Parallel()
 	r := newVerdictRig(t)
@@ -861,7 +857,6 @@ func TestAJournalThatOutlastsTheLeaseCallBoundStillCommits(t *testing.T) {
 		<-passed
 	}()
 
-	// Past duty.LeaseCallFrom's 5 s, which bounds every key-sized lease write.
 	const pastLeaseCall = 6 * time.Second
 	testwait.Until(t, "the pass's journal to have waited 6 s for the held row", func() (int64, bool) {
 		select {

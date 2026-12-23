@@ -47,8 +47,6 @@ go_library(
     ],
 )
 
-# The bookkeeping guard needs both Dispatch source trees. Run it only in
-# store_source_guards_test, which declares those data, not in a plain store_test run.
 SOURCE_GUARDS = [
     "TestOnlyTheKeyedLayerAndItsQueuesWriteABookkeepingTable",
 ]
@@ -57,8 +55,6 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
-    # store_source_guards_test runs the source guard (SOURCE_GUARDS) and the ISOLATED parts run
-    # their tests, so store_test skips both.
     args = [
         "-test.skip",
         anchored(SOURCE_GUARDS + ISOLATED.values()),
@@ -66,7 +62,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        # sqlfunctions_test.go holds the keyed-write rule's generated list to the migrations.
         "//packages/envoy/internal/lint/keyedwrite:writing_functions_generated.go",  # keep
         # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
@@ -164,10 +159,6 @@ go_test(
     ],
 )
 
-# The store's static source guard, in a //go:build !race file, so this part builds without race
-# beside the race-on store_test. Carrying the Dispatch source trees here alone keeps unrelated
-# edits under internal/dispatch/ and cmd/dispatch/ off the other store_test parts. The guard reads
-# no migration base, so the part takes none of store_test's env, whose base label it does not carry.
 # keep
 go_test_part(
     name = "store_source_guards_test",

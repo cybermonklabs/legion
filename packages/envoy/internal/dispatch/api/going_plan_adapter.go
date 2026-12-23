@@ -15,19 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// errPlanClaimContended answers a plan call whose claim's holder changed under every build
-// (resolutionAttempts), as the claim routes answer a contended claim.
 var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
 
-// planCall stores the proposal's plan and answers it. The call confirmed caller's grant before it
-// came here, with no transaction open (authorizeCall); the leased transaction that stores the plan
-// rechecks the grant only through its own rows (storePlan). The listener's answer about a claim's
-// holder is read with nothing held too: before the first build, about the holders of the issues
-// the proposal's claims name (readPlanClaimHolders), so that build already judges them, as a claim
-// route's first write does (claimCycle). A build whose every change passed but that met a holder
-// it has no answer for (planClaimsUnjudged), one that moved since that read or a claim that read
-// did not reach after a failed read, rolls back, the call reads every such holder, and builds the
-// plan again, once (resolveThenLock).
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
@@ -67,11 +56,6 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-// storePlan keeps the proposal's plan in the run's leased transaction (goingplan.KeepPlan), with
-// holders, what the call read about its claims' holders before the transaction, and answers the
-// plan's answer. The transaction rechecks the grant through its own rows
-// (goingMembershipRecorded) as it begins and again after the plan event's append. It has rolled
-// back by the time it answers an error, a build's planClaimsUnjudged among them.
 func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]planHolder) ([]byte, error) {
 	var (
 		body []byte
@@ -107,8 +91,6 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if refused != nil {
 			return refused
 		}
-		// The append can wait. Re-read the grant and visibility after it without rebuilding
-		// the saved rows or arguments.
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err

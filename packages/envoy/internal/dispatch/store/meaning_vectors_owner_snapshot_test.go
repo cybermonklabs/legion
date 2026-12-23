@@ -36,9 +36,6 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer blocker.Exec(context.Background(), `select pg_advisory_unlock($1)`, gate)
-			// A DO block, not a function the test creates: the store classes a call of a function no
-			// migration defines as a Read, so the transaction would record no write for the copy's
-			// insert. Its statements each take a snapshot of their own, as a volatile function's do.
 			copyOldProject := fmt.Sprintf(`do $$
 				declare old_project text;
 				begin

@@ -1523,7 +1523,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	defer savepoint.Rollback(ctx)
 	var previous string
 	wait := &pgx.Batch{}
-	// Read the old timeout before setting the shutdown bound on this savepoint.
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
@@ -2225,8 +2224,6 @@ func (s *Service) recordFailedRoomWait(failure *failedRoomRecovery, attempt *sto
 	})
 }
 
-// failedRoomRecovery keeps the failure's own generation even if the room's state is replaced.
-// The eviction writes recovered before closing done; the wait reads it only after that close.
 type failedRoomRecovery struct {
 	room      store.RoomRecovery
 	done      <-chan struct{}
@@ -2251,7 +2248,6 @@ func (s *Service) waitForFailedRoom(ctx context.Context, failure *failedRoomReco
 		}
 	}
 	if failure.recovered.IsZero() {
-		// Another close can recover the room after this failure's eviction failed.
 		return time.Now(), nil
 	}
 	return failure.recovered, nil

@@ -57,10 +57,6 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A request-write step locks a row as the controller recheck of a settings write does (FOR SHARE),
-// which gives the transaction an id as a write does. A keyed write whose statement changed no row,
-// committed with such a step, marks no key and makes nothing durable, so a request that failed
-// after it runs again on its next attempt.
 func TestARequestWriteStepsLockMarksNoWriteThatChangedNothing(t *testing.T) {
 	t.Parallel()
 	var lockedWithAnID, attempted, madeDurable atomic.Bool

@@ -1,5 +1,3 @@
-# //packages/envoy:go_tree_srcs holds the sources of every Go package under packages/envoy, so this
-# library is visible to that package.
 load("//bazel/go:defs.bzl", "go_library")
 
 go_library(

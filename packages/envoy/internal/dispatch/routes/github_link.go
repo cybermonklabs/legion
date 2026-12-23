@@ -336,13 +336,6 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// clearingGitHubLinkFlow sets on the outer writer, before the write's attempts
-// (background.WrapWriteMount), what every answer of the link's completion carries:
-// Cache-Control: no-store, Referrer-Policy: no-referrer and the flow cookie's deletion. Each
-// attempt's held answer starts as a copy of the outer writer's headers, so the completion's own
-// answers keep them, and so does the attempt runner's 503 WRITE_CONFLICT, which it writes on the
-// outer writer once every attempt conflicted. It runs inside the origin guard, whose 403 sets none
-// of them.
 func (r *router) clearingGitHubLinkFlow(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		setNoStoreNoReferrer(w.Header())
@@ -416,8 +409,6 @@ func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal
 
 type browserPrincipalKey struct{}
 
-// resolvedBrowserPrincipal is browserPrincipal's answer, refusal included, as
-// resolveWriteMountPrincipal resolved it.
 type resolvedBrowserPrincipal struct {
 	email     string
 	principal auth.Principal
@@ -425,11 +416,6 @@ type resolvedBrowserPrincipal struct {
 	err       error
 }
 
-// resolveWriteMountPrincipal resolves the browser principal once, before a write's attempts, as
-// resolveWriteMountLogin resolves a login: an issuer refresh or discovery that Login makes belongs
-// to the request's identity, not to the link work that might run again. It writes nothing; the
-// handler answers the principal or its refusal where it reads it. A request that carries a machine
-// credential resolves nothing here, since its handler refuses it before it reads a principal.
 func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if strings.TrimSpace(req.Header.Get("Authorization")) == "" {

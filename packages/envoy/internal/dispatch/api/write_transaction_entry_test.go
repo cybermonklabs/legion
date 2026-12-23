@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Each function named here may write on a raw pgx value, a pool or connection beside the store's
-// classed type, and each raw value it makes is excepted wherever it flows. A write request makes
-// its write through the type: a write handler that reaches a function named here voids its
-// exception, and a statement a write handler reaches is refused on any raw value, excepted or not.
 var rawWriteExceptions = map[guardSite]string{
 	{"docs", "PgVersioned.writeCompaction"}:     "Compaction() folds document history under the room lock in the background, on a pool reserved for compaction.",
 	{"docs", "forgetCompactionCandidate"}:       "Compaction() removes a background sweep entry after rechecking it under the room lock.",
@@ -38,8 +34,6 @@ var rawWriteExceptions = map[guardSite]string{
 	{"textversions", "filler.restoreTx"}:        "The keyword-versions-restore command writes narrowed rows whole again in batches of its own, outside any request.",
 }
 
-// TestEveryWriteTransactionComesFromTheType checks that request write transactions use
-// the classed store type.
 func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
@@ -97,8 +91,6 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		}
 	}
 
-	// The trace leaves out the store package alone (exemptStore): it reads the tuple results and
-	// callback transactions of the store's sub-packages the server links as of other server code.
 	var tuples, callbacks int
 	var unread []string
 	s.walkRawBindings(func(source moduleSource, v *types.Var, result guardResult) {
@@ -272,7 +264,6 @@ func (s *writeGuardGraph) readOnlyOptions(call *ast.CallExpr) bool {
 	return false
 }
 
-// beginCall distinguishes the driver helper's pool argument from a method receiver.
 func (s *writeGuardGraph) beginCall(call *ast.CallExpr, f *types.Func) (receiver ast.Expr, begin, callback bool) {
 	if guardPackage(f) == guardPGX && (f.Name() == "BeginFunc" || f.Name() == "BeginTxFunc") && len(call.Args) >= 2 {
 		return call.Args[1], true, true
@@ -297,9 +288,6 @@ type guardSQLCall struct {
 	texts   []ast.Expr
 }
 
-// sqlCallBy is the statement call sends, if any, with whether judge counts a raw value it may be
-// sent on: one the trace finds reaching its receiver, where the receiver is a raw value or an
-// interface, and otherwise a receiver whose method is a raw type's, as a struct that embeds a pool.
 func (s *writeGuardGraph) sqlCallBy(call *ast.CallExpr, judge guardJudge) (op guardSQLCall, ok bool) {
 	for _, f := range s.symbols(call.Fun) {
 		switch f.Name() {
@@ -354,9 +342,6 @@ func (s *writeGuardGraph) sqlCallBy(call *ast.CallExpr, judge guardJudge) (op gu
 	return
 }
 
-// A raw batch may bound its own transaction only as this text: an opening BEGIN, a closing COMMIT
-// and reads or locks between them. The event horizon's observation and mark send such a batch on
-// the connection HorizonDB.Acquire returns.
 func (s *writeGuardGraph) selfContainedRead(op guardSQLCall) bool {
 	if op.method != "SendBatch" || len(op.texts) < 2 {
 		return false
@@ -436,7 +421,6 @@ func (s *writeGuardGraph) writeRouteReach(roots []*lockFunction) map[*lockFuncti
 	return s.walk(roots, func(_ *lockFunction, call *ast.CallExpr) []*lockFunction { return s.callees(call) })
 }
 
-// guardIsAssign reports which object receives the first result of call.
 func (s *writeGuardGraph) guardIsAssign(n ast.Node, call *ast.CallExpr) *types.Var {
 	switch a := n.(type) {
 	case *ast.AssignStmt:

@@ -1510,7 +1510,6 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
 // probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
 // snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
-// rolled back to stays open.
 //
 // The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
 // read before it, so a release that kept the read's `set local` would fail here, and the
@@ -1522,8 +1521,6 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 // answers is the failed read's and not the row's.
 //
 // The last caller opens its transaction at a cut but passes the read a present-time context: the
-// read's savepoint and its end are the transaction's, whatever context the read is given, and the
-// read itself runs at the transaction's cut.
 func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1608,20 +1605,6 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	}
 }
 
-// A statement that makes or ends the progress read's savepoint and fails hands its error to the
-// read's caller, and the caller reads it as the bound ending a search statement. The bound can end
-// the SAVEPOINT, or the list of ROLLBACK TO and RELEASE that ends it, as it ends any statement of
-// the transaction, and each leaves the transaction aborted: a read that answered over it, false or
-// the done it read, would send the caller on to a meaning statement that fails with SQLSTATE
-// 25P02, which no caller reads as the bound (embeddingProjectKeysFilled).
-//
-// Each row answers one statement the store's transaction type sends for the savepoint with the
-// bound's error: the SAVEPOINT its Begin sends, or the list store.RollbackAndRelease sends, which
-// the type sends as one list at a cut too, as asof.Bind binds none of the type's own transaction
-// control. The stand-in is the transaction's driver, under the store's type (boundEndsTheEndTx),
-// where the type sends those statements. The fill is recorded done, so a read whose end's error
-// was lost answers true.
-//
 // The last row holds the read behind a lock too, so the read fails with 55P03 before its end
 // fails. The read hands back both errors, and the search classifies them as its bound ending the
 // statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into

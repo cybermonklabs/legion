@@ -64,15 +64,10 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	return answer, nil
 }
 
-// authorizeCall resolves the caller a call acts for with no transaction open (authorizeCallOn),
-// confirming the person's membership as it goes (goingMembershipConfirmed).
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
 	return a.authorizeCallOn(ctx, goingGrantCheck{q: a.s.deps.Store.Pool}, a.s.goingMembershipConfirmed, request)
 }
 
-// authorizeCallOn answers the caller its run's grant resolves, the grant checked where check says
-// with membership (goingGrantCaller), when it is the run's owner and the lease still stands, and
-// the call's refusal otherwise.
 func (a *AgentListener) authorizeCallOn(
 	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, request agentwire.CallRequest,
 ) (resolvedCaller, *agentwire.Error) {

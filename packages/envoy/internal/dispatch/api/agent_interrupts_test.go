@@ -642,11 +642,6 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 	}
 }
 
-// A late answer's withdrawals can commit while the keyed Stop's handler still waits for its
-// deadline. They are no write of the request, so they leave its Idempotency-Key unmarked: a
-// repeat after a settlement that never kept the answer runs the Stop again, as before the key's
-// mark read the transaction's attempt. Marked, the key would answer that repeat KEY_COMMITTED,
-// and no Stop would go out.
 func TestALateWithdrawalWhileTheStopRunsMarksNoKey(t *testing.T) {
 	t.Parallel()
 	const turn = "late-mark-turn"
@@ -677,8 +672,6 @@ func TestALateWithdrawalWhileTheStopRunsMarksNoKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the session did not receive its Stop request: %v", err)
 	}
-	// Late by Now, with no timer fired: the coordinator records the answer as a late one while
-	// the handler still waits for its deadline.
 	fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
 	if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)); err != nil {
 		t.Fatal(err)
@@ -698,8 +691,6 @@ func TestALateWithdrawalWhileTheStopRunsMarksNoKey(t *testing.T) {
 	testwait.Receive(t, "the keyed Stop's refusal at its deadline", returned)
 	expectStopRefusal(t, first, apicode.AgentNoAnswer, "The turn may still stop.")
 
-	// A settlement that never kept the answer leaves the row in flight. Past its lease, a repeat
-	// runs the request again unless the request committed a write.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
 		where idempotency_key = $1

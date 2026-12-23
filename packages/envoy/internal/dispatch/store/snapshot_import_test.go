@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// sentCount counts the statements a pool's connections send.
 type sentCount struct{ n atomic.Int64 }
 
 func (c *sentCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -24,16 +23,9 @@ func (c *sentCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.Trac
 
 func (*sentCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// ImportSnapshot has a Snapshot read the snapshot another Snapshot exported: a row committed
-// after the export is not in the importer's read, while a Snapshot opened after the commit reads
-// it. The imported text never enters the class cache, whose entries each distinct id would take.
-// It refuses, sending nothing and naming why, an id not in the exported form, a transaction that
-// is no Snapshot, a savepoint, a Snapshot at a cut, and a Snapshot that has sent anything: a
-// statement, a batch, or an import of its own.
 func TestImportSnapshotReadsTheExportersSnapshotAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
 	sent := &sentCount{}
-	// The test holds a transaction open for each row, each on a connection of its own.
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = sent
 		config.MaxConns = 16

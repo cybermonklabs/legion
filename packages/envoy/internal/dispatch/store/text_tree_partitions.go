@@ -390,10 +390,6 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
 // version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
 // table with `create table ... (like public.text_trees including all)` and attaches it, the two in
-// one pipelined batch, so that its xid window holds that batch and its COMMIT. The attach takes
-// SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts with it - and ACCESS
-// EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not used: it takes ACCESS
-// EXCLUSIVE on text_trees.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
 // DROP, and a rollback needs the version again - holds rows that are a cache: the ensure rolls its
@@ -549,7 +545,6 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		// xid, and a statement sent after it inside that window would hold back every reader's
 		// snapshot for a round trip more (the INFRA-636 window shape, which the api's route tests
 		// hold a request-path ensure to). Postgres runs the batch's two statements in order, and the
-		// attach does not run where the create failed. The window is the batch and the COMMIT.
 		batch := &pgx.Batch{}
 		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
 		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))

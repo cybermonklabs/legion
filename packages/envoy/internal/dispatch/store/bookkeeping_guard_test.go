@@ -109,8 +109,6 @@ func bookkeepingOffences(t *testing.T, module string, roots ...string) []string 
 			case *ast.BinaryExpr:
 				expr = n
 			case *ast.ValueSpec:
-				// Other constant expressions are visited below on their own. An alias of a
-				// constant has no literal of its own and needs to be followed here.
 				if len(n.Values) == 1 && n.Names[0].Obj != nil && n.Names[0].Obj.Kind == ast.Con {
 					if alias, ok := n.Values[0].(*ast.Ident); ok {
 						expr = alias

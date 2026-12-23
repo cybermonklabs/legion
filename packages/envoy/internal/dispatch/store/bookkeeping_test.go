@@ -32,13 +32,10 @@ func TestTheBookkeepingTablesKeepTheirRules(t *testing.T) {
 	}
 }
 
-// Each fixture breaks the trigger rule in one way, and the rules name the trigger it leaves.
 func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// apply is the fixture's SQL, and migration the part of it a later migration defines,
-		// which the function inventory reads beside the shipped migrations.
+		name                      string
 		apply, migration, trigger string
 	}{
 		{
@@ -105,8 +102,6 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 	}
 }
 
-// migrationFunctions is the function inventory of the shipped migrations, followed by a later
-// migration holding fixture when it is not empty.
 func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class {
 	t.Helper()
 	files := fstest.MapFS{}
@@ -130,12 +125,6 @@ func migrationFunctions(t *testing.T, fixture string) map[string]sqlclass.Class 
 	return classes
 }
 
-// bookkeepingTableOffences reads db's catalog for what would let a write confined to the bookkeeping
-// tables change another table: a trigger whose function functions does not hold (a built-in, an
-// extension's or another schema's counts as writing, since the migrations define functions in
-// public) or gives as writing, and a foreign key from another table that writes rows on update or
-// delete. A trigger whose function functions holds as Read or Lock, such as a BEFORE trigger that
-// sets the columns of its own row, is allowed.
 func bookkeepingTableOffences(t *testing.T, db *Store, functions map[string]sqlclass.Class) []string {
 	t.Helper()
 	tables := sqlclass.BookkeepingTables()

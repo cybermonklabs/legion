@@ -2561,8 +2561,6 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 	}
 }
 
-// A conflict after Define called its model leaves the handler's failure under the key, not
-// WRITE_CONFLICT: neither another attempt nor a repeat may call the model again.
 func TestAKeyedDefineWhoseInsertConflictsKeepsItsFailureWithoutAnotherModelCall(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {

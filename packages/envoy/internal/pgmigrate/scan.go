@@ -74,16 +74,12 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 	return failure
 }
 
-// MigrationToken is one non-trivia span from the migration lexer. Identifier is its SQL name
-// when the token is a word or quoted identifier. Word reports whether it can be a keyword.
 type MigrationToken struct {
 	Start, End                 int
 	Identifier                 string
 	Word, String, DollarString bool
 }
 
-// MigrationTokens reads tokens with standard_conforming_strings on. Unlike scanSQL, it reports
-// the first lexical refusal: callers deriving facts from a migration must not use a partial read.
 func MigrationTokens(text string) ([]MigrationToken, error) {
 	var tokens []MigrationToken
 	at := lexSQL(text, true, func(t sqlToken) {

@@ -36,8 +36,6 @@ var rumClient = &http.Client{
 	},
 }
 
-// forwardRUM runs inside a write attempt, behind resolveWriteMountLogin, which has signed the
-// caller in and refused one it cannot, so an issuer refresh never runs as the attempt's work.
 func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 	intake := r.ctx.rumIntakeURL
 	if intake.Host == "" {

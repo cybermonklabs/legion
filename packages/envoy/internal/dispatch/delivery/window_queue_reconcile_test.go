@@ -542,7 +542,6 @@ type tornTx struct {
 	read *tornRead
 }
 
-// Conn exposes the wrapped connection to the census without bypassing the torn-read hook.
 func (t *tornTx) Conn() *pgx.Conn {
 	return store.InnerConnForTest(t.Tx)
 }

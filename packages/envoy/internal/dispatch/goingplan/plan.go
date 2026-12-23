@@ -126,16 +126,11 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	return plan, nil
 }
 
-// CheckProposal answers the refusal Build answers for proposal's count of changes or for the
-// arguments of one of its changes, which Build checks before it asks its backend anything; nil for
-// a proposal those checks accept.
 func CheckProposal(proposal agentwire.PlanProposal) error {
 	_, err := checkedInputs(proposal)
 	return err
 }
 
-// checkedInputs is proposal's changes as Build reads them, once their count and the arguments of
-// each pass Build's checks.
 func checkedInputs(proposal agentwire.PlanProposal) ([]proposalInput, error) {
 	if count := len(proposal.Changes); count < 1 || count > maxRows {
 		return nil, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)

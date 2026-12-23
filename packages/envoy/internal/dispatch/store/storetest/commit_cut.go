@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// CutAfterCommit opens a pool on database through a TCP proxy. It forwards COMMIT
-// but closes the client side before its answer can cross the proxy.
 func CutAfterCommit(t testing.TB, database *store.Store) *store.Pool {
 	t.Helper()
 	front, err := testport.ListenLoopback()
@@ -31,8 +29,6 @@ func CutAfterCommit(t testing.TB, database *store.Store) *store.Pool {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	var relays sync.WaitGroup
 	stopped := make(chan struct{})
-	// A separate connection per accepted socket keeps a pool's cancellations and health checks
-	// independent of the transaction whose COMMIT is being cut.
 	go func() {
 		defer close(stopped)
 		for {
@@ -42,7 +38,6 @@ func CutAfterCommit(t testing.TB, database *store.Store) *store.Pool {
 			}
 			relays.Go(func() {
 				defer client.Close()
-				// The dial target travels in the fixture's configuration, not in the proxy address.
 				cfg := database.Pool.Config().ConnConfig
 				address := net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port)))
 				server, err := cfg.DialFunc(ctx, "tcp", address)
@@ -137,7 +132,6 @@ func relayUntilCommit(client, server net.Conn) {
 			_ = client.Close()
 			answers.Unlock()
 			if err == nil && frame[0] == 'E' {
-				// The client can no longer send its Sync, so finish the extended exchange here.
 				_, _ = server.Write([]byte{'S', 0, 0, 0, 4})
 			}
 			return

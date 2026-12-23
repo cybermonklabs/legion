@@ -242,7 +242,6 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
-	// Each listening process can run the hook as soon as the notifications land.
 	store.AttemptFrom(ctx).RecordLaunch("test hook fanout")
 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {

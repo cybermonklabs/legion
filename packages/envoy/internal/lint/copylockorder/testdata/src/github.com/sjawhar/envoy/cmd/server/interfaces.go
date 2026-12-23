@@ -2,9 +2,6 @@ package main
 
 import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
-// settler and closer each embed pender, which declares Pend. A call of Pend on a settler or a
-// closer reaches the types that implement that interface, not every pender: docs.Pender, whose
-// Pend takes a pending row, is neither.
 type settler interface {
 	pender
 	Settle() error
@@ -15,7 +12,6 @@ type closer interface {
 	Close() error
 }
 
-// keen is a settler whose Pend takes a pending row; calm is a closer whose Pend takes nothing.
 type keen struct{}
 
 func (keen) Pend() error { return docs.MarkPending() }
@@ -40,11 +36,9 @@ func throughAnEmbeddingInterface(s settler) {
 
 func throughAnotherEmbeddingInterface(c closer) {
 	_ = c.Pend()
-	_ = docs.TakeCopyLock() // allowed: no closer takes a pending row in Pend
+	_ = docs.TakeCopyLock()
 }
 
-// stasher is implemented by box's instance alone: a generic type has a method set an interface
-// can hold only once it is instantiated.
 type stasher interface{ Stash() error }
 
 type box[T any] struct{ item T }

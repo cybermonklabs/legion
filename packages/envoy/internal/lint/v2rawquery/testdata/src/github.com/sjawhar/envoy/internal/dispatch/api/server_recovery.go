@@ -26,10 +26,9 @@ func (s *server) createUploadV2(handle recoveryHandle[uploadPoint]) http.Handler
 	}
 }
 
-// createUploadV1 is the factory of a /api/v1 route's binding, whose literal is a /api/v1 handler.
 func (s *server) createUploadV1(handle recoveryHandle[uploadPoint]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_ = r.FormValue("name") // allowed: a /api/v1 handler reads the raw query
+		_ = r.FormValue("name")
 	}
 }
 

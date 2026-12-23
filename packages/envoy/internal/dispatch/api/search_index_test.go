@@ -54,8 +54,6 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	explain := "explain (analyze, format json) execute " + prepared + "(" +
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
-	// The scan is a snapshot, which refuses EXECUTE of a prepared statement as a Write, so the
-	// explains go through the connection it wraps, as the prepare does.
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
 		if err := store.InnerConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {

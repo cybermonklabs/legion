@@ -709,7 +709,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey answers the keyed layer's refusal with the steps its point holds.
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *statusChangeRecovery, decodeErr error) {
 	if decodeErr != nil {
 		err = fmt.Errorf("read the recovery point of a status change: %w", decodeErr)

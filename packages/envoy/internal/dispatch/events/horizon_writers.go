@@ -4,10 +4,6 @@ func eventWritersFrom(locks, xmax string) string {
 	return eventWritersBeforeXmax + xmax + eventWritersBeforeLocks + locks + eventWritersAfterLocks
 }
 
-// eventWritersFrom's text around its two inputs. The production reads (StallHolderSQL,
-// oldestEventWriterSQL) join these with their inputs as constant expressions: the write guards
-// read a raw batch's or a raw read's text only where it is a compile-time constant
-// (internal/dispatch/api, TestEveryWriteTransactionComesFromTheType).
 const (
 	eventWritersBeforeXmax = `
 	next as materialized (
@@ -34,8 +30,6 @@ const (
 	)`
 )
 
-// The production inputs of eventWritersFrom: the live lock table, and the xmax of the statement's
-// own snapshot (stall diagnosis) or of the snapshot the observation took first (snapshot_bounds).
 const (
 	eventWritersLocks    = "pg_locks"
 	stallWritersXmax     = "pg_snapshot_xmax(pg_current_snapshot())"

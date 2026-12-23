@@ -390,7 +390,6 @@ func handlerSite() string {
 		case writing &&
 			strings.HasSuffix(previousFunction, ".(*server).refuseStatusChangeKey") &&
 			strings.Contains(frame.Function, ".bindRecoveryRoute["):
-			// bindRecoveryRoute's adapter passes refuseKeyed's refusal to refuseStatusChangeKey.
 		case writing:
 			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 			return function + ":" + strconv.Itoa(frame.Line)

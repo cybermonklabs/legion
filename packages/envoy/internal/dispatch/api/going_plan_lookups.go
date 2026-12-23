@@ -28,24 +28,15 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
-	// holders is what the plan call read about the holder of each claim it judged, by issue key,
-	// before its leased transaction (readPlanClaimHolders before the first build, then each claim a
-	// build left unjudged; fetchHolderLiveness asks the listener with nothing held); unjudged
-	// collects each claim this transaction found that no entry speaks for (build).
-	holders  map[string]planHolder
-	unjudged map[string]model.IssueClaim
+	holders    map[string]planHolder
+	unjudged   map[string]model.IssueClaim
 }
 
-// planHolder is what the plan call read about one claim's holder before its leased transaction:
-// the judgement, or the error the read of the holder's liveness answered.
 type planHolder struct {
 	judged judgement
 	err    error
 }
 
-// planClaimsUnjudged is what a build answers when every change of the plan passed but a claim's
-// holder is one the call holds no listener answer for: those claims, by issue key, whose holders
-// the call reads with nothing held before it builds the plan again.
 type planClaimsUnjudged struct {
 	claims map[string]model.IssueClaim
 }
@@ -54,9 +45,6 @@ func (planClaimsUnjudged) Error() string {
 	return "the plan's claims have holders the call has not read"
 }
 
-// build builds the proposal's plan (goingplan.Build). A change that fails answers its own error,
-// whatever claim before it went unjudged, so only a build whose every change passed answers
-// planClaimsUnjudged for the claims that did.
 func (b *planBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
 	plan, err := goingplan.Build(ctx, run, proposal, b)
 	if err == nil && len(b.unjudged) != 0 {
@@ -142,8 +130,6 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if change.Tool == "dispatch_claim" {
 			err := b.claimPermitted(issue, args.Release)
 			if errors.Is(err, errHolderUnjudged) {
-				// The build goes on to the plan's other changes, so one that fails answers before
-				// the call reads this holder (build).
 				b.unjudged[issue.Key] = *issue.Claim
 				return nil
 			}
@@ -208,12 +194,6 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 	return issue.Key, err
 }
 
-// claimPermitted judges a claim change of the plan against issue's claim as this transaction read
-// it. Only a holder the taking rule needs the listener's answer about is judged with what the call
-// read about that holder before the transaction (holders), and only while that read is still of
-// the holder the row names; a holder no entry speaks for is not judged here, since the listener is
-// asked only with nothing held: that is errHolderUnjudged. A claim let go since the read is judged
-// as it stands.
 func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
@@ -233,23 +213,10 @@ func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	return err
 }
 
-// planClaimRule is the taking rule a plan's claim change is judged by: a claim may be forced, and a
-// release by a credential that holds the person scope acts over any holder.
 func planClaimRule(credential *model.Credential, release bool) personRule {
 	return personRule{forcible: !release, override: release && credential.Holds(model.ScopePerson)}
 }
 
-// readPlanClaimHolders reads, with no transaction open, the claim of each issue a claim change of
-// proposal names, and what the listener answers about each holder the taking rule needs that for
-// (judgeHolder), once an issue, into holders, so the plan's first build already judges those
-// claims. It reads an issue through the build's own read (planBackend.issue), so it asks nothing
-// about an issue the person cannot see, and only for a proposal whose count of changes and
-// arguments Build accepts (goingplan.CheckProposal), so a call makes no more reads than a plan
-// holds changes. A failed listener read stops it, and each claim it did not reach, like a holder
-// that moves after its read, costs the call its one redo, whose read asks about every holder the
-// build left unjudged; a failed issue read fails the call. A reference the build refuses is left
-// for it to refuse; a closed issue is still read, and the build refuses a claim, not a release, of
-// it before it uses the read.
 func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
 	if goingplan.CheckProposal(proposal) != nil {
 		return nil
@@ -475,8 +442,6 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	return issue, nil
 }
 
-// planIssueKeys is the keys of the issues ref names (issueRefKeysOn), as q reads them; ref may be an
-// issue's dispatch:// reference.
 func (s *server) planIssueKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
 	if named, ok := text.ParseRef(ref, s.deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey

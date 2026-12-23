@@ -54,8 +54,6 @@ func TestDiffMatchesNormalizedTextAndRequiresWriteForUtility(t *testing.T) {
 	}
 }
 
-// The census is read from the whole tree under --texts, its subdirectories included, and a tree
-// that holds no text is refused: a run that read nothing would pass every text it never saw.
 func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -99,10 +97,6 @@ func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 	}
 }
 
-// A text no run observed carries its causes in a third column. The label reads such a line and
-// leaves the text's observed class empty, and a text that one file lists as unobserved and another
-// file's run observed keeps the class its observation gives, whichever of the two files the walk
-// reads first.
 func TestATextNoRunObservedIsLabelledWithNoObservedClass(t *testing.T) {
 	t.Parallel()
 	const (
@@ -142,11 +136,6 @@ func TestATextNoRunObservedIsLabelledWithNoObservedClass(t *testing.T) {
 	}
 }
 
-// A relation the observed transaction created is in no pg_class the census's own connection reads,
-// so its RowExclusiveLock comes back unresolved, with no name or kind. A zero-row INSERT into it
-// then holds that lock alone, and the label is Write, the class a write into any table would take.
-// The same lock with an empty kind and no mark labels the INSERT a Lock: the mark is what keeps
-// the census from understating the write.
 func TestAWriteIntoARelationTheTransactionCreatedIsLabelledWrite(t *testing.T) {
 	t.Parallel()
 	const insert = "insert into fresh select 1 where false"

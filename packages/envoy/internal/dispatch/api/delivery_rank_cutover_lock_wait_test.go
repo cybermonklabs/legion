@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The cutover runs in a transaction of the store's pool, as the startup announcer opens it. It
-// bounds its lock waits with a local lock_timeout and, once made, puts back the transaction's own,
-// so the announcer's statements after it wait as before. A cutover whose statement fails answers
-// that failure, and the rollback after it leaves the pool's sessions at their own lock_timeout.
 func TestTheDeliveryRankCutoverPutsBackItsTransactionsLockWait(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

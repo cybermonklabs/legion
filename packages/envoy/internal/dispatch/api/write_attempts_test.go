@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// serializationFailure passes a stand-in driver's refusal through the store's transaction,
-// so the runner tests can drive its response and clock without a database.
 func serializationFailure(r *http.Request) error {
 	return fmt.Errorf("write the row: %w", storetest.SerializationFailure(r.Context(), refusingAttemptTx{}))
 }
@@ -269,7 +267,6 @@ func attemptBody(t *testing.T, size int) (contentType string, data []byte) {
 }
 
 func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
-	// Not parallel: the test sets TMPDIR to observe just its request's spool files.
 	spoolDir := testtmp.Dir(t, "dispatch-keyed-body-1234567890")
 	t.Setenv("TMPDIR", spoolDir)
 	for _, name := range []string{"v1 JSON", "unkeyed JSON read partly", "v1 form", "v2 nested comment", "keyed v2 upload", "unkeyed spool removed", "route body limit"} {
@@ -453,10 +450,6 @@ func checkRetryBudget(t *testing.T) {
 	})
 }
 
-// A handler can commit after a read of its body failed, as one that decoded what it needs and
-// ignores the error of reading the rest does; a spill failure past keyedBodyInMemory can fail that
-// read. Once the attempt made something durable, its answer stands, as an unread remainder did
-// before attempts; an attempt that made nothing durable is answered the read's own refusal.
 func TestAWriteThatLandedKeepsItsAnswerWhenItsBodyReadFails(t *testing.T) {
 	t.Parallel()
 	for _, landed := range []bool{true, false} {
