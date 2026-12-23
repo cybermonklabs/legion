@@ -309,8 +309,8 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_test):
-    """Build a linked test binary and a separate coverage-instrumented fuzz binary."""
+def _entry_tests(name, entry, modules, archive, go_tests, compare_test):
+    """Build the linked entry tests and the comparison binaries."""
     lean_archive(
         name = name + "_archive",
         module = ":" + archive,
@@ -327,7 +327,13 @@ def _entry_tests(name, entry, modules, archive, go_test):
         name = name + "_go_tests",
         link = link,
         testonly = True,
-        tests = [go_test],
+        tests = go_tests,
+    )
+    lean_go_tests(
+        name = name + "_compare_go_tests",
+        link = link,
+        testonly = True,
+        tests = [compare_test],
     )
     fuzz_binary = name + "_fuzz_binary"
     lean_fuzz_binary(
@@ -336,15 +342,15 @@ def _entry_tests(name, entry, modules, archive, go_test):
         link = link,
         tags = ["manual"],
         testonly = True,
-        test = go_test,
+        test = compare_test,
     )
 
     # The archive the binaries link as well as the modules: the binaries reach it through :link,
     # which `bazel query` does not follow, so without it a change to a module only the archive
     # imports would select no test of the entry.
     linked = [":%s_archive" % name] + native.glob(["replay/step-agentsession/*"], allow_empty = True)
-    go_binary = name + "_go_tests"
-    _runner(name + "_test", ["entry", str(_ENTRY_DEADLINE)], entry, linked + [":" + module for module in modules], go_binary, _ENTRY_DEADLINE)
+    _runner(name + "_test", ["entry", str(_ENTRY_DEADLINE)], entry, linked + [":" + module for module in modules], name + "_go_tests", _ENTRY_DEADLINE)
+    go_binary = name + "_compare_go_tests"
     _runner(
         name + "_fixed_seed_test",
         # Bazel expands $, so double the regex pattern's anchor.
@@ -416,7 +422,7 @@ def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
         env = env,
     )
 
-def lean_cores(go_test):
+def lean_cores(go_tests, compare_test):
     """Declare the session Lake modules and their Go comparisons."""
     for module, imports in MODULES.items():
         lean_module(
@@ -432,6 +438,6 @@ def lean_cores(go_test):
         )
 
     entry = ENTRIES["step-agentsession"]
-    if native.package_relative_label(go_test).package != entry["fuzz_package"]:
-        fail("step-agentsession declares a fuzzer outside the linked test package")
-    _entry_tests("step_agentsession", "entries/step-agentsession.json", entry["modules"], entry["archive"], go_test)
+    if compare_test not in go_tests or native.package_relative_label(compare_test).package != entry["fuzz_package"]:
+        fail("step-agentsession must run its declared fuzzer's package in the entry and comparison tests")
+    _entry_tests("step_agentsession", "entries/step-agentsession.json", entry["modules"], entry["archive"], go_tests, compare_test)

@@ -72,7 +72,6 @@ for binary in "${binaries[@]}"; do
   directory=${binary%/*}
   package=${directory%/*}
   packages+=("${package#_main/}")
-  [ -d "$root/$package" ] && continue
   mkdir -p "$root/$package"
   tar -C "$TEST_SRCDIR/$package" -chf - --exclude="./${directory##*/}" . | tar -C "$root/$package" -xf -
 done

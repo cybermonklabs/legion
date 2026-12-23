@@ -111,7 +111,8 @@ instance : Wire Bool where
 `Init/Prelude.lean` declares `toByteArray`'s runtime function, `lean_string_to_utf8`, as taking the
 string owned, while the runtime only borrows it, so compiled code that reads the bytes with
 `toByteArray` never frees the string; `String.toUTF8` (`Init/Data/String/Defs.lean`) declares the
-same function borrowed. Lean 4.36 fixes the declaration (leanprover/lean4#15654). -/
+same function borrowed. Lean 4.36 fixes the declaration (leanprover/lean4#15654). leancopy's
+`TestLeanEncodeFreesStrings` fails on the leak. -/
 instance : Wire String where
   put s rest := putCount s.toUTF8.size (s.toUTF8.data.toList ++ rest)
   get bs := match getCount bs with

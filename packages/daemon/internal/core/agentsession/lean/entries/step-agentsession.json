@@ -28,7 +28,7 @@
     "archive": "Cores.AgentSession.Link"
   },
   "go": {
-    "packages": ["./internal/core/agentsession/leancopy"],
+    "packages": ["./internal/core/agentsession/leancopy/..."],
     "fuzz": {
       "package": "./internal/core/agentsession/leancopy",
       "target": "FuzzStepAgreesWithLean"

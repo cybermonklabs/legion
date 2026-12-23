@@ -27,7 +27,15 @@ filegroup(
     visibility = ["//packages/daemon/internal/core/agentsession/lean/leancores:__pkg__"],
 )
 
-lean_cores(go_test = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test")
+_COMPARE_TEST = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test"
+
+lean_cores(
+    go_tests = [
+        _COMPARE_TEST,
+        "//packages/daemon/internal/core/agentsession/leancopy/leanlink:leanlink_test",
+    ],
+    compare_test = _COMPARE_TEST,
+)
 
 harness_test(
     name = "entry_test_test",
