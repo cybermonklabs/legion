@@ -61,7 +61,7 @@ Supply these inputs in the run environment:
 | `ANALYSIS_ADJUDICATOR_MODEL`, `ANALYSIS_AUDIT_MODEL` | Two distinct `provider/model` names. Neither may be a discovery reader. |
 | `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker, needed only on the worker that calls Jev. |
 | `ANALYSIS_LINK_BASE` | HTTPS URL of the published private result directory. Omit for local links. |
-| `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY` | Optional label store and the signed-in reviewer whose labels count. Other reviewers do not count as the owner. |
+| `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY`, `ANALYSIS_REVIEW_BATCHES` | Optional label store, the signed-in reviewer whose labels count, and the review-batch receipts (required with a label store). Other reviewers do not count as the owner. |
 
 Where only a separate worker can use the Jev credential, run `--phase prepare` in the data pod.
 Stage its protected output for the Jev worker, run `--phase jev` there with the same window and output directory, then return `jev-results.jsonl` and `jev-calls.jsonl` to the data pod.

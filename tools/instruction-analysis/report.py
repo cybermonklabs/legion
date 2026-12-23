@@ -505,7 +505,7 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
                    replace=audit_path.exists())
     checks = list(read_rows(audit_path))
     reviews = review_effects(results, read_labels(args.page_labels), args.counted_identity,
-                             review_cases=read_review_cases(args.review_batches))
+                             review_cases=read_review_cases(args.review_batches) if args.page_labels else {})
     exclusions = {**inputs['exclusions'],
                   **{key: data.get(key, 0) for key in ('discovery_unknown', 'discovery_bad_citations', 'freeze_read_unknown')},
                   'page_labels_other_or_unsigned': reviews.other_or_unsigned,

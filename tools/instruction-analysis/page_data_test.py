@@ -84,6 +84,29 @@ class PageDataTest(unittest.TestCase):
             'dataset': 'fixture-week', 'week_start': '2026-01-05', 'seed': 7,
             'cases': [{'case_id': 'case1', 'sample_commit': 'rev1'}, {'case_id': 'case2', 'sample_commit': 'rev2'}]})
 
+    def test_export_checks_the_receipt_path_before_it_writes_the_packet(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        import export
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_rows(root / 'episodes.jsonl', [episode(i) for i in range(2)])
+            write_rows(root / 'labels.jsonl', [proposal(i) for i in range(2)])
+            (root / 'dangling.json').symlink_to(root / 'nowhere.json')
+            for receipt, output in ((root / 'dangling.json', root / 'a.eval'), (root / 'same.eval', root / 'same.eval')):
+                args = Namespace(input=root, output=output, receipt=receipt, dataset='fixture-week',
+                                 week_start=date(2026, 1, 5), seed=7)
+                with self.subTest(receipt=receipt.name), patch('export.write_packet') as write:
+                    self.assertEqual(export.run(args), 2)
+                    write.assert_not_called()
+            args = Namespace(input=root, output=root / 'b.eval', receipt=root / 'b.json', dataset='fixture-week',
+                             week_start=date(2026, 1, 5), seed=7)
+            with patch('export.write_packet') as write:
+                self.assertEqual(export.run(args), 0)
+            write.assert_called_once()
+            self.assertEqual((root / 'b.json').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(len(json.loads((root / 'b.json').read_text())['cases']), 2)
+
     def test_only_current_signed_disagreements_change_counts(self):
         import labels
         import report

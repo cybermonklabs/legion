@@ -249,14 +249,19 @@ def configure(parser):
 
 
 def run(args):
+    # The receipt carries the private packet's case IDs and revisions.
+    os.umask(0o077)
     try:
+        # A receipt that cannot be written must stop the export before the packet exists.
+        if os.path.lexists(args.receipt):
+            raise ValueError(f'{args.receipt} exists')
+        if os.path.abspath(args.receipt) == os.path.abspath(args.output):
+            raise ValueError('--receipt and --output must name different files')
         batch = weekly_batch(read_rows(args.input / 'episodes.jsonl'), read_rows(args.input / 'labels.jsonl'),
                              args.week_start, seed=args.seed)
         packet = build_packet(batch, args.dataset)
         packet['eval']['metadata']['review_batch'] = {'week_start': args.week_start.isoformat(), 'seed': args.seed}
         receipt = review_receipt(packet, args.week_start, args.seed)
-        if args.receipt.exists():
-            raise ValueError(f'{args.receipt} exists')
         write_packet(args.output, packet)
         write_json(args.receipt, receipt)
     except (ValueError, OSError, SourceError) as exc:
