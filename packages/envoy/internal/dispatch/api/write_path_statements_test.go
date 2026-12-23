@@ -54,16 +54,17 @@ type writePathCount struct {
 // every row (viewerSeesEveryRow). The creates' near-copy gate reads the projects its creator may
 // read the same way (createIssueFrom, through callerViewer), so each create is one more below. A
 // resolve sent inside a transaction is no gate's: it is the read of what the caller sees that a
-// snapshot holds its rows to (snapshotViewerOf), which the creates' related check makes in its
-// keyword stage's transaction once it has picked a term, and it counts as a statement and a round
-// trip of the write's own; that read raised each create's row by one of each. Each task of the
-// write path that changes a write lowers its row here in its own pull request, which states the
-// counts before and after.
+// snapshot holds its rows to (snapshotViewerOf), which the creates' related check makes first in
+// its keyword stage's transaction, and it counts as a statement and a round trip of the write's
+// own; that read raised each create's row by one of each. The check's term pick reads in that
+// same transaction (relatedKeywordSearch), so it sends no begin and no rollback of its own. Each
+// task of the write path that changes a write lowers its row here in its own pull request, which
+// states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {51, 74},
-		"create-spec":    {56, 91},
+		"create-title":   {49, 72},
+		"create-spec":    {54, 89},
 		"comment":        {11, 37},
 		"ask-reply":      {11, 36},
 		"answer":         {11, 35},

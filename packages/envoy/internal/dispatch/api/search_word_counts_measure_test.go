@@ -327,9 +327,9 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // load writes in (keptCountsMeasuredProjects), as TestRelatedTermsPickTimingOnTheSeededDatabase
 // reads them (relatedPickCreate.read: the gate's read with its scoring statement and key-word read,
 // its ancestor read, the check as the create runs it with its meaning stage, and apart each pick,
-// the check's keyword legs and its work after its choice, each timed), then sends a step of
-// near-copy creates of an issue the worker has not taken to the largest project through the
-// server (keptCountsLoad.nearCopies). Each step prints the queued items by project and kind
+// the check's keyword stage, its pick included, and its work after its choice, each timed), then
+// sends a step of near-copy creates of an issue the worker has not taken to the largest project
+// through the server (keptCountsLoad.nearCopies). Each step prints the queued items by project and kind
 // (logKeptCountsQueued), each project's table, and the statements each project's creates sent,
 // the pick's read of the queued items' keys and its set statement over the kept counts among them
 // (keptCountsStatementTable); at each backlog of keptCountsBacklogExplained it prints the plans of
@@ -1270,7 +1270,7 @@ func logKeptCountsCurve(t *testing.T, curve []keptCountsBacklogPoint) {
 		{"gate score", func(r relatedPickReading) (time.Duration, bool) { return r.gateScore, r.gateScored }},
 		{"gate keys", func(r relatedPickReading) (time.Duration, bool) { return r.gateKeys, r.gateKeyed }},
 		{"ancestors", func(r relatedPickReading) (time.Duration, bool) { return r.ancestors, r.parented }},
-		{"keyword legs", func(r relatedPickReading) (time.Duration, bool) { return r.keyword, r.keywordRan }},
+		{"keyword stage", func(r relatedPickReading) (time.Duration, bool) { return r.keyword, true }},
 		{"fill", func(r relatedPickReading) (time.Duration, bool) { return r.fill, true }},
 		{"gate read", func(r relatedPickReading) (time.Duration, bool) { return r.gateRead, true }},
 		{"gate + keyword half", func(r relatedPickReading) (time.Duration, bool) { return r.gateRead + r.keywordHalf(), true }},

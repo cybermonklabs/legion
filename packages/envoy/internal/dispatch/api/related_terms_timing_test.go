@@ -85,11 +85,12 @@ select i.key, i.title, coalesce(v.markdown, ''), i.created_by::text, coalesce(i.
 // gate (startRelatedEmbedding) and under the write's deadline on its meaning half
 // (writeMeaningDeadline), with its embedding call, its keyword and meaning stages as its record
 // holds them, and its keyword_matches, keyword and meaning statements. Then, apart, on pages that
-// check has just read: the check's pick, its keyword legs over that pick (relatedKeywordSearch) and
-// their two statements, and its work after its choice (fillRelatedItems); and the gate's pick
-// alone. It prints p50, p95, p99 and the slowest of each, each p95 and p99 also as a share of
-// R5's, of the two picks of a create, of the check's keyword half summed from those parts, and of
-// each create's gate and check together as the create runs them, which it holds to
+// check has just read: the check's pick; its keyword stage (relatedKeywordSearch), which picks
+// again in its own transaction, and that stage's two statements; its work after its choice
+// (fillRelatedItems); and the gate's pick alone. It prints p50, p95, p99 and the slowest of each,
+// each p95 and p99 also as a share of R5's, of the two picks of a create, of the check's keyword
+// half summed from its keyword stage and its work after its choice, and of each create's gate and
+// check together as the create runs them, which it holds to
 // relatedCreateBudgetP95 and relatedCreateBudgetP99, with how each check answered. The ancestor
 // read comes before the gate and is no part of the gate's time that a create's access-log line
 // reports, so it is printed apart and summed into nothing. The measurement writes nothing: a
@@ -528,9 +529,10 @@ func relatedTimingServer(database *store.Store, embedder *relatedPacedEmbedder) 
 // relatedPickReading is one create's times, with what the check's pick read: N, the text's
 // lexemes and the terms it chose. Each flag says a step ran: parented the ancestor read, for a
 // create with a parent; gateKeyed and gateScored the gate's key-word read and scoring statement,
-// which a read its bound ended may not have reached; keywordRan the check's keyword legs and
-// their two statements, read apart (keywordMatches and keywordStatement), which a pick that chose
-// no term sends none of. gateCut is a gate read the measurement's bound ended.
+// which a read its bound ended may not have reached; keywordRan the two statements of the check's
+// keyword stage read apart (keywordMatches and keywordStatement), which a stage whose pick chose
+// no term sends neither of; the stage itself (keyword) runs for every create. gateCut is a gate
+// read the measurement's bound ended.
 //
 // checkRun is the check as the create ran it (runRelatedCheck), and checkAnswer how it answered:
 // its outcome, its search and its reason. embedCall is its embedding call, from the call to its
@@ -556,9 +558,9 @@ type relatedPickReading struct {
 	sent                                        map[relatedSentKey]relatedSentStatement
 }
 
-// keywordHalf is the check's keyword half summed from its parts read apart: the check's pick, its
-// keyword legs and its work after its choice.
-func (r relatedPickReading) keywordHalf() time.Duration { return r.checkPick + r.keyword + r.fill }
+// keywordHalf is the check's keyword half summed from its parts read apart: the check's keyword
+// stage, its pick included, and its work after its choice.
+func (r relatedPickReading) keywordHalf() time.Duration { return r.keyword + r.fill }
 
 // together is what the create waits on for both steps: the gate's whole read and the check as the
 // create ran it.
@@ -582,11 +584,11 @@ func relatedStageTime(ms *int) (time.Duration, bool) {
 
 // read times one create's steps in the order the create runs them: its embedding started first,
 // as a create starts it once its request is read, then the ancestor read, the gate's read and the
-// check on that embedding; then, apart, the check's pick, its keyword legs and its work after its
-// choice, and the gate's pick alone last. The gate's read takes nearCopyGateBound rather than
-// production's duplicateGateTimeout, so a read past production's bound is timed whole rather than
-// cut; a read past nearCopyGateBound is ended there and counted (gateCut), and every other failure
-// of a step fails the test.
+// check on that embedding; then, apart, the check's pick, its keyword stage, which picks again,
+// and its work after its choice, and the gate's pick alone last. The gate's read takes
+// nearCopyGateBound rather than production's duplicateGateTimeout, so a read past production's
+// bound is timed whole rather than cut; a read past nearCopyGateBound is ended there and counted
+// (gateCut), and every other failure of a step fails the test.
 func (create relatedPickCreate) read(
 	t *testing.T, ctx context.Context, srv *server, clock *relatedStatementClock, project string, index int,
 ) relatedPickReading {
@@ -626,7 +628,7 @@ func (create relatedPickCreate) read(
 
 	run := input
 	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
-	// The check and its keyword legs below run past every route, so their context is given the
+	// The check and its keyword stage below run past every route, so their context is given the
 	// viewer each of their transactions reads (snapshotViewerOf), held for no credential.
 	checked := withHeldViewer(ctx, create.viewer)
 	started = time.Now()
@@ -654,21 +656,19 @@ func (create relatedPickCreate) read(
 		t.Fatalf("the check's pick for %s: %v", create.key, err)
 	}
 	reading.items, reading.lexemes, reading.terms = picked.Items, picked.TextLexemes, len(picked.Terms)
-	var results []displaymodel.SearchResult
-	if !picked.NoLexemes && len(picked.Terms) > 0 {
-		started = time.Now()
-		response, err := srv.relatedKeywordSearch(checked, project, picked, input.excluded(), false, func(relatedMatches, error) {})
-		reading.keyword, reading.keywordRan = time.Since(started), true
-		if err != nil {
-			t.Fatalf("the check's keyword legs for %s: %v", create.key, err)
-		}
-		statements, _ := clock.take()
-		reading.keywordMatches, _ = relatedStepOf(statements, relatedStepMatches)
-		reading.keywordStatement, _ = relatedStepOf(statements, relatedStepKeyword)
-		results = response.Results
-	}
 	started = time.Now()
-	srv.fillRelatedItems(ctx, input, results, &displaymodel.Suggestions{})
+	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
+	response, err := srv.relatedKeywordSearch(checked, project, input.text, input.title, relatedExclusion{issueKey: create.key},
+		input.excluded(), false, pick)
+	reading.keyword = time.Since(started)
+	if err != nil {
+		t.Fatalf("the check's keyword stage for %s: %v", create.key, err)
+	}
+	statements, _ = clock.take()
+	reading.keywordMatches, reading.keywordRan = relatedStepOf(statements, relatedStepMatches)
+	reading.keywordStatement, _ = relatedStepOf(statements, relatedStepKeyword)
+	started = time.Now()
+	srv.fillRelatedItems(ctx, input, response.Results, &displaymodel.Suggestions{})
 	reading.fill = time.Since(started)
 
 	started = time.Now()
@@ -766,13 +766,13 @@ func logRelatedPickTimings(t *testing.T, pass string, readings []relatedPickRead
 		{"the gate's pick, as the creator, apart", func(r relatedPickReading) (time.Duration, bool) { return r.gatePick, true }},
 		{"the check's pick, as nobody, apart", func(r relatedPickReading) (time.Duration, bool) { return r.checkPick, true }},
 		{"a create's two picks", func(r relatedPickReading) (time.Duration, bool) { return r.gatePick + r.checkPick, true }},
-		{"the check's keyword legs, apart: its keyword_matches and keyword statements", func(r relatedPickReading) (time.Duration, bool) {
-			return r.keyword, r.keywordRan
+		{"the check's keyword stage, apart: its pick, keyword_matches and keyword statements in one transaction", func(r relatedPickReading) (time.Duration, bool) {
+			return r.keyword, true
 		}},
 		{relatedStepMatches + ", apart", func(r relatedPickReading) (time.Duration, bool) { return r.keywordMatches, r.keywordRan }},
 		{relatedStepKeyword + ", apart", func(r relatedPickReading) (time.Duration, bool) { return r.keywordStatement, r.keywordRan }},
 		{"the check's work after its choice (fillRelatedItems), apart", func(r relatedPickReading) (time.Duration, bool) { return r.fill, true }},
-		{"the check's keyword half: its pick, legs and work after its choice, summed", func(r relatedPickReading) (time.Duration, bool) {
+		{"the check's keyword half: its keyword stage and its work after its choice, summed", func(r relatedPickReading) (time.Duration, bool) {
 			return r.keywordHalf(), true
 		}},
 		{"a create's gate and the check's keyword half, summed", func(r relatedPickReading) (time.Duration, bool) {
@@ -1101,7 +1101,7 @@ func explainRelatedSenders(
 		name := fmt.Sprintf("%s (%s) as %s of %s of the %d warm creates that sent it, %s, sent it", statement.name, statement.variant, check,
 			names[index], len(senders), create.key)
 		t.Logf("%s: its gate and check together took %v; the gate's whole read %v, its scoring statement %v; the check as the create ran it %v, "+
-			"its meaning statement %v; the check's keyword legs apart %v, their keyword statement %v",
+			"its meaning statement %v; the check's keyword stage apart %v, its keyword statement %v",
 			name, relatedTimingRound(reading.together()), relatedTimingRound(reading.gateRead), relatedTimingRound(reading.gateScore),
 			relatedTimingRound(reading.checkRun), relatedTimingRound(reading.runMeaning), relatedTimingRound(reading.keyword),
 			relatedTimingRound(reading.keywordStatement))

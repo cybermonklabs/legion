@@ -683,27 +683,21 @@ func TestRecallStagePairStagesAndRestoresTheTargetsText(t *testing.T) {
 	}
 }
 
-// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words,
-// read after the drain of search_items_queue the check makes first on a server that runs no
-// search items worker, so the pick and the keyword statement after it (recallNewSearch) read
-// every write committed before them.
-func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
+// recallStageOne runs the check's stage 1 (relatedKeywordSearch), after the drain of
+// search_items_queue the check makes first on a server that runs no search items worker, so its
+// reads see every write committed before them: the text's rarest words, picked in its
+// transaction, the match of those words and the keyword statement over its rows, leaving nothing
+// out, since the rank of every item is what is measured. It answers the words it picked and the
+// statement's rows, none where it picked no word. It runs past every route, so its context is
+// given the viewer its transaction reads (snapshotViewerOf), held for no credential.
+func recallStageOne(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, []displaymodel.SearchResult, error) {
 	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
-		return relatedTerms{}, err
+		return relatedTerms{}, nil, err
 	}
-	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, model.Actor{}, everyProjectViewer, dropUnheldTerms)
-}
-
-// recallNewSearch runs the check's stage 1 reads over the picked terms (relatedKeywordSearch): the
-// match of the terms and the keyword statement over its rows, leaving nothing out, since the rank
-// of every item is what is measured; nothing when no term was picked. It runs past every route, so
-// its context is given the viewer its transaction reads (snapshotViewerOf), held for no credential.
-func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]displaymodel.SearchResult, error) {
-	if picked.NoLexemes || len(picked.Terms) == 0 {
-		return nil, nil
-	}
-	response, err := srv.relatedKeywordSearch(withHeldViewer(ctx, everyProjectViewer), project, picked, nil, false, func(relatedMatches, error) {})
-	return response.Results, err
+	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
+	response, err := srv.relatedKeywordSearch(withHeldViewer(ctx, everyProjectViewer), project, text, title,
+		relatedExclusion{issueKey: exclude}, nil, false, pick)
+	return pick.terms, response.Results, err
 }
 
 // recallRank is the 1-based position of the target's first item (the issue, its spec or anything
@@ -890,20 +884,18 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	for _, pair := range corpus.pairs {
 		restore := recallStagePair(t, database, corpus, pair)
 		text := corpus.queryText(pair)
-		picked, err := recallPick(ctx, srv, corpus.project, text, corpus.queryTitle(pair), pair.Query)
-		if err != nil {
-			t.Fatalf("pick terms for %s: %v", pair.Query, err)
-		}
 		searches := make([][]displaymodel.SearchResult, len(rankings))
+		picked, head, err := recallStageOne(ctx, srv, corpus.project, text, corpus.queryTitle(pair), pair.Query)
+		if err != nil {
+			t.Fatalf("the check's stage 1 for %s: %v", pair.Query, err)
+		}
+		searches[headQuery] = head
 		var oldErr error
 		if searches[oldQuery], oldErr = recallOldSearch(ctx, srv, corpus.project, text); oldErr != nil {
 			unanswered++
 			if corpus.issues[pair.Target].Status != "done" {
 				unansweredOpen++
 			}
-		}
-		if searches[headQuery], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
-			t.Fatalf("the check's keyword query for %s: %v", pair.Query, err)
 		}
 		if searches[mainRanking], err = recallMainSearch(ctx, srv, corpus.project, picked); err != nil {
 			t.Fatalf("main's ranking for %s: %v", pair.Query, err)
@@ -1058,15 +1050,10 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 		{timed + "'s title and spec", issue.Title + "\n" + issue.Spec, issue.Title, timed},
 		{"a 10,000-word spec", long.String(), title, corpus.project + "-0"},
 	} {
-		stageOne := func() ([]displaymodel.SearchResult, relatedTerms, error) {
-			picked, err := recallPick(ctx, srv, corpus.project, run.text, run.title, run.exclude)
-			if err != nil {
-				return nil, picked, err
-			}
-			results, err := recallNewSearch(ctx, srv, corpus.project, picked)
-			return results, picked, err
+		stageOne := func() (relatedTerms, []displaymodel.SearchResult, error) {
+			return recallStageOne(ctx, srv, corpus.project, run.text, run.title, run.exclude)
 		}
-		results, picked, err := stageOne()
+		picked, results, err := stageOne()
 		if err != nil {
 			t.Fatalf("stage 1 for %s: %v", run.name, err)
 		}

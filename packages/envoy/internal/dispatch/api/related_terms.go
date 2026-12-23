@@ -630,8 +630,8 @@ select l.lexeme, (
 // relatedTermReadOptions is the transaction a pick reads its counts in: read-only and repeatable
 // read, so that the queued items' keys, the live rows rebuilt for the keys its process holds no
 // row of, the kept counts and the queue are read as of one moment (readRelatedTermCounts). The
-// near-copy gate's read opens its transaction with them too (readDuplicateCandidates), and the
-// gate's pick reads in it.
+// near-copy gate's read (readDuplicateCandidates) and the related-item check's stage 1
+// (relatedKeywordSearch) open their transactions with them too, and each one's pick reads in it.
 var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // relatedTermPickedOf is the lexemes of $1 that a row holds, as an array, where lexemes is the
@@ -817,17 +817,18 @@ const (
 // df is how many rows of the project the reader may be given hold it and N how many such rows
 // hold a word at all, read from the counts the database keeps (readRelatedTermCounts), never from
 // search_term_stats, which is the release before's. The reader is who under viewer's projects:
-// the related-item check reads as nobody under its caller's, and the near-copy gate as its
-// creator. It keeps at most relatedTermLimit lexemes by score, ties by lower df then lexeme, and
-// drops a lexeme in more than a tenth of the project (past relatedCommonFloor), numbers and hashes
-// (relatedNoise), and one no row holds where drop says so (dropUnheldTerms, priceUnheldTerms); a
-// lexeme whose df would take the summed df past relatedMatchBudget is skipped, and the next by
-// score is weighed in its place. The excluded owner's items count toward no df. Each chosen
-// term's surface is read from title alone (relatedTermsSQL).
+// the related-item check reads as nobody under its caller's, as its stage 1 reads them in the
+// transaction it picks in (relatedKeywordSearch), and the near-copy gate as its creator. It keeps
+// at most relatedTermLimit lexemes by score, ties by lower df then lexeme, and drops a lexeme in
+// more than a tenth of the project (past relatedCommonFloor), numbers and hashes (relatedNoise),
+// and one no row holds where drop says so (dropUnheldTerms, priceUnheldTerms); a lexeme whose df
+// would take the summed df past relatedMatchBudget is skipped, and the next by score is weighed in
+// its place. The excluded owner's items count toward no df. Each chosen term's surface is read
+// from title alone (relatedTermsSQL).
 //
-// A q that is a transaction is the near-copy gate's read, which is read-only and repeatable read
-// (relatedTermReadOptions); the counts are read in it. Any other q is a pool, on which the counts
-// are read in a transaction of their own.
+// A q that is a transaction is the near-copy gate's read or the related-item check's stage 1, each
+// read-only and repeatable read (relatedTermReadOptions); the counts are read in it. Any other q
+// is a pool, on which the counts are read in a transaction of their own.
 func (s *server) pickRelatedTerms(
 	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer, drop bool,
@@ -945,9 +946,10 @@ func (s *server) readRelatedTermCounts(
 }
 
 // beginRelatedTermRead answers the transaction a pick reads its counts in and what ends it: q
-// itself where it is a transaction, the near-copy gate's, which its caller ends; on a pool, a
-// transaction of the pick's own (relatedTermReadOptions), rolled back on a context of its own, as
-// the gate's read is (readRollbackBound), since the pick's context can have ended under it.
+// itself where it is a transaction, the near-copy gate's or the related-item check's stage 1's,
+// which its caller ends; on a pool, a transaction of the pick's own (relatedTermReadOptions),
+// rolled back on a context of its own, as the gate's read is (readRollbackBound), since the pick's
+// context can have ended under it.
 func beginRelatedTermRead(ctx context.Context, q queryer) (pgx.Tx, func(), error) {
 	if tx, ok := q.(pgx.Tx); ok {
 		return tx, func() {}, nil

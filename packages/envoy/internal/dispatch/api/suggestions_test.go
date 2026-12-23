@@ -301,7 +301,10 @@ func suggestionsBehindLock(
 
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
+		// The check runs past every route, so its context is given the viewer its keyword stage
+		// reads before its pick (snapshotViewerOf), held for no credential.
+		answered <- srv.relatedCheck(withHeldViewer(context.Background(), everyProjectViewer),
+			relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	// The wait ends on one of two facts: the call's backend queued behind the lock, which takes
 	// milliseconds, or the call's answer arriving first, which fails the row; the call's allowance

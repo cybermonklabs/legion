@@ -341,9 +341,9 @@ type relatedInput struct {
 	// (wantsDisplayTrees), and a write's own check leaves it false and computes no tree.
 	trees bool
 	// viewer resolves what the check's caller may read under the check's allowance; a failed or
-	// timed-out read makes no check. The pick's counts are held to it (pickRelatedTerms). No search
-	// statement binds it: each binds the grants its own transaction reads for the caller the
-	// check's context carries (snapshotViewerOf, in relatedKeywordSearch, relatedMeaningSearch and
+	// timed-out read makes no check. No read of the check binds it: stage 1's pick and match and
+	// each search statement bind the grants their own transaction reads for the caller the check's
+	// context carries (snapshotViewerOf, in relatedKeywordSearch, relatedMeaningSearch and
 	// relatedOtherProjects), so the rows each reads are held to the grants of the snapshot it reads
 	// them in.
 	viewer func(context.Context) (model.Viewer, error)
@@ -463,8 +463,9 @@ type relatedRecord struct {
 	totalMS   int
 }
 
-// relatedStage is one search stage's answer and how long it took from the stages' start (stage 1
-// starts with the term selection, stage 2 with the embedding, both at once).
+// relatedStage is one search stage's answer and how long it took from the stages' start, which
+// is both stages' own: stage 1's time holds the drain and the term selection, which it makes in
+// its own transaction, and stage 2's holds the embedding.
 type relatedStage struct {
 	response displaymodel.SearchResponse
 	err      error
@@ -482,6 +483,11 @@ type relatedStage struct {
 	// keywordsFailed says stage 2 answered with no keyword rows because stage 1's match failed
 	// (relatedPick.matchErr), so its answer ranks by meaning alone.
 	keywordsFailed bool
+	// viewer is what stage 2's own transaction read of what the caller sees (relatedMeaningSearch),
+	// which the check holds the cross-project leg's answer to (otherProjects): the leg read the
+	// caller's grants in a transaction of its own, which may have read them before the caller lost
+	// a project.
+	viewer model.Viewer
 }
 
 // relatedPick is stage 1's term selection and match as the check and stage 2 both read them:
@@ -499,6 +505,16 @@ type relatedPick struct {
 	matchErr error
 }
 
+// chose sets the terms and closes ready. A pick that failed, found no lexeme or chose no term has
+// no match to read, so it closes matched as well.
+func (pick *relatedPick) chose(terms relatedTerms, err error) {
+	pick.terms, pick.err = terms, err
+	close(pick.ready)
+	if err != nil || len(terms.Terms) == 0 {
+		pick.found(relatedMatches{}, nil)
+	}
+}
+
 // found sets the match and closes matched.
 func (pick *relatedPick) found(matches relatedMatches, err error) {
 	pick.matches, pick.matchErr = matches, err
@@ -510,12 +526,13 @@ func (pick *relatedPick) found(matches relatedMatches, err error) {
 // not do, it says in the result. It waits at most relatedAllowance.
 //
 // It resolves the project when the input does not name it, then starts two things at once: stage
-// 1, which picks the text's rarest words (pickRelatedTerms), reads the rows of the project they
-// match once (relatedMatchKeywords) and runs search's keyword query over those rows, and, when an
-// embedder is configured and keywords alone were not asked for, stage 2, which takes the text's
-// embedding (the write's own, started with its request, where it has one) and runs search's
-// meaning query over the rows stage 1 matched, which fuses the same keyword arms with the nearest
-// vectors. Stage 2's answer is the result, searched by meaning and keywords, where it comes within
+// 1, which, in one transaction, reads what the caller sees, picks the text's rarest words under
+// that read (pickRelatedTerms), reads the rows of the project they match once
+// (relatedMatchKeywords) and runs search's keyword query over those rows, and, when an embedder is
+// configured and keywords alone were not asked for, stage 2, which takes the text's embedding (the
+// write's own, started with its request, where it has one) and runs search's meaning query over
+// the rows stage 1 matched, which fuses the same keyword arms with the nearest vectors. Stage 2's
+// answer is the result, searched by meaning and keywords, where it comes within
 // relatedMeaningAllowance, or, for a write's check, by the write's deadline (input.meaningBy) or
 // before stage 1 answers where that is later; otherwise stage 1's is, searched by keywords only,
 // with the reason, and stage 2 stops. Where stage 1's match fails, stage 2 still answers, from no
@@ -640,25 +657,13 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
+		var stage relatedStage
 		// Where no search items worker runs, the queue is drained first, as the worker would, so
 		// the pick and both stages read every write committed before the check.
-		pick.err = s.drainSearchItemsBeforeSearch(keywordCtx)
-		if pick.err == nil {
-			pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion,
-				model.Actor{}, viewer, dropUnheldTerms)
-		}
-		close(pick.ready)
-		stage := relatedStage{err: pick.err}
-		switch {
-		case pick.err != nil || pick.terms.NoLexemes:
-			pick.found(relatedMatches{}, nil)
-		case len(pick.terms.Terms) == 0:
-			// Every lexeme was dropped (too common, noise, or held by the source alone): no
-			// keyword matches anything, so there is no query to run.
-			pick.found(relatedMatches{}, nil)
-			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
-		default:
-			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, pick.terms, excluded, input.trees, pick.found)
+		if stage.err = s.drainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+			pick.chose(relatedTerms{}, stage.err)
+		} else {
+			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.text, input.title, exclusion, excluded, input.trees, pick)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -774,7 +779,9 @@ func (s *server) runRelatedCheck(
 	// meaning stage, that wait with it (D7). A write's check waits for the leg no later than its
 	// deadline, which meaningWait carries.
 	if answered && answer.cross != nil {
-		answer.otherProjects = s.awaitCrossProject(meaningWait, answer.cross)
+		answer.otherProjects = slices.DeleteFunc(s.awaitCrossProject(meaningWait, answer.cross), func(result displaymodel.SearchResult) bool {
+			return !viewerReads(answer.viewer, result.Owner.Project)
+		})
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
@@ -947,11 +954,11 @@ func (s *server) relatedMeaningStage(
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
 	}
-	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, pick.matches, vector, excluded, trees)
+	response, granted, err := s.relatedMeaningSearch(ctx, project, pick.terms, pick.matches, vector, excluded, trees)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
-	return relatedStage{response: response, cross: cross, keywordsFailed: pick.matchErr != nil}
+	return relatedStage{response: response, cross: cross, keywordsFailed: pick.matchErr != nil, viewer: granted}
 }
 
 // crossProjectDropReason says why a cross-project leg that ended with err offers nothing: it never
@@ -1037,37 +1044,50 @@ func awaitRelatedMeaning(
 }
 
 // relatedKeywordSearch is stage 1's reads, in a read-only transaction of its own, which it rolls
-// back: the match of picked (relatedMatchKeywords), whose rows, or the error it ended with, it
-// hands to found before it reads on, so that stage 2 reads the same rows without matching them
-// again, and then the check's keyword statement over those rows. found is called once on every
-// path. Search's builders compose relatedKeywordStatement's text, so the keyed-write guard
-// (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in this
-// transaction instead, and a transaction that is rolled back takes no commit step, so it marks no
-// Idempotency-Key. trees is relatedInput.trees.
+// back: the pick of text's terms (pickRelatedTerms), which it hands to pick (relatedPick.chose),
+// then the match of those terms (relatedMatchKeywords), whose rows, or the error it ended with, it
+// hands to pick (relatedPick.found) before it reads on, so that stage 2 reads the same rows
+// without matching them again, and then the check's keyword statement over those rows. pick's
+// ready and matched are closed once each on every path. text, title and exclusion are what
+// pickRelatedTerms reads; excluded and trees are relatedInput's. Search's builders compose
+// relatedKeywordStatement's text, so the keyed-write guard (keyed_write_guard_test.go) cannot read
+// it where it is sent; Postgres refuses any write in this transaction instead, and a transaction
+// that is rolled back takes no commit step, so it marks no Idempotency-Key.
 //
-// The match and the statement bind what the check's caller sees read first in this transaction
-// (snapshotViewerOf), as the meaning stage's statement does (relatedMeaningSearch), never the read
-// the check made before it began (relatedInput.viewer). The transaction is REPEATABLE READ so the
-// read, the match and the statement read one snapshot, and a project the caller lost between them
-// answers no row of it; under READ COMMITTED each would take a snapshot of its own. It is read
-// only, so it meets no serialization failure.
+// The pick, the match and the statement bind what the check's caller sees read first in this
+// transaction (snapshotViewerOf), as the meaning stage's statement does (relatedMeaningSearch),
+// never the read the check made before it began (relatedInput.viewer), so a project the caller
+// lost before this read lends no word to the pick. The transaction is REPEATABLE READ so the
+// read, the pick, the match and the statement read one snapshot, and a project the caller lost
+// between them answers no row of it; under READ COMMITTED each would take a snapshot of its own.
+// It is read only, so it meets no serialization failure.
 func (s *server) relatedKeywordSearch(
-	ctx context.Context, project string, picked relatedTerms, excluded []string, trees bool,
-	found func(relatedMatches, error),
+	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
+	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
 	if err != nil {
-		found(relatedMatches{}, err)
+		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		found(relatedMatches{}, err)
+		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
+	picked, err := s.pickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	pick.chose(picked, err)
+	switch {
+	case err != nil:
+		return displaymodel.SearchResponse{}, err
+	case len(picked.Terms) == 0:
+		// The text holds no lexeme, or every one was dropped (too common, noise, or held by the
+		// source alone): no keyword matches anything, so there is no query to run.
+		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
+	}
 	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
-	found(matches, err)
+	pick.found(matches, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -1151,30 +1171,37 @@ func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTe
 // check's project, under the lock and graph check search's own arms take (runMeaningSearch). The
 // reach and the statement bind what the check's caller sees read first in this transaction
 // (snapshotViewerOf; beginSearchScan says why), never the read the check made before it began
-// (relatedInput.viewer); the keyword arms read matches, the rows stage 1 matched, which its own
-// transaction held to the grants it read (relatedKeywordSearch).
+// (relatedInput.viewer), and it answers that read with the response. The keyword arms read
+// matches, the rows stage 1 matched under the grants its own transaction read
+// (relatedKeywordSearch), and test no access of their own.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
-) (displaymodel.SearchResponse, error) {
+) (displaymodel.SearchResponse, model.Viewer, error) {
 	// The fill's record is read before the check's transaction takes its connection, as search
 	// reads it (runMeaningSearch).
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
+	}
+	// Every matched row is of project (relatedKeywordCoordination), so where this read no longer
+	// reads project, which the caller lost since stage 1's read, none of them is kept, and the
+	// statement ranks by meaning alone.
+	if !viewerReads(viewer, project) {
+		matches = relatedMatches{}
 	}
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 	filled := false
 	if project != "" {
 		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
 		}
 	}
 	// The check's vector arms reach the check's project, or each project viewer may read where it
@@ -1187,13 +1214,13 @@ func (s *server) relatedMeaningSearch(
 		reach, err = meaningVectorReachBeforeFill(ctx, tx, scope)
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	if err := lockMeaningVectorGraphs(ctx, tx, reach.walkedProjects()); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
 	statement := relatedMeaningStatementFor(project, filled, vectorsFilled)
 	search := func(reach meaningVectorReach) (displaymodel.SearchResponse, error) {
@@ -1204,7 +1231,7 @@ func (s *server) relatedMeaningSearch(
 	if err == nil && meaningVectorGraphsMoved(ctx, tx, reach) {
 		response, err = search(meaningVectorReachExactly(reach))
 	}
-	return response, err
+	return response, viewer, err
 }
 
 // relatedMeaningStatementFor is the meaning statement for a check of project, filled being what

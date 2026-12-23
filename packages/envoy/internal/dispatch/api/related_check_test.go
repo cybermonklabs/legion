@@ -795,9 +795,13 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
-			return srv.viewerOf(ctx, model.BrowserActor("alice"))
-		})
+		// The checks run past every route, so their context carries alice as the request's caller
+		// would (withRequestViewer), whose grants each check's keyword stage reads before its pick
+		// (snapshotViewerOf).
+		answered <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), artifact, blocks,
+			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
+				return srv.viewerOf(ctx, model.BrowserActor("alice"))
+			})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -1492,13 +1496,9 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	openRelatedAsk(t, handler, host, decoyQuestion)
 	askID := openRelatedAsk(t, handler, key, question)
 
-	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
+	_, rows, err := recallStageOne(context.Background(), srv, "DOCROW", text, "", "")
 	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
+		t.Fatalf("run the check's keyword stage: %v", err)
 	}
 	var arrived []string
 	for _, row := range rows {
@@ -1584,13 +1584,9 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	wider := addRelatedDocument(t, handler, key, "wider.md", widerDocument)
 	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
 
-	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
+	_, rows, err := recallStageOne(context.Background(), srv, "TWODOC", text, "", "")
 	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
+		t.Fatalf("run the check's keyword stage: %v", err)
 	}
 	var arrived []string
 	for _, row := range rows {
