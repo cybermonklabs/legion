@@ -74,11 +74,9 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Later
-// migrations that add columns the current fixture needs are applied in the same way out of stamp
-// order: start_fresh for run records and main_failure_defect for phase records.
-// The pool starts runs in legacy mode like migratedPool. The store's Migrate is the deploy: it
-// skips the recorded migrations and applies the rest at or above the conversion stamp.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
+// a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
+// deploy of this release: it applies what the binary embeds at or above that stamp.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -94,9 +92,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
-			!strings.HasSuffix(migration.Name, "_main_failure_defect.up.sql") {
+		// The current record writer needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyWaitConversionStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

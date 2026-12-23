@@ -237,40 +237,41 @@ type LineStep struct {
 }
 
 type Run struct {
-	Task      string
-	Place     int64
-	Role      string
-	Claim     string
-	Entry     int64
-	MovedBack bool
-	Given     bool
-	Reviewed  string
-	Phase     Phase
+	Task        string
+	Place       int64
+	Role        string
+	Claim       string
+	Entry       int64
+	MovedBack   bool
+	Given       bool
+	Reviewed    string
+	EndedReport string
+	Phase       Phase
 
 	ReviewType bool
 	BeforeWait bool
 }
 
 type Row struct {
-	Task                string
-	Place               int64
-	Role                string
-	Claim               string
-	Commit              string
-	Verdict             string
-	Summary             string
-	Record              string
-	Version             int64
-	Report              string
-	Session             string
-	Completed           core.Time
-	FailedTasks         []string
-	Decision            ReviewDecision
-	Rating              int64
-	Reason              string
-	ReviewedHead        string
-	Reviews             []ReviewRead
-	ReportKey           string
+	Task         string
+	Place        int64
+	Role         string
+	Claim        string
+	Commit       string
+	Verdict      string
+	Summary      string
+	Record       string
+	Version      int64
+	Report       string
+	Session      string
+	Completed    core.Time
+	FailedTasks  []string
+	Decision     ReviewDecision
+	Rating       int64
+	Reason       string
+	ReviewedHead string
+	Reviews      []ReviewRead
+	// Main-failure provenance is derived from existing records, not saved on the phase row.
 	MainFailureRecorded bool
 	MainFailureEntry    int64
 	MainFailureAttempt  int64
@@ -595,20 +596,11 @@ const EffectCarryDefects EffectKind = "carry_defects"
 const EffectRecordDefect EffectKind = "record_defect"
 
 // Defect names the failed Task on main, the reporting Role and Head, and the finding's text (Why).
-// SourceTask, SourcePlace, SourceEntry and SourceAttempt identify the reporting step and its join;
-// NoRun marks a report with no run. AllOnMain links an all-on-main finding to its ReportKey.
 type Defect struct {
-	Task          string
-	Role          string
-	Head          string
-	Why           string
-	SourceTask    string
-	SourcePlace   int64
-	SourceEntry   int64
-	SourceAttempt int64
-	ReportKey     string
-	AllOnMain     bool
-	NoRun         bool
+	Task string
+	Role string
+	Head string
+	Why  string
 }
 
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does

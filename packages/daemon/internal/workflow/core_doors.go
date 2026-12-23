@@ -213,13 +213,7 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (defect-reported). The next change of the issue carries it (R22), starting as every change does:
 // in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
 // starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
-func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string, source *record.MainFailureSource) error {
-	link := func(id int64) error {
-		if source == nil {
-			return nil
-		}
-		return e.store.LinkMainFailureDefect(ctx, tx, issue, role, *source, id)
-	}
+func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -227,15 +221,12 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	for _, defect := range open {
 		if defect.Kind == record.DefectKindDefect && defect.Role == role && defect.Head == head &&
 			foldedDefectText(defect.Text) == foldedDefectText(text) {
-			return link(defect.ID)
+			return nil
 		}
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
 		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()})
 	if err != nil {
-		return err
-	}
-	if err := link(id); err != nil {
 		return err
 	}
 	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {

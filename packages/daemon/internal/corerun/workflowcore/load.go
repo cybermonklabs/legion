@@ -159,7 +159,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
-	dropStartedNoRunMarks(s.Rows, s.Runs)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -225,7 +224,61 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	if s.Attests && slices.ContainsFunc(s.Tasks, func(t workflow.Task) bool {
+		return t.Wait == workflow.WaitAttestation || t.Wait == workflow.WaitVerifying
+	}) {
+		stored, err := c.store.Defects(ctx, tx, issue.Key)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		var defects []workflow.Defect
+		for _, defect := range stored {
+			if defect.Kind == record.DefectKindDefect && defect.Generation == issue.Generation {
+				defects = append(defects, workflow.Defect{Role: string(defect.Role), Head: defect.Head, Why: defect.Text})
+			}
+		}
+		if len(defects) != 0 {
+			if err := loadEndedReports(ctx, tx, &s); err != nil {
+				return workflow.State{}, err
+			}
+		}
+		workflow.RestoreMergedFailures(&s, defects)
+	}
 	return s, nil
+}
+
+// The step-record outbox row is deleted on delivery. The committed report effect is the
+// durable receipt for the ended run, and remains after Dispatch receives the record.
+func loadEndedReports(ctx context.Context, tx pgx.Tx, state *workflow.State) error {
+	for _, row := range state.Rows {
+		if row.Verdict != workflow.VerdictFail || row.Record == "" {
+			continue
+		}
+		if !slices.ContainsFunc(state.Tasks, func(t workflow.Task) bool {
+			return t.ID == row.Task && t.At == row.Place && (t.Wait == workflow.WaitAttestation || t.Wait == workflow.WaitVerifying)
+		}) {
+			continue
+		}
+		for i := range state.Runs {
+			run := &state.Runs[i]
+			if run.Task != row.Task || run.Place != row.Place || run.Role != row.Role || run.Claim != row.Claim {
+				continue
+			}
+			var late bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from core_events
+				where core = $1 and subject = $2 and effects @> jsonb_build_array(jsonb_build_object(
+					'Workflow', jsonb_build_object('Kind', 'report_step', 'Step', jsonb_build_object(
+						'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text,
+						'Entry', $7::bigint, 'Record', $8::text)))))`,
+				Name, state.Issue, run.Task, run.Place, run.Role, run.Claim, run.Entry, row.Record).Scan(&late); err != nil {
+				return fmt.Errorf("read the ended report receipt of %s: %w", state.Issue, err)
+			}
+			if late {
+				run.EndedReport = row.Record
+			}
+		}
+	}
+	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -654,7 +707,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		}
 		place := l.rowPlace(row)
 		own[key{l.task.Task, place, row.Role}] = true
-		if read, ok := rowAt(l, place, row, issue.Generation); ok {
+		if read, ok := rowAt(l, place, row); ok {
 			rows = append(rows, read)
 		}
 	}
@@ -664,7 +717,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 				if l.role(p) != row.Role || own[key{l.task.Task, p, row.Role}] {
 					continue
 				}
-				if read, ok := rowAt(l, p, row, issue.Generation); ok {
+				if read, ok := rowAt(l, p, row); ok {
 					rows = append(rows, read)
 				}
 			}
@@ -678,34 +731,15 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 
 // rowAt is row as the core reads it at place of l, false where place is no place of l or the row
 // holds nothing the core reads.
-func rowAt(l line, place int64, row record.PhaseRow, generation uint64) (workflow.Row, bool) {
+func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	if place == 0 {
 		return workflow.Row{}, false
 	}
 	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
-		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews),
-		ReportKey: row.HandoffKey}
-	if row.MainFailureDefectID != 0 && row.MainFailureGeneration == int64(generation) &&
-		row.MainFailureTask == l.task.Task && row.MainFailurePlace == place && row.HandoffKey != "" {
-		read.MainFailureRecorded = true
-		read.MainFailureEntry, read.MainFailureAttempt, read.MainFailureNoRun = row.MainFailureEntry, row.MainFailureAttempt, row.MainFailureNoRun
-	}
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
-}
-
-// dropStartedNoRunMarks clears the mark of a failure recorded while its step had no run once that
-// step has a run: the run is not the one the failure was recorded for.
-func dropStartedNoRunMarks(rows []workflow.Row, runs []workflow.Run) {
-	for i := range rows {
-		row := &rows[i]
-		if row.MainFailureNoRun && slices.ContainsFunc(runs, func(r workflow.Run) bool {
-			return r.Task == row.Task && r.Place == row.Place && r.Role == row.Role
-		}) {
-			row.MainFailureRecorded, row.MainFailureNoRun, row.MainFailureEntry, row.MainFailureAttempt = false, false, 0, 0
-		}
-	}
 }
 
 // signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds

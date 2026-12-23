@@ -60,8 +60,7 @@ func (p *noSourceRunProbe) ApplyJudged(ctx context.Context, subject, key string,
 // sent by a claim that holds the tester's task unread and unconfirmed (api claimServes' fallback).
 // The record holds no step_starts row of the tester, or, in the control, the tester's entry-0 run.
 // Both are taken: the failure stands as a defect and the task goes on. A defect with no source run
-// says so, and the tester's row marks the failure as one of no run, so nothing reads the missing
-// run as the step's evidence.
+// says so.
 func TestMainFailureCompletionWithNoSourceRun(t *testing.T) {
 	const reportRecord = "(record handoff-LEGION-208-test-v1"
 	const noRun = ", no run of the step was open"
@@ -206,18 +205,13 @@ func TestMainFailureCompletionWithNoSourceRun(t *testing.T) {
 				t.Fatalf("the defect is %+v; want kind defect, role tester, head %s, text holding %q", d, headSHA, wantText)
 			}
 
-			var linked *int64
-			var markedNoRun bool
-			var entry, place int64
-			var task string
-			if err := h.store.Pool().QueryRow(t.Context(), `select main_failure_defect_id, main_failure_no_run, main_failure_entry, main_failure_task, main_failure_place
-				from phases where issue = $1 and role = 'tester' and handoff_record = 'handoff-LEGION-208-test-v1'`, key).
-				Scan(&linked, &markedNoRun, &entry, &task, &place); err != nil {
-				t.Fatalf("read the tester's row holding the report: %v", err)
+			var verdict string
+			if err := h.store.Pool().QueryRow(t.Context(), `select verdict from phases
+				where issue = $1 and role = 'tester' and handoff_record = 'handoff-LEGION-208-test-v1'`, key).Scan(&verdict); err != nil {
+				t.Fatal(err)
 			}
-			if linked == nil || *linked != d.id || markedNoRun != tc.removeRun || entry != 0 || task != plan.DefaultTask || place != 3 {
-				t.Fatalf("the tester's row marks defect %v, no run %t, entry %d, task %q, place %d; want defect %d, no run %t, entry 0, task %q, place 3",
-					linked, markedNoRun, entry, task, place, d.id, tc.removeRun, plan.DefaultTask)
+			if verdict != "fail" {
+				t.Fatalf("the tester's stored report has verdict %q, want fail", verdict)
 			}
 		})
 	}
@@ -318,13 +312,13 @@ func TestMainFailureCompletionWithNoCommit(t *testing.T) {
 			if defects != 1 || kind != "defect" || role != string(claim.RoleTester) || head != tc.head {
 				t.Fatalf("the issue holds %d defects, the first of kind %s, role %s, head %s; want one defect of the tester at %s", defects, kind, role, head, tc.head)
 			}
-			var linked *int64
-			if err := h.store.Pool().QueryRow(t.Context(), `select main_failure_defect_id from phases where issue = $1 and role = 'tester'
-				and handoff_record = 'handoff-LEGION-208-test-v1'`, key).Scan(&linked); err != nil {
-				t.Fatalf("read the tester's row holding the report: %v", err)
+			var verdict string
+			if err := h.store.Pool().QueryRow(t.Context(), `select verdict from phases
+				where issue = $1 and role = 'tester' and handoff_record = 'handoff-LEGION-208-test-v1'`, key).Scan(&verdict); err != nil {
+				t.Fatal(err)
 			}
-			if linked == nil || *linked != id {
-				t.Fatalf("the tester's row marks defect %v; want defect %d, the failure's", linked, id)
+			if verdict != "fail" {
+				t.Fatalf("the tester's stored report has verdict %q, want fail", verdict)
 			}
 		})
 	}

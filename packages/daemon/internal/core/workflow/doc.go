@@ -381,9 +381,7 @@
 //     of the checks). It opens no wait.
 //   - record_defect: Defect names the failed task whose work is on main (Task), the reporting
 //     step's Role, the commit it reported or the task's recorded head on main (Head), and the
-//     finding's text (Why). SourceTask, SourcePlace, SourceEntry and SourceAttempt identify the
-//     reporting step and join; NoRun marks a report with no run. The issue's next change carries
-//     the defect. If AllOnMain, the runner links it to the report identified by ReportKey.
+//     finding's text (Why), which names the report. The issue's next change carries the defect.
 //     It opens, closes and moots nothing.
 //
 // Within one step the effects come in this order: closes; then a failure's recorded defects; then a
@@ -687,12 +685,10 @@
 // To take a failure of work on main: a failing attesting step names its failed inputs (implicitly
 // its sole input if unnamed). A failing step that attests nothing names T where the row would send
 // T back. For each named task on main, record_defect records the step's finding. If every named
-// task is on main, the failure holds no task. The row is marked MainFailureRecorded with its run's
-// entry (or MainFailureNoRun), T's JoinAttempt and r.Key as ReportKey. T moves on as at a pass,
-// but the run ends failed with no return. Otherwise the failure returns the remaining work as
-// described below. A report replaces any mark on the row it writes; a current report that is not
-// late also clears earlier marks for T without clearing their reports. The loader restores a mark
-// only from a stored defect linked to that report.
+// task is on main, the failure holds no task. T moves on as at a pass, but the run ends failed with
+// no return. Otherwise the failure returns the remaining work. On reload, the stored report,
+// defect, run and current attestation evidence distinguish a current failure held at the merge
+// gate from a late report that only attaches to an ended run.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). A task whose work is on main never returns: where the inputs take
 // nothing back, its own defect is recorded and it moves on as above. Otherwise to place

@@ -4,7 +4,7 @@
 
   a tester's failure of work already on main stands, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with GitHub's merge as a GitHub envelope and each role's registration, turns and completions over the daemon's own HTTP routes and worker stream:
   with the issue's own pull request merged at the head the tester tests, the tester's failing completion over `POST /legion/v1/handoff/complete` is taken `200`, never `409 FAILED_INPUTS_ON_MAIN`, whether it names that head or no commit;
-  the issue holds one defect of kind `defect` at the tester and that head, whose text names the task and holds the report, the tester's phases row is linked to it, the tester's step ends failed, the architect is told, and the task goes on to its reviewer;
+  the issue holds one defect of kind `defect` at the tester and that head, with the failed task and report named in the defect; the tester's step ends failed, the architect is told, and the task goes on to its reviewer;
   and with the pull request open, the same failure records no defect and sends the work back to the implementer
 
 ```sh
@@ -15,7 +15,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 The live proof exercises daemon API contract entry `20261219222820`, named `failed-inputs-on-main-stand`.
 A current failing completion of a step whose own task has its own pull request merged is taken: no return can take merged work back, so the failure stands.
 For the failed task the issue records a defect of kind `defect` at the completing role, at the head the completion names or, where it names none (the contract lets a tester's completion name none), at the head of the merged pull request, the work on main the record holds.
-The defect's text names the task and holds the completion's record and summary, the completing role's phases row is linked to it (`phases.main_failure_defect_id`), the architect is told (`defect-reported`), and the task goes on as after a pass.
+The defect's text names the task and the completion's record and summary. The tester's phase keeps the failed verdict and report, the architect is told (`defect-reported`), and the task goes on as after a pass.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
@@ -39,9 +39,9 @@ and the daemon's worker stream for each role's turns, which the driver speaks as
 
 | case | driven by | read back as |
 | :--- | :--- | :--- |
-| `on-main-naming-its-commit` | GitHub's merge of the pull request at the head into `main` while the tester tests; the tester's completion, verdict `fail`, naming that head | the pull request merged as the task's own (`pull_requests.merged_as_own`), the issue still in `testing`; the completion `200`; one defect, kind `defect`, role `tester`, at that head, its text naming task `default` and holding the report's record and summary; the tester's phases row holding that commit with `main_failure_defect_id` the defect's id, which the loader reads too; the tester's run (`step_starts`) ended and its step record on the board `failed`; the architect told `defect-reported`; the issue in `reviewing`, and the reviewer launched and sent its review task once the tester's turn ends |
+| `on-main-naming-its-commit` | GitHub's merge of the pull request at the head into `main` while the tester tests; the tester's completion, verdict `fail`, naming that head | the pull request merged as the task's own (`pull_requests.merged_as_own`), the issue still in `testing`; the completion `200`; one defect, kind `defect`, role `tester`, at that head, its text naming task `default` and the report's record and summary; the tester's phase keeps the head, failed verdict and report; the tester's run ends with a `failed` step record; the architect is told `defect-reported`; the issue moves to `reviewing` and the reviewer receives its review task |
 | `on-main-naming-no-commit` | the same, the completion naming no commit | the same, the tester's phases row holding no commit, and the defect at the merged pull request's head |
-| `control-pull-request-open` | no merge; the same completion naming the head | the completion `200`; no defect and no link on the tester's row; the tester's run ended and its step record `failed`; the issue back in `implementing`, and the implementer sent its implementing task again once the tester's turn ends |
+| `control-pull-request-open` | no merge; the same completion naming the head | the completion `200`; no defect; the tester's run ends with a `failed` step record; the issue goes back to `implementing` and the implementer receives its task again |
 
 What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is a REST stand-in for the one pull request (`liveGitHub`), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which holds the handoff record each completion names and the step records the daemon writes, Envoy's listener is that harness's `noticeListener`, the two Apps' tokens are placeholders, and no agent runs:

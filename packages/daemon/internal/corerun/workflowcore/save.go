@@ -155,11 +155,6 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		if !row.MainFailureRecorded || row.ReportKey != written.HandoffKey || row.MainFailureNoRun != written.MainFailureNoRun ||
-			row.MainFailureEntry != written.MainFailureEntry || row.MainFailureAttempt != written.MainFailureAttempt {
-			written.MainFailureDefectID = 0
-		}
-		written.HandoffKey = row.ReportKey
 		decision := decisionTo(row.Decision)
 		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
 			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {

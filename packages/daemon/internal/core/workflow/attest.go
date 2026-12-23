@@ -395,42 +395,80 @@ func stepRole(t Task) string {
 	return step.Role
 }
 
-// recordMergedDefects records each named task on main, and marks this run's failure only where all
-// named tasks are on main: the marked row keeps the report's key, by which the runner ties the mark
-// to the defect it recorded for that report. No other row keeps a key.
-func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
-	return st.recordNamedMergedDefects(t, row, namedFailed(st.s, t, row), r.Key)
+// recordMergedDefects records each named task on main and marks a failure that holds no task.
+func (st *stepping) recordMergedDefects(t Task, row Row, _ Report) bool {
+	return st.recordNamedMergedDefects(t, row, namedFailed(st.s, t, row))
 }
 
-func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string, key string) bool {
-	merged := onMainFailure(st.s, named)
-	if !merged {
-		key = ""
-	}
+func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string) bool {
 	for _, id := range named {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
-			st.recordDefect(t, row.Place, id, row.Role, defectHead(row.Commit, input), row.Summary, row.Record, key, merged)
+			st.recordDefect(t, row.Place, id, row.Role, defectHead(row.Commit, input), row.Summary, row.Record)
 		}
 	}
-	if merged {
-		// Mark the row as the report wrote it, its reviewed head included (reviewedHead).
-		row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
-		entry, ok := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
-		row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = key, true, !ok
-		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
-		st.s.Rows = putRow(st.s.Rows, row)
+	if !onMainFailure(st.s, named) {
+		return false
 	}
-	return merged
+	// Keep the reviewed head written earlier in this report.
+	row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
+	entry, ok := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
+	row.MainFailureRecorded, row.MainFailureNoRun = true, !ok
+	row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
+	st.s.Rows = putRow(st.s.Rows, row)
+	return true
 }
 
-// recordDefect records the report with the source run of the finding: entry 0 and NoRun where
-// the step has no run. A linked defect prevents a later settle from treating the report as a return.
-func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summary, record, key string, link bool) {
-	entry, ok := entryRun(st.s.Runs, t.ID, place, role)
+func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summary, record string) {
+	_, ok := entryRun(st.s.Runs, t.ID, place, role)
 	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: role, Head: head,
-		Why:        mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok),
-		SourceTask: t.ID, SourcePlace: place, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
-		ReportKey: key, AllOnMain: link, NoRun: !ok}})
+		Why: mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok)}})
+}
+
+// RestoreMergedFailures reconstructs the settle guard from a defect's existing report
+// reference and the evidence of the step that reported it. Only a current attestation
+// can release the review gate; a report attached to an ended run leaves that evidence alone.
+func RestoreMergedFailures(s *State, defects []Defect) {
+	for i := range s.Rows {
+		row := &s.Rows[i]
+		t, ok := taskOf(s.Tasks, row.Task)
+		if !ok || row.Place != t.At || row.Completed == 0 || row.Record == "" ||
+			(t.Wait != WaitAttestation && t.Wait != WaitVerifying) {
+			continue
+		}
+		run, ran := entryRun(s.Runs, t.ID, row.Place, row.Role)
+		matches := func(id string) bool {
+			input, ok := taskOf(s.Tasks, id)
+			if !ok || !onMain(input) {
+				return false
+			}
+			why := mergedDefectWords(s.Issue, t.ID, row.Place, row.Role, id, row.Summary, row.Record, !ran)
+			return slices.ContainsFunc(defects, func(d Defect) bool {
+				return d.Role == row.Role && d.Head == defectHead(row.Commit, input) && d.Why == why
+			})
+		}
+		var failed, current []string
+		for _, id := range failedInputs(*s, t, row.Place, run.Entry) {
+			failed = append(failed, id)
+			evidence, _ := evidenceOf(s.Evidence, id, t.ID, row.Place)
+			if evidence.Report == row.Record {
+				current = append(current, id)
+			}
+		}
+		switch {
+		case len(current) != 0 && !slices.ContainsFunc(current, func(id string) bool { return !matches(id) }):
+			row.FailedTasks = current
+		case ran && run.EndedReport == row.Record && len(current) == 0 && onMainFailure(*s, failed) &&
+			slices.ContainsFunc(failed, matches):
+			row.FailedTasks = failed
+		case len(attestedInputs(*s, t, row.Place)) == 0 && matches(t.ID) &&
+			(!ran || run.EndedReport == row.Record):
+			row.FailedTasks = nil
+		default:
+			continue
+		}
+		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
+		row.MainFailureEntry, row.MainFailureAttempt = run.Entry, t.JoinAttempt
+	}
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's

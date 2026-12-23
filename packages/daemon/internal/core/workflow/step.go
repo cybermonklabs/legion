@@ -194,7 +194,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
-	row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = "", false, false
+	row.MainFailureRecorded, row.MainFailureNoRun = false, false
 	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
@@ -209,7 +209,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
 	if len(lateFailed) != 0 {
-		st.recordNamedMergedDefects(t, row, lateFailed, r.Key)
+		st.recordNamedMergedDefects(t, row, lateFailed)
 	} else if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
@@ -242,7 +242,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	for i := range st.s.Rows {
 		prior := &st.s.Rows[i]
 		if prior.Task == t.ID && prior.Place < t.At && prior.MainFailureRecorded {
-			prior.ReportKey, prior.MainFailureRecorded, prior.MainFailureNoRun = "", false, false
+			prior.MainFailureRecorded, prior.MainFailureNoRun = false, false
 			prior.MainFailureEntry, prior.MainFailureAttempt = 0, 0
 		}
 	}
@@ -390,7 +390,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
-		st.recordDefect(t, t.At, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record, row.ReportKey, true)
+		st.recordDefect(t, t.At, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record)
 		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)

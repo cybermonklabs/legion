@@ -1,12 +1,8 @@
 package workflowcore_test
 
 import (
-	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -50,140 +46,6 @@ func TestARecordedDefectReachesTheIssuesDefects(t *testing.T) {
 		r.carry("no-defect", nil)
 		if n := defects(r); n != 0 {
 			t.Fatalf("defects written with no record_defect = %d, want 0", n)
-		}
-	})
-}
-
-// A marker is valid only when the carrier persisted a defect for this report and run. A planted
-// in-memory marker without the effect must not survive a reload; a later report supersedes the
-// marker without removing the defect the next change still carries.
-func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
-	t.Parallel()
-	const head = "0123456789abcdef0123456789abcdef01234567"
-	const key = "failure-report-one"
-	const why = "the current run failed work on main"
-
-	setup := func(t *testing.T) (*rig, workflow.Run) {
-		t.Helper()
-		r := newRig(t, phase.Testing, nil)
-		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		return r, runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
-	}
-	putReport := func(run workflow.Run, reportKey string, recorded bool) func(*workflow.State) {
-		return func(s *workflow.State) {
-			row := workflow.Row{Task: run.Task, Place: run.Place, Role: run.Role, Claim: run.Claim,
-				Commit: head, Verdict: workflow.VerdictFail, Summary: why, Record: "rec-test",
-				Report: `{"verdict":"fail"}`, Completed: 200, ReportKey: reportKey,
-				MainFailureRecorded: recorded, MainFailureEntry: run.Entry}
-			for i := range s.Rows {
-				if s.Rows[i].Task == run.Task && s.Rows[i].Place == run.Place && s.Rows[i].Role == run.Role {
-					s.Rows[i] = row
-					return
-				}
-			}
-			s.Rows = append(s.Rows, row)
-		}
-	}
-	read := func(t *testing.T, r *rig, run workflow.Run) workflow.Row {
-		t.Helper()
-		for _, row := range r.load(workflow.Event{}).Rows {
-			if row.Task == run.Task && row.Place == run.Place && row.Role == run.Role {
-				return row
-			}
-		}
-		t.Fatal("the reporting step's row was not loaded")
-		return workflow.Row{}
-	}
-
-	t.Run("carrier links the source run and report to the stored defect", func(t *testing.T) {
-		t.Parallel()
-		r, run := setup(t)
-		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
-			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, SourceEntry: run.Entry, SourceAttempt: 0, ReportKey: key, AllOnMain: true,
-		}}
-		r.carry(key, putReport(run, key, true), effect)
-		row := read(t, r, run)
-		if !row.MainFailureRecorded || row.ReportKey != key || row.MainFailureEntry != run.Entry || row.MainFailureAttempt != 0 {
-			t.Fatalf("loaded report marker = %+v; want defect-backed %q at entry %d, attempt 0", row, key, run.Entry)
-		}
-		if n := r.count(`select count(*) from defects where issue = $1 and text = $2`, issueKey, why); n != 1 {
-			t.Fatalf("recorded defects = %d, want one", n)
-		}
-
-		r.carry("failure-report-two", putReport(run, "failure-report-two", false))
-		row = read(t, r, run)
-		if row.MainFailureRecorded {
-			t.Fatalf("a later report inherited the prior report's marker: %+v", row)
-		}
-		if n := r.count(`select count(*) from defects where issue = $1 and text = $2`, issueKey, why); n != 1 {
-			t.Fatalf("superseding the source report removed the defect: count %d, want 1", n)
-		}
-	})
-	t.Run("planted marker without a defect does not load", func(t *testing.T) {
-		t.Parallel()
-		r, run := setup(t)
-		r.carry(key, putReport(run, key, true))
-		if row := read(t, r, run); row.MainFailureRecorded {
-			t.Fatalf("loaded a marker without a defect: %+v", row)
-		}
-		if n := r.count(`select count(*) from defects where issue = $1`, issueKey); n != 0 {
-			t.Fatalf("planted no-defect control unexpectedly recorded %d defects", n)
-		}
-	})
-	t.Run("a mixed failure records a defect but not an all-main marker", func(t *testing.T) {
-		t.Parallel()
-		r, run := setup(t)
-		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
-			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, SourceEntry: run.Entry, ReportKey: key,
-		}}
-		r.carry(key, putReport(run, key, false), effect)
-		if row := read(t, r, run); row.MainFailureRecorded {
-			t.Fatalf("mixed failure loaded an all-main marker: %+v", row)
-		}
-		if n := r.count(`select count(*) from defects where issue = $1 and text = $2`, issueKey, why); n != 1 {
-			t.Fatalf("mixed failure recorded %d defects, want one", n)
-		}
-	})
-	// A failure recorded while its step had no run (a held claim's completion) loads with its no-run
-	// mark while the step still has none; a run started at that step is not that failure's run, so
-	// the mark no longer loads. The defect stays.
-	t.Run("a no-run mark loads only while the step has no run", func(t *testing.T) {
-		t.Parallel()
-		_, run := setup(t)
-		r := newRig(t, phase.Testing, nil)
-		// The seed at testing opens the tester's run; a held claim's completion finds none.
-		r.write(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `delete from step_starts where issue = $1 and role = 'tester'`, issueKey)
-			return err
-		})
-		if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'tester'`, issueKey); n != 0 {
-			t.Fatalf("tester runs before the report = %d, want none", n)
-		}
-		noRun := workflow.Run{Task: run.Task, Place: run.Place, Role: run.Role, Claim: run.Claim}
-		mark := func(s *workflow.State) {
-			putReport(noRun, key, true)(s)
-			for i := range s.Rows {
-				if s.Rows[i].Task == noRun.Task && s.Rows[i].Place == noRun.Place && s.Rows[i].Role == noRun.Role {
-					s.Rows[i].MainFailureNoRun = true
-				}
-			}
-		}
-		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
-			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, ReportKey: key, AllOnMain: true, NoRun: true,
-		}}
-		r.carry(key, mark, effect)
-		if row := read(t, r, noRun); !row.MainFailureRecorded || !row.MainFailureNoRun || row.MainFailureEntry != 0 {
-			t.Fatalf("loaded no-run mark = %+v; want recorded with no run at entry 0", row)
-		}
-		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		if row := read(t, r, noRun); row.MainFailureRecorded || row.MainFailureNoRun {
-			t.Fatalf("the no-run mark loaded after a run started at its step: %+v", row)
-		}
-		if n := r.count(`select count(*) from defects where issue = $1 and text = $2`, issueKey, why); n != 1 {
-			t.Fatalf("a started run removed the defect: count %d, want 1", n)
 		}
 	})
 }

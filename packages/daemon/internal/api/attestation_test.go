@@ -329,14 +329,13 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 		t.Fatalf("the ended step's completion names step %d and report %q, want step 1 and the stored report %q", fact.Place, fact.HandoffRecord, handoff)
 	}
 	var verdict, report string
-	var linkedDefect int64
 	pool := h.store.Pool()
-	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record, coalesce(main_failure_defect_id, 0) from phases
-		where issue = $1 and step_task = 'c' and step_place = 1 and role = 'tester'`, key).Scan(&verdict, &report, &linkedDefect); err != nil {
+	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from phases
+		where issue = $1 and step_task = 'c' and step_place = 1 and role = 'tester'`, key).Scan(&verdict, &report); err != nil {
 		t.Fatal(err)
 	}
-	if verdict != "fail" || report != handoff || linkedDefect == 0 {
-		t.Errorf("the ended step's row holds verdict %q, report %q, defect id %d; want fail, report %q and a defect id", verdict, report, linkedDefect, handoff)
+	if verdict != "fail" || report != handoff {
+		t.Errorf("the ended step's row holds verdict %q and report %q; want fail and report %q", verdict, report, handoff)
 	}
 	var writes int
 	if err := pool.QueryRow(t.Context(), `select count(*) from outbox
@@ -348,7 +347,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 		t.Errorf("ended step report writes = %d, want one for %q", writes, handoff)
 	}
 	defects := defectRows(t, h, key)
-	if len(defects) != 1 || defects[0].id != linkedDefect || defects[0].kind != "defect" || defects[0].role != "tester" || defects[0].head != req.Commit ||
+	if len(defects) != 1 || defects[0].kind != "defect" || defects[0].role != "tester" || defects[0].head != req.Commit ||
 		!strings.Contains(defects[0].text, "failed task a,") || !strings.Contains(defects[0].text, handoff) ||
 		!strings.Contains(defects[0].text, req.Summary) {
 		t.Errorf("defects = %+v, want one for task a with the tester's report %q", defects, handoff)

@@ -5,8 +5,7 @@
 // FAILED_INPUTS_ON_MAIN. The failure stands: the issue records one defect of kind defect at the
 // tester and at the head the completion names, or, where it names no commit (the contract lets a
 // tester's completion name none), at the head of the merged pull request, the work on main the
-// record holds; the defect's text names the task and holds the report; the tester's phases row
-// is linked to it (phases.main_failure_defect_id), and the loader reads that link; the tester's
+// record holds; the defect's text names the task and its report. The tester's
 // step ends failed; the owning architect is told (defect-reported); and the task goes on as after
 // a pass, to its reviewer. The control is the same failure on the same pull request open: it is
 // applied as before, with no defect, and the work goes back to the implementer.
@@ -195,9 +194,8 @@ func (r *mainFailureLive) testerFails() {
 
 // failureStands reads what the taken failure recorded: one defect of kind defect at the tester, at
 // the head the completion named or, naming none, at the merged pull request's head; its text
-// naming the task and holding the report's record and summary; the tester's row linked to it, in
-// the column and as the loader reads the row; the tester's run ended and its step record failed;
-// and the architect told.
+// naming the task and holding the report's record and summary; the tester's run ended and its
+// step record failed; and the architect told.
 func (r *mainFailureLive) failureStands() {
 	t := r.t
 	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleTester)
@@ -217,17 +215,6 @@ func (r *mainFailureLive) failureStands() {
 		t.Fatalf("the defect is %+v; want kind defect, role tester, head %s, its text holding %q", d, mainFailureHead, words)
 	}
 	r.note("read back: defect %d of kind %s, role %s, head %s: %q", d.id, d.kind, d.role, d.head, d.text)
-
-	var linked *int64
-	if err := r.st.Pool().QueryRow(context.Background(), `select main_failure_defect_id from phases where issue = $1 and role = 'tester'`, r.key).Scan(&linked); err != nil {
-		t.Fatalf("read the tester's row of %s: %v", r.key, err)
-	}
-	if linked == nil || *linked != d.id || row.MainFailureDefectID != d.id || row.MainFailureTask != planwords.DefaultTask {
-		t.Fatalf("the tester's row links defect %v (loaded %d, task %q); want defect %d of task %s, in the column and as the loader reads it",
-			linked, row.MainFailureDefectID, row.MainFailureTask, d.id, planwords.DefaultTask)
-	}
-	r.note("read back: the tester's phases row (handoff_commit %q, record %s) has main_failure_defect_id %d, and the loader reads defect %d of task %s",
-		row.HandoffCommit, row.HandoffRecord, *linked, row.MainFailureDefectID, row.MainFailureTask)
 
 	r.testerStepFailed()
 	told := fmt.Sprintf("Legion recorded defect %d of %s at head %s: the tester's failure names work already on main", d.id, r.key, mainFailureHead)
@@ -250,21 +237,13 @@ func (r *mainFailureLive) goesOnToReview() {
 	r.note("read back: %s is in %s, and the reviewer was launched and sent its review task (%s)", r.key, moved.Phase, firstLine(prompt.Message))
 }
 
-// failureApplied reads what the control's failure recorded: no defect, no link on the tester's
-// row, the tester's run ended and its step record failed.
+// failureApplied reads the control's outcome: no defect, an ended run, and a failed step record.
 func (r *mainFailureLive) failureApplied() {
 	t := r.t
 	if defects := r.defects(); len(defects) != 0 {
 		t.Fatalf("%s holds defects %+v after a failure on an open pull request, want none", r.key, defects)
 	}
-	var linked *int64
-	if err := r.st.Pool().QueryRow(context.Background(), `select main_failure_defect_id from phases where issue = $1 and role = 'tester'`, r.key).Scan(&linked); err != nil {
-		t.Fatalf("read the tester's row of %s: %v", r.key, err)
-	}
-	if linked != nil {
-		t.Fatalf("the tester's row links defect %d after a failure on an open pull request, want none", *linked)
-	}
-	r.note("read back: %s holds no defect, and the tester's row links none (main_failure_defect_id null)", r.key)
+	r.note("read back: %s holds no defect", r.key)
 	r.testerStepFailed()
 }
 

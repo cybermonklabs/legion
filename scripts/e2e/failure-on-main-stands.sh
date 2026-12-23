@@ -8,9 +8,8 @@
 # or no commit (`on-main-naming-no-commit`), is then answered 200, never 409
 # FAILED_INPUTS_ON_MAIN: the issue holds one defect of kind defect at the tester, at that head (for
 # no commit, the merged pull request's head), whose text names the task and holds the report's
-# record and summary; the tester's phases row is linked to it (phases.main_failure_defect_id) and
-# the loader reads that link; the tester's run ends and its step record says failed; the
-# architect is told (defect-reported); and the task goes on as after a pass, the issue in
+# record and summary; the tester's phase keeps the failed report and its ended step record says
+# failed. The architect is told (defect-reported), and the task goes on as after a pass, the issue in
 # reviewing and the reviewer sent its review task. In the control
 # (`control-pull-request-open`) the pull request is open: the same failure is answered 200, records
 # no defect, and the work goes back to the implementer, who is sent its implementing task again.

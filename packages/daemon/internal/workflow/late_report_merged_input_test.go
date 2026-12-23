@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -44,6 +46,43 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			wantDefects(t, f.pool, f.issue.Key)
 		})
 	}
+	t.Run("late failure stays on the ended review after reload", func(t *testing.T) {
+		t.Parallel()
+		f := newAttestationFixture(t,
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		f.useMergedFailureHead()
+		pr := f.pulls["c"]
+		apply := applyFactsRaw(t, f.pool, f.engine)
+		mustTake(t, "the rejection returns A", apply("rejection", intake.PullRequestReview{
+			Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: mergedFailureHead,
+			HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+		f.completionHead = ""
+		mustTake(t, "A passes at its original head", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-fixed"))
+		f.completionHead = mergedFailureHead
+		a := f.pulls["a"]
+		a.State = record.PullRequestMerged
+		seedPR(t, f.pool, a)
+		before := committedCoreState(t, f.pool, f.engine, f.issue.Key)
+		mustTake(t, "the ended reviewer names A", f.complete("c", claim.RoleReviewer, "rev-c", "", "late-review", "a"))
+		wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
+			text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. Its report (record late-review): done"})
+		reloaded := committedCoreState(t, f.pool, f.engine, f.issue.Key)
+		if !slices.Equal(before.Evidence, reloaded.Evidence) {
+			t.Fatalf("late report changed stored attestation evidence: before %+v, after %+v", before.Evidence, reloaded.Evidence)
+		}
+		settled, effects := coreworkflow.Step(reloaded, coreworkflow.NewSettle(reloaded.MovedAt+1))
+		for _, c := range settled.Tasks {
+			if c.ID == "c" && (c.At != 1 || c.Wait != coreworkflow.WaitAttestation || c.Pass != 0) {
+				t.Fatalf("settling the reloaded late report moved C: %+v; effects %+v", c, effects)
+			}
+		}
+		for _, effect := range effects {
+			if effect.Kind == coreworkflow.EffectJoin || effect.Kind == coreworkflow.EffectOweTask {
+				t.Fatalf("settling the reloaded late report started work: %+v", effect)
+			}
+		}
+	})
 	t.Run("control: current report of merged work", func(t *testing.T) {
 		t.Parallel()
 		f := newAttestationFixture(t,
@@ -64,8 +103,16 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			c.StepWait != record.StepWaitAttestation || c.Counts.Pass != 0 {
 			t.Fatalf("C after its current reviewer's report = %+v, want it held at the merge's gate at its review step, as a pass holds it", c)
 		}
-		if _, asked := f.queuedRead("c"); !asked {
+		read, asked := f.queuedRead("c")
+		if !asked {
 			t.Fatal("the merge's gate holds C with no read of its head asked")
+		}
+		// The ancestry reply reloads C's report and attestation in a new transaction.
+		f.answerRead(read, mergedFailureHead, map[string]string{"a": "head-a"},
+			map[string]string{"a": "head-a", "head:c": mergedFailureHead})
+		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place == stepPlace(1) ||
+			c.StepWait != record.StepWaitNone || c.Counts.Pass != 0 {
+			t.Fatalf("C after its ancestry read = %+v, want it to leave review without restarting it", c)
 		}
 	})
 }

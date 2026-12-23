@@ -42,7 +42,7 @@ func mfHeld(uDone, marked bool) State {
 		{Task: "u", Place: 1, Role: Implementer, Claim: "iu", Entry: 1, Given: true},
 		{Task: "t", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}
 	s.Rows = []Row{{Task: "t", Place: 1, Role: Tester, Claim: "t", Commit: "t1", Verdict: VerdictFail, Summary: "tests fail",
-		Record: "rec-test", Completed: 200, FailedTasks: []string{"a"}, ReportKey: "test-t"}}
+		Record: "rec-test", Completed: 200, FailedTasks: []string{"a"}}}
 	if marked {
 		s.Rows[0].MainFailureRecorded, s.Rows[0].MainFailureEntry, s.Rows[0].MainFailureAttempt = true, 1, 1
 	}

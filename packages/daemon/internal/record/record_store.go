@@ -292,8 +292,6 @@ type Store interface {
 	// The entry facts it writes on the architect's row alone: a phase worker's entry is its run's,
 	// and a worker's row keeps the entry columns as they stand (Postgres.PutPhase).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
-	// LinkMainFailureDefect ties a recorded defect to the source row and run of its report.
-	LinkMainFailureDefect(ctx context.Context, tx pgx.Tx, issue Issue, role claim.Role, source MainFailureSource, defectID int64) error
 	// PutCheckState keeps state as the newest state of its check at its head of its issue, over a
 	// state of a lower Dispatch sequence only, and answers whether it changed the row: a state
 	// event delivered late, behind a newer one of the same check at the same head, changes nothing.

@@ -898,11 +898,6 @@ const (
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// mainFailureDefectVersion adds the
-// phases columns of a failure's defect-backed mark: record's reads of an issue's phases rows name
-// them, so a fixture below it that reads phases through record applies it first (applyVersion).
-const mainFailureDefectVersion = 20261223035104
-
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.
