@@ -134,7 +134,11 @@ func liveExchange(t *testing.T, conn *websocket.Conn, message string) {
 func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Time) {
 	t.Helper()
 	earliest, latest := sent.Add(carriedWatchInterval), answered.Add(carriedWatchInterval)
-	time.Sleep(time.Until(earliest.Add(-time.Second)))
+	if wait := time.Until(earliest.Add(-time.Second)); wait > 0 {
+		testwait.Span(t, wait, "positions the lock on the watch's grid, a second before the first read is due: the "+
+			"broker's watch reads the grant on its own clock, carriedWatchInterval after the upgrade, and shows nothing "+
+			"before the read itself, and a lock taken earlier would hold every reader of the table for most of an interval")
+	}
 	holder := connectToBroker(t, r.databaseURL)
 	tx, err := holder.Begin(t.Context())
 	if err != nil {
@@ -148,19 +152,20 @@ func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Tim
 	if err := tx.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	seen := false
-	for time.Now().Before(latest.Add(carriedPhaseTolerance)) {
+	window := latest.Add(carriedPhaseTolerance)
+	seen := testwait.Until(t, "the first watch read to wait on the lock, or its required window to pass", func() (bool, bool) {
+		if !time.Now().Before(window) {
+			return false, true
+		}
+		var blocked bool
 		if err := r.db.QueryRow(t.Context(), `select exists (
 			select 1 from pg_stat_activity where datname=current_database()
 			and $1=any(pg_blocking_pids(pid)) and query like $2)`,
-			pid, "%where p.placeholder_sha256 = $1%").Scan(&seen); err != nil {
+			pid, "%where p.placeholder_sha256 = $1%").Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
-		if seen {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return blocked, blocked
+	})
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +294,11 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 		_, _, err := conn.ReadMessage()
 		ends <- ended{at: time.Now(), err: err}
 	}()
-	time.Sleep(time.Until(revokeAt))
+	if wait := time.Until(revokeAt); wait > 0 {
+		testwait.Span(t, wait, "positions the revocation's send on the watch's grid, carriedPhase after the first read was "+
+			"due: the broker shows nothing between that read, which carriedFirstRead saw, and the next one, which is what "+
+			"the row measures, so only the wall clock marks this moment")
+	}
 	revokeSent := time.Now()
 	if late := revokeSent.Sub(revokeAt); late < 0 || late > carriedPhaseTolerance {
 		t.Fatalf("the revocation's send is %s after its intended moment; want 0 through %s", late.Round(time.Millisecond), carriedPhaseTolerance)

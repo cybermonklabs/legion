@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// storedMessage is a stream's stored message as $JS.API.STREAM.MSG.GET answers it, its header block
-// and body as the server stores them.
 type storedMessage struct {
 	Message *struct {
 		Subject string `json:"subject"`

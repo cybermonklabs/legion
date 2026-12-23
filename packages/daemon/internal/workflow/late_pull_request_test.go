@@ -283,6 +283,7 @@ func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *te
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The one-time rename pass writes a configured pair's `to` over its `from` on a cleared pull
 // request's row (cleared_pull_requests), as on the issue's other rows (record.RenameIssueRepository),
 // so once it has run no row names the `from` and the pair can leave `repository_renames`. A late

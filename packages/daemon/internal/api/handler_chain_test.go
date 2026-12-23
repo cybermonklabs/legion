@@ -43,6 +43,7 @@ func (p *hookProbe) SettleFact(context.Context, pgx.Tx) error {
 // fact applies through them alone, the workflow's read of an agent's calls and its settle among
 // them. The handler ahead gets every hook too.
 func TestAHandlerAheadLeavesTheServersHandlersEveryHook(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	every := hookProbe{read: true, opened: true, applied: true, settled: true}
 	for i, ahead := range []*hookProbe{nil, {}} {

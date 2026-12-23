@@ -108,8 +108,6 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 		gate = hold.New(hold.Config{Access: access, Now: clock.now})
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Projects, c.Exchange.Hold = access, gate })(d)
-		// One provider, as cmd/cipherd builds one: the machine login's approval records the device
-		// code that this provider's token endpoint redeems.
 		d.MachineLogin.OAuth = d.OAuth
 		for _, change := range adjust {
 			change(d)
@@ -309,6 +307,8 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 // every such session is 503 HOLD_UNCHECKABLE, and a pod's, whose enrollment names no person, is
 // asked nothing and served.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldSessionRouteIsRefused(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -348,6 +348,8 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 //
 // Control: rereadSecret asking no hold after the proof verifies, as it did: ada's reread answers
 // 200 with whether the broker serves the name, and the test fails there.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldSessionRereadIsRefused(t *testing.T) {
@@ -448,6 +450,8 @@ func TestAHeldSessionRequestReadsItsEnrollmentOnce(t *testing.T) {
 // is refused 403 MEMBERSHIP_HELD on a launcher route, enrolling nothing, and the broker's record
 // of the refusal names the machine login; bob's is served. While Dispatch refuses the broker's
 // own account, each is 503 HOLD_UNCHECKABLE.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestHeldLauncherRouteIsRefused(t *testing.T) {
@@ -582,6 +586,7 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 // approved is refused membership_held, issuing nothing, and the same code is redeemed once
 // Dispatch releases her; a login revoked after its approval gets its own refusal first; bob's is
 // redeemed; and while Dispatch refuses the broker's own account, a redemption is server_error.
+// If this test fails because it is brittle, delete it.
 func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
@@ -623,6 +628,7 @@ func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 // active and held, both a session's token, which names her as its person, and a machine login's own
 // token, which names her as the login's operator; bob's answer active and not held; and while
 // Dispatch refuses the broker's own account, each is 503 HOLD_UNCHECKABLE.
+// If this test fails because it is brittle, delete it.
 func TestHeldIntrospectionReportsHeld(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)

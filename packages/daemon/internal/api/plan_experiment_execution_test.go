@@ -19,6 +19,7 @@ import (
 )
 
 func TestStateSeparatesSelectedOwnerPlanFromDefaultDraw(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testpg.CloneStore(t, "legion_api_test")
 	records := record.NewStore()

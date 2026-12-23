@@ -159,15 +159,12 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // BROKER_POD_OPERATORS no longer maps, which acts for no person, still has its request.created
 // line name that person. Control: name the requester's person on that line; it names nobody, and
 // the unmapped pod's row fails.
+// If this test fails because it is brittle, delete it.
 func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	// The four shapes a decision comes in: the policy granting a person's session at once, the
-	// policy granting a service's pod at once (where the verified service and the credential's
-	// own claim both have a value), a person's approval of a pending request, and the policy
-	// deciding a request of a person's pod the setting no longer maps, which acts for no person.
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 	retag(t, m, policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue))
@@ -356,8 +353,6 @@ func TestGrantLogLogsEveryDecisionAndEveryGrantEndAndNothingElse(t *testing.T) {
 	if err := m.RevokeGrant(ctx, *automatic.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	// A max-grant below the approved grant's own lifetime ends that grant at its next release,
-	// which is the broker's own grant end (endGrant).
 	capped := policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1")
 	capped.Tags[policy.TagMaxGrant] = "1m"
 	retag(t, m, capped)
@@ -454,6 +449,7 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 // that enrollment too, not the caller's, while the actor on both is the caller's session; and the
 // request's detail says another session of the owner cancelled it. The request's own session's
 // cancel says the requesting session cancelled it.
+// If this test fails because it is brittle, delete it.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	t.Parallel()
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")

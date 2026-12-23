@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // monotonic is a test's own clock for answers' deadlines (ciphertoken.SetElapsed): the time since
@@ -163,6 +166,69 @@ type slowReplay struct {
 func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, exp time.Time) (bool, error) {
 	s.wait()
 	return s.DPoPReplayStorage.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, exp)
+}
+
+// goCaller runs call on a goroutine of its own and answers that goroutine's id, by which
+// readFlights reads it.
+func goCaller(t *testing.T, call func()) uint64 {
+	t.Helper()
+	id := make(chan uint64, 1)
+	go func() {
+		id <- goroutinetest.ID()
+		call()
+	}()
+	return testwait.Receive(t, "a caller's goroutine to start", id)
+}
+
+// flightWait is what one goroutine dump shows of a row's callers of the verifier (readFlights).
+type flightWait struct {
+	// Unsettled are the callers that have neither returned nor reached the verifier's one select
+	// on a flight's answer (Verifier.join), which a caller reaches only once the flight it opened
+	// or joined counts it.
+	Unsettled []uint64
+	// Flights is how many flights the callers opened that have yet to end: each a goroutine that
+	// singleflight's DoChan started in one of them.
+	Flights int
+}
+
+// readFlights reads callers, goroutines goCaller started, from one goroutine dump. No state the
+// test can read shows a caller's join of a flight: its last act the test sees, its read of mono,
+// comes before its cache lookup and its join.
+func readFlights(callers ...uint64) flightWait {
+	var read flightWait
+	waiting := map[uint64]bool{}
+	for _, trace := range goroutinetest.Traces() {
+		header, _, _ := strings.Cut(trace, "\n")
+		var id uint64
+		if _, err := fmt.Sscanf(header, "goroutine %d", &id); err != nil {
+			continue
+		}
+		if slices.Contains(callers, id) {
+			waiting[id] = strings.Contains(header, "[select") && strings.Contains(trace, "ciphertoken.(*Verifier).join(")
+		}
+		if _, created, ok := strings.Cut(trace, "\ncreated by "); ok && strings.Contains(trace, "singleflight.(*Group).doCall(") {
+			_, creator, _ := strings.Cut(created, " in goroutine ")
+			var parent uint64
+			if _, err := fmt.Sscanf(creator, "%d", &parent); err == nil && slices.Contains(callers, parent) {
+				read.Flights++
+			}
+		}
+	}
+	for _, caller := range callers {
+		if waits, live := waiting[caller]; live && !waits {
+			read.Unsettled = append(read.Unsettled, caller)
+		}
+	}
+	return read
+}
+
+// callersWait has t wait until each of callers has returned or waits on a flight's answer.
+func callersWait(t *testing.T, what string, callers ...uint64) {
+	t.Helper()
+	testwait.Until(t, what, func() (flightWait, bool) {
+		read := readFlights(callers...)
+		return read, len(read.Unsettled) == 0
+	})
 }
 
 // TestAnAnswerIsKeptUntilItsSendTimePlusValidFor: a live answer admits a request only before
@@ -304,13 +370,13 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 			}()
 			<-answered
 			// The waiter arrives two seconds after the send, while the answer is on its way, and
-			// is given ample time to join the flight before the answer reaches the verifier.
+			// joins the flight before the answer reaches the verifier.
 			r.mono.advance(2 * time.Second)
-			go func() {
+			late := goCaller(t, func() {
 				defer done.Done()
 				_, errs[1] = r.verifier.Verify(context.Background(), waiter)
-			}()
-			time.Sleep(200 * time.Millisecond)
+			})
+			callersWait(t, "the waiter to wait on the opener's flight", late)
 			r.mono.advance(row.arrival - 2*time.Second)
 			close(release)
 			done.Wait()
@@ -461,9 +527,9 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		caller := newSigner(t)
 		const token = "a-token-whose-answer-arrives-spent"
 		r.broker.Says(token, answerFor(caller.jkt, 1))
-		release := make(chan struct{})
+		answered, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
-		r.whileInFlight(func() { once.Do(func() { <-release }) })
+		r.whileInFlight(func() { once.Do(func() { close(answered); <-release }) })
 		verifyRequest := caller.at(resourcePath+"/verify", token)
 		checks := []func() error{
 			func() error {
@@ -476,18 +542,17 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 			},
 		}
 		errs := make([]error, len(checks))
-		var arrived, done sync.WaitGroup
-		arrived.Add(len(checks))
+		callers := make([]uint64, len(checks))
+		var done sync.WaitGroup
 		done.Add(len(checks))
 		for i, check := range checks {
-			go func() {
+			callers[i] = goCaller(t, func() {
 				defer done.Done()
-				arrived.Done()
 				errs[i] = check()
-			}()
+			})
 		}
-		arrived.Wait()
-		time.Sleep(200 * time.Millisecond)
+		testwait.Receive(t, "the flight's answer to be on its way", answered)
+		callersWait(t, "Verify and LiveUntil to wait on the flight", callers...)
 		r.mono.advance(time.Second)
 		close(release)
 		done.Wait()
@@ -716,9 +781,8 @@ func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 	for _, token := range tokens {
 		r.broker.Says(token, answerFor(caller.jkt, 8))
 	}
-	var arrived sync.WaitGroup
-	arrived.Add(len(tokens) * perToken)
 	var onTheirWay, most atomic.Int64
+	release := make(chan struct{})
 	r.whileInFlight(func() {
 		now := onTheirWay.Add(1)
 		for {
@@ -726,8 +790,7 @@ func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 				break
 			}
 		}
-		arrived.Wait()
-		time.Sleep(200 * time.Millisecond)
+		<-release
 		onTheirWay.Add(-1)
 	})
 	type check struct {
@@ -748,15 +811,20 @@ func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 		}
 	}
 	errs := make([]error, len(checks))
+	callers := make([]uint64, len(checks))
 	var done sync.WaitGroup
 	done.Add(len(checks))
 	for i, c := range checks {
-		go func() {
+		callers[i] = goCaller(t, func() {
 			defer done.Done()
-			arrived.Done()
 			errs[i] = c.call()
-		}()
+		})
 	}
+	testwait.Until(t, "every request to wait on a flight, and every flight the requests opened to be on its way", func() (string, bool) {
+		read, held := readFlights(callers...), onTheirWay.Load()
+		return fmt.Sprintf("%+v, %d on their way", read, held), len(read.Unsettled) == 0 && int64(read.Flights) == held
+	})
+	close(release)
 	done.Wait()
 	for i, c := range checks {
 		if errs[i] != nil {
@@ -1000,14 +1068,16 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, errs[0] = r.verifier.Verify(context.Background(), req1)
-	}()
-	go func() {
-		defer wg.Done()
-		_, errs[1] = r.verifier.Verify(context.Background(), req2)
-	}()
+	callers := []uint64{
+		goCaller(t, func() {
+			defer wg.Done()
+			_, errs[0] = r.verifier.Verify(context.Background(), req1)
+		}),
+		goCaller(t, func() {
+			defer wg.Done()
+			_, errs[1] = r.verifier.Verify(context.Background(), req2)
+		}),
+	}
 	<-outerEntered
 	<-outerEntered
 	r.mono.advance(time.Nanosecond)
@@ -1031,7 +1101,8 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	}
 
 	// Advance to 6s-1ns, one nanosecond before the predecessor answer's deadline. Pause the
-	// flight's own lookup right after it reads 6s-1ns, advance to 6s, then release it.
+	// flight's own lookup right after it reads 6s-1ns, and once both callers wait on that flight,
+	// advance to 6s, then release it.
 	r.mono.advance(3*time.Second - time.Nanosecond)
 	innerEntered := make(chan struct{})
 	releaseInner := make(chan struct{})
@@ -1041,7 +1112,7 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	})
 	close(releaseOuter)
 	<-innerEntered
-	time.Sleep(50 * time.Millisecond)
+	callersWait(t, "both callers to wait on the flight whose own lookup is paused", callers...)
 	r.mono.advance(time.Nanosecond)
 	close(releaseInner)
 	wg.Wait()

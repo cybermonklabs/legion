@@ -155,6 +155,7 @@ func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	return r
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's approval after the rejoined reviewer's join ends. C is joined again at its reviewer
 // (rejoinedAtItsReviewer), and its join ends: C's reviewer starts again, told to read the corrected
 // joined inputs, and has not reported on this join. A maintainer approves C's pull request at the
@@ -229,6 +230,7 @@ func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The rejoined reviewer's report after its join. C is joined again at its reviewer
 // (rejoinedAtItsReviewer, A passing again at its same head, C's pull request at headOne), and its
 // join ends: C's reviewer starts again, told to read the corrected joined inputs. The round before
@@ -299,6 +301,7 @@ func TestJoinWaitMoveTheRejoinedReviewersReportAfterItsJoin(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A request for changes during the rejoin's join. C, joined again at its reviewer
 // (rejoinedAtItsReviewer, A passing again at its same head), waits for that join. A maintainer
 // requests changes again before the join ends, which returns A and puts C in its attestation wait

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 // Every refusal the shipped command makes before it dials or spawns (worker-shim.ts:630-676,
 // 590-620), each naming the flag or path at fault: the daemon's pane has nothing to show but
 // this line, and a shim that dialled first would register a pane that can never start OMP.

@@ -1,8 +1,3 @@
-// A conditional role claim: GET /v1/roles/<role> reports the role's claim revision, and POST
-// /v1/roles/set takes the role only while the bucket still holds the revision the claimant read.
-// Every case here drives the two HTTP handlers against a real role bucket, so what it proves is
-// the wire shape a scheduler sees, not a store call's signature.
-
 package main
 
 import (
@@ -25,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// conditionalClaimRig is the two routes a scheduler uses, over one role bucket, with the sessions
-// the cases claim as already registered.
 type conditionalClaimRig struct {
 	t        *testing.T
 	registry *store.Registry
@@ -41,9 +34,6 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	// A claim this route lands hands the role's kept lane to its new holder (runTakenRoleDrain),
-	// so the route needs the delivery configuration that drain runs on, as every other test that
-	// claims through it gives it.
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions}))
 	holdDeliveryBounds(deps.delivery)
 	for _, sessionID := range sessionIDs {
@@ -51,9 +41,6 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 	}
-	// The role bucket itself, read beside the routes: the revision a case builds its request
-	// from comes from the bucket, so each case still reaches the claim it is about on a build
-	// whose GET reports no revision at all, and fails there too rather than only here.
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -75,8 +62,6 @@ func newConditionalClaimRig(t *testing.T, sessionIDs ...string) *conditionalClai
 	}
 }
 
-// bucketRevision is the revision the role bucket holds role's claim at, 0 for a role with no
-// claim record. It is the number a conditional claim must name.
 func (r *conditionalClaimRig) bucketRevision(role string) uint64 {
 	r.t.Helper()
 	entry, err := r.roleKV.Get(role)
@@ -89,7 +74,6 @@ func (r *conditionalClaimRig) bucketRevision(role string) uint64 {
 	return entry.Revision()
 }
 
-// claim posts to the conditional route when body names the holder condition.
 func (r *conditionalClaimRig) claim(body string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -103,7 +87,6 @@ func (r *conditionalClaimRig) claim(body string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// lookup reads GET /v1/roles/<role> and returns its status and decoded body.
 func (r *conditionalClaimRig) lookup(role string) (int, map[string]any) {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -115,9 +98,6 @@ func (r *conditionalClaimRig) lookup(role string) (int, map[string]any) {
 	return recorder.Code, body
 }
 
-// reportsClaimRevision checks that GET /v1/roles/<role> reports want as claim_revision. It
-// reports rather than fails, so a case goes on to the claim it is about even where the lookup
-// carries no such field at all.
 func (r *conditionalClaimRig) reportsClaimRevision(role string, want uint64) {
 	r.t.Helper()
 	status, body := r.lookup(role)
@@ -131,7 +111,6 @@ func (r *conditionalClaimRig) reportsClaimRevision(role string, want uint64) {
 	}
 }
 
-// holder is the session the role's claim names in the bucket itself.
 func (r *conditionalClaimRig) holder(role string) string {
 	r.t.Helper()
 	holder, err := r.registry.RoleHolder(role)
@@ -141,11 +120,6 @@ func (r *conditionalClaimRig) holder(role string) string {
 	return holder
 }
 
-// holdsRoleTopic says whether sessionID's interest record carries the role's topic. A refused
-// claim must leave it untouched: the claimant's interest write is the one write that happens
-// before the claim itself, so this is where a precondition weighed too late would show. A
-// claimant whose every claim was refused has no interest record at all, which is that same
-// answer in its strongest form.
 func (r *conditionalClaimRig) holdsRoleTopic(sessionID, role string) bool {
 	r.t.Helper()
 	item, err := r.registry.Get(context.Background(), sessionID)
@@ -158,8 +132,6 @@ func (r *conditionalClaimRig) holdsRoleTopic(sessionID, role string) bool {
 	return slices.Contains(item.Topics, contracts.RoleTopicPrefix+role)
 }
 
-// A claim naming a revision the role's claim no longer sits at is refused, and the refusal writes
-// nothing: the role keeps its holder and the claimant's record never takes the role's topic.
 func TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -211,8 +183,6 @@ func TestAConditionalRoleClaimNamingAnotherRevisionIsRefusedAndWritesNothing(t *
 	}
 }
 
-// A claim naming the revision the bucket holds takes the role, and the role's claim moves to a
-// revision of its own, which the next conditional claim must name instead.
 func TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -246,9 +216,6 @@ func TestAConditionalRoleClaimNamingTheCurrentRevisionTakesTheRole(t *testing.T)
 	}
 }
 
-// if_claim_revision 0 is the claimant's word that the role has no claim record. It takes an
-// unclaimed role, and is refused the moment one exists - the case a scheduler racing another
-// scheduler over a role nobody held must lose rather than overwrite.
 func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *testing.T) {
 	t.Parallel()
 	const (
@@ -301,10 +268,6 @@ func TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord(t *t
 	}
 }
 
-// The lapsed holder, which is what a scheduler meets after a session exits and its registration is
-// gone: the lookup takes nothing from it (dispatch://INFRA-392), so the claim still stands and the
-// 404 reports the revision it stands at. A claim at that revision then takes the role, and one at
-// 0 - the revision a role with no claim record reports - is refused, because a record does stand.
 func TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims(t *testing.T) {
 	t.Parallel()
 	const (
@@ -512,9 +475,6 @@ func (kv *staleLostWriteKV) Update(key string, value []byte, revision uint64) (u
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// loseFirstUpdate takes the first update of kv.role, through this handle or its jetstream twin
-// (staleLostWriteJS): it stores replacement in the update's place through the legacy handle and
-// answers the update as a lost response. It reports whether it took the update.
 func (kv *staleLostWriteKV) loseFirstUpdate(key string) (bool, error) {
 	if key != kv.role || kv.injected {
 		return false, nil

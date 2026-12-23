@@ -9,14 +9,6 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
-filegroup(
-    name = "files",
-    srcs = glob(
-        ["**"],
-        exclude = ["BUILD.bazel"],
-    ),
-)
-
 exports_files(
     ["database-skips.sh"],
     visibility = ["//.github/scripts:__pkg__"],
@@ -29,7 +21,7 @@ sh_binary(
 
 with_tools_test(
     name = "e2e_local",
-    timeout = "long",
+    size = "medium",
     args = ["$(rootpath :e2e_local_binaries)"],
     data = [
         "e2e-local.sh",
@@ -61,7 +53,7 @@ static_binaries(
 # keep
 harness_test(
     name = "e2e_refill",
-    size = "medium",
+    size = "small",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -72,7 +64,6 @@ harness_test(
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
     ],
-    deadline = 300,
     shard_count = 7,
     target_compatible_with = ["@platforms//os:linux"],
 )
@@ -81,8 +72,9 @@ harness_test(
 static_binaries(
     name = "e2e_refill_binaries",
     binaries = {
-        "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
+        "//packages/envoy/cmd/listener:listener_test_refill": "listener",
+        "//packages/envoy/cmd/listener:listener_test_refill_short_stale": "listener-short-stale",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -253,6 +245,15 @@ _FORCED_ORDER_LINKED_SOURCES = [
     "//packages/envoy/internal/testnats:all_files",
 ]
 
+_FORCED_ORDER_V2_10_29 = ["./consumernames"]
+
+_FORCED_ORDER_V2_10_29_SOURCES = [
+    ":forced_order_go_srcs",
+    "//:go_work",
+    "//packages/envoy/consumernames:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 # keep
 go_source_tree(
     name = "forced_order_intake_tree",
@@ -265,6 +266,13 @@ go_source_tree(
     name = "forced_order_linked_tree",
     testonly = True,
     srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+)
+
+# keep
+go_source_tree(
+    name = "forced_order_v2_10_29_tree",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
 )
 
 # keep
@@ -286,9 +294,19 @@ forced_order_binaries(
 )
 
 # keep
+forced_order_binaries(
+    name = "forced_order_v2_10_29_binaries",
+    testonly = True,
+    module = "packages/envoy",
+    packages = _FORCED_ORDER_V2_10_29,
+    server = "2.10.29",
+    tree = ":forced_order_v2_10_29_tree",
+)
+
+# keep
 with_tools_test(
     name = "forced_order_intake_test",
-    timeout = "long",
+    size = "small",
     args = [
         "packages/daemon",
         "github.com/sjawhar/legion/daemon",
@@ -300,7 +318,6 @@ with_tools_test(
         ":forced_order_intake_binaries",
         "//bazel/go:test2json",
     ],
-    deadline = 900,
     services = ["postgres"],
     shard_count = 12,
     tags = [
@@ -315,7 +332,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "forced_order_linked_test",
-    timeout = "long",
+    size = "small",
     args = [
         "packages/envoy",
         "github.com/sjawhar/envoy",
@@ -327,7 +344,6 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
     shard_count = 8,
@@ -342,42 +358,30 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "forced_order_v2_10_29_test",
-    timeout = "long",
+    size = "small",
     args = [
-        "packages/envoy/scripts/forced-order.sh",
-        "-C",
         "packages/envoy",
-        "-server",
-        "2.10.29",
-        "./internal/testnats/hooktest/",
-        "./consumernames/",
+        "github.com/sjawhar/envoy",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath //bazel/go:test2json)",
+        "-",
+    ] + _FORCED_ORDER_V2_10_29,
+    data = _FORCED_ORDER_V2_10_29_SOURCES + [
+        ":forced_order_v2_10_29_binaries",
+        "//bazel/go:test2json",
     ],
-    data = [
-        "forced-order.sh",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/envoy/consumernames:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
-    ],
-    deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "go",
-        "jq",
-        "source_tree",
-    ],
+    shard_count = 5,
+    tags = ["cpu:2"],
+    test = ":forced-order-run.sh",
+    tools = ["jq"],
 )
 
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-    ],
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
 )
 
 # keep
@@ -402,20 +406,21 @@ go_srcs(
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    size = "medium",
+    size = "small",
     src = "callout-check.sh",
     args = [
         "--binaries",
         "$(rootpath :callout_check_binaries)",
     ],
     data = [
+        "lib/airlock-stack.sh",
+        "lib/rig-banner.sh",
         ":callout_check_binaries",
-        ":files",
+        ":callout_stack",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
-        "//scripts/e2e/lib:all_files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
     ],
-    deadline = 300,
     env = {
         "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "TMPDIR": "/tmp",
@@ -451,6 +456,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 
 bun_script_test(
     name = "count_filters_typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -460,29 +466,24 @@ bun_script_test(
         "packages/envoy/scripts/count-filters",
     ],
     data = _COUNT_FILTERS_DATA,
-    deadline = 900,
     directory = "",
     overlay = API_GENERATED,
 )
 
 bun_script_test(
     name = "count_filters",
+    size = "small",
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 900,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     overlay = API_GENERATED,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = ["postgres_bun"],
 )
 
 all_files()

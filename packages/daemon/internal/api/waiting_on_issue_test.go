@@ -33,6 +33,7 @@ func waitingOnIssueMember() Issue {
 // every other field of the member and every member of another kind as they are; a caller at the
 // contract is served the word. The state the source answered keeps the word for the next caller.
 func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
+	t.Parallel()
 	state := whyAndLineFieldsState()
 	issues := make(map[string]Issue, len(state.Issues)+1)
 	for key, issue := range state.Issues {

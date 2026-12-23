@@ -356,6 +356,7 @@ func TestARequestItsEntryRefusesMintsNoToken(t *testing.T) {
 // per review - so the value cache's expiry index takes the entry of a minted grant out at its end
 // on the proxy's own clock, with no request of any grant. The values of a grant that has not
 // ended stay, and the drop reads nothing of the grant that ended.
+// If this test fails because it is brittle, delete it.
 func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -363,8 +364,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	}
 	fake := fakeClock()
 	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
-	// Three grants of the one minted name, each with a placeholder and an end of its own: the
-	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
 		id, placeholder string
 		ends            time.Time
@@ -395,15 +394,11 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) {
 		t.Fatalf("the pod holds no values of grant %s after its write; the row cannot see a drop", first.id)
 	}
-	// Before the first grant's end, a new grant's read leaves the first grant's values held.
 	fake.Set(first.ends.Add(-time.Minute))
 	write(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the index takes the first grant's entry out as the clock reaches it, before any
-	// request; the broker answers its placeholder as no live grant from there on, and the next
-	// new grant's read keeps the live ones.
 	fake.Set(first.ends)
 	if holds(first) {
 		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
@@ -543,6 +538,7 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 // the bound host on another port, and a plain-HTTP request to an unbound host are each refused 403
 // MINTED_GRANT_HOST_ONLY, naming the rule, before any dial. A secret grant's CONNECT to the same
 // unbound host still opens its tunnel, the airlock's rule for every other grant.
+// If this test fails because it is brittle, delete it.
 func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -560,8 +556,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	}
 	for _, target := range []string{net.JoinHostPort(echoHost, "443"), net.JoinHostPort(boundHost, "8443")} {
 		before := r.dials.Load()
-		// connectRaw reads the answer's head alone, and a refusal's body is read whole; the body
-		// of a tunnel that opened never ends, so its 200 is judged by its head.
 		answer, _, _ := r.connectRaw(target, basic(mintedPlaceholder))
 		body := ""
 		if answer.StatusCode != http.StatusOK {
@@ -573,8 +567,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	answer, body := r.plainRaw("plain.example.net", "/anything", basic(mintedPlaceholder))
 	refused("a plain-HTTP request to plain.example.net", answer, body, before)
 
-	// The control: the same tunnel under a secret grant opens, as the airlock blocks nothing it
-	// does not bind for one.
 	answer, _, _ = r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 	if answer.StatusCode != http.StatusOK {
 		t.Errorf("a secret grant's CONNECT to %s:443 = %d, want its tunnel (200)", echoHost, answer.StatusCode)

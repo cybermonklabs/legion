@@ -132,7 +132,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !listed || principal == "" {
 		return delegationRefusal(oauthwire.DelegationSubjectAccountUnlisted, "No current exchange entry lists the subject's verified pod account.")
 	}
-	// The listing is the pod provider's, so only the issuer can be refused here.
 	if err := h.registry.Pods().IssuerNamed(verified, evidence.Issuer); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectIssuerNotNamed,
 			fmt.Sprintf("The subject's current entry does not take a pod token of the issuer that verified its registration: %s.", err))
@@ -144,8 +143,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if _, err := exchange.ResolveSession(subject.Session, name, principal); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectSessionMismatch, fmt.Sprintf("The subject session was refused: %s.", err))
 	}
-	// Restoring the actor's row populated prior with its claims. None of those claims is the
-	// subject's authority; only the inherited proof binding and the verified actor record survive.
 	session := oauthstore.NewExchangeSession()
 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
 	session.SetActorToken(actor)
@@ -159,10 +156,8 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if subject.Person == "" {
 		service = verified
 	}
-	// The subject entry's binding goes with the token, so only the listed callers that entry is
-	// bound to read it back (IntrospectAs), as for a token the subject traded for itself. The
-	// claims are written now, where the library's act claim (SetClaimActor) finds them, and held
-	// as the decision (Decided) for the grant's checks.
+	// The claims are written now, where the library's act claim (SetClaimActor) finds them, and
+	// held as the decision (Decided) for the grant's checks.
 	session.Decided = oauthwire.Claims{
 		Session: name, Person: subject.Person, Service: service,
 		ProjectScope: oauthwire.ProjectScopeDelegated, Projects: []string{entry.Project},
@@ -365,8 +360,6 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	// A delegated grant meets the ordinary claim: the enrolled-key rule is offered to a machine's
-	// own personless trade alone (enrolledKeyOffered).
 	take, fixed, err := p.claimSession(txCtx, session, session.Decided.Session, "", "")
 	if err != nil {
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
@@ -411,8 +404,6 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 	name := "unverified"
 	if actor != nil && rfc.ErrorField != "invalid_dpop_proof" && (isRefusal || rfc.CodeField < http.StatusInternalServerError || proofChecked) {
 		if !proofChecked {
-			// Earlier library and profile refusals never reach the binding phase. Authenticate
-			// the proof only for this refusal's attribution, without trusting a session string.
 			proofs := r.Header.Values("DPoP")
 			var proofErr error
 			if len(proofs) != 1 || proofs[0] == "" {

@@ -258,9 +258,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.PersonPod = claims.PersonPod
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
-		// The sign-in the token was traded from, which its own row names as every token of the
-		// login does (oauthstore.Store stores the credential its claims carry), so a verifier
-		// reads the principal the exchange bound its name under (oauthwire.ConsentedPrincipal).
 		answer.SignIn = claims.CredentialID
 	}
 	if answer.Person != "" {
@@ -278,14 +275,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	}
 	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
-			// A named token an exchange decided before the list stored its one project under
-			// another claim and none under this one. Read as no projects, it would pass as a named
-			// token naming none, the public-session account's shape, which holds it to no project;
-			// it is answered not live instead, so its holder trades again for a token of this
-			// release. A narrowed named token is read as its base word, so one stored with no list
-			// is not live either. A person token of that release stored no project claim at all,
-			// which meant then what an empty list means now, so it reads as naming none; a machine
-			// login's own token, which no exchange decided, carries neither claim.
 			return oauthwire.Introspection{}, "", nil, nil
 		}
 		return answer, person, nil, nil

@@ -16,12 +16,6 @@ import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 
-/**
- * A record's first line (R7), as the page draws a node's one line (`node-line.tsx`'s
- * `useNodeLine`, the `node-row-first-line` form): its root's first block of words, projected
- * from the reading so a reference reads as its target's name and no mark of markdown stays, cut
- * at a word with an ellipsis by the page's first-line rule, in script and never by a style.
- */
 function FirstLine({
   issueKey,
   record,
@@ -53,21 +47,6 @@ function FirstLine({
   );
 }
 
-/**
- * One row of Threads (dispatch://INFRA-5704/spec#b-r-row, R7): one link to its record's address
- * (R12), which draws the six things R7 names and no other mark. What it says comes from the rules
- * of `thread-row.ts` and `thread-marks.ts`, which the list hands in, and its first line from the
- * page's one line of a node (`FirstLine`), so no `text-overflow` and no line clamp stands here.
- *
- * Its groups, in this order, each on a line of its own:
- * 1. The record's kind, its last activity and its mark, which wrap as words where the list is
- *    narrow.
- * 2. The record's first line, which wraps inside its own line and breaks a long word anywhere.
- * 3. Who is in it, each name a whole element, which wrap as names.
- *
- * Every word of the row is the page's (`THREADS_WORDS`), and every value - the agent a message
- * targets, the first line, a name, the count - stands inside `data-author-text`.
- */
 export function ThreadRow({
   href,
   issueKey,
@@ -75,20 +54,15 @@ export function ThreadRow({
   record,
   text,
 }: {
-  /** The record's address, `/issues/<KEY>/threads/<id>`. */
   readonly href: string;
-  /** The issue the record is on, which its first line reads a reference by. */
   readonly issueKey: string;
-  /** The count of new writes (`recordMark`), or undefined for a row with no counted write. */
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
-  /** What the row says of its record (`threadRow`). */
   readonly text: RowText;
 }): ReactNode {
   return (
     <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
-      {/* The link holds one flex item, so its lines stack whether the link is a block or, below
-          1280 px, the flex box the floor makes every link (`styles.css`). */}
+      {}
       <Link
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
         to={href}
@@ -98,9 +72,7 @@ export function ThreadRow({
             <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
               <KindWords text={text} />
             </span>
-            {/* The row's contract names the `time` inside `[data-thread-activity]`, which
-                `Timestamp` draws itself with `datetime` set to the record's last activity, so
-                the outer wrapper is a `span` and never nests one `time` inside another. */}
+            {}
             <span className={pageQuietText} data-thread-activity="">
               <Timestamp at={text.activity} />
             </span>
@@ -133,8 +105,6 @@ export function ThreadRow({
   );
 }
 
-/** The words of a record's kind (R7), with the agent a message targets as a value of the page
- *  (`data-author-text`) after them, as a row and an opened record name it. */
 export function KindWords({ text }: { readonly text: RowText }): ReactNode {
   return text.agent === undefined ? (
     text.kind

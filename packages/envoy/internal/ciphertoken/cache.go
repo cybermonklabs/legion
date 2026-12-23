@@ -9,17 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// answerCache keeps the broker's live answers until their deadlines, so a caller sending many
-// requests costs one introspection for each answer's validity rather than one a request, and it
-// counts the distinct tokens whose answers are live.
-//
-// It is keyed on the SHA-256 of the presented token and never holds the token itself: this map
-// outlives any one request, and a credential kept in memory for its own lookup key is a
-// credential a heap dump carries. It holds no refusal and nothing past its deadline: an entry's
-// deadline is the send of the introspection that answered it plus the answer's validity
-// (timedAnswer), measured on the verifier's elapsed clock (Verifier.elapsed), so no entry
-// outlives its answer's validity whatever the wall clock does.
-//
 // Every live token is an entry, whether its answer is retained or not, so the cache counts every
 // distinct live token (livePeak) and not only those it has room to retain. Past capacity an entry
 // keeps its deadline and no answer, which costs that token an introspection at its next request
@@ -54,7 +43,6 @@ func newAnswerCache(capacity int) *answerCache {
 	return &answerCache{capacity: capacity, entries: map[[sha256.Size]byte]*cacheEntry{}}
 }
 
-// lookup is the answer retained for key, if one is and its deadline is after now.
 func (c *answerCache) lookup(key [sha256.Size]byte, now time.Duration) (timedAnswer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -66,11 +54,8 @@ func (c *answerCache) lookup(key [sha256.Size]byte, now time.Duration) (timedAns
 	return timedAnswer{answer: entry.answer, deadline: entry.deadline}, true
 }
 
-// remember keeps kept, a live answer, for key until its deadline, which replaces the deadline of
-// an earlier answer for the same token: the later introspection is the one that holds. An answer
-// whose deadline is not after now is not remembered at all and is no live token. The answer is
-// retained while the cache holds fewer than capacity answers; past that the entry keeps no
-// answer, and the token still counts among the live ones.
+// The answer is retained while the cache holds fewer than capacity answers; past that the entry
+// keeps no answer, and the token still counts among the live ones.
 func (c *answerCache) remember(key [sha256.Size]byte, kept timedAnswer, now time.Duration) {
 	if kept.deadline <= now {
 		return

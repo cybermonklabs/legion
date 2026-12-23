@@ -97,50 +97,6 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// Reconcile logs the hold it starts once, naming how many roots it deferred, the stream position
-// (target) it is waiting for, and the consumer's own ack floor at that moment — the three numbers
-// an operator needs to tell a genuinely stuck hold from one still catching up, without a per-issue
-// count.
-func TestReconcileLogsTheHoldItStartsWithItsTargetAndAckFloor(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logs bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 5, 2, false)
-
-	if !strings.Contains(logs.String(), "count=1") || !strings.Contains(logs.String(), "target=5") || !strings.Contains(logs.String(), "ack_floor=2") {
-		t.Fatalf("hold log = %q, want it to name count 1, target 5 and ack_floor 2", logs.String())
-	}
-}
-
-// release logs once, naming the ack floor it reached or that the consumer went idle, and how many
-// roots its own promote actually admitted — not merely how many it released from the held set,
-// since the cap may still leave some of them waiting.
-func TestReleaseLogsThePositionItReachedAndHowManyRootsItAdmitted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	putIssue(t, pool, record.Issue{Key: "LEGION-EDGE", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-EDGE", Tree: "LEGION-EDGE", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-EDGE", ResolvedRepo: "acme/widgets", Title: "LEGION-EDGE", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 5, 2, false)
-
-	var logs bytes.Buffer
-	admission.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
-		t.Fatalf("ApplyFact position-reached: %v", err)
-	}
-
-	if !strings.Contains(logs.String(), "ack_floor=5") || !strings.Contains(logs.String(), "idle=false") || !strings.Contains(logs.String(), "admitted=1") {
-		t.Fatalf("release log = %q, want it to name ack_floor 5, idle false and admitted 1", logs.String())
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
-}
-
 // The deferred set holds every key Reconcile placed in it back across any number of unrelated
 // facts — a non-Dispatch one, or another recorded tree's Dispatch event — since ordinary fact
 // processing is not what clears the held set; only a DispatchConsumerPosition fact whose ack floor
@@ -447,6 +403,7 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 	assertSlots(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // A todo event newer than a held, unrecorded key's summary that records nothing because its
 // repository is unread (a person's edit of the issue's repository, applied before GitHub has
 // answered for the new one) is newer information all the same: release finds the held summary

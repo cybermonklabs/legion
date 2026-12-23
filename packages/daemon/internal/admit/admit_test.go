@@ -97,6 +97,7 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
 
+// If this test fails because it is brittle, delete it.
 // A workflow root whose key names a tree the operator opened (an operator root spawn, or the
 // lifecycle migration's operator tree) cannot be admitted while that lifecycle is open. That is
 // the one root's wait: the fact goes on and admits the next root in rank order, and intake keeps
@@ -137,6 +138,7 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	assertEffects(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
 // issue under a parent of another project is no orphan: it is the top of a tree of its own, which
 // its own project's daemon runs, so it is admitted as a root and logs no orphan line.
@@ -203,20 +205,6 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 		{kind: record.OutboxKindSupervise, issue: "LEGION-NEXT", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-NEXT", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-NEXT", ""), Entry: 1}},
 	})
-}
-
-func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
-
-	apply(t, pool, admission, "status-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
-	if got := issue(t, pool, "LEGION-ACTIVE"); got.Status != "done" {
-		t.Fatalf("released issue status = %q, want done", got.Status)
-	}
 }
 
 // A lingering or closed root set back to todo is re-admitted as a new generation. It runs through

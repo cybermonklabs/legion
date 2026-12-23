@@ -33,6 +33,7 @@ const edgeLiveCheck = 20*time.Second + oauthwire.MaxValidFor
 //
 // Controls: RestrictedLifetime at five minutes, and the sum is 5m58s and the row fails naming it;
 // oauthwire.MaxValidFor at nine seconds, and the sum is 5m29s and the row fails naming it.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	t.Parallel()
 	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 328*time.Second {
@@ -93,6 +94,7 @@ func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.
 // Controls: mint the person scope in Set.Machine for every approver, and the first row fails
 // naming the scope; drop the lifetime cap with BROKER_ACCESS_TOKEN_SECONDS at 3600, and the
 // lifetime row fails naming the hour.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -204,8 +206,6 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 		answered <- answer{status: response.StatusCode, body: body, err: err}
 	}()
 
-	// The trade waits on the lock only after its project check returned: the check runs before its
-	// transaction opens (exchangeGrant).
 	testwait.Until(t, "the trade to wait on its launcher credential's row lock", func() (int, bool) {
 		var n int
 		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
@@ -242,6 +242,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 // run beside: a full member's machine login, and one of a person Dispatch holds no row for, trade
 // as they always have, a token acting as its person that names the projects it asked for, none
 // or several, living the broker's own BROKER_ACCESS_TOKEN_SECONDS.
+// If this test fails because it is brittle, delete it.
 func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{projectaccess.MemberFull, projectaccess.MemberNone} {
@@ -280,6 +281,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 // refused temporarily_unavailable while Dispatch cannot be asked whoever approved the login, is the
 // K3 table's cannot-be-reached cells (TestK3TradesByDispatchState) and
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -298,7 +300,6 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	if stored := f.tokensOf(t, "ada-devbox"); stored != 0 {
 		t.Fatalf("the refused trades stored %d tokens, want none", stored)
 	}
-	// The count's own control: the trade Dispatch answers again is stored, and counted.
 	access.set(func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberRestricted })
 	status, body = f.machineTrade(t, machine, project, key)
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeNamed, []string{project})

@@ -300,6 +300,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 	return problems
 }
 
+// If this test fails because it is brittle, delete it.
 // Every field a recorded contract's plugin sends is a field this daemon's request type reads by
 // name, or a row of AcceptedByName says why it no longer needs to be, and every row of that
 // table is a field the type does read by name. The records are this build's: the frozen ones and
@@ -309,6 +310,7 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 // `-update` is red here, and so is one that reads a field its record does not hold and no row
 // declares.
 func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}

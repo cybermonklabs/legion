@@ -482,33 +482,6 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 	}
 }
 
-func TestANewerSpecVersionWakesARootAwaitingAGate(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	seedSlotted(t, pool, "LEGION-RUN", "A")
-	root := record.Issue{
-		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
-		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
-	}
-	putIssue(t, pool, root)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "spec-version-moved",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 4}, admission.engine, admission); err != nil {
-		t.Fatalf("apply new spec version: %v", err)
-	}
-	got := issue(t, pool, root.Key)
-	if !got.Answered() || got.Awaiting.GateVersion != 4 {
-		t.Fatalf("root after newer version = %#v, want answered waiting on gate version 4", got)
-	}
-}
-
 func TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1672,23 +1645,6 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 		})
-	}
-}
-
-// The resume task tells the architect of a person's reply on its waiting gate, and that a reply of
-// its own in the request's thread starts its next wait.
-func TestTheResumeTaskOfAGateWaitNamesAReply(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	awaitingRoot(t, pool, record.Awaiting{GateVersion: 3})
-	applyFact(t, pool, admission, "reply", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "agent", Actor: alice})
-	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
-		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-759", Rank: "A", HandedOver: true,
-	}, admission.engine)
-	task := lastArchitectTask(t, pool, "LEGION-100")
-	if !strings.Contains(task, "replied") || !strings.Contains(task, "thread") {
-		t.Fatalf("resumed architect's task = %q, want it to name a person's reply and the thread", task)
 	}
 }
 

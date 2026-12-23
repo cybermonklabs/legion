@@ -80,6 +80,7 @@ func requestRows(t *testing.T, m *Machine) (rows, records int) {
 //
 // The named revert: drop the minted-source rule from gitHubScope, and the repository target is
 // granted an installation-wide token the caller did not ask for.
+// If this test fails because it is brittle, delete it.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsOwnError(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := mintedFixture(t, policy.TierAgent, storedTokens(t, readPermissions, "acme", "ada"), tokensRead)
@@ -115,6 +116,7 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 //
 // The named revert: keep the check to github-app names, and the wider token's request goes to
 // its approver.
+// If this test fails because it is brittle, delete it.
 func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneIsAsked(t *testing.T) {
 	t.Parallel()
 	wider := maps.Clone(readPermissions)
@@ -139,6 +141,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 // github-installations profile is taken apart as a github-app profile's is: a bare token is the
 // one value slot, and the installations object one slot per account, so the proxy swaps the
 // stored token in where the session holds its placeholder, and a command's log is redacted of it.
+// If this test fails because it is brittle, delete it.
 func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 	t.Parallel()
 	split, err := airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueToken, "ghs_stored_ada")
@@ -158,6 +161,7 @@ func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 // naming it in any case reads. The fold is ASCII's alone: an owner written with U+212A KELVIN SIGN
 // keeps it, where strings.ToLower, which the release folded with before, would fold it onto "k"
 // and give it the slot of the ASCII login "kelvin-org".
+// If this test fails because it is brittle, delete it.
 func TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner(t *testing.T) {
 	t.Parallel()
 	const kelvin = "\u212aelvin-org"

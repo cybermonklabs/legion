@@ -140,8 +140,6 @@ func (s *Server) record(hijacked int, next func(http.ResponseWriter, *http.Reque
 		defer rec.count(r.Context(), s.answers)
 		next(rec, r)
 		if rec.status == 0 {
-			// A handler that wrote nothing answers 200 with no body, which net/http sends once
-			// it returns; the id goes with it.
 			rec.WriteHeader(http.StatusOK)
 		}
 	})

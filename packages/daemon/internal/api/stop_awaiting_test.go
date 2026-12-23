@@ -25,6 +25,7 @@ import (
 // on its person, holds no hold, and its plan stands as it did, none for a root whose owner gave
 // none (the stop settles no plan) and the owner's task still waiting where it gave one.
 func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
+	t.Parallel()
 	const root, task = "LEGION-208", "a"
 	for _, tc := range []struct {
 		name string

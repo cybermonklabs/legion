@@ -224,16 +224,10 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 	person, named := m.credentialProjects(principal, e)
 	tagged := taggedProjects(set, names)
 	limited := anyChannelLimited(set, names)
-	// A project-channels name read by a credential that names no project is unlimited, and so is
-	// decided without asking Dispatch anything, as an untagged name is.
 	if len(tagged) == 0 && (!limited || len(named) == 0) {
 		return projectFacts{}, nil
 	}
 	if m.Projects == nil {
-		// A broker with no project-access client loads no dispatch-project secret (the loader
-		// refuses one project-unchecked) and cannot know any project is private, so a
-		// project-channels name is unlimited here, whatever projects the credential names. A
-		// tagged name cannot reach this point, and fails closed if it does.
 		if len(tagged) == 0 {
 			return projectFacts{}, nil
 		}
@@ -256,8 +250,6 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 	for _, project := range asking {
 		answer, held := answers[project]
 		facts.asked = projectaccess.Oldest(facts.asked, answer.AskedAt)
-		// Only a project Dispatch answered "public" is public: any other visibility, an empty one
-		// included, is no state, and the facts fail closed as when Dispatch cannot be asked.
 		switch {
 		case !held || answer.Missing:
 			facts.states[project] = policy.ProjectMissing
@@ -269,10 +261,6 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 			return projectFacts{}, fmt.Errorf("%w: %w: %q for %s", ErrProjectAccessUnavailable, projectaccess.ErrUnknownVisibility, answer.Visibility, project)
 		}
 	}
-	// A credential that names no person, a job entry's pod or machine among them, sees no private
-	// project, so none of its list joins the facts and Dispatch is asked nothing on its behalf:
-	// whether nobody may see a private project has one answer, and asking it would add a question
-	// and nothing else.
 	if person == "" {
 		return facts, nil
 	}
@@ -280,8 +268,6 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		// A project the person may not see is left out of the facts, which refuses whatever its
-		// answer's age; one they may see is kept, aged from its own question.
 		asked, err := projectaccess.VisibleAsOf(ctx, m.Projects, person, []string{project})
 		switch {
 		case err == nil:
@@ -559,8 +545,6 @@ func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason s
 	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
 	set := m.Policy.Get()
-	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
-	// atDecision's bound together: a state read first ages while the rest are read.
 	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
 		facts, err := m.collectProjectFacts(ctx, enrollmentRow{}, []string{name}, set)
 		if err != nil || m.Projects == nil {
@@ -849,8 +833,6 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 			memo.entries[question] = entry
 			memo.mu.Unlock()
 			if !memo.start(ctx, m.logger(), m.Projects, question, entry) {
-				// ctx or the list's clock ended before the question took a slot: the read asks
-				// Dispatch nothing, and answers only from the client's cache, or fails at once.
 				entry.settle(m.logger(), func() (projectaccess.Answer, error) { return m.Projects.Access(ended(ctx), project, person) }, func(err error) bool { return err != nil })
 				return entry.answer, entry.err
 			}

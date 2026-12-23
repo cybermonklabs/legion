@@ -585,13 +585,18 @@ func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
 	}
 	revokeAnswered := time.Now()
 	stalled := r.renewerAnswers.hold(anyCall)
-	go func() {
-		testwait.Pause(time.Until(revokeSent.Add(stalledRenewalUntil)))
-		close(stalled.release)
-	}()
-	testwait.Pause(inFlightPastCommit)
+	testwait.Span(t, inFlightPastCommit, "positions the held answers' arrival on the wall clock, inFlightPastCommit "+
+		"after the revocation answered: the holders count each answer's validity on their real clocks and the bound "+
+		"is read on the wall clock, so only real time moves them, and nothing the holders or the broker do marks that moment")
 	close(verifierHeld.release)
 	close(renewerHeld.release)
+	if wait := time.Until(revokeSent.Add(stalledRenewalUntil)); wait > 0 {
+		testwait.Span(t, wait, "positions the stalled renewal's arrival on the wall clock, stalledRenewalUntil after the "+
+			"revocation was sent and past revocationBound, so that until then only the kept answer's deadline can stop the "+
+			"renewer: nothing the broker or the renewer does marks that moment, and a release at a state of the renewer, "+
+			"such as its kept answer running out, would end the stall when the code under test does, not past the bound")
+	}
+	close(stalled.release)
 
 	for _, row := range rows {
 		testwait.Until(t, fmt.Sprintf("the %s to refuse the revoked credential at a probe sent %s after the revocation", row.name, refusedPast), func() (string, bool) {

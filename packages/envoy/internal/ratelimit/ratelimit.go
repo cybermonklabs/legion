@@ -56,8 +56,6 @@ func RetryAfterSeconds(wait time.Duration) int {
 	return int(min(int64((wait-1)/time.Second)+1, maxSeconds))
 }
 
-// maxBuckets bounds a Keyed's memory: past it, full buckets (indistinguishable from fresh ones)
-// are dropped.
 const maxBuckets = 10000
 
 // Keyed is one Limit applied to each key separately.
@@ -128,9 +126,6 @@ func (k *Keyed) TakeAt(key string, now time.Time) (giveBack func(at time.Time), 
 			return
 		}
 		given = true
-		// The request goes back to the bucket it came from, even one k has dropped since: k drops
-		// only a full bucket, which has refilled the request already, so the key's new bucket is
-		// owed nothing.
 		bucket.giveBackAt(at)
 	}, true
 }
@@ -198,7 +193,6 @@ func (k *Keyed) SetRatesAt(now time.Time, address Limit, shared *Bucket, sharedL
 	shared.bucket.setRateAt(now, sharedLimit.rate())
 }
 
-// bucket is key's bucket, made full when key has none. The caller holds k.mu.
 func (k *Keyed) bucket(key string, now time.Time) *tokenBucket {
 	bucket, ok := k.buckets[key]
 	if !ok {
@@ -231,12 +225,8 @@ func NewBucket(limit Limit) *Bucket {
 	return &Bucket{limit: limit, bucket: newTokenBucket(limit)}
 }
 
-// noLimit is the rate of a bucket whose Limit's Every is 0 or less, which allows every take: the
-// rate package's rate.Inf.
 const noLimit = math.MaxFloat64
 
-// every is interval as a rate in requests a second, as rate.Every converts it, and noLimit for
-// an interval of 0 or less.
 func every(interval time.Duration) float64 {
 	if interval <= 0 {
 		return noLimit
@@ -244,21 +234,6 @@ func every(interval time.Duration) float64 {
 	return 1 / interval.Seconds()
 }
 
-// tokenBucket is one bucket: the requests it held at last, refilled at rate requests a second up
-// to burst. last moves only forward. Callers read the clock before they take their Keyed's lock,
-// so a take, a change of rate or a give-back can reach b with a stamp before last. Such a call
-// counts as made at b's last update: b already holds the refill up to then, and moving last back
-// to the stamp would refill the time between the two a second time at the next call.
-//
-// For a stamp at or after last, a take and a change of rate do the arithmetic of the
-// rate.Limiter of golang.org/x/time v0.16.0 (AllowN(now, 1) and SetLimitAt), so they allow and
-// refuse as that Limiter does. That Limiter moves its clock back to a stamp before its last
-// update, and so refills that time again; a tokenBucket does not. It adds giveBackAt, which that
-// Limiter has no exact form of: its Reservation.CancelAt restores one request less the refill
-// between the reservation and the latest take since, so nothing once another take came a whole
-// Every later.
-//
-// It holds no lock: its Keyed's lock guards every read and write of it.
 type tokenBucket struct {
 	rate   float64
 	burst  int
@@ -266,13 +241,10 @@ type tokenBucket struct {
 	last   time.Time
 }
 
-// newTokenBucket is one bucket of limit, full.
 func newTokenBucket(limit Limit) *tokenBucket {
 	return &tokenBucket{rate: limit.rate(), burst: limit.Burst, tokens: float64(limit.Burst)}
 }
 
-// tokensAt is the requests b holds at now: what it held at last, refilled for the time since and
-// capped at its burst. A now before last counts as no time passed.
 func (b *tokenBucket) tokensAt(now time.Time) float64 {
 	last := b.last
 	if now.Before(last) {
@@ -281,13 +253,9 @@ func (b *tokenBucket) tokensAt(now time.Time) float64 {
 	return min(b.tokens+now.Sub(last).Seconds()*b.rate, float64(b.burst))
 }
 
-// allowAt takes one request from b at now when it holds one, reporting whether it did, as
-// rate.Limiter.AllowN(now, 1) decides: it refuses only when the part of a request b lacks would
-// take a whole nanosecond or more to refill, so a float rounding that leaves b short by less
-// refuses nothing. A take stamped before b's last update spends its request at that update's
-// time: b already holds the refill up to last, so last stays where it is, since moving it back to
-// now would refill the time from now to last a second time at the next call. A refusal changes
-// nothing, and with no limit every take is allowed and changes nothing.
+// A take stamped before b's last update spends its request at that update's time: b already
+// holds the refill up to last, so last stays where it is, since moving it back to now would
+// refill the time from now to last a second time at the next call.
 func (b *tokenBucket) allowAt(now time.Time) bool {
 	if b.rate == noLimit {
 		return true
@@ -303,10 +271,8 @@ func (b *tokenBucket) allowAt(now time.Time) bool {
 	return true
 }
 
-// setRateAt moves b to rate, as rate.Limiter.SetLimitAt does for a now at or after b's last
-// update: b keeps the requests it holds at the later of now and last, refilled at its old rate
-// until then and at rate from then on. A change stamped before last leaves last where it is, as
-// allowAt does, so it refills no time twice.
+// A change stamped before last leaves last where it is, as allowAt does, so it refills no time
+// twice.
 func (b *tokenBucket) setRateAt(now time.Time, rate float64) {
 	b.tokens, b.rate = b.tokensAt(now), rate
 	if now.After(b.last) {
@@ -314,11 +280,6 @@ func (b *tokenBucket) setRateAt(now time.Time, rate float64) {
 	}
 }
 
-// giveBackAt returns one request to b at now: b refills to now, gains the request and is capped
-// at its burst (Keyed.TakeAt says what that leaves it holding). A give-back stamped before b's
-// last update adds its request at that update's time: b already holds the refill up to last, so
-// last stays where it is, since moving it back to now would refill the time from now to last a
-// second time.
 func (b *tokenBucket) giveBackAt(now time.Time) {
 	b.tokens = min(b.tokensAt(now)+1, float64(b.burst))
 	if now.After(b.last) {

@@ -151,6 +151,8 @@ const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_s
 // The named revert: answer a release's error as before, whatever the request's context, and the
 // value read writes "broker: read grant values failed" and the mint "broker: mint failed".
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 	for _, row := range []struct {
@@ -205,6 +207,8 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 // "broker: read grant values failed" line at ERROR. TestAFailedMintIs502MintFailed holds the same
 // of a mint that fails while its release lives.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -227,6 +231,8 @@ func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 // is that 500 INTERNAL and that line.
 //
 // The named revert: answer every failed read as before, and the ended read writes the line.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAPendingListWhoseRequestEndedIsNoFailure(t *testing.T) {

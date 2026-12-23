@@ -575,8 +575,8 @@ test("a reply under an answered ask quotes into its thread's reply box, and a re
   );
 });
 
-// The reader's own drag and `q` hand the focus to the reply box, as picture 29 of
-// ask-card-pictures.e2e.ts does it: a mouse press on the reply's words, then the drag.
+// The reader's own drag and `q` hand the focus to the reply box: a mouse press on the reply's
+// words, then the drag.
 // SLOW(>=2s): an answered ask with a reply, quoted from the Conversation tab.
 test("a mouse drag over a reply under an answered ask and q quote it into the thread's reply box, which takes the focus", async ({
   page,

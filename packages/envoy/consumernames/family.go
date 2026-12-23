@@ -36,8 +36,7 @@ const (
 	// intake's and its job intake's), the only keys of Dispatch's store.
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"
-	// daemonDurablePrefix begins every durable of a Legion daemon: legion-go-<project>-<kind>.
-	daemonDurablePrefix = "legion-go-"
+	daemonDurablePrefix     = "legion-go-"
 	// ListenerDurablePrefix begins the name of every listener's own durable,
 	// listener-<machine id> (bus.ListenerDurable): the only durables the session store keeps, under
 	// DurableKey.
@@ -74,11 +73,6 @@ func DurableNaming() Naming {
 	}, CheckKey: checkListenerDurableKey}
 }
 
-// checkListenerDurableKey refuses, as ErrInvalidKey naming it, a key DurableKey did not make
-// (CheckDurableKey) and one DurableKey made of a durable that is no listener's own
-// (ListenerDurablePrefix and a machine id): the session store keeps the listeners' durables alone,
-// so the key of a daemon's or Dispatch's durable there would name that family's durable as the
-// key's own fixed name, which the fence and the owner check then serve.
 func checkListenerDurableKey(key string) error {
 	if err := CheckDurableKey(key); err != nil {
 		return err
@@ -101,12 +95,8 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-// daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
 var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
 
-// checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
-// Dispatch's durables.
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
@@ -114,9 +104,6 @@ func checkDispatchKey(logical string) error {
 	return nil
 }
 
-// daemonKey fences the intake's project-key names and the hand-off consumer's project-token name.
-// The hand-off token keeps only lowercase ASCII letters and digits from the project, unlike the
-// other durables, which keep the project as written.
 func daemonKey(project string) func(logical string) error {
 	token := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -208,8 +195,6 @@ func OwnsFamily(family, logical string, info *jetstream.ConsumerInfo) error {
 	return naming.names().Owns(logical, info)
 }
 
-// names is the Names a reader with no creator's Config judges a family's keys, records and
-// consumers by: the family's naming, metadata and key rule, and nothing else.
 func (naming Naming) names() *Names {
 	return &Names{cfg: Config{Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey}}
 }
@@ -220,7 +205,6 @@ func (n *Names) Naming() Naming {
 	return Naming{Prefix: n.cfg.Prefix, Fixed: n.cfg.Fixed, Metadata: n.cfg.Metadata, CheckKey: n.cfg.CheckKey}
 }
 
-// durableOfKey is the durable whose key DurableKey made key, and false for a key it did not.
 func durableOfKey(key string) (string, bool) {
 	escaped, ok := strings.CutPrefix(key, durableKeyPrefix)
 	if !ok || escaped == "" {

@@ -38,9 +38,6 @@ const (
 	GitHubAuthorityKindAuthorization            = "github_app_authorization"
 )
 
-// githubAuthorityActions is the actions of each authority kind that the listener publishes. A
-// newer listener can add an action. DecodeGitHubAuthorityEvent reads every action of a known kind,
-// and the intake decides what each action ends.
 var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
 	GitHubAuthorityKindInstallationRepositories: {"removed"},
@@ -59,38 +56,15 @@ func IsGitHubAuthorityKind(kind string) bool {
 // its envelope (DecodeGitHubAuthorityEvent). The numeric ids are the identity that the event ends
 // authority for. A name can change, and an id cannot.
 type GitHubAuthorityEvent struct {
-	// Kind is one of the GitHubAuthorityKind constants.
-	Kind string
-	// Action is GitHub's action of the delivery, for example privatized or revoked.
-	Action string
-	// Delivery is GitHub's delivery id (X-GitHub-Delivery), which is the envelope's SourceEventID.
-	Delivery string
-	// RepositoryIDs are the numeric ids of the repositories that the event names, in the order of
-	// the delivery. It is nil where the event names no repository.
-	RepositoryIDs []int64
-	// EveryRepository is true where an installation delivery listed more repositories than the
-	// envelope's text bound holds (maxEnvelopeTextRunes). Then the event names every repository.
+	Kind            string
+	Action          string
+	Delivery        string
+	RepositoryIDs   []int64
 	EveryRepository bool
-	// InstallationID is the App installation that the delivery names, or 0 where it names none.
-	InstallationID int64
-	// GitHubUserID is the numeric GitHub user of a github_app_authorization event, and 0 for every
-	// other kind.
-	GitHubUserID int64
+	InstallationID  int64
+	GitHubUserID    int64
 }
 
-// githubAuthorityPayload is the payload of an authority event, as flat string fields that an older
-// reader parses as it parses every GitHub payload. It is nil for an action that the listener does
-// not publish, and for a delivery that does not name the id the kind needs. repo is the full name
-// of the repository that githubPayload read.
-//
-// The fields are kind and action, and installation_id where the delivery names an installation.
-// A repository event also has repo and repository_id, and githubPayload adds repository_node_id
-// where GitHub sends it. An installation event also has account, the
-// login of the installation's account, and repository_ids, the decimal ids separated by commas,
-// where it lists a repository. Where the list is longer than the text bound of one field
-// (maxEnvelopeTextRunes), the payload has repositories_truncated "true" in place of the list, and
-// the event names every repository. An authorization event also has github_user_id and sender,
-// the login of the user who revoked the App.
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
 	if !slices.Contains(githubAuthorityActions[event], action) {
@@ -150,8 +124,6 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 	return data
 }
 
-// githubAuthorityID is value, a JSON number or a decimal string, as the decimal text of a positive
-// id, and "" for any other value, 0 included.
 func githubAuthorityID(value any) string {
 	id := githubPositiveUint64(value)
 	if id == 0 {
@@ -160,8 +132,6 @@ func githubAuthorityID(value any) string {
 	return strconv.FormatUint(id, 10)
 }
 
-// githubAuthoritySummary is the one-line summary of an authority event: its event and action, and
-// the repository, the installation or the user it names.
 func githubAuthoritySummary(event, repository, action string, body map[string]any) string {
 	switch event {
 	case GitHubAuthorityKindRepository:

@@ -1051,7 +1051,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("the merge of #42 was refused: %+v", result.Refusal)
 		}
 		if result := apply("opened-43", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208", Base: "main",
-			HeadSHA: "head-43", UpdatedAt: time.Now()}); result.Refusal != nil {
+			HeadSHA: "head-43", UpdatedAt: engine.now().Add(time.Minute)}); result.Refusal != nil {
 			t.Fatalf("the opened of #43 was refused: %+v", result.Refusal)
 		}
 		mergedHolds(t, pool, "after #43 opened from its branch")
