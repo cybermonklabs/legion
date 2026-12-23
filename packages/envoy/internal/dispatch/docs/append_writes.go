@@ -140,6 +140,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// path leaves them (appendRoomTx). A flush left short this way is failed by its caller, which
 	// rolls this prefix back with it (Service.flushThrough).
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, 0, err
+	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err

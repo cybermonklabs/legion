@@ -100,6 +100,7 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	canWrite      SocketWriteCheck
 	// earlierPage is whether the socket's page holds no document-delete capability
 	// (webcaps.DocumentSocketIsEarlierPage), which a delete closes with 4412 rather than 4410
 	// (earlierPageClose).

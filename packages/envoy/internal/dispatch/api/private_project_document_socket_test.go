@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -44,6 +45,16 @@ import (
 // (checkedThrough).
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
+	testDocumentSocketProjectLoss(t, false)
+}
+
+func TestADocumentSocketRefusesUpdatesBeforeItsNextProjectRead(t *testing.T) {
+	t.Parallel()
+	testDocumentSocketProjectLoss(t, true)
+}
+
+func testDocumentSocketProjectLoss(t *testing.T, write bool) {
+	t.Helper()
 	const heartbeat = roomReadInterval
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
@@ -58,6 +69,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		if _, err := peer.AwaitAuthentication(t, version); err != nil {
 			t.Fatalf("authenticate %s's socket of %s: %v", login, room, err)
 		}
+		testwait.Receive(t, "the room's first state answer", peer.Answers)
 		return peer
 	}
 	listed := open(listedPerson, rig.private.document)
@@ -73,6 +85,48 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
+	if write {
+		persistence := docs.NewPgVersioned(rig.database)
+		for _, target := range []struct {
+			peer     *docstest.Peer
+			document string
+			marker   string
+		}{
+			{listed, rig.private.document, "Typed after removal from the project list."},
+			{public, rig.public.document, "Typed after the project became private."},
+		} {
+			requireRoomOpen(t, "the socket before the due project read", target.peer)
+			before, err := persistence.LoadDocument(t.Context(), target.document)
+			if err != nil || before.Doc == nil {
+				t.Fatalf("load the stored document before the write: %v (stamp %+v)", err, before.Stamp)
+			}
+			probe := &syncedPeer{conn: target.peer, doc: target.peer.Doc}
+			probe.appendParagraph(t, target.marker)
+			if err := target.peer.AskForDocument(); err != nil {
+				t.Fatalf("ask the open socket for its state after the update: %v", err)
+			}
+			select {
+			case answer := <-target.peer.Answers:
+				room, err := docspeer.AnswerDoc(answer)
+				if err != nil {
+					t.Fatalf("decode the state answer: %v", err)
+				}
+				t.Errorf("room answered the post-loss update instead of retiring: includes update=%t", strings.Contains(renderDocument(t, room), target.marker))
+			case <-target.peer.Ended:
+				t.Logf("room retired after the post-loss update: %s", target.peer.Ending())
+			case <-testwait.Context(t).Done():
+				t.Fatal("the update neither reached a state answer nor ended the connection")
+			}
+			after, err := persistence.LoadDocument(t.Context(), target.document)
+			if err != nil || after.Doc == nil {
+				t.Fatalf("load the stored document after the write: %v (stamp %+v)", err, after.Stamp)
+			}
+			if before.Stamp.Version != after.Stamp.Version || renderDocument(t, before.Doc) != renderDocument(t, after.Doc) {
+				t.Errorf("post-loss write changed stored version %d to %d: %q", before.Stamp.Version, after.Stamp.Version, renderDocument(t, after.Doc))
+			}
+		}
+		return
+	}
 	for _, peer := range []*docstest.Peer{listed, public, owner} {
 		select {
 		case <-peer.Ended:

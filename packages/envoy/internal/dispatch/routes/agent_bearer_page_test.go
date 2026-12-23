@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -432,6 +433,16 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		// than the next kept answer, so it cannot be mistaken for an armed check.
 		due := opened.Add(projectInterval)
 		rig.giveProjectAway(t)
+		beforeText, beforeVersion := rig.storedDocument(t)
+		brokerPeer := sockets[2].peer
+		const marker = "Typed by the read-only broker after project loss."
+		typeParagraph(t, brokerPeer, marker)
+		if room := rig.roomState(t, brokerPeer); strings.Contains(room, marker) {
+			t.Fatalf("the read-only broker's update appeared in the room's answer: %q", room)
+		}
+		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
+			t.Fatalf("broker's write changed stored version %d to %d: %q", beforeVersion, version, text)
+		}
 		awaitCheck := func(at time.Time, count int) {
 			end := time.Now().Add(5 * time.Second)
 			testwait.Until(t, "the sockets to arm their next check", func() ([]time.Time, bool) {
@@ -479,6 +490,134 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
 		}
 	})
+
+	t.Run("Write after project loss", func(t *testing.T) {
+		t.Parallel()
+		t.Run("cookie", func(t *testing.T) { writeAfterProjectLoss(t, false) })
+		t.Run("personal bearer", func(t *testing.T) { writeAfterProjectLoss(t, true) })
+	})
+}
+
+// The lost-access socket is writable at admission. Keep the check clock fixed and
+// block the append while both peers send, so a store refusal must retire their room.
+func writeAfterProjectLoss(t *testing.T, bearer bool) {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	rig := newAgentBearerRigWithCheck(t, fake, 15*time.Second)
+	header := cookieHeader(rig.owner)
+	if bearer {
+		header = bearerHeader(rig.mint(t, "the agent's page", "person").Token)
+	}
+	losing, scope := rig.openDocument(t, header)
+	if scope != "read-write" {
+		t.Fatalf("the socket opened with scope %q, want read-write", scope)
+	}
+	rig.roomState(t, losing)
+	rig.giveProjectAway(t)
+	healthyHeader := cookieHeader(rig.other)
+	healthy, scope := rig.openDocument(t, healthyHeader)
+	if scope != "read-write" {
+		t.Fatalf("the new owner opened with scope %q, want read-write", scope)
+	}
+	rig.roomState(t, healthy)
+	beforeText, beforeVersion := rig.storedDocument(t)
+	gate, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if _, err := gate.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1))`, rig.artifactID); err != nil {
+		t.Fatalf("hold the append's document lock: %v", err)
+	}
+	select {
+	case <-losing.Ended:
+		t.Fatalf("socket closed before its post-loss write: %s", losing.Ending())
+	default:
+	}
+	const denied = "Typing after losing access."
+	typeParagraph(t, losing, denied)
+	// The server relays awareness after the earlier updates on the same socket,
+	// even while it holds their document frames and receipts.
+	witness := func(from, to *documentPeer, client uint64) {
+		t.Helper()
+		if err := from.SetAwareness(client, map[string]bool{"typed": true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := to.AwaitAwareness(t, func(state map[uint64]json.RawMessage) bool { return state[client] != nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	witness(losing, healthy, 1001)
+	keystrokes := []string{"Typing the new owner keeps.", "More typing the new owner keeps."}
+	var pending [][]byte
+	for _, text := range keystrokes {
+		frame := ygsync.EncodeUpdate(typedUpdate(t, healthy, text))
+		pending = append(pending, frame)
+		if err := healthy.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	witness(healthy, losing, 1002)
+	if err := gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, socket := range []*documentPeer{losing, healthy} {
+		select {
+		case <-socket.Ended:
+			t.Logf("append refused on socket close %d: %s", socket.CloseFrame(), socket.Ending())
+			if code := socket.CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+				t.Errorf("room retirement closed the socket with %d, want the reconnect code 4412", code)
+			}
+		case <-deadline.Done():
+			t.Errorf("socket remained open after the refused append")
+		}
+	}
+	afterText, afterVersion := rig.storedDocument(t)
+	if afterText != beforeText || afterVersion != beforeVersion {
+		t.Errorf("post-loss write changed stored version %d to %d: %q", beforeVersion, afterVersion, afterText)
+	}
+	if text := renderDocument(t, healthy.Doc); strings.Contains(text, denied) {
+		t.Errorf("the healthy peer received the refused text: %q", text)
+	}
+	if status, body, opened := rig.dialDocument(t, rig.artifactID, header); opened || status != http.StatusNotFound {
+		t.Errorf("the losing caller's next upgrade answered %d %q (opened %t), want 404", status, body, opened)
+	}
+	if t.Failed() {
+		return
+	}
+	reopened, scope := rig.openDocument(t, healthyHeader)
+	if scope != "read-write" {
+		t.Fatalf("the healthy peer reconnected as %q, want read-write", scope)
+	}
+	if state := rig.roomState(t, reopened); state != beforeText {
+		t.Fatalf("reconnected peer read %q, want only stored text %q", state, beforeText)
+	}
+	for _, frame := range pending {
+		if err := reopened.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.roomState(t, reopened)
+	text, version := rig.storedDocument(t)
+	for _, want := range keystrokes {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("healthy peer's resent text %q not stored once: %q", want, text)
+		}
+	}
+	if version <= beforeVersion || strings.Contains(text, denied) {
+		t.Fatalf("stored version %d after rejoining, previously %d: %q", version, beforeVersion, text)
+	}
+}
+
+func (rig *agentBearerRig) storedDocument(t *testing.T) (string, int64) {
+	t.Helper()
+	loaded, err := docs.NewPgVersioned(rig.database).LoadDocument(t.Context(), rig.artifactID)
+	if err != nil || loaded.Doc == nil {
+		t.Fatalf("load the stored document: %v (stamp %+v)", err, loaded.Stamp)
+	}
+	return renderDocument(t, loaded.Doc), loaded.Stamp.Version
 }
 
 const (

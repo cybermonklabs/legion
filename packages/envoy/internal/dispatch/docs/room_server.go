@@ -219,7 +219,7 @@ func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func()
 // the second close that what is there now is not its own. Its callers are a failed room's
 // eviction and the closes the append gate's refusals make for one room instance, for an issue's
 // close and for a document's delete (evictFailed, Service.closeRefusedAppendRoom,
-// Service.closeDeletedRefusalRoom).
+// Service.evictRefusedInstance).
 //
 // The check, the close and after all run holding the gate, so no other close the service makes
 // falls between them, and a close that checks after this one sees what after recorded (the

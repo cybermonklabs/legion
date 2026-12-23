@@ -119,7 +119,7 @@ type roomDelivery struct {
 	deleted, deletedEarlier4410 bool
 	// peers is each socket of the instance that has sent the room an update, by the origin ygo
 	// applies the socket's updates with (notePeer): a guarded entry names its sender by it
-	// (queueGuarded).
+	// (queueParked).
 	peers map[any]*schemaAdmission
 	// refusedSenders is each socket a refusal cut an update of while the update waited for its
 	// store (refuseSender): the hold keeps every SyncStatus offered to it for good, and the
@@ -133,6 +133,9 @@ type roomDelivery struct {
 	// appender (queueParked), each numbered in turn from 1, and parkedStored the last of them up to
 	// which every one is stored (storedParked).
 	parkedQueued, parkedStored uint64
+	// parkedChecks tracks socket entries not yet stored. A later apply can integrate their
+	// bytes before the parked appender stores them, so its append also checks their callers.
+	parkedChecks map[uint64]*schemaAdmission
 	// answers is the instance's held SyncStatus messages, in the order they were offered, and
 	// answering whether a releaser runs for them (releaseAnswers).
 	answers   []*heldAnswer
@@ -282,7 +285,7 @@ func (instance *roomInstance) unbindSocket(admission *schemaAdmission) {
 
 // notePeer records admission's socket as the sender of the updates ygo applies with origin, the
 // first time the socket sends the room one, before its apply: a guarded entry that apply queues
-// names the socket by it (queueGuarded), whichever drain classifies the commit, so a refusal that
+// names the socket by it (queueParked), whichever drain classifies the commit, so a refusal that
 // cuts the entry can refuse the socket (refuseSender). A nil instance or admission records nothing.
 func (instance *roomInstance) notePeer(origin any, admission *schemaAdmission) {
 	if instance == nil || admission == nil {
@@ -296,6 +299,12 @@ func (instance *roomInstance) notePeer(origin any, admission *schemaAdmission) {
 	if _, known := instance.delivery.peers[origin]; !known {
 		instance.delivery.peers[origin] = admission
 	}
+}
+
+func (instance *roomInstance) senderAdmission(origin any) *schemaAdmission {
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.peers[origin]
 }
 
 // refuseSender marks admission's socket as one a refusal cut an update of while the update

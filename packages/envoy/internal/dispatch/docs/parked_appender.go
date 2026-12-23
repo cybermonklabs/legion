@@ -46,29 +46,23 @@ func (s *Service) failNextAppend(room string) error {
 	return nil
 }
 
-// queueParked numbers the next entry of parked bytes the instance queues, from 1. A nil instance,
-// a rendering state no room load made, numbers none.
-func (instance *roomInstance) queueParked() uint64 {
-	if instance == nil {
-		return 0
-	}
-	instance.unstoredMu.Lock()
-	defer instance.unstoredMu.Unlock()
-	instance.delivery.parkedQueued++
-	return instance.delivery.parkedQueued
-}
-
-// queueGuarded numbers the next entry of parked bytes as queueParked does, for bytes a page's
-// judged apply guarded, and answers the socket that sent them, the one whose updates apply with
-// origin (notePeer), nil where the instance knows none. A nil instance numbers none.
-func (instance *roomInstance) queueGuarded(origin any) (uint64, *schemaAdmission) {
+// queueParked numbers the next entry and keeps the sending socket's access check until the
+// entry is durable. A room load or apply with no socket origin has no check to keep.
+func (instance *roomInstance) queueParked(origin any) (uint64, *schemaAdmission) {
 	if instance == nil {
 		return 0, nil
 	}
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	instance.delivery.parkedQueued++
-	return instance.delivery.parkedQueued, instance.delivery.peers[origin]
+	admission := instance.delivery.peers[origin]
+	if admission != nil && admission.canWrite != nil {
+		if instance.delivery.parkedChecks == nil {
+			instance.delivery.parkedChecks = make(map[uint64]*schemaAdmission)
+		}
+		instance.delivery.parkedChecks[instance.delivery.parkedQueued] = admission
+	}
+	return instance.delivery.parkedQueued, admission
 }
 
 // storedParked records that a committed transaction holds the instance's parked entry seq, and
@@ -81,6 +75,7 @@ func (instance *roomInstance) storedParked(seq uint64) {
 	if seq == instance.delivery.parkedStored+1 {
 		instance.delivery.parkedStored = seq
 	}
+	delete(instance.delivery.parkedChecks, seq)
 	instance.delivery.stored.wake()
 }
 
@@ -170,6 +165,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	var cut [][2]uint64
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
+		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {

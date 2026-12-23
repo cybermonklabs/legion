@@ -82,11 +82,71 @@ type BrowserUpdate struct {
 	ContentChanged bool
 	Credit         *UpdateCredit
 	Observed       time.Time
+	admission      *schemaAdmission
+	instance       *roomInstance
 	guarded        []guardedRange
 	landed         []guardedRange
 	// refusedCut, where set, is where the append's cut of refused suffixes reports the ones the
 	// guarded update held a struct of (cutRefusedGuards, AppendGuardedUpdate).
 	refusedCut *[][2]uint64
+}
+
+var errSocketProjectAccess = errors.New("the document socket no longer has project access")
+
+type parkedWriteAdmissionKey struct{}
+
+// checkSocketProjectAccess runs inside the append transaction under the document lock.
+// Refuse the entire batch: even another peer's update can depend on the refused bytes.
+func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
+	var scratch [4]*schemaAdmission
+	checked := scratch[:0]
+	cursor := roomCursorFrom(ctx)
+	if flush != nil {
+		cursor = flush.cursor
+	}
+	check := func(admission *schemaAdmission) error {
+		if admission == nil || admission.canWrite == nil || slices.Contains(checked, admission) {
+			return nil
+		}
+		allowed, err := admission.canWrite(ctx, q, room)
+		if err != nil || !allowed {
+			cursor.dropRefused()
+			if err != nil {
+				return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
+			}
+			return errSocketProjectAccess
+		}
+		checked = append(checked, admission)
+		return nil
+	}
+	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
+		return check(parked)
+	}
+	var instance *roomInstance
+	for _, update := range updates {
+		if err := check(update.admission); err != nil {
+			return err
+		}
+		if instance == nil {
+			instance = update.instance
+		}
+	}
+	if instance != nil {
+		instance.unstoredMu.Lock()
+		var pending []*schemaAdmission
+		for _, admission := range instance.delivery.parkedChecks {
+			if !slices.Contains(checked, admission) && !slices.Contains(pending, admission) {
+				pending = append(pending, admission)
+			}
+		}
+		instance.unstoredMu.Unlock()
+		for _, admission := range pending {
+			if err := check(admission); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
@@ -344,6 +404,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	// A closed issue's gate admits a prefix of the run (gateAppend, RoomFlush.cut).
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+		return 0, err
+	}
 	updates, err = cutRefusedGuards(ctx, conn, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err

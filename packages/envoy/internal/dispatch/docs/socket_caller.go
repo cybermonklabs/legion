@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SocketCaller is who a document socket is, and whether that caller may only read: a read-only
@@ -15,7 +16,12 @@ import (
 type SocketCaller struct {
 	Actor    model.Actor
 	ReadOnly bool
+	// CanWrite reads this credential's current project access in the append transaction.
+	// Only sockets served outside the Dispatch API have no project check.
+	CanWrite SocketWriteCheck
 }
+
+type SocketWriteCheck func(context.Context, store.Queryer, string) (bool, error)
 
 type socketCallerKey struct{}
 

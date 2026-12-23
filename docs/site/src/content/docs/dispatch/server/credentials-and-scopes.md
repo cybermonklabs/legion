@@ -72,6 +72,7 @@ A read-only socket, a token's or a browser's, is never credited with an edit, si
 A broker token can write through `POST /api/v1/artifacts/{id}/edits`, not through its socket.
 A sign-in or eligible writable personal bearer can open a writable socket if the issue is open and the fleet admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Dispatch rechecks the selected credential every second by default. The revoking process forgets its cached identity immediately; another process can keep it for five seconds from its read. Dispatch reads that credential's project visibility separately, once every 15 seconds. A credential check or project read that does not answer within three seconds closes the socket for a reopen.
+The append transaction also checks the selected credential's project access before it stores socket edits. If that access is gone, Dispatch stores none of the batch and closes the room with code 4412. Tabs that still have access reload the stored document and resend pending edits; the caller that lost access cannot reopen the socket.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.

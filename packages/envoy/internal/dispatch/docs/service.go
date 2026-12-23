@@ -3419,7 +3419,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 // history does not. It cannot serve on, deleted or restored: a browser that syncs from it gets
 // the edit, and a process that loads the document from the store does not. The restore can commit
 // between the gate's read and this close, so the close takes the instance whose append was refused
-// whatever the document's mark reads by then (closeDeletedRefusalRoom), and the refused update is
+// whatever the document's mark reads by then (evictRefusedInstance), and the refused update is
 // dropped with it, as the delete drops what a room had not stored before it committed. So is
 // every update the instance takes until it closes, which can build on the refused one: its
 // persistence marked the instance as it dropped the refused update, and nothing of a marked
@@ -3465,7 +3465,24 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			return
 		}
 		s.awaitCloseFrames(room, instance)
-		s.closeDeletedRefusalRoom(room, instance)
+		s.evictRefusedInstance(room, instance)
+	}()
+}
+
+// retireAccessRefusal discards the exact instance that took a refused edit. This is not a
+// deletion: every peer gets the store-hold close so it can reload and resend its saved rows.
+func (s *Service) retireAccessRefusal(room string, instance *roomInstance, cause error) {
+	if instance == nil || !instance.accessCloseStarted.CompareAndSwap(false, true) {
+		return
+	}
+	instance.failDelivery(cause)
+	tracked := s.admit(&s.evictions)
+	go func() {
+		if tracked {
+			defer s.evictions.Done()
+		}
+		s.awaitCloseFrames(room, instance)
+		s.evictRefusedInstance(room, instance)
 	}()
 }
 
@@ -3493,8 +3510,8 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 	return true
 }
 
-// closeDeletedRefusalRoom closes instance, the room instance whose append the gate refused because
-// the document is deleted (refuseDeletedDocumentAppend), whatever the document's mark reads now.
+// evictRefusedInstance closes the instance whose append the gate refused, not a replacement
+// loaded under the same document ID.
 // It is the closed issue's refusal's close (closeRefusedAppendRoom) without the parts that are the
 // closed issue's - the record's read of the issue, its closed flag and the latest edit source
 // written to the pending-settlement row: one try holds the room's close gate for its check that
@@ -3521,7 +3538,7 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 // the gate let go between tries (closeWhenFree), and the one taker of a gate that is no close
 // refuses rather than waits (roomServer.holdOpen). Holding no lock of the document's owner, it
 // keeps no restore waiting either, and needs none: what it checks is the instance, not the mark.
-func (s *Service) closeDeletedRefusalRoom(room string, instance *roomInstance) {
+func (s *Service) evictRefusedInstance(room string, instance *roomInstance) {
 	var state *roomState
 	err := s.srv.closeOwned(room,
 		func() bool {
@@ -3535,7 +3552,7 @@ func (s *Service) closeDeletedRefusalRoom(room string, instance *roomInstance) {
 	if err != nil {
 		// The room stays open with the refused edit in it until this process's next close of
 		// it: its instance's mark is taken, so no later refusal of it starts one.
-		s.log().Error("dispatch: close the editor room of a deleted document whose append was refused", "room", room, "error", err)
+		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
 	}
 }
 

@@ -87,6 +87,7 @@ type roomInstance struct {
 	// room's close (Service.refuseDeletedDocumentAppend), for the reason issueCloseStarted saves
 	// one: a goroutine and a close pass per refused keystroke.
 	deleteCloseStarted atomic.Bool
+	accessCloseStarted atomic.Bool
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass

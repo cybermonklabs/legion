@@ -421,6 +421,8 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			ContentChanged: class.contentChanged,
 			Credit:         class.credit,
 			Observed:       class.observed,
+			admission:      class.admission,
+			instance:       class.instance,
 		}}
 		err = a.service.failNextAppend(room)
 		if err == nil {
@@ -498,6 +500,9 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 	switch {
 	case errors.Is(err, ErrIssueClosed):
 		s.refuseClosedIssueAppend(room, instance)
+		return nil
+	case errors.Is(err, errSocketProjectAccess):
+		s.retireAccessRefusal(room, instance, err)
 		return nil
 	case errors.Is(err, ErrDocumentDeleted):
 		s.refuseDeletedDocumentAppend(room, instance)
@@ -1238,13 +1243,14 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote && held {
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {
-			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: instance.queueParked()})
+			seq, admission := instance.queueParked(logged.Origin)
+			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission})
 		}
 		if len(logged.Guarded) > 0 {
 			// The sender goes with the guarded bytes, by its origin and its socket: where a refusal
 			// that committed meanwhile cuts them, all or part, the appender refuses that sender
 			// (storeParkedEntry), whose frame must get no 1.
-			seq, admission := instance.queueGuarded(logged.Origin)
+			seq, admission := instance.queueParked(logged.Origin)
 			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
 		}
 		state := s.lockState(room)
@@ -1260,6 +1266,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
+		admission:      instance.senderAdmission(logged.Origin),
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		// The landing is an ordinary durable commit, which also holds what its drain of the

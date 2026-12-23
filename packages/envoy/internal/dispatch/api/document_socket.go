@@ -12,10 +12,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const documentSocketPattern = "/ws/doc/{room}"
@@ -180,8 +182,20 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			next(w, r.WithContext(withDocumentSocketCaller(r.Context(),
-				docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}, page.caller)))
+			socket := docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}
+			if !socket.ReadOnly {
+				argument, err := access.CredentialArgument(page.caller)
+				if err != nil {
+					s.writeAuthenticationError(w, r, err)
+					return
+				}
+				socket.CanWrite = func(ctx context.Context, q store.Queryer, room string) (bool, error) {
+					var allowed bool
+					err := q.QueryRow(ctx, socketWriteAccessSQL, room, argument).Scan(&allowed)
+					return allowed, err
+				}
+			}
+			next(w, r.WithContext(withDocumentSocketCaller(r.Context(), socket, page.caller)))
 			return
 		}
 		caller, _, err := s.optionalActor(r)
@@ -201,3 +215,12 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded}, caller)))
 	}
 }
+
+// Read the artifact's project and the selected credential's current visibility in the same
+// statement. Reuse the sight rule, including the socket's refusal of restricted members.
+var socketWriteAccessSQL = `
+	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select ` + access.ViewerFlag("current_viewer.arg", "open") + ` and
+		(a.project_key is null or ` + access.ProjectClause("a.project_key", "current_viewer.arg") + `)
+	from public.artifacts a cross join current_viewer
+	where a.id = $1`

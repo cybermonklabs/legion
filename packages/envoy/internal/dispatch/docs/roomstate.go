@@ -212,6 +212,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	admission      *schemaAdmission
 	landed         []guardedRange
 }
 
