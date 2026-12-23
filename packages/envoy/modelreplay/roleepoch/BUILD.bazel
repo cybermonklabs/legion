@@ -3,6 +3,7 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_test(
     name = "roleepoch_test",
+    size = "small",  # keep
     srcs = [
         "role_epoch_model_test.go",
         "role_epoch_replay_test.go",

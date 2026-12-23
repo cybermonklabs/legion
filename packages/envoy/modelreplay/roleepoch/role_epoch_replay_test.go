@@ -52,18 +52,33 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
-	_, url := testnats.Start(t)
 	quint := modelreplay.Quint(t)
+	seedCounts := make([]map[string]int, len(replaySeeds))
+	if !t.Run("seeds", func(t *testing.T) {
+		for i, seed := range replaySeeds {
+			t.Run(seed, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				counts := map[string]int{}
+				opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
+				t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+				for _, trace := range quint.Run(t, opts) {
+					if !t.Run(trace.Name, func(t *testing.T) {
+						replayTrace(t, url, decodeTrace(t, trace), counts)
+					}) {
+						return
+					}
+				}
+				seedCounts[i] = counts
+			})
+		}
+	}) {
+		return
+	}
 	taken := map[string]int{}
-	for _, seed := range replaySeeds {
-		opts := modelreplay.RunOptions{Main: entry.Main, Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
-		t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-		for _, trace := range quint.Run(t, opts) {
-			if !t.Run(seed+"/"+trace.Name, func(t *testing.T) {
-				replayTrace(t, url, decodeTrace(t, trace), taken)
-			}) {
-				return
-			}
+	for _, counts := range seedCounts {
+		for action, count := range counts {
+			taken[action] += count
 		}
 	}
 	for _, action := range replayedActions {
