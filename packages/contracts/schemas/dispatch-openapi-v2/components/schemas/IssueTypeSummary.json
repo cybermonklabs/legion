@@ -1,0 +1,77 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "finished": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "finished_last_7_days": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "largest_segment": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "largest_share": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "oldest_open_visit_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "open_visit_minutes": {
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "open_visits": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "p50_hours_to_finish": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "p90_hours_to_finish": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "issue_type",
+    "finished",
+    "finished_last_7_days",
+    "p50_hours_to_finish",
+    "p90_hours_to_finish",
+    "open_visits",
+    "oldest_open_visit_minutes",
+    "open_visit_minutes",
+    "largest_segment",
+    "largest_share"
+  ],
+  "type": "object"
+}

@@ -112,15 +112,10 @@ func (t TokenKind) String() string {
 // Token is a token lexed from expression syntax. For more details, see
 // https://docs.github.com/en/actions/learn-github-actions/expressions
 type Token struct {
-	// Kind is kind of the token.
-	Kind TokenKind
-	// Value is string representation of the token.
-	Value string
-	// Offset is byte offset of token string starting.
+	Kind   TokenKind
+	Value  string
 	Offset int
-	// Line is line number of start position of the token. Note that this value is 1-based.
-	Line int
-	// Column is column number of start position of the token. Note that this value is 1-based.
+	Line   int
 	Column int
 }
 
@@ -217,7 +212,7 @@ func (lex *ExprLexer) eof() *Token {
 
 func (lex *ExprLexer) eat() rune {
 	lex.scan.Next()
-	return lex.scan.Peek() // unlike lex.scan.Next(), return top char *after* eating
+	return lex.scan.Peek()
 }
 
 func (lex *ExprLexer) skipWhite() {
@@ -262,8 +257,6 @@ func (lex *ExprLexer) unexpectedEOF() *Token {
 
 func (lex *ExprLexer) lexIdent() *Token {
 	for {
-		// a-z, A-Z, 0-9, - or _
-		// https://docs.github.com/en/actions/learn-github-actions/contexts
 		if r := lex.eat(); !isAlnum(r) && r != '_' && r != '-' {
 			return lex.token(TokenKindIdent)
 		}
@@ -271,10 +264,8 @@ func (lex *ExprLexer) lexIdent() *Token {
 }
 
 func (lex *ExprLexer) lexNum() *Token {
-	// The official document says number literals are 'Any number format supported by JSON' but actually
-	// hex numbers starting with 0x are supported.
 
-	r := lex.scan.Peek() // precond: r is digit or '-'
+	r := lex.scan.Peek()
 
 	if r == '-' {
 		r = lex.eat()
@@ -287,7 +278,6 @@ func (lex *ExprLexer) lexNum() *Token {
 			return lex.lexHexInt()
 		}
 	} else {
-		// r is 1..9
 		if !isNum(r) {
 			return lex.unexpected(r, "integer part of number", expectedDigitChars)
 		}
@@ -302,7 +292,7 @@ func (lex *ExprLexer) lexNum() *Token {
 	k := TokenKindInt
 
 	if r == '.' {
-		r = lex.eat() // eat '.'
+		r = lex.eat()
 		if !isNum(r) {
 			return lex.unexpected(r, "fraction part of float number", expectedDigitChars)
 		}
@@ -318,15 +308,14 @@ func (lex *ExprLexer) lexNum() *Token {
 	}
 
 	if r == 'e' || r == 'E' {
-		r = lex.eat() // eat 'e' or 'E'
+		r = lex.eat()
 		if r == '-' {
 			r = lex.eat()
 		}
 
 		if r == '0' {
-			r = lex.eat() // eat the '0'
+			r = lex.eat()
 		} else {
-			// r is 1..9
 			if !isNum(r) {
 				return lex.unexpected(r, "exponent part of float number", expectedDigitChars)
 			}
@@ -367,8 +356,6 @@ func (lex *ExprLexer) lexHexInt() *Token {
 		}
 	}
 
-	// Note: GitHub Actions does not support exponent part like 0x1f2p-a8
-
 	if isAlnum(r) {
 		s := lex.src[lex.start.Offset:lex.scan.Pos().Offset]
 		return lex.unexpected(r, "character following hex integer "+s, expectedPunctChars)
@@ -378,11 +365,10 @@ func (lex *ExprLexer) lexHexInt() *Token {
 }
 
 func (lex *ExprLexer) lexString() *Token {
-	// precond: current char is '
 	for {
 		switch lex.eat() {
 		case '\'':
-			if lex.eat() != '\'' { // when not escaped single quote ''
+			if lex.eat() != '\'' {
 				return lex.token(TokenKindString)
 			}
 		case scanner.EOF:
@@ -392,18 +378,17 @@ func (lex *ExprLexer) lexString() *Token {
 }
 
 func (lex *ExprLexer) lexEnd() *Token {
-	r := lex.eat() // eat the first '}'
+	r := lex.eat()
 	if r != '}' {
 		return lex.unexpected(r, "end marker }}", "'}'")
 	}
 	lex.scan.Next()
-	// }} is an end marker of interpolation
 	return lex.token(TokenKindEnd)
 }
 
 func (lex *ExprLexer) lexLess() *Token {
 	k := TokenKindLess
-	if lex.eat() == '=' { // eat '<'
+	if lex.eat() == '=' {
 		k = TokenKindLessEq
 		lex.scan.Next()
 	}
@@ -412,7 +397,7 @@ func (lex *ExprLexer) lexLess() *Token {
 
 func (lex *ExprLexer) lexGreater() *Token {
 	k := TokenKindGreater
-	if lex.eat() == '=' { // eat '>'
+	if lex.eat() == '=' {
 		k = TokenKindGreaterEq
 		lex.scan.Next()
 	}
@@ -420,7 +405,7 @@ func (lex *ExprLexer) lexGreater() *Token {
 }
 
 func (lex *ExprLexer) lexEq() *Token {
-	if r := lex.eat(); r != '=' { // eat '='
+	if r := lex.eat(); r != '=' {
 		return lex.unexpected(r, "== operator", "'='")
 	}
 	lex.scan.Next()
@@ -429,26 +414,26 @@ func (lex *ExprLexer) lexEq() *Token {
 
 func (lex *ExprLexer) lexBang() *Token {
 	k := TokenKindNot
-	if lex.eat() == '=' { // eat '!'
-		lex.scan.Next() // eat '='
+	if lex.eat() == '=' {
+		lex.scan.Next()
 		k = TokenKindNotEq
 	}
 	return lex.token(k)
 }
 
 func (lex *ExprLexer) lexAnd() *Token {
-	if r := lex.eat(); r != '&' { // eat the first '&'
+	if r := lex.eat(); r != '&' {
 		return lex.unexpected(r, "&& operator", "'&'")
 	}
-	lex.scan.Next() // eat the second '&'
+	lex.scan.Next()
 	return lex.token(TokenKindAnd)
 }
 
 func (lex *ExprLexer) lexOr() *Token {
-	if r := lex.eat(); r != '|' { // eat the first '|'
+	if r := lex.eat(); r != '|' {
 		return lex.unexpected(r, "|| operator", "'|'")
 	}
-	lex.scan.Next() // eat the second '|'
+	lex.scan.Next()
 	return lex.token(TokenKindOr)
 }
 
@@ -468,8 +453,6 @@ func (lex *ExprLexer) Next() *Token {
 		return lex.unexpectedEOF()
 	}
 
-	// Ident starts with a-z or A-Z or _
-	// https://docs.github.com/en/actions/learn-github-actions/contexts
 	if isAlpha(r) || r == '_' {
 		return lex.lexIdent()
 	}

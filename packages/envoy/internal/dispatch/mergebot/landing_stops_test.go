@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// pushMainSameTree moves main by a push that is none of the bot's merges, onto a commit that holds
-// the tree main holds now.
 func (g *landingGitHub) pushMainSameTree() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -28,8 +26,6 @@ func (g *landingGitHub) pushMainSameTree() {
 	g.main = sha
 }
 
-// journal is each row of the rig's first staging's merge journal, oldest first: its action, whether
-// its merge is confirmed, and each layer as #number@head=commit.
 func journal(t *testing.T, r *stagingRig) []string {
 	t.Helper()
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
@@ -56,10 +52,6 @@ func discarded(t *testing.T, r *stagingRig) bool {
 	return discarded
 }
 
-// A stop records each member that merged as merged: the journal confirms each unit every layer of
-// which merged at its tested head, with each layer's squash commit, also where the merge completed
-// after the landing stopped. Here the landing stops when the mode moves to stage, with a merge whose
-// answer GitHub lost, or with a stack merge GitHub had not run yet; the next land step settles each.
 func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 	stop := func(t *testing.T, r *stagingRig) {
 		t.Helper()
@@ -103,16 +95,11 @@ func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 	})
 }
 
-// landingStore is the rig's store as the bot holds it: its staging store, which the landing also
-// takes as its land store (Bot.landSurfaces).
 type landingStore interface {
 	mergebot.StagingStore
 	mergebot.LandStore
 }
 
-// stagingRead stands in for the store's read of one staging, the read the settling of a journal
-// makes for the run a found merge's trailers should name: it answers err, or, with no err, a
-// staging the store does not hold. Every other call goes to the rig's store.
 type stagingRead struct {
 	landingStore
 	err error
@@ -165,7 +152,6 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 				t.Fatalf("journal after the sweep =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 			logs := r.logs.String()
-			// slog quotes a value only where it holds a space: one layer is written layers=[2].
 			unjudged := logLines(logs, `msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged, since its staging's run is unknown"`, ` layers=[2]`)
 			switch read {
 			case "read":
@@ -185,11 +171,6 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 	}
 }
 
-// A stack's unit counts as the bot's own merge only where its layers merged in stack order, each
-// squash commit on the one below it and the lowest on the commit the bot read. Here another token
-// merges the layers while GitHub has not run the bot's merge-async call, the middle layer first, so
-// that main ends at the top layer's commit, holding the tested tree, and GitHub then reads the call
-// merged. The group stops and does not land.
 func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3, 4)
 	g.pending = 10
@@ -214,10 +195,6 @@ func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 	}
 }
 
-// A last member found merged as the bot's own moves the commit main must stand at to that merge's.
-// Here the bot's merge of the last member was applied and its answer lost, then main moved past it
-// to a commit holding the same tree: the bot counts the found merge, and then stops the group rather
-// than land it, and the staging is discarded, so no group can build on its tested tree.
 func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.lose[4] = true
@@ -235,10 +212,6 @@ func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testin
 	}
 }
 
-// A run of a stack's layers counts as the bot's merges only from the lowest layer. Here the bot's
-// post on the upper layer failed, so it posted failure on both layers and made no merge-async call,
-// and another token then merged the upper layer alone: the group stops, and the bot neither merges
-// the stack nor posts success on its lowest layer.
 func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.failPostAt["head-3"] = true
@@ -256,11 +229,6 @@ func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing
 	}
 }
 
-// The bot starts and cancels no CI run through GitHub's API: a staging's run starts only from the
-// push of its ref. No surface the bot holds has a call that starts or cancels a run, nor has any
-// adapter cmd/dispatch builds those surfaces with, nor the App client the adapters call GitHub
-// through. The merge-group cancel's force-cancel is on its own App's client (githubapp.CancelClient),
-// which the bot does not hold.
 func TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub(t *testing.T) {
 	runCall := regexp.MustCompile(`(?i)cancel|rerun|re_run|restart|dispatch|trigger|start.*run|run.*start`)
 	for _, typ := range []reflect.Type{

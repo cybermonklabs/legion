@@ -45,12 +45,8 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	return id, call.failure(err)
 }
 
-// checksScope is the scope the check-write budget holds the merge-bot check's writes under: no
-// installation of Dispatch's own App shares it, since another App's token posts them.
 const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 
-// checksWrite is a check write's call, carrying GITHUB_DISPATCH_CHECKS's grant, once the
-// check-write budget has room for it.
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, error) {
 	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
@@ -91,10 +87,6 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 	return request, call.mergeFailure(err)
 }
 
-// notSent is whether err, a call's error, says the call never reached GitHub: the airlock proxy's
-// 407 or other refusal, at the CONNECT (the broker transport's *brokertokens.TunnelRefused) or
-// inside an open tunnel when the grant has ended, or a connection to GitHub or to the proxy refused
-// before the request was sent (a dial, or a proxy connect, that failed).
 func notSent(err error) bool {
 	var status *githubapp.StatusError
 	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
@@ -122,16 +114,11 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	case mergebot.StackMergeMerged, mergebot.StackMergeFailed:
 		return mergebot.StackMerge{Status: state.Status, Message: state.Message, Commit: state.SHA}, nil
 	}
-	// Any other answer, enqueued among them, is no result yet: the bot sends no merge_action, so
-	// GitHub's queue holds no request of its.
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
-// preparedMergeKey is the context key of a merge call's grant taken ahead of the call
-// (PrepareMerge).
 type preparedMergeKey struct{}
 
-// preparedMerge is the call of repo's next merge, with profile's grant.
 type preparedMerge struct {
 	repo, profile string
 	call          grantCall
@@ -149,8 +136,6 @@ func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows boo
 	return context.WithValue(ctx, preparedMergeKey{}, preparedMerge{repo: repo, profile: profile, call: call}), nil
 }
 
-// mergeCall is a merge call to repo with the land profile workflows chooses: the one ctx carries
-// for repo and that profile (PrepareMerge), else one whose grant is taken now.
 func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) (grantCall, error) {
 	profile := landProfile(workflows)
 	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo && prepared.profile == profile {
@@ -164,7 +149,6 @@ func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) 
 	return w.write(ctx, repo, profile)
 }
 
-// landProfile is the merge's profile: the workflows one for a unit that changes a workflow file.
 func landProfile(workflows bool) string {
 	if workflows {
 		return brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS
@@ -172,23 +156,14 @@ func landProfile(workflows bool) string {
 	return brokertokens.GITHUB_MERGE_BOT_LAND
 }
 
-// placeholderLife bounds a placeholder's registration where its grant names no end: each write
-// registers its placeholder again, so the registration need only outlast one call, and an hour is
-// the life GitHub gives the installation token the proxy swaps in.
 const placeholderLife = time.Hour
 
-// grantCall is one land write's call: its context, which carries the grant
-// (brokertokens.WithGrant), the repository's owner and name, and the grant, whose placeholder the
-// call carries as its token, and whose credentials no error of the call may print.
 type grantCall struct {
 	ctx         context.Context
 	owner, name string
 	grant       brokertokens.Grant
 }
 
-// write is a write's call to repo with profile's grant. The placeholder is registered as a token
-// of App 5341240's installation, so its calls are held, recorded and counted under that
-// installation, whose budget every profile spends.
 func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -203,14 +178,12 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 		expires = time.Now().Add(placeholderLife)
 	}
 	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
+	w.client.SeeInstallation(brokertokens.WriterAppID, brokertokens.WriterInstallationID, owner)
 	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
 }
 
-// redacted stands in an error's text for a credential taken out of it.
 const redacted = "[redacted]"
 
-// redact is text with each credential of the call taken out, and with the start of one that a
-// cut of GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
 func (c grantCall) redact(text string) string {
 	credentials := c.grant.Credentials()
 	for _, credential := range credentials {
@@ -223,8 +196,6 @@ func (c grantCall) redact(text string) string {
 	return strings.Join(pieces, "…")
 }
 
-// redactCredentialStart is head with the longest start of each credential that head ends with
-// taken out.
 func redactCredentialStart(head string, credentials []string) string {
 	for _, credential := range credentials {
 		for n := min(len(credential)-1, len(head)); n > 0; n-- {
@@ -237,7 +208,6 @@ func redactCredentialStart(head string, credentials []string) string {
 	return head
 }
 
-// failure is err, an error of the call, as a grantCallError, nil for nil.
 func (c grantCall) failure(err error) error {
 	if err == nil {
 		return nil
@@ -252,13 +222,6 @@ func (c grantCall) failure(err error) error {
 	return grantCallError{message: c.redact(err.Error()), end: end}
 }
 
-// mergeFailure is err, an error of a merge call, as the landing reads it: GitHub's answer of a 4xx
-// status is a refusal that merged nothing (mergebot.MergeRefusal), its reason GitHub's body with
-// the credentials taken out before the body is cut. A rate limit, a 5xx, a timeout, an answer that
-// names no merge, and a 407, which the airlock proxy answers inside an open tunnel when the grant it
-// was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
-// (failure): a later step merges again, once the broker has released a new grant. MergeStack reads
-// a 407 as a call never sent (notSent) before it comes here.
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
@@ -269,9 +232,6 @@ func (c grantCall) mergeFailure(err error) error {
 	return c.failure(err)
 }
 
-// grantCallError is a land write's error with its grant's credentials taken out of its text. It
-// keeps no error it stands for, whose text could still hold one, and only a context end of it,
-// which errors.Is finds: a caller reads nothing else of a land write's error.
 type grantCallError struct {
 	message string
 	end     error
