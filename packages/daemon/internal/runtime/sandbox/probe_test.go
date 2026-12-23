@@ -1911,6 +1911,46 @@ func TestProbeNameIsTheProjectAndTheImage(t *testing.T) {
 	}
 }
 
+func TestPreflightAndBootFingerprintTheSameEffectiveProbe(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	boot, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight.probeRun = "preflight"
+	input := probeOptions(t)
+	want, err := boot.ProbeInputDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (&Prober{r: preflight}).ProbeInputDigest(input); err != nil || got != want || got == "" {
+		t.Fatalf("preflight digest = %q, %v; want the boot's %q", got, err, want)
+	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-b.toml"}
+	changed, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed container environment digest = %q, %v; want a distinct digest", got, err)
+	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	opts.NATSUser = "U_OTHER_PANE_IDENTITY"
+	changed, err = configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed pane NATS identity digest = %q, %v; want a distinct digest", got, err)
+	}
+}
+
 func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
