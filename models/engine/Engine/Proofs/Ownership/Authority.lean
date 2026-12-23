@@ -130,7 +130,7 @@ private def LaneFrames (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event
     (p ≠ .dispatch → t.mode.phase = s.mode.phase ∧ t.mode.epoch = s.mode.epoch ∧
       t.mode.dispositions = s.mode.dispositions ∧ t.mode.process = s.mode.process) ∧
     (∀ id effect, t.mode.effects id = some effect → s.mode.effects id ≠ some effect →
-      p = effect.kind.consumer) ∧
+      p = effect.kind.producer) ∧
     (∀ id effect, s.mode.effects id = some effect → t.mode.receipts id ≠ s.mode.receipts id →
       p = effect.kind.consumer) ∧
     (p ≠ .daemon → (t.gap.map fun c => (c.observed, c.connected, c.acknowledged)) =
@@ -149,7 +149,7 @@ private def LaneFrames (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event
     t.modeIssue = s.modeIssue ∧ (t.request.map RequestTransport.Cursor.id) = (s.request.map RequestTransport.Cursor.id)
 
 private theorem modeEffectOwner {s t p e} (move : OpaqueModeDrain.Step .original s p e t) :
-    (∀ id effect, t.effects id = some effect → s.effects id ≠ some effect → p = effect.kind.consumer) ∧
+    (∀ id effect, t.effects id = some effect → s.effects id ≠ some effect → p = effect.kind.producer) ∧
     (∀ id effect, s.effects id = some effect → t.receipts id ≠ s.receipts id → p = effect.kind.consumer) := by
   constructor
   · intro id effect found changed
