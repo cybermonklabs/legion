@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -159,9 +160,8 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
 // store that went unanswered. A call the grant lacks fails the test naming the refused subject,
 // from both logs.
-//
-//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	t.Parallel()
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -196,6 +196,10 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	file := daemonGrantTokenFile(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	// Lag's reads and the position reads are bounded on the spec's clock (consumerLagBound,
+	// consumerOldestBound): the test's clock never moves, so no bound passes, whatever the load
+	// beside the test.
+	spec.Clock = clocktest.New(time.Now())
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -238,11 +239,14 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 // "NATS refused the daemon a permission" line in the daemon's log, and no "Publish Violation" or
 // "Subscription Violation" in the hub's.
 func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	// Not parallel: its Lag reading holds only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
+	t.Parallel()
 	ctx := context.Background()
 	notice := keptNoticeNamed(t, "lost-read-state-unknown")
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	// Lag's reads are bounded on the spec's clock (consumerLagBound, consumerOldestBound): the test's
+	// clock never moves, so no bound passes, whatever the load beside the test.
+	spec.Clock = clocktest.New(time.Now())
 	spec.Project = keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
