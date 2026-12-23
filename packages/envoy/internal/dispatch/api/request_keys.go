@@ -1106,6 +1106,8 @@ func keptRefusalCode(body []byte) string {
 	return refusal.Code
 }
 
+// settleRequestKey leaves 503 WRITE_CONFLICT uncached so a repeat can run again.
+// A recovery point or commit mark survives release and still governs the repeat.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {
@@ -1147,6 +1149,14 @@ func (s *server) settleRequestKey(
 	}
 }
 
+// markRequestKeyCommitted makes the key mark atomic with its request write.
+// The store invokes it only when the transaction's statement record holds a write
+// that survived rollback. The mark uses that transaction and requires an assigned
+// transaction id, checked with txid_current_if_assigned() in the same statement
+// that updates the key row, without reading pg_locks. Only a transaction carrying
+// the request's own attempt may mark the key. Work handed off through detachedFrom carries no attempt.
+// If a repeat took the key over, the old holder's transaction rolls back instead
+// of committing.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() || store.AttemptFrom(ctx) == nil {

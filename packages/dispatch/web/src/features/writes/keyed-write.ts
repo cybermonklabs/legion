@@ -244,6 +244,12 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
   return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
 }
 
+/**
+ * Repeats the same request under one key after an unanswered attempt or a retryable
+ * refusal, including eligible 5xx, to avoid a second write. Backoff starts at 1 s
+ * and doubles to at most 30 s, or uses Dispatch's Retry-After for rate limits,
+ * busy answers and an in-flight key.
+ */
 export async function writeUnderKey<T>(
   attempt: (bounds: WriteBounds) => Promise<T>,
   key: string,

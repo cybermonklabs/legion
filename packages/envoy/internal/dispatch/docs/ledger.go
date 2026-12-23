@@ -893,6 +893,8 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
+// Operations under that context refuse a failed room rather than wait for recovery,
+// which can require a document lock tx holds.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx, attempt: store.RoomWaitAttempt(ctx)}
 	return withLedger(ctx, ledger), ledger

@@ -59,7 +59,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -688,7 +687,9 @@ func claimedSessionName(id string) string {
 	return "`" + quoted + "`"
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
+// writeStatusChangeRefusal includes steps that committed before the refusal,
+// including those restored from a recovery point, because a refused status change
+// may already have changed issues. Both handler and keyed-layer refusals use this form.
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	if changed == nil {
 		changed = []statusChangeEntry{}

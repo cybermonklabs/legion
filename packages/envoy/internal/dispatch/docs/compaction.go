@@ -109,6 +109,9 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 	return p.lockRoom(ctx, room, true, pool, func(*pgxpool.Conn) error { return nil })
 }
 
+// readCompaction reads through store.SnapshotOn on the compaction pool and holds
+// no document lock while it folds.
+// writeCompaction takes the document lock after the fold.
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	tx, err := store.SnapshotOn(ctx, pool)
 	if err != nil {

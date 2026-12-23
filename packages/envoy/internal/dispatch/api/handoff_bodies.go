@@ -86,6 +86,8 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	return ids, nil
 }
 
+// readHandoffBodies keeps the issue check and its bodies in one store.Pool.Snapshot
+// so both describe the same database view. This read-only lookup writes nothing.
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
 	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {

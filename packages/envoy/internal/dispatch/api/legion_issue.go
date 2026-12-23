@@ -90,6 +90,9 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
+// readLegionIssue reads the project, settings, daemon read, issue state and runs'
+// revision in one read-only, repeatable-read store.Pool.Snapshot. This keeps
+// configured, state and the daemon read consistent with the same database view.
 func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.Issue) (legionIssueResponse, error) {
 	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {

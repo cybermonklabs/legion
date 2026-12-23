@@ -747,6 +747,10 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
+// openAPIOperationCodes declares WRITE_CONFLICT even for writes outside the v2
+// shape rules, since the attempt runner can refuse them. A v2 project write route,
+// including a test hook, also declares PROJECT_SCOPE because its project check
+// still applies.
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	var codes []apicode.Code
 	if route.v2Bound() {
