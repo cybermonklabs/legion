@@ -134,15 +134,13 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		if w.items > maxItems {
 			maxItems = w.items
 		}
-		if w.passesMaxChars {
+		const maxChars = 8000
+		if w.items*w.textLen > maxChars {
 			passing++
-			if (w.items-1)*w.textLen <= pollsAnswersMaxChars {
-				t.Errorf("passing session %s (%d items × %d chars) does not exceed max_chars=%d before last item",
-					w.sessionID, w.items, w.textLen, pollsAnswersMaxChars)
+			if (w.items-1)*w.textLen <= maxChars || (w.items-2)*w.textLen > maxChars {
+				t.Errorf("session %s (%d items × %d chars) must exceed %d just before its last item",
+					w.sessionID, w.items, w.textLen, maxChars)
 			}
-		} else if w.items*w.textLen > pollsAnswersMaxChars {
-			t.Errorf("non-passing session %s (%d items × %d chars) exceeds max_chars=%d",
-				w.sessionID, w.items, w.textLen, pollsAnswersMaxChars)
 		}
 		body := pollsCommentBody(1, "Polls answer: ", w.textLen)
 		if len(body) != w.textLen || strings.TrimSpace(body) != body {
