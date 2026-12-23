@@ -129,8 +129,7 @@ func TestReviewObservedReopenWinsAgainstClosedCompaction(t *testing.T) {
 }
 
 func TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory(t *testing.T) {
-	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatal(err)
 	}

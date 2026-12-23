@@ -23,6 +23,7 @@ func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, module := range []string{"stall_notice_envoy_namespace_single", "stall_notice_envoy_namespace_ambiguous"} {
 		t.Run(module, func(t *testing.T) {
+			t.Parallel()
 			traces := runner.Run(t, modelreplay.RunOptions{Main: "tests/models/stall-notice-envoy/namespace_replay.qnt", Module: module, Seed: "0x51a7", Traces: 1, Samples: 1, Steps: 10})
 			if len(traces) != 1 || len(traces[0].States) != 11 {
 				t.Fatalf("incomplete namespace trace: %+v", traces)
@@ -121,8 +122,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	if len(repositories) == 0 {
 		t.Fatal("namespace trace has no authoritative catalog")
 	}
-	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatal(err)
 	}

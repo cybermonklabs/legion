@@ -27,6 +27,7 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 	quint := modelreplay.Quint(t)
 	for _, want := range outcomes {
 		t.Run(want.module, func(t *testing.T) {
+			t.Parallel()
 			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60}
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)

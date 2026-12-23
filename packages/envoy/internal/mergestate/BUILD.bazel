@@ -94,6 +94,7 @@ with_tools_test(
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
+        "git",
         "go",
         "jq",
         "model_tools",
@@ -125,9 +126,10 @@ with_tools_test(
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
+        "git",
         "go",
         "jq",
-        "model_tools",
+        "quint",
         "source_tree",
     ],
 )
