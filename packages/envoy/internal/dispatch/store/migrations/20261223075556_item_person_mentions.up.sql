@@ -10,5 +10,5 @@ create table item_person_mentions (
 );
 
 create unique index item_person_mentions_comment on item_person_mentions(comment_id, login) where comment_id is not null;
-create unique index item_person_mentions_ask on item_person_mentions(ask_id, login, writer) where ask_id is not null;
+create index item_person_mentions_ask on item_person_mentions(ask_id, login) where ask_id is not null;
 create unique index item_person_mentions_message on item_person_mentions(message_id, login) where message_id is not null;

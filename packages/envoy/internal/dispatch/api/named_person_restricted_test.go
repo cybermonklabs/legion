@@ -26,6 +26,7 @@ const (
 type namedPersonFixture struct {
 	accessFixture
 	issue string
+	nextComparisonProject int
 }
 
 func newNamedPersonFixture(t *testing.T) namedPersonFixture {
@@ -158,9 +159,10 @@ func normalizedMentionResponse(t *testing.T, response *httptest.ResponseRecorder
 
 // The related-item check searches the target's project, so earlier comparison writes must
 // live in another project. Reuse the database and create a fresh project for each request.
-func (f namedPersonFixture) markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, index int, login string) string {
+func (f *namedPersonFixture) markdownMentionResponse(t *testing.T, version string, route namedPersonRoute, login string) string {
 	t.Helper()
-	project := fmt.Sprintf("CMP%d", index)
+	project := fmt.Sprintf("CMP%d", f.nextComparisonProject)
+	f.nextComparisonProject++
 	id := f.project(t, project)
 	for _, member := range []string{accessRestricted, namedPersonSilent, namedPersonInvited} {
 		namedPersonStatus(t, "list comparison project member", f.send(t, http.MethodPut,
@@ -320,7 +322,7 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 				ID string `json:"id"`
 			}](t, response)
 			var recorded bool
-			wantRecord := reached || by == accessOwner && named == namedPersonOwnerUnlisted
+			wantRecord := reached || !route.explicitMention && by == accessOwner && named == namedPersonOwnerUnlisted
 			if err := f.database.Pool.QueryRow(t.Context(), `
 				select exists (
 					select from item_person_mentions
@@ -363,11 +365,11 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 
 		if route.mentionEvent != "" && !route.explicitMention {
 			comparison := newNamedPersonFixture(t)
-			unknown := comparison.markdownMentionResponse(t, version, route, 0, namedPersonUnknown)
-			for i, named := range outside {
+			unknown := comparison.markdownMentionResponse(t, version, route, namedPersonUnknown)
+			for _, named := range outside {
 				accept(accessRestricted, named, false)
 				if named != namedPersonUnknown {
-					known := comparison.markdownMentionResponse(t, version, route, i, named)
+					known := comparison.markdownMentionResponse(t, version, route, named)
 					if known != unknown {
 						t.Errorf("Markdown write naming %s changed the response relative to an unknown person:\ngot  %s\nwant %s", named, known, unknown)
 					}

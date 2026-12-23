@@ -22,6 +22,8 @@ type MentionWrite struct {
 	At         time.Time
 	Author     model.Actor
 	Question   bool
+	// BodyPeople are the readable body links when the write also has explicit targets.
+	BodyPeople []string
 }
 
 // RecordMentions queues enrollment after the triggering write and before the event reads the
@@ -39,8 +41,13 @@ func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []
 	if !write.Question {
 		id = &write.ID
 	}
+	actor := model.Actor{Kind: write.Author.Kind, ID: write.Author.ID}
+	bodyPeople := write.BodyPeople
+	if len(explicit) == 0 {
+		bodyPeople = people
+	}
 	b.Queue("record person mentions", recordMentionsSQL, people, explicit, writer, write.ThreadID,
-		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, write.Author).QueryRow(func(row pgx.Row) error {
+		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
 		if err := row.Scan(&reached, &unknown); err != nil {
@@ -85,6 +92,7 @@ var recordMentionsSQL = `
 		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text
+		  and (login = any($13::text[]) or login in (select login from reached))
 		  and exists (select from project) and not exists (select from unknown)
 		on conflict do nothing
 	)

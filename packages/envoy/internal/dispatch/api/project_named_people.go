@@ -42,9 +42,12 @@ with project_issues as (
 	left join project_issues i on i.key = a.issue_key
 	join public.projects p on p.key = $1
 ), item_events as (
-	select e.actor, e.type, e.payload from project_issues i join public.events e on e.issue_key = i.key
+	select e.actor, e.type, e.payload->>'assignee' as assignee, e.payload->>'asked_of' as asked_of,
+		e.payload->>'asked_of_by' as asked_of_by
+	from project_issues i join public.events e on e.issue_key = i.key
 	union all
-	select e.actor, e.type, e.payload from project_documents a join public.events e on e.artifact_id = a.id where a.issue_key is null
+	select e.actor, e.type, e.payload->>'assignee', e.payload->>'asked_of', e.payload->>'asked_of_by'
+	from project_documents a join public.events e on e.artifact_id = a.id where a.issue_key is null
 ), actors as (
 	select actor from item_events
 	union all
@@ -64,10 +67,10 @@ with project_issues as (
 	select recipient.email from project_asks a
 	cross join lateral (values (a.asked_of), (a.asked_of_by), (a.waiting_on_person)) as recipient(email)
 	union all
-	select payload->>'assignee' from item_events where type like 'issue.%'
+	select assignee from item_events where type like 'issue.%'
 	union all
 	select recipient.email from item_events e
-	cross join lateral (values (e.payload->>'asked_of'), (e.payload->>'asked_of_by')) as recipient(email)
+	cross join lateral (values (e.asked_of), (e.asked_of_by)) as recipient(email)
 	where e.type like 'ask.%'
 	union all
 	select m.login from project_asks a join public.item_person_mentions m on m.ask_id = a.id

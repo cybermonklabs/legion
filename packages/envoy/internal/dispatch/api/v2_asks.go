@@ -810,6 +810,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.AsOf = timestampValue(asOf)
 	if questions == nil {
 		answer.page = newPage(rows, answer.Count, query.pageQuery)
+		if err := leaveOutPastWaitingOn(s, r.Context(), answer.Items, pastAskV2WaitingOn, elementsOf("/items")); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -838,6 +842,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.page = pageOf(items, query.pageQuery)
 	answer.Count = answer.Total
 	answer.Document = &questions.Document
+	if err := leaveOutPastWaitingOn(s, r.Context(), answer.Items, pastAskV2WaitingOn, elementsOf("/items")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -857,6 +865,10 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	}
 	row, err := s.readAskV2(r.Context(), r, who, id, include)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutPastWaitingOn(s, r.Context(), []askV2{row}, pastAskV2WaitingOn, func(int) string { return "" }); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1133,6 +1145,10 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutPastWaitingOn(s, r.Context(), rows, pastAskV2WaitingOn, elementsOf("/items")); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

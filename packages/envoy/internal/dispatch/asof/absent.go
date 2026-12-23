@@ -102,7 +102,7 @@ const (
 	// reasonParts applies to all asks in past-time answers and to ask events, even if the
 	// ask has not changed since the cut.
 	reasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
-	reasonProjectDefault = "The person comes from a project default from before the first event of that default."
+	reasonProjectDefault = "No event at the cut gives the project default, or a limited member cannot see the historical waiting person today."
 	reasonMigrationFill  = "A migration filled this value with no event. " +
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
 	reasonBody = "The records at the cut do not give the body. " +
@@ -224,6 +224,11 @@ var AbsentFields = map[string][]AbsentField{
 		{"/counts/by_type", reasonThreadMarks},
 	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
 		documentFields("/items/*/ask/approval_gate/*")),
+	"GET /api/v2/asks/{id}":           {{"/waiting_on_person", reasonProjectDefault}},
+	"GET /api/v2/asks":                {{"/items/*/waiting_on_person", reasonProjectDefault}},
+	"GET /api/v2/issues/{key}/asks":   {{"/items/*/waiting_on_person", reasonProjectDefault}},
+	"GET /api/v2/artifacts/{id}/asks": {{"/items/*/waiting_on_person", reasonProjectDefault}},
+	"GET /api/v2/issues/{key}":        {{"/open_asks/*/waiting_on_person", reasonProjectDefault}},
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},

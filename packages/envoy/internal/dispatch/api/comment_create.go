@@ -106,6 +106,7 @@ type commentParties struct {
 	targets  []string
 	people   []string
 	explicit []string
+	bodyPeople []string
 	named    bool
 }
 
@@ -188,6 +189,7 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 			if !located.PersonMention {
 				continue
 			}
+			parties.bodyPeople = append(parties.bodyPeople, located.ID)
 			key := "person:" + located.ID
 			if _, repeated := seen[key]; !repeated {
 				seen[key] = struct{}{}
@@ -955,7 +957,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
 		ThreadID: commentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		ID: comment.ID, At: comment.CreatedAt, Author: actor,
+		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.bodyPeople,
 	}, parties.people, parties.explicit, &people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

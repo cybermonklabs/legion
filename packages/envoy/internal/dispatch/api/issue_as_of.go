@@ -211,6 +211,9 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 	if !atCut || len(asks) == 0 {
 		return nil, nil
 	}
+	if err := leaveOutPastWaitingOn(s, ctx, asks, pastAskWaitingOn, at); err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(asks))
 	var unpinned []string
 	for index := range asks {

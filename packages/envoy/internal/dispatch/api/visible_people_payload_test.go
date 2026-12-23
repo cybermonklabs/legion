@@ -147,6 +147,16 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 		if olderReplyID == 0 {
 			t.Fatal("the fixture did not capture the original restricted reply event")
 		}
+		sibling := createdIssue(t, "create a second readable issue in the same project",
+			f.send(t, http.MethodPost, "/api/v1/issues", map[string]string{
+				"project": "SEEN", "title": "Later naming evidence", "spec": "# Later naming evidence",
+			}, accessOwner))
+		v2path := fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", visibleIssue, olderReplyID)
+		limited := listReadOptions{login: accessRestricted}
+		firstTag := listETagOf(t, listRead(t, handler, v2path, limited), "restricted v2 event page")
+		namedPersonStatus(t, "the same response bytes match the tag",
+			listRead(t, handler, v2path, listReadOptions{login: accessRestricted, etag: firstTag}), http.StatusNotModified)
+		ownerTag := listETagOf(t, listRead(t, handler, v2path, listReadOptions{login: accessOwner}), "owner v2 event page")
 		path := fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", visibleIssue, olderReplyID)
 		checkOldReply := func(want bool) {
 			t.Helper()
@@ -162,9 +172,18 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 			}
 		}
 		checkOldReply(false)
-		later := root(visibleIssue, subscriber)
+		later := root(sibling.Key, subscriber)
+		secondTag := listETagOf(t, listRead(t, handler, v2path, listReadOptions{login: accessRestricted, etag: firstTag}),
+			"the old tag does not match after naming in another issue")
+		namedPersonStatus(t, "the owner keeps the original tag",
+			listRead(t, handler, v2path, listReadOptions{login: accessOwner, etag: ownerTag}), http.StatusNotModified)
 		checkOldReply(true)
 		namedPersonStatus(t, "remove the mention's source", f.send(t, http.MethodDelete, "/api/v1/comments/"+later, nil, accessOwner), http.StatusOK)
+		restoredTag := listETagOf(t, listRead(t, handler, v2path, listReadOptions{login: accessRestricted, etag: secondTag}),
+			"the new tag does not match after deleting the source")
+		if restoredTag != firstTag {
+			t.Errorf("the same filtered event bytes have tag %s, want %s", restoredTag, firstTag)
+		}
 		checkOldReply(false)
 	})
 	withoutSubscriber := root(visibleIssue, named)
@@ -215,6 +234,14 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 	t.Run("a mention makes a signed-in non-reader nameable without delivering to them", func(t *testing.T) {
 		if got := assign(nonreader); got != http.StatusBadRequest {
 			t.Errorf("before mention: assignment status %d, want 400", got)
+		}
+		explicit := f.send(t, http.MethodPost, "/api/v1/issues/"+visibleIssue+"/comments", map[string]any{
+			"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + nonreader}},
+		}, accessOwner)
+		namedPersonStatus(t, "quiet explicit mention of a non-reader", explicit, http.StatusCreated)
+		requireMentionPeople(t, explicit)
+		if got := assign(nonreader); got != http.StatusBadRequest {
+			t.Errorf("after an explicit mention not visible on the item: assignment status %d, want 400", got)
 		}
 		response := f.send(t, http.MethodPost, "/api/v1/issues/"+visibleIssue+"/comments", map[string]string{
 			"body": "For [@Reader](dispatch://person/" + nonreader + ").",
