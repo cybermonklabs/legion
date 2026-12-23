@@ -128,4 +128,39 @@ theorem grantAndStopClear (grant : ReplyPayload) (req : RequestRef) :
 #print axioms grantAndStopEdges
 #print axioms grantAndStopClear
 
+def settleOne (before : SenderState) (req : RequestRef) (reply : ReplyPayload) : Nat → SenderState
+  | 0 => before
+  | 1 => replyOffered before req
+  | 2 => replyArrived before req
+  | _ => replySettled before req reply
+
+def settleOneTag (req : RequestRef) : Nat → Option SenderAction
+  | 0 => some (.offer req)
+  | 1 => some (.arrive req)
+  | 2 => some (.receive req)
+  | _ => none
+
+def settleOnePart (req : RequestRef) (n : Nat) : Part := if n = 0 then .dispatch else SenderOwner req
+
+def settleOneEvent (req : RequestRef) (n : Nat) : RuleRunner.Event :=
+  (settleOneTag req n).elim (.fleet .tick) .sender
+
+theorem settleOneEdge (rules : Rules) (s : RuleRunner.State) (before : SenderState)
+    (req : RequestRef) (reply : ReplyPayload) (unbuffered : s.native.pendingInput = none)
+    (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+    (durable : DurableReply s req = some reply) (fresh : before.reply req = none)
+    (notOffered : before.offered req = none) (notArrived : before.arrived req = none)
+    (n : Nat) (beforeEnd : n < 3) :
+    ComposedStep rules s (settleOne before req reply n) (settleOnePart req n) (settleOneEvent req n)
+      (settleOneTag req n) s (settleOne before req reply (n + 1)) := by
+  obtain ⟨offer, arrive, receive⟩ :=
+    settleNativeReplyEdges rules s before req reply unbuffered nonWork recorded durable fresh notOffered notArrived
+  rcases n with _ | _ | _ | n
+  · exact offer
+  · exact arrive
+  · exact receive
+  · omega
+
+#print axioms settleOneEdge
+
 end Engine.V7.Contracts.Proofs.R12a

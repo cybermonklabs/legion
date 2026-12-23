@@ -1,12 +1,16 @@
 import Engine.Proofs.R12a.GrantReady
 import Engine.Proofs.R12a.StopArrival
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.R12a.CloseFork
+import Engine.Proofs.R12a.StopClock
+import Engine.Proofs.R12a.FiniteInputs
 
 namespace Engine.V7.Contracts.Proofs.R12a.TrackedStop
 
 open Engine.V6 TimedFleet RuleRunner
 
-private def policy (bad : Bool) : Rules :=
+def policy (bad : Bool) : Rules :=
   { gap := if bad then .losesGapSnapshot else .original }
 
 private def tracked (s : RuleRunner.State) (cursor : GapControls.Cursor) : RuleRunner.State :=
@@ -463,5 +467,474 @@ noncomputable def stopServicePrefix (merge : OpaqueMerge.State) (bad : Bool) :
   valid := servicePrefixStep merge bad
 
 #print axioms stopServicePrefix
+
+def grantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+
+private noncomputable def settledReplayState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n < 19 then serviceState merge bad n else afterSlotRelease merge bad
+
+private noncomputable def settledReplayOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : Part :=
+  if n < 19 then serviceOwner merge bad n else grantAndStopOwner (n - 19)
+
+private noncomputable def settledReplayEvent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 19 then serviceEvent merge bad n else grantAndStopEvent (n - 19)
+
+private def settledReplayTag (n : Nat) : Option SenderAction :=
+  if n < 19 then none else grantAndStopTag (n - 19)
+
+private theorem settledReplayStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 25) :
+    ComposedStep (policy bad) (settledReplayState merge bad n) (grantAndStop grantReply (n - 19))
+      (settledReplayOwner merge bad n) (settledReplayEvent merge bad n) (settledReplayTag n)
+      (settledReplayState merge bad (n + 1)) (grantAndStop grantReply (n + 1 - 19)) := by
+  by_cases early : n < 19
+  · have after : settledReplayState merge bad (n + 1) = serviceState merge bad (n + 1) := by
+      by_cases last : n + 1 < 19
+      · exact ite_eq_left last
+      · have same : n + 1 = 19 := by omega
+        rw [same]
+        rfl
+    rw [after]
+    simp only [settledReplayState, settledReplayOwner, settledReplayEvent, settledReplayTag, early, ite_true,
+      show n - 19 = 0 by omega, show n + 1 - 19 = 0 by omega, grantAndStop]
+    exact servicePrefixStep merge bad n early
+  · let s := afterSlotRelease merge bad
+    have grant : DurableReply s (.grant 3) = some grantReply := by cases bad <;> rfl
+    have stop : DurableReply s (.terminal 2) = some (.terminal .committed) := by cases bad <;> rfl
+    have grantPresent : s.fleet.fleet.grants 3 = some ⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩ := by cases bad <;> rfl
+    have stopPresent : s.fleet.fleet.finalRequests 2 = some (.stop ⟨0, 0⟩ (.person 0) 0 3) := by cases bad <;> rfl
+    have moves := grantAndStopEdges (policy bad) s grantReply (by cases bad <;> rfl)
+      (by intro absent; cases grantPresent.symm.trans absent)
+      (by intro absent; cases stopPresent.symm.trans absent) grant stop (n - 19) (by omega)
+    simpa only [settledReplayState, settledReplayOwner, settledReplayEvent, settledReplayTag, early, ite_false,
+      show ¬ n + 1 < 19 by omega, show n + 1 - 19 = (n - 19) + 1 by omega] using moves
+
+noncomputable def settledReplayPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (policy bad) 25 where
+  state := settledReplayState merge bad
+  sender n := grantAndStop grantReply (n - 19)
+  owner := settledReplayOwner merge bad
+  event := settledReplayEvent merge bad
+  senderEvent := settledReplayTag
+  valid := settledReplayStep merge bad
+
+def settledReplayScript : Nat → Option Input
+  | 20 => some (.senderAccepted (.grant 3))
+  | 23 => some (.senderAccepted (.terminal 2))
+  | n => scriptEntries n
+
+def replayClockStart (bad : Bool) : Nat := if bad then 2 else 3
+
+theorem replayReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+    (world (afterSlotRelease merge bad)).daemon.attempts id =
+      if id = 3 then some ⟨⟨0, 0⟩, .architect, .ended⟩ else none := by
+  let incoming := (world (state merge 13)).daemon.attempts
+  have initial : incoming id =
+      if id = 3 then some ⟨⟨0, 0⟩, .architect, .running⟩ else
+        if id = 3 then some ⟨⟨0, 0⟩, .architect, .pending⟩ else none := rfl
+  cases bad
+  · change (incoming id).map (fun a => if NativeTiming.retires firstStopReceipt a then { a with phase := .ended } else a) = _
+    rw [initial]
+    by_cases same : id = 3 <;> simp [same, NativeTiming.retires, firstStopReceipt] <;> rfl
+  · change (if id = 3 then some (⟨⟨0, 0⟩, .architect, .ended⟩ : Attempt)
+      else (incoming id).map (fun a =>
+        if NativeTiming.retires ((policy true).stopFromView (buffered merge) firstStopReceipt) a then
+          { a with phase := .ended } else a)) = _
+    rw [initial]
+    by_cases same : id = 3 <;> simp [same]
+
+private theorem postStopClock (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    RuleRunner.Step (policy bad) (StopContinuation.clockSample (afterSlotRelease merge bad) n)
+      .daemon (.gap (.fleet .tick)) (StopContinuation.clockSample (afterSlotRelease merge bad) (n + 1)) := by
+  let s := StopContinuation.clockSample (afterSlotRelease merge bad) n
+  let cursor := s.gap.getD (cursorAt merge 13)
+  let next := (clockSample s).fleet
+  have cfg : s.native.limits = some {} := by cases bad <;> rfl
+  have edge := connectedTick bad s cursor (by cases bad <;> rfl) (by cases bad <;> rfl)
+    (by cases bad <;> rfl) (by cases bad <;> rfl) cfg
+  have meters : NativeTiming.meters s.fleet s.native.spent next.now = s.native.spent := by
+    funext i
+    unfold NativeTiming.meters
+    have attempts : s.fleet.fleet.engine.world.daemon.attempts i =
+        if i = 3 then some ⟨⟨0, 0⟩, .architect, .ended⟩ else none := replayReleasedAttempts merge bad i
+    rw [attempts]
+    by_cases same : i = 3 <;> simp [same]
+  have native : s.native.captureGap s.fleet (.fleet .tick) next = s.native := by
+    have same := ReadyClose.nativeTick s.native s.fleet next (by rw [cfg]; rfl) (by cases bad <;> rfl) meters
+    simpa only [NativeState.captureGap, cfg] using same
+  change RuleRunner.Step (policy bad) s .daemon (.gap (.fleet .tick))
+    { s with fleet := next, native := s.native.captureGap s.fleet (.fleet .tick) next } at edge
+  rw [native] at edge
+  exact edge
+
+noncomputable def replayTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) where
+  state n := StopContinuation.clockSample (afterSlotRelease merge bad) (replayClockStart bad + n)
+  sender _ := grantAndStop grantReply 6
+  owner _ := .daemon
+  event _ := .gap (.fleet .tick)
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    refine ⟨postStopClock merge bad _, rfl, ?_⟩
+    cases bad <;> exact Or.inr (Or.inl trivial)
+
+noncomputable def stoppedReplayRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) :=
+  (settledReplayPrefix merge bad).join (replayTail merge bad) rfl (by cases bad <;> rfl) rfl
+
+#print axioms settledReplayPrefix
+#print axioms replayReleasedAttempts
+#print axioms stoppedReplayRun
+
+def replayProbe : EpochProbe :=
+  ⟨firstStopReceipt, 3, ⟨⟨0, 0⟩, .architect, .running⟩, ⟨0, 1⟩, 4⟩
+
+def replayInput : InputTrace := FiniteInputs.input settledReplayScript {}
+
+private theorem replayNewStop (merge : OpaqueMerge.State) (bad : Bool) :
+    NewStop (stoppedReplayRun merge bad) 11 firstStopReceipt := by
+  cases bad <;> refine ⟨rfl, _, _, rfl, rfl, rfl, ?_, rfl, rfl⟩ <;> intro old <;> cases old
+
+theorem replayBoundedFeed (merge : OpaqueMerge.State) (bad : Bool) :
+    StopFeedWithinBound (stoppedReplayRun merge bad) (project (stoppedReplayRun merge bad) replayInput)
+      11 firstStopReceipt 13 := by
+  refine ⟨replayNewStop merge bad, by decide, ?_, ?_, (by change 1 ≤ 1; decide), ?_⟩
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> change 0 ≤ 0 + 1 <;> decide
+
+theorem replayAfterStopResume (merge : OpaqueMerge.State) (bad : Bool) :
+    AfterStopResume (stoppedReplayRun merge bad) 14 replayProbe := by
+  obtain ⟨x, found, key⟩ := (configuredResumeKeepsOldAttempt merge).2.2
+  refine ⟨rfl, rfl, rfl, by decide, ?_, rfl, ⟨x, ?_, key⟩, 11, 12, by decide, by decide,
+    replayNewStop merge bad, ?_, ?_⟩
+  all_goals cases bad <;> first | rfl | exact found
+
+theorem originalReplayRetiresWithinBound (merge : OpaqueMerge.State) :
+    ∃ n ≥ 14, ∃ stop < 14, NewStop (stoppedReplayRun merge false) stop replayProbe.stop ∧
+      (timed ((stoppedReplayRun merge false).state (n + 1))).now ≤
+        (timed ((stoppedReplayRun merge false).state (stop + 1))).now +
+          (project (stoppedReplayRun merge false) replayInput).stopLimit replayProbe.current.issue ∧
+      (world ((stoppedReplayRun merge false).state (n + 1))).daemon.attempts replayProbe.older =
+        some { replayProbe.oldAttempt with phase := .ended } :=
+  ⟨14, by decide, 11, by decide, replayNewStop merge false, (by change 0 ≤ 0 + 1; decide), rfl⟩
+
+private theorem replayMonotone (merge : OpaqueMerge.State) (bad : Bool) {i j : Nat} (after : i ≤ j) :
+    (timed ((stoppedReplayRun merge bad).state i)).now ≤ (timed ((stoppedReplayRun merge bad).state j)).now := by
+  induction j with
+  | zero => cases Nat.eq_zero_of_le_zero after; exact Nat.le_refl _
+  | succ n prior =>
+    by_cases same : i = n + 1
+    · subst i; exact Nat.le_refl _
+    · exact Nat.le_trans (prior (by omega))
+        (FairContinuation.composedClockMonotone ((stoppedReplayRun merge bad).valid n))
+
+theorem staleReplayMissesBound (merge : OpaqueMerge.State) :
+    ∃ stop < 14, NewStop (stoppedReplayRun merge true) stop replayProbe.stop ∧
+      ∀ m > stop, (timed ((stoppedReplayRun merge true).state (m + 1))).now ≤
+          (timed ((stoppedReplayRun merge true).state (stop + 1))).now +
+            (project (stoppedReplayRun merge true) replayInput).stopLimit replayProbe.current.issue →
+        (world ((stoppedReplayRun merge true).state (m + 1))).daemon.attempts replayProbe.older ≠
+          some { replayProbe.oldAttempt with phase := .ended } := by
+  refine ⟨11, by decide, replayNewStop merge true, ?_⟩
+  intro n later within
+  change (timed ((stoppedReplayRun merge true).state (n + 1))).now ≤ 1 at within
+  have clock (enough : 16 ≤ n) : 2 ≤ (timed ((stoppedReplayRun merge true).state (n + 1))).now :=
+    replayMonotone merge true (i := 17) (by omega)
+  have index : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by
+    by_cases enough : 16 ≤ n
+    · have elapsed := clock enough
+      omega
+    · omega
+  rcases index with sample | sample | sample | sample <;> subst n <;> intro ended <;> cases ended
+
+#print axioms replayBoundedFeed
+#print axioms replayAfterStopResume
+#print axioms originalReplayRetiresWithinBound
+#print axioms staleReplayMissesBound
+
+private def ReplayPoint (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : Prop :=
+  FiniteInputs.WirePoint settledReplayScript n (settledReplayOwner merge bad n)
+    (settledReplayEvent merge bad n) (settledReplayTag n)
+
+private theorem replayBaseLabel (n : Nat) : stopResumeEvent n =
+    if n < 6 then RuleRunner.grantLaunchEvent n else
+      match n with
+      | 6 => .ingress (.ready 3)
+      | 7 => .acceptReady 3
+      | 8 => .fleet (.base (.terminal (.submit 2)))
+      | 9 => .fleet (.base (.terminal (.answer 2)))
+      | _ => .fleet (.base (.engine (.engine (.resumed 0)))) := rfl
+
+local macro "check_replay_wire" : tactic =>
+  `(tactic|
+    (simp [ReplayPoint, settledReplayOwner, settledReplayEvent, settledReplayTag, serviceOwner, serviceEvent,
+      appliedPrefix, owner, event, baseSample, stopResumeOwner, replayBaseLabel, architectTapeOwner,
+      architectTapeEvent, RuleRunner.grantLaunchOwner, FiniteInputs.launchEventEq, grantAndStopTag,
+      grantAndStopOwner, grantAndStopEvent, releaseEvent, settledReplayScript, scriptEntries];
+     constructor <;>
+      simp [settledReplayScript, scriptEntries, nativeInputAt, Input.isNativeIntake, timedEvent,
+        RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent, FiniteInputs.launchVerdictLabel, DispatchCommand]))
+
+set_option linter.unusedSimpArgs false in
+private theorem replayWireLaunch (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 9) :
+    ReplayPoint merge bad n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_replay_wire
+  all_goals first | exact ⟨7, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
+
+set_option linter.unusedSimpArgs false in
+private theorem replayWireStop (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 8) :
+    ReplayPoint merge bad (n + 9) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals check_replay_wire
+  all_goals rintro entry typed rfl; exact typed
+
+set_option linter.unusedSimpArgs false in
+private theorem replayWireSettle (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 8) :
+    ReplayPoint merge bad (n + 17) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals cases bad <;> check_replay_wire
+  all_goals rintro entry typed rfl; exact typed
+
+private theorem replayWirePrefix (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (bound : n < 25) :
+    ReplayPoint merge bad n := by
+  if early : n < 9 then exact replayWireLaunch merge bad n early
+  else if middle : n < 17 then
+    have sample : n - 9 + 9 = n := by omega
+    rw [← sample]
+    exact replayWireStop merge bad (n - 9) (by omega)
+  else
+    have sample : n - 17 + 17 = n := by omega
+    rw [← sample]
+    exact replayWireSettle merge bad (n - 17) (by omega)
+
+private theorem replayFits (merge : OpaqueMerge.State) (bad : Bool) :
+    FitsInputs (stoppedReplayRun merge bad) replayInput := by
+  apply FiniteInputs.wireFits _ _ _ (by cases bad <;> rfl)
+  intro n
+  by_cases early : n < 25
+  · obtain ⟨own, label, tag⟩ :=
+      ((settledReplayPrefix merge bad).joinBefore (replayTail merge bad) rfl (by cases bad <;> rfl) rfl).2 n early
+    change (stoppedReplayRun merge bad).owner n = _ at own
+    change (stoppedReplayRun merge bad).event n = _ at label
+    change (stoppedReplayRun merge bad).senderEvent n = _ at tag
+    rw [own, label, tag]
+    exact replayWirePrefix merge bad n early
+  · have sample : n = 25 + (n - 25) := by omega
+    have empty : settledReplayScript n = none := by
+      have index : n = (n - 25) + 25 := by omega
+      rw [index]
+      rfl
+    have tail (k : Nat) : (stoppedReplayRun merge bad).owner (25 + k) = .daemon ∧
+        (stoppedReplayRun merge bad).event (25 + k) = .gap (.fleet .tick) ∧
+        (stoppedReplayRun merge bad).senderEvent (25 + k) = none := by
+      simp [stoppedReplayRun, replayTail]
+    obtain ⟨own, label, tag⟩ := tail (n - 25)
+    rw [← sample] at own label tag
+    rw [own, label, tag]
+    constructor <;> simp [empty, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet]
+
+private theorem replayReadyIndex {n id : Nat} (listed : settledReplayScript n = some (.ready id)) : n = 7 ∧ id = 3 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem replayStopIndex {n : Nat} {stop : StopReceipt} (listed : settledReplayScript n = some (.stopFeed stop)) :
+    n = 13 ∧ stop = firstStopReceipt := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem replayReplyIndex {n : Nat} {req : RequestRef} (listed : settledReplayScript n = some (.senderAccepted req)) :
+    (n = 20 ∧ req = .grant 3) ∨ (n = 23 ∧ req = .terminal 2) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases listed <;>
+    first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
+
+theorem replayCausal (merge : OpaqueMerge.State) (bad : Bool) :
+    CausalInputs (stoppedReplayRun merge bad) replayInput := by
+  have fit := replayFits merge bad
+  refine ⟨fit, ?_, ?_, ?_⟩
+  · intro n id arrived
+    have listed := (fit.2.1 n id).mpr arrived
+    change (FiniteInputs.input settledReplayScript {}).at n = _ at listed
+    rw [FiniteInputs.atInput] at listed
+    obtain ⟨rfl, rfl⟩ := replayReadyIndex listed
+    exact ⟨6, by decide, ⟨0, 0⟩, by cases bad <;> exact ⟨rfl, rfl, rfl⟩⟩
+  · intro n stop arrived
+    have listed := (fit.2.2.1 n stop).mpr arrived
+    change (FiniteInputs.input settledReplayScript {}).at n = _ at listed
+    rw [FiniteInputs.atInput] at listed
+    obtain ⟨rfl, rfl⟩ := replayStopIndex listed
+    exact ⟨11, by decide, replayNewStop merge bad⟩
+  · intro n req listed
+    change (FiniteInputs.input settledReplayScript {}).at n = _ at listed
+    rw [FiniteInputs.atInput] at listed
+    rcases replayReplyIndex listed with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · refine ⟨4, by decide, ?_⟩
+      have reply : DurableReply ((stoppedReplayRun merge bad).state 4) (.grant 3) = some grantReply := by cases bad <;> rfl
+      intro absent
+      cases reply.symm.trans absent
+    · refine ⟨12, by decide, ?_⟩
+      have reply : DurableReply ((stoppedReplayRun merge bad).state 12) (.terminal 2) =
+          some (.terminal .committed) := by cases bad <;> rfl
+      intro absent
+      cases reply.symm.trans absent
+
+#print axioms replayCausal
+
+theorem replayBoots (merge : OpaqueMerge.State) (bad : Bool) : Boots (stoppedReplayRun merge bad) := by
+  cases bad <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  all_goals
+    first
+    | (intro c stored; exact Option.some.inj (stored.symm.trans (bootCursor merge)))
+    | (intro _ impossible; cases impossible)
+
+private theorem replayStateBeforeFeed (merge : OpaqueMerge.State) (n : Nat) (early : n ≤ 14) :
+    settledReplayState merge false n = settledReplayState merge true n := by
+  have before : n < 19 := by omega
+  have applied : n ≤ 15 := by omega
+  simp only [settledReplayState, before, serviceState, applied, appliedPrefix, ite_true]
+  by_cases initial : n ≤ 13
+  · simp only [initial, ite_true]
+  · have sample : n = 14 := by omega
+    subst n
+    rfl
+
+private theorem replayLabelBeforeFeed (merge : OpaqueMerge.State) (n : Nat) (early : n < 14) :
+    settledReplayEvent merge false n = settledReplayEvent merge true n := by
+  simp only [settledReplayEvent, show n < 19 by omega, serviceEvent, show n < 15 by omega,
+    appliedPrefix, ite_true]
+
+theorem replayPrefixMatches (merge : OpaqueMerge.State) :
+    (∀ n ≤ 14, (stoppedReplayRun merge false).state n = (stoppedReplayRun merge true).state n ∧
+      (stoppedReplayRun merge false).sender n = (stoppedReplayRun merge true).sender n) ∧
+    (∀ n < 14, (stoppedReplayRun merge false).owner n = (stoppedReplayRun merge true).owner n ∧
+      (stoppedReplayRun merge false).event n = (stoppedReplayRun merge true).event n ∧
+      (stoppedReplayRun merge false).senderEvent n = (stoppedReplayRun merge true).senderEvent n) := by
+  have good := (settledReplayPrefix merge false).joinBefore (replayTail merge false) rfl rfl rfl
+  have bad := (settledReplayPrefix merge true).joinBefore (replayTail merge true) rfl rfl rfl
+  constructor
+  · intro n early
+    obtain ⟨s₁, t₁⟩ := good.1 n (by omega)
+    obtain ⟨s₂, t₂⟩ := bad.1 n (by omega)
+    exact ⟨s₁.trans ((replayStateBeforeFeed merge n early).trans s₂.symm), t₁.trans t₂.symm⟩
+  · intro n early
+    obtain ⟨p₁, e₁, t₁⟩ := good.2 n (by omega)
+    obtain ⟨p₂, e₂, t₂⟩ := bad.2 n (by omega)
+    have ownerSame : settledReplayOwner merge false n = settledReplayOwner merge true n := by
+      simp only [settledReplayOwner, show n < 19 by omega, serviceOwner, show n < 15 by omega, appliedPrefix, ite_true]
+    exact ⟨p₁.trans (ownerSame.trans p₂.symm), e₁.trans ((replayLabelBeforeFeed merge n early).trans e₂.symm),
+      t₁.trans t₂.symm⟩
+
+theorem replaySnapshotOnlyFault : SingleFault (policy true) := by
+  unfold SingleFault
+  right; refine ⟨by decide, ?_⟩
+  right; refine ⟨by decide, ?_⟩
+  right; refine ⟨by decide, ?_⟩
+  right; refine ⟨by decide, ?_⟩
+  left
+  refine ⟨by decide, ?_⟩
+  intro p selected
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at selected
+  rcases selected with same | same | same | same | same | same | same | same <;>
+    subst p <;> exact fun h => h rfl
+
+theorem replayBreaksRetirement (merge : OpaqueMerge.State) :
+    ¬ Retirement (stoppedReplayRun merge true) (project (stoppedReplayRun merge true) replayInput) := by
+  intro retired
+  have bound := replayBoundedFeed merge true
+  have old : (world ((stoppedReplayRun merge true).state 12)).daemon.attempts 3 = some replayProbe.oldAttempt := rfl
+  have running : replayProbe.oldAttempt.phase ≠ .ended := by decide
+  have related : replayProbe.oldAttempt.key.issue = firstStopReceipt.stopped.issue := rfl
+  have epoch : replayProbe.oldAttempt.key.epoch < firstStopReceipt.newEpoch := by decide
+  obtain ⟨m, later, within, ended⟩ := retired.2 11 firstStopReceipt 13 3 replayProbe.oldAttempt
+    bound old related epoch running
+  have age : (timed ((stoppedReplayRun merge true).state m)).now ≤ 1 := within
+  have elapsed : ¬ 17 ≤ m := fun past => by
+    have time : 2 ≤ (timed ((stoppedReplayRun merge true).state m)).now :=
+      replayMonotone merge true (i := 17) past
+    omega
+  have atSample : m = 12 ∨ m = 13 ∨ m = 14 ∨ m = 15 ∨ m = 16 := by omega
+  rcases atSample with sample | sample | sample | sample | sample <;> subst m <;> cases ended
+
+#print axioms replayBoots
+#print axioms replayPrefixMatches
+
+theorem replayNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId) (x : Issue)
+    (route : Admission.Route) : ¬ (fleet (afterSlotRelease merge bad)).admission.candidate i x route := by
+  rintro ⟨⟨found, _, eligible⟩, _⟩
+  have inert : (fleet (afterSlotRelease merge bad)).eligibility i =
+      if i = 0 then some RuleRunner.grantLaunchVerdict.eligibility else none := by
+    cases bad <;> rfl
+  change (fleet (afterSlotRelease merge bad)).eligibility i = some ⟨x.row.basis, true⟩ at eligible
+  rw [inert] at eligible
+  split at eligible
+  · rename_i issue
+    subst i
+    obtain ⟨row, resumed, epoch⟩ := (configuredResumeKeepsOldAttempt merge).2.2
+    have exactly : (world (afterSlotRelease merge bad)).dispatch.issues 0 = some row := by
+      cases bad <;> exact resumed
+    have same : x = row := Option.some.inj (found.symm.trans exactly)
+    subst x
+    have epochZero : 0 = row.row.basis.epoch :=
+      congrArg (fun a : Admission.Eligibility => a.basis.epoch) (Option.some.inj eligible)
+    have epochOne : row.row.basis.epoch = 1 := congrArg EscalationKey.epoch epoch
+    omega
+  · cases eligible
+
+
+theorem replayCursorSettled (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (c : GapControls.Cursor)
+    (stored : ((replayTail merge bad).state n).gap = some c) :
+    c.connected = true ∧ c.acknowledged = c.published := by
+  have actual : ((replayTail merge bad).state n).gap =
+      some (((afterSlotRelease merge bad).gap).getD (cursorAt merge 13)) := by cases bad <;> rfl
+  rw [Option.some.inj (stored.symm.trans actual)]
+  cases bad <;> exact ⟨rfl, rfl⟩
+
+#print axioms replayCursorSettled
+
+#print axioms replayNoCandidate
+#print axioms replayBreaksRetirement
+
+private theorem replayInitialRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (settledReplayState merge bad n)).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | (exfalso; omega)
+
+private theorem replayAppliedRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (settledReplayState merge bad (n + 8))).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | (exfalso; omega)
+
+private theorem replaySettlingRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 9) :
+    (fleet (settledReplayState merge bad (n + 16))).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | (exfalso; omega)
+
+theorem replayReleaseCarry (merge : OpaqueMerge.State) (bad : Bool) : (settledReplayPrefix merge bad).ReleaseCarry := by
+  intro n within episode active _
+  have inactive : (fleet (settledReplayState merge bad n)).release = .ready 0 := by
+    if first : n < 8 then exact replayInitialRelease merge bad n first
+    else if second : n < 16 then
+      have same : n - 8 + 8 = n := by omega
+      rw [← same]
+      exact replayAppliedRelease merge bad (n - 8) (by omega)
+    else
+      have same : n - 16 + 16 = n := by omega
+      rw [← same]
+      exact replaySettlingRelease merge bad (n - 16) (by omega)
+  change (fleet (settledReplayState merge bad n)).release = .active episode at active
+  rw [inactive] at active
+  cases active
+
+theorem replayTrigger (merge : OpaqueMerge.State) (bad : Bool) :
+    AfterStopResume (stoppedReplayRun merge bad) 14 replayProbe ∧
+    (∃ stop < 14, ∃ arrival,
+      StopFeedWithinBound (stoppedReplayRun merge bad) (project (stoppedReplayRun merge bad) replayInput)
+        stop replayProbe.stop arrival) ∧
+    ∃ c, ((stoppedReplayRun merge bad).state 14).gap = some c ∧ c.connected = false := by
+  refine ⟨replayAfterStopResume merge bad, ⟨11, by decide, 13, replayBoundedFeed merge bad⟩, ?_⟩
+  cases bad <;> exact ⟨cursorAt merge 13, rfl, rfl⟩
+
+#print axioms replayReleaseCarry
+#print axioms replayTrigger
 
 end Engine.V7.Contracts.Proofs.R12a.TrackedStop
