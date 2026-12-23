@@ -154,8 +154,9 @@ func TestASecondaryVerificationAppChangeWakesTheMergerBesideASkip(t *testing.T) 
 					t.Fatal(err)
 				}
 				id := fmt.Sprintf("secondary-app-settlement-%d", generation)
-				wire, err := json.Marshal(map[string]any{"event_id": id, "source": "github",
-					"topic": subject, "dedupe_key": id, "payload": string(payload)})
+				wire, err := json.Marshal(map[string]any{"event_id": id, "source_event_id": id, "source": "github",
+					"topic": subject, "dedupe_key": id, "issued_at": wakeAt.UnixMilli(),
+					"payload_summary": "checks settled", "payload": string(payload), "trace_id": id})
 				if err != nil {
 					t.Fatal(err)
 				}
