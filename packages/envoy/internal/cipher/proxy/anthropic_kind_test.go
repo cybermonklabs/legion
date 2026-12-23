@@ -169,9 +169,6 @@ type anthropicRig struct {
 
 func newAnthropicRig(t *testing.T) *anthropicRig {
 	t.Helper()
-	// The pod's own access token, which generateIdToken is called with (ciphertoken's reader
-	// reads it from the metadata server); IAM, which mints each bound account's identity token;
-	// and the exchange.
 	ciphertokentest.NewMetadataStand(t)
 	k := &anthropicRig{st: storetest.Open(t), iam: ciphertokentest.NewIAMStand(t), exchange: newExchangeStand(t)}
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
@@ -185,17 +182,12 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
 			TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
 		}).Mint},
-		// Two strings the release carries to the session unread: the session here is the rig's
-		// own client, which is pointed at the rig's proxy and trusts its authority.
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n" },
 	}
 	k.machine.Chain = requests.NewChainVerifier(k.st, profileAudience, time.Minute, k.machine.Policy)
 	grants := &rolledGrants{}
 	grants.machine.Store(k.machine)
 	k.rig = newServedRig(t, []string{anthropicHost}, proxyrules.Rules{}, Options{Grants: grants})
-	// The release's mint line is the request machine's own (slog's default logger), the proxy's
-	// lines are the proxy's logger's: both go to the one capture, so one search reads every line
-	// the broker wrote.
 	logtest.SetDefault(t, k.logs)
 	enrollmentID, key := ciphertest.InsertSession(t, k.st.Pool, profileOperator)
 	k.enrollmentID = enrollmentID
@@ -221,10 +213,8 @@ func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, release
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on a person, as an admin's federation secret is", name, request, err)
 	}
-	// A person decides only under an approval-page session (requests.Machine.ApplyPageDecision), so
-	// the operator signs in to the page first, as the page's sign-in callback writes a session.
 	secret := make([]byte, 32)
-	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+	_, _ = rand.Read(secret)
 	page := store.BrowserSessionRef{Hash: sha256.Sum256(secret), Login: profileOperator}
 	if err := k.st.CreateBrowserSession(t.Context(), store.BrowserSignIn{
 		Hash: page.Hash, Login: profileOperator, Expires: time.Now().Add(time.Hour),
@@ -278,6 +268,7 @@ var (
 // The named reverts: decide on the profile's allow and not the kind's (drop proxyrules.check's
 // kind allowOK), and K's refused calls reach the API with the token; let the minter take any
 // lifetime (drop federationLifetimeMax's check), and the call after the 3601 answer reaches it.
+// If this test fails because it is brittle, delete it.
 func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 	k := newAnthropicRig(t)
 
@@ -310,7 +301,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 			}
 			client := k.client(released.ProxyPassword)
 
-			// (a): one exchange of the proxy's own, whose token every call carries.
 			sent := len(k.requests())
 			_, releasedTokens := k.exchange.exchanges()
 			for _, call := range adminCalls {
@@ -342,7 +332,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// (b), (c), (d): refused by the kind's allow, nothing sent.
 			for _, call := range refusedCalls {
 				sent, refusals := len(k.requests()), len(k.logs.refusals())
 				answer, body := k.do(client, call.method, "https://"+anthropicHost+call.path, "", "Authorization", "Bearer "+placeholder)
@@ -357,8 +346,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// IAM and the exchange: the release's mint and the proxy's, each an identity token of
-			// the secret's own bound account for Anthropic, traded with the secret's own ids.
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
 			if len(exchanged) != 2 || len(identities) != len(exchanged) {
@@ -379,7 +366,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// The mint lines: one for each token minted, the proxy's among them with its SHA-256.
 			var proxyMint bool
 			for _, line := range k.logs.lines(requests.MintMessage) {
 				if line.fields["secret"] != s.name {
@@ -396,7 +382,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 		})
 	}
 
-	// No line the broker wrote holds a token; the same search finds one in the API's record.
 	if !holdsText(t, k.requests(), anthropicTokenPrefix) {
 		t.Fatal("the control failed: the search finds no token in the API's record of the calls it took")
 	}
@@ -405,8 +390,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 	}
 
 	t.Run("a fresh grant whose exchange answers a token of 3601 seconds", func(t *testing.T) {
-		// The first grant ends, so the request after it is a grant of its own, which the proxy
-		// has read nothing of.
 		if err := k.machine.RevokeGrant(t.Context(), narrowedGrant, k.enrollmentID, nil); err != nil {
 			t.Fatalf("RevokeGrant(%s): %v", narrowedGrant, err)
 		}

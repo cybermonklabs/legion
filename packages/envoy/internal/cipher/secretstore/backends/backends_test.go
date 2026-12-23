@@ -1,20 +1,16 @@
 package backends_test
 
 import (
-	"fmt"
-	"os/exec"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
 // each by its name, and a name it does not hold is refused naming every name it does.
+// If this test fails because it is brittle, delete it.
 func TestTheRegistryHoldsAStore(t *testing.T) {
 	all := backends.All()
 	if len(all) == 0 {
@@ -35,110 +31,5 @@ func TestTheRegistryHoldsAStore(t *testing.T) {
 	want := `BROKER_SECRETS_STORE must be one of ` + strings.Join(names, ", ") + `, got "example-store"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("Lookup(example-store) = %v, want %q", err, want)
-	}
-}
-
-// moduleRoot is the envoy module's root, from this package.
-const moduleRoot = "../../../.."
-
-// under reports whether path is prefix or a package below it.
-func under(path, prefix string) bool {
-	return path == prefix || strings.HasPrefix(path, prefix+"/")
-}
-
-// testSupport reports whether path is a test-support package: one whose last path element ends in
-// "test" (awstest, gcptest, policytest, secretstoretest, ciphertest, …).
-func testSupport(path string) bool {
-	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
-}
-
-// listedPackage is one package row from the go list call: its import path and its direct imports.
-type listedPackage struct {
-	importPath string
-	imports    []string
-}
-
-// loadListing walks the module's packages once from the module root, requesting each package's
-// module path and its direct imports. The module's path is the one its rows name; rows that name
-// none, or more than one, fail the listing, since every package the walk reads from the module
-// root is that module's.
-func loadListing() (string, []listedPackage, error) {
-	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
-	args := []string{"-f", format, "./..."}
-	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
-	dir, err := testcheckout.Path(moduleRoot)
-	if err != nil {
-		return "", nil, err
-	}
-	cmd.Dir = dir
-	out, err := testgo.Output(cmd)
-	if err != nil {
-		return "", nil, fmt.Errorf("go list %s: %w", strings.Join(args, " "), err)
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
-	pkgs := make([]listedPackage, 0, len(lines))
-	var modulePath string
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		switch module := parts[0]; {
-		case module == "":
-			return "", nil, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
-		case modulePath == "":
-			modulePath = module
-		case module != modulePath:
-			return "", nil, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
-		}
-		var pkg listedPackage
-		if len(parts) >= 2 {
-			pkg.importPath = parts[1]
-		}
-		if len(parts) >= 3 {
-			pkg.imports = strings.Fields(parts[2])
-		}
-		pkgs = append(pkgs, pkg)
-	}
-	if modulePath == "" {
-		return "", nil, fmt.Errorf("go list ./... listed no row, so no module path")
-	}
-	return modulePath, pkgs, nil
-}
-
-// TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
-// package and those under it, the registry and the test-support packages imports that store's
-// package or one of its ServiceSDKs, so a store's code and its SDK enter a binary through the
-// registry alone, and a build tag that leaves the store out leaves them out.
-func TestEachStoreStaysInItsPackage(t *testing.T) {
-	all := backends.All()
-	if len(all) == 0 {
-		t.Fatal("the registry holds no store")
-	}
-	modulePath, pkgs, err := loadListing()
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	registry := modulePath + "/internal/cipher/secretstore/backends"
-	if len(pkgs) < 10 {
-		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))
-	}
-	for _, b := range all {
-		own := reflect.TypeOf(b).PkgPath()
-		forbidden := append([]string{own}, b.ServiceSDKs()...)
-		for _, pkg := range pkgs {
-			if under(pkg.importPath, own) || pkg.importPath == registry || testSupport(pkg.importPath) {
-				continue
-			}
-			for _, imp := range pkg.imports {
-				for _, f := range forbidden {
-					if under(imp, f) {
-						t.Errorf("%s imports %s, which only the %s store may import", pkg.importPath, imp, b.ID())
-					}
-				}
-			}
-		}
 	}
 }

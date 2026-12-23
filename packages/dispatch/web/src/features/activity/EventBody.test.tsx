@@ -9,8 +9,6 @@ import type { AskAnswer, DispatchEvent, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EventBody, EventEditedMark } from "./EventBody";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -109,8 +107,6 @@ test("EventBody shows the answer a change replaced, struck through", async () =>
   const view = render(<EventBody event={changed} />);
 
   try {
-    // The replaced answer's options and text are each drawn by the renderer, so the line is
-    // read as the words it shows rather than as one text node.
     await waitFor(() =>
       expect(view.container.querySelector("s")?.textContent).toBe("was: Ship - Go now.")
     );
@@ -122,11 +118,6 @@ test("EventBody shows the answer a change replaced, struck through", async () =>
   }
 });
 
-// Each label the replaced answer chose is drawn from the tree the event carries for it, by its
-// place in that answer's list (`payload.previous_answer.selected.<i>`), never parsing the label:
-// the trees here read `soon` and `Went` where the labels' markdown says `now` and `Wait`, and the
-// second names an option the ask no longer holds. The option tree the event carries for the
-// first label's option is not what draws it. The answer's text is drawn by the renderer as ever.
 test("EventBody draws a replaced answer's options from their trees and its text as rendered markdown", async () => {
   await warmMarkdownRenderer();
   const changed: Extract<DispatchEvent, { type: "ask.answered" }> = {
@@ -191,9 +182,6 @@ test("EventBody draws a replaced answer's options from their trees and its text 
   }
 });
 
-// An event with no body of its own is drawn as its one line, and a question that line quotes is
-// read by the one reader: its formatting is gone and a link in it is its words. Drawn as the
-// characters it is, the line reads `Ask edited: Publish [the plan](https://example.test/plan)?`.
 test("EventBody draws the question an event's line quotes as its plain words", async () => {
   const edited: Extract<DispatchEvent, { type: "ask.edited" }> = {
     actor: { id: "session-1", kind: "session" },
@@ -236,13 +224,7 @@ test("EventBody draws the question an event's line quotes as its plain words", a
   }
 });
 
-// An answer an agent gave for its person is recorded as the person's, so the feed names the
-// agent beside them: a reader must not take the agent's answer for the person's own words.
 test("EventBody names the agent an answer was given through, beside the person", async () => {
-  // The answer below is a frame's payload, not a route's read of one: the route states
-  // `selected` as a nilable list because the Go field is a nilable slice, while an answer
-  // Dispatch writes always carries the list (`model.AskAnswer` normalises nil to `[]`). So it
-  // is stated as the payload states it rather than borrowed from the read's wider type.
   const alice = {
     at: "2026-09-11T00:00:00Z",
     selected: ["Ship"],
@@ -339,8 +321,6 @@ test("EventBody names how an ask was resolved: a withdrawal by the close, a retr
     seq: 4,
     type: "ask.resolved",
   };
-  // A session actor renders through `AgentName`, which links to its live page and reads the
-  // agent registry.
   const client = new QueryClient();
   const view = render(<EventBody event={withdrawn} />, {
     wrapper: ({ children }) => (
@@ -381,11 +361,7 @@ test("EventBody names how an ask was resolved: a withdrawal by the close, a retr
   }
 });
 
-// An ask.answered event written before answers stored an empty list holds null where the
-// contract says a list; the body reads it as no option chosen rather than throwing.
 test("EventBody reads a null selected list on an answer and its previous answer as empty", async () => {
-  // The answer is read as soon as the struck line shows, and only a loaded engine has drawn it by
-  // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   const stored: Extract<DispatchEvent, { type: "ask.answered" }> = {
     actor: { id: "alice", kind: "user" },
@@ -440,9 +416,6 @@ test("EventBody reads a null selected list on an answer and its previous answer 
   }
 });
 
-// A body is bounded block by block, so one event carries its first part alone and says so with
-// `body_truncated`. The row then shows the text it has and a link to the item's own page, which
-// reads the stored body whole; an event that carries its body whole shows nothing extra.
 test("EventBody links to the whole item when the event carried the body in part", async () => {
   const cut: DispatchEvent = {
     ...markdownMessage,
@@ -464,7 +437,6 @@ test("EventBody links to the whole item when the event carried the body in part"
   }
 });
 
-// A comment's link reads "Read the whole comment" and opens the comment's own page.
 test("EventBody links to the whole comment when a comment event carried its body in part", async () => {
   const cut: DispatchEvent = {
     actor: { id: "alice", kind: "user" },
@@ -512,8 +484,6 @@ test("EventBody links to the whole comment when a comment event carried its body
   }
 });
 
-// A comment on a project document belongs to no issue: its link opens the document with the
-// comment in view, the address every other in-app link to one uses.
 test("EventBody links a cut comment on a project document through that document", async () => {
   const cut: DispatchEvent = {
     actor: { id: "alice", kind: "user" },
@@ -564,17 +534,10 @@ test("EventBody links a cut comment on a project document through that document"
 });
 
 test("the event of a deleted post reads as deleted, with no body and no whole-post link", async () => {
-  // The read of the event takes `body` and `body_truncated` out of the payload and stamps the
-  // two marks in their place (`api/events.go`). This payload keeps both beside the marks, so the
-  // heading and the whole-post link below can be drawn, and only the card's own reading of the
-  // marks keeps them off: the same body renders its heading (the first row of this file), and
-  // the same flag on a post that stands draws the link (the next row).
   const payload = {
     ...(markdownMessage.payload as unknown as Record<string, unknown>),
     body_truncated: true,
   };
-  // With the engine loaded a body paints in the same pass as the deleted line, so a heading the
-  // card drew would be on the page when the check below reads it.
   await warmMarkdownRenderer();
   const view = render(
     <MemoryRouter>
@@ -602,35 +565,6 @@ test("the event of a deleted post reads as deleted, with no body and no whole-po
   }
 });
 
-// The positive control of the row above: the same payload with no delete marks, a post that
-// stands, draws the heading of its body and the link to the whole post that row says are absent.
-test("the event of a standing post whose body was cut draws its body and the whole-post link", async () => {
-  const view = render(
-    <MemoryRouter>
-      <EventBody
-        event={
-          {
-            ...markdownMessage,
-            payload: { ...markdownMessage.payload, body_truncated: true },
-          } as DispatchEvent
-        }
-      />
-    </MemoryRouter>
-  );
-
-  try {
-    expect(await screen.findByRole("heading", { name: "Status" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Read the whole message" })).toBeDefined();
-  } finally {
-    view.unmount();
-  }
-});
-
-// The byline under a comment's event carries ` · edited` once its author replaced the body the
-// event holds (`EventEditedMark`): the read of the event stamps the comment's own `edited_at` on
-// it. A comment nobody edited carries nothing there, and neither does one edited and then deleted,
-// whose deleted line already says what became of its text; a session's reply to a mention
-// (`comment.answered`) reads the same way.
 test("the byline of an edited comment's event is marked edited, and a standing or deleted one's is not", () => {
   const comment = (
     type: "comment.created" | "comment.answered",

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -84,14 +85,16 @@ const (
 	NATSCaptureRead NATSServiceKind = "capture-read"
 )
 
-func NATSServiceKinds() []NATSServiceKind {
-	return []NATSServiceKind{
-		NATSDispatch, NATSListener, NATSWebhookListener, NATSIntakeReceiver, NATSDaemon,
-		NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind,
-		NATSOSSVFindConsumers, NATSOperator, NATSProbe, NATSEdgeListener, NATSTopology,
-		NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead,
-	}
+var natsServiceMachines = map[NATSServiceKind]bool{
+	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
+	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
+	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
+	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false,
 }
+
+// NATSServiceKinds returns the service kinds accepted by ParseNATSServices, in lexical order.
+func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 // RequiresKubernetes reports whether the service takes only a Kubernetes identity.
 func (kind NATSServiceKind) RequiresKubernetes() bool {
@@ -240,8 +243,11 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	}
 	entry := NATSService{Kind: NATSServiceKind(parts[0]), Text: text}
 	machineID, scope := parts[1], parts[2]
-	switch entry.Kind {
-	case NATSDispatch, NATSListener, NATSWebhookListener, NATSEdgeListener:
+	requiresMachine, known := natsServiceMachines[entry.Kind]
+	if !known {
+		return NATSService{}, form()
+	}
+	if requiresMachine {
 		if machineID == noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names no machine id, which the %s grant is built for", NATSServicesVariable, text, entry.Kind)
 		}
@@ -252,12 +258,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead, NATSOperator, NATSProbe, NATSIntakeReceiver:
-		if machineID != noMachineID {
-			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
-		}
-	default:
-		return NATSService{}, form()
+	} else if machineID != noMachineID {
+		return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 	}
 	switch {
 	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):

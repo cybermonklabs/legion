@@ -17,8 +17,6 @@ const GrantRequiresLifetimeCode = "GRANT_REQUIRES_LIFETIME"
 // broker said it serves; the grant it gets still ends at the expires_at its release answers,
 // which can come sooner.
 type LifetimeBoundError struct {
-	// MaxLifetimeSeconds is the bound, the refusal's max_lifetime_seconds: the one that refused
-	// the request, or the smallest where it names several bounded secrets. It is at least 1.
 	MaxLifetimeSeconds int
 }
 
