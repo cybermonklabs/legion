@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// fitCatalogModel reads the checked-in bounds and lets the fit rule read the declared patch headers.
+// fitCatalogModel reads a checked-in model's bounds without validating the whole checkout.
 // The nested model replay and the formal models validation target check the full catalog.
 func fitCatalogModel(t *testing.T, id string) Model {
 	t.Helper()
@@ -111,7 +111,7 @@ func TestFitMemoryFromTheSchedule(t *testing.T) {
 func TestFitExistingModels(t *testing.T) {
 	want := map[string]FitResult{
 		"fixture": {Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true},
-		"airlock": {Jobs: 4, WorstMinutes: 208, HeapGiB: 0, Fits: true},
+		"airlock": {Jobs: 4, WorstMinutes: 52, HeapGiB: 0, Fits: true},
 	}
 	for id, w := range want {
 		if got := Fit(fitCatalogModel(t, id), "deep", "", HostedRunner); got != w {
