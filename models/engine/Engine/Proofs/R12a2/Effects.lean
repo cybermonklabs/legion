@@ -142,13 +142,14 @@ theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} 
     (resumed : (fleet (r.state (n + 1))).release = .ready episode)
     (pending : PendingStart (r.state (n + 1)) id ticket)
     (owed : ¬ StartNoLongerOwed r b (n + 1) id ticket.key)
+    (available : JointLaunchAvailability r b (.send id ticket))
     (beforePause : ∃ k > n, (fleet (r.state k)).release ≠ .ready episode ∧
       ∀ m, n < m → m < k → ¬ StartSent r m id ticket.key ∧ ¬ StartNoLongerOwed r b m id ticket.key) :
     ¬ ReleaseProgress r b := by
   intro progress
   obtain ⟨k, later, paused, waited⟩ := beforePause
   obtain ⟨m, ⟨afterFinish, inGap⟩, result⟩ :=
-    (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed
+    (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed available
   have before : m < k := by
     by_cases early : m < k
     · exact early

@@ -28,8 +28,9 @@ theorem settle {rules : Rules} {s : RuleRunner.State} {id : Nat} {reply : Admiss
       (arrived id) ∧
     ComposedStep rules s (arrived id) .daemon (.sender (.receive (.grant id))) (some (.receive (.grant id))) s
       (received id reply) := by
-  have allowed (action : SenderAction) : NativeUrgency.permits rules s (.sender action) :=
-    .inr (.inl (by simp [Rules.allowsNormal, quiet]))
+  have allowed (action : SenderAction) : NativeUrgency.permits rules s (.sender action) := by
+    unfold NativeUrgency.permits
+    split <;> exact .inr (.inl (by simp [Rules.allowsNormal, quiet]))
   have nonWork : ∀ key, RequestRef.grant id ≠ .work key := by
     intro _ impossible
     cases impossible
@@ -82,10 +83,9 @@ theorem settledEnvoy {rules : Rules} (r : Runner rules)
     rw [untracked n] at tracked
     cases tracked
   have noGap {n p event t} (move : RuleRunner.Step (r.policy n) (r.state n) p (.gap event) t) : False := by
-    cases move
-    have tracked := ‹(r.state n).gap = some _›
-    rw [ungapped n] at tracked
-    cases tracked
+    cases move <;>
+      obtain ⟨_, tracked⟩ : ∃ cursor, (r.state n).gap = some cursor := ⟨_, by assumption⟩ <;>
+      rw [ungapped n] at tracked <;> cases tracked
   refine ⟨?_, ?_, ?_, ?_⟩
   · intro id n recurrent
     obtain ⟨m, _, e, _, rfl, step, _⟩ := recurrent n (Nat.le_refl _)

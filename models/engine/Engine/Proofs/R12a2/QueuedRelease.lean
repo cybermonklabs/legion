@@ -1476,13 +1476,79 @@ private theorem repeatedReleaseFinishes (merge : OpaqueMerge.State) (k : Nat) :
   change timedEvent (roundEvent ((5 * k + 3) / 5) ((5 * k + 3) % 5)) = _
   rw [div, rem] <;> rfl
 
+private theorem captureKeepsDrainControl (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) :
+    (capture s e t).native.drain.control = s.native.drain.control := by
+  unfold capture NativeState.captureFleet
+  split <;> rfl
+
+private theorem releaseEndKeepsDrainControl (s : RuleRunner.State) (ep : Nat) :
+    (ended s ep).native.drain.control = s.native.drain.control := by
+  by_cases active : s.fleet.fleet.release = .active ep <;>
+    simp [ended, queueNext, NativeState.recordReleaseEnd, active]
+
+private theorem completedEpisodeKeepsDrainControl (s : RuleRunner.State) (ep : Nat) :
+    (gapAfter s ep).native.drain.control = s.native.drain.control := by
+  unfold gapAfter
+  exact (captureKeepsDrainControl _ _ _).trans (releaseEndKeepsDrainControl s ep)
+
+private theorem recurringDrainControl (merge : OpaqueMerge.State) (n : Nat) :
+    ((repeatedRun merge).state n).native.drain.control = (fun _ => none) := by
+  have stable (round : Nat) : (repeats merge round).native.drain.control = (fun _ => none) := by
+    induction round with
+    | zero => rfl
+    | succ q ih =>
+      let s := repeats merge q
+      change (nextPause (elapsed s) (2 + q)).native.drain.control = _
+      unfold nextPause
+      exact (captureKeepsDrainControl _ _ _).trans
+        ((completedEpisodeKeepsDrainControl _ _).trans ((captureKeepsDrainControl _ _ _).trans ih))
+  let q := n / 5
+  let j := n % 5
+  have which : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+  let s := repeats merge q
+  change (roundState merge q j).native.drain.control = _
+  have timed : (elapsed s).native.drain.control = (fun _ => none) :=
+    (captureKeepsDrainControl _ _ _).trans (stable q)
+  rcases which with rfl | rfl | rfl | rfl | rfl
+  · exact stable q
+  · exact timed
+  · exact timed
+  · exact (releaseEndKeepsDrainControl _ _).trans timed
+  · exact (completedEpisodeKeepsDrainControl _ _).trans timed
+
+private theorem repeatedSendAvailability (merge : OpaqueMerge.State) (inputs : InputTrace) :
+    let r := repeatedReleaseFromBoot merge
+    JointLaunchAvailability r (project r inputs) (.send 3 ticket) := by
+  intro first recurrence k later
+  have after : first ≤ max k 13 := Nat.le_trans later (Nat.le_max_left ..)
+  obtain ⟨m, future, runnable⟩ := recurrence (max k 13) after
+  have past : 13 ≤ m := Nat.le_trans (Nat.le_max_right k 13) future
+  have splice : (repeatedReleaseFromBoot merge).state m = (repeatedRun merge).state (m - 13) := by
+    change spliceRelease (releasePrefixState merge) (repeatedRun merge).state m = _
+    simp [spliceRelease, Nat.not_lt_of_ge past]
+  refine ⟨m, Nat.le_trans (Nat.le_max_left ..) future, runnable, ?_, ?_⟩
+  · intro cursor atCursor
+    rw [splice] at atCursor
+    have missing : ((repeatedRun merge).state (m - 13)).gap = none :=
+      congrArg (fun v => v.2.1) (roundTransport merge (m - 13))
+    rw [missing] at atCursor
+    cases atCursor
+  · rw [splice]
+    let s := (repeatedRun merge).state (m - 13)
+    have missing : s.native.drain.control key.issue = none :=
+      congrArg (fun map => map key.issue) (recurringDrainControl merge (m - 13))
+    change (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed
+    unfold NativeDrain.State.ledger
+    rw [missing]
+    cases (NativeDrain.world s.fleet).dispatch.issues key.issue <;> (intro impossible; cases impossible)
+
 /-- In a booted execution, episode two completes and the queued third pause
 reopens no opportunity to send or obsolete the original carried ticket. -/
 theorem repeatedReleaseFromBootRefutesProgress (merge : OpaqueMerge.State) (inputs : InputTrace) :
     ¬ ReleaseProgress (repeatedReleaseFromBoot merge) (project (repeatedReleaseFromBoot merge) inputs) := by
   have kept := repeatedReleaseFromBootKeepsExactTicket merge inputs
   exact undrainedTicketBreaksReleaseProgress (n := 16) (episode := 2) (id := 3) (ticket := ticket)
-    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (kept 17 (by decide)).2
+    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (kept 17 (by decide)).2 (repeatedSendAvailability merge inputs)
     ⟨18, by decide, (by intro impossible; cases impossible),
       fun m later _ => kept m (by omega)⟩
 
@@ -2057,10 +2123,28 @@ private theorem finiteOwedAtGap (merge : OpaqueMerge.State) (bad : Bool) :
     exact mismatch (finiteMode merge bad).symm
   · cases bad <;> cases cancelled
 
+private theorem finiteSendAvailability (merge : OpaqueMerge.State) :
+    let r := undrainedRun merge true
+    JointLaunchAvailability r (project r undrainedInputs) (.send 3 ticket) := by
+  intro first recurrent k later
+  have after : first ≤ max k 26 := Nat.le_trans later (Nat.le_max_left ..)
+  obtain ⟨m, future, available⟩ := recurrent (max k 26) after
+  have past : 26 ≤ m := Nat.le_trans (Nat.le_max_right k 26) future
+  let j := m - 26
+  have t : m = 26 + j := by dsimp [j]; omega
+  have init := finiteTailInitial merge true
+  have atTail : (undrainedRun merge true).state (26 + j) = (finiteTail merge true).state j :=
+    (undrainedPrefix merge true).joinStateAtTail (finiteTail merge true) init.1 init.2.1 init.2.2 j
+  have found := available.1.2.2.2
+  change (world ((undrainedRun merge true).state m)).daemon.attempts 3 = some _ at found
+  rw [t, atTail] at found
+  change (world (secondClean merge true)).daemon.attempts 3 = some ⟨ticket.key, ticket.role, .pending⟩ at found
+  cases (secondSettled merge true).attemptsEnded 3 _ found
+
 private theorem undrainedRefutes (merge : OpaqueMerge.State) :
     ¬ ReleaseProgress (undrainedRun merge true) (project (undrainedRun merge true) undrainedInputs) :=
   undrainedTicketBreaksReleaseProgress (n := 11) (episode := 1) (id := 3) (ticket := ticket)
-    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (finiteOwedAtGap merge true)
+    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (finiteOwedAtGap merge true) (finiteSendAvailability merge)
     ⟨13, by decide, (by intro impossible; cases impossible), fun m after before => by
       have onlySample : m = 12 := by omega
       subst m
