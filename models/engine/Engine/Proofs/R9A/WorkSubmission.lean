@@ -199,7 +199,7 @@ theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
   obtain ⟨cap, empty⟩ := finite
   exact ⟨cap, empty cap (Nat.le_refl _)⟩
 
-private theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id : Nat)
+theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id : Nat)
     (ready : duty.effect.ready (world s)) (fresh : (fleet s).workRequests id = none)
     (unanswered : (fleet s).workReplies id = none) (unique : (fleet s).work.uniqueDecisionTransport duty)
     (keep : s.keepsMode s.fleet) (quiet : s.native.pendingInput = none)
@@ -278,6 +278,7 @@ theorem workSubmission (r : Runner Original) (boot : Boots r) (temporal : Tempor
   exact stranded ⟨m + 1, Nat.le_trans later (Nat.le_succ m), Or.inl ⟨id, written⟩⟩
 
 #print axioms freshWorkId
+#print axioms enqueueEnabled
 #print axioms workSubmission
 
 end Engine.V7.Contracts.Proofs.R9A
