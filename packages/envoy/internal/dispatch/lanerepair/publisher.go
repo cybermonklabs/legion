@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package lanerepair
 
 import (
@@ -19,8 +20,7 @@ import (
 
 // Publisher reads named objects from GitHub with the App client GitHub, each kind by its reader in
 // Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
-// reaches the hub for a repair (the bus exclusion of .golangci-boundaries.yml names it). Now is the
-// clock a read's time is taken from; nil is the system's.
+// reaches the hub for a repair, under its file-local bus allowance.
 type Publisher struct {
 	GitHub  *githubapp.Client
 	Bus     *bus.Client

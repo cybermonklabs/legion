@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// check_states_former_heads_test.go holds the former heads of an issue's open pull requests
-// (pull_request_former_heads) as the head writes leave them, the marks those writes add for the
-// check states settler (check_states_owed), and what the settler computes and publishes at them:
-// which heads a pull request's pushes record as former heads, and how its close, merge and reopen
-// end them. Each write goes through the writer the intake, the delivery reconcile and the
-// read-through share (delivery.UpsertPullRequestHead), as each of them makes it.
-
-// The heads of the cases: whole commits in lower-case hex, none GitHub's zero commit.
 var (
 	formerA = strings.Repeat("a", 40)
 	formerB = strings.Repeat("b", 40)
@@ -31,15 +23,10 @@ var (
 	formerE = strings.Repeat("e", 40)
 )
 
-// formerSecond is seconds seconds past 10:00 on 2026-11-21 in UTC: GitHub's updated_at counts
-// whole seconds, so each case's seconds are the ones the lifetime rule compares.
 func formerSecond(seconds int) time.Time {
 	return time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC).Add(time.Duration(seconds) * time.Second)
 }
 
-// headWrite is one write of a pull request's head row: a `pull_request` event's copy of the pull
-// request (opened, synchronize with the head it replaced in before, reopened, closed, merged,
-// labeled), or "read", a read of GitHub such as the delivery reconcile's.
 type headWrite struct {
 	action, head, before string
 	at                   time.Time
@@ -52,17 +39,11 @@ func prEventOf(action, head string, at int) headWrite {
 	return headWrite{action, head, "", formerSecond(at)}
 }
 
-// writeHead writes w for repo's pull request number, credited to issue ("" for nobody) by a read of
-// every attribution source, as the writer of that kind makes it (writeHeadOf).
 func (r *marksRig) writeHead(t *testing.T, repo string, number int, issue string, w headWrite) {
 	t.Helper()
 	writeHeadOf(t, r.database, repo, number, issue, w)
 }
 
-// writeHeadOf writes w for repo's pull request number on database, credited to issue ("" for
-// nobody) by a read of every attribution source, as the writer of that kind makes it
-// (delivery.UpsertPullRequestHead): an event's copy where w is an event's, carrying the `before`
-// of a push and the reopen of a reopen, and a read of GitHub otherwise.
 func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, issue string, w headWrite) {
 	t.Helper()
 	at, now := w.at, time.Now()
@@ -85,9 +66,6 @@ func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, i
 	}
 }
 
-// newSettlingMarksRig is newMarksRig whose issues each hold marksVerification as their
-// Verification document, with a settler built of the deps of a second server on its database
-// (newSettlerServer), settled once, so the first settle a case runs is of its own writes.
 func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	t.Helper()
 	r := newMarksRig(t, issues)
@@ -109,14 +87,11 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	return r
 }
 
-// settle runs the rig's settler until no mark is due and answers the events it published.
 func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 	t.Helper()
 	return settleOwedBy(t, r.database, r.settler)
 }
 
-// subjects is each head a fresh compute of issue's states holds, as commit, with the pull requests
-// at it or that were at it.
 func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
 	computed, err := r.settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
@@ -130,9 +105,6 @@ func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	return subjects
 }
 
-// requireSubjects fails the test unless the heads of issue a fresh compute holds are exactly
-// want, each a commit of repo with its pull requests, and the settler holds a published set of
-// checks at each of them and at no other head: the settle that ran last published there.
 func (r *marksRig) requireSubjects(t *testing.T, step, issue, repo string, want map[string][]int) {
 	t.Helper()
 	got := r.subjects(t, issue)
@@ -149,8 +121,6 @@ func (r *marksRig) requireSubjects(t *testing.T, step, issue, repo string, want 
 	}
 }
 
-// abbreviatedSubjects is subjects with each commit cut to seven characters, for a failure's
-// message.
 func abbreviatedSubjects(subjects map[string][]int) map[string][]int {
 	short := map[string][]int{}
 	for head, numbers := range subjects {
@@ -159,8 +129,6 @@ func abbreviatedSubjects(subjects map[string][]int) map[string][]int {
 	return short
 }
 
-// formerHeadsOf is the former heads of repo's pull request number, under any case of repo, each
-// as its commit, in order.
 func (r *marksRig) formerHeadsOf(t *testing.T, repo string, number int) []string {
 	t.Helper()
 	var heads []string
@@ -174,7 +142,6 @@ func (r *marksRig) formerHeadsOf(t *testing.T, repo string, number int) []string
 	return heads
 }
 
-// headOf is the state and head of the one row of repo's pull request number.
 func (r *marksRig) headOf(t *testing.T, repo string, number int) (state, head string) {
 	t.Helper()
 	if err := r.database.Pool.QueryRow(context.Background(),
@@ -184,8 +151,6 @@ func (r *marksRig) headOf(t *testing.T, repo string, number int) (state, head st
 	return state, head
 }
 
-// requireFormerHeads fails the test unless repo's pull request number holds exactly the former
-// heads want, in any order.
 func (r *marksRig) requireFormerHeads(t *testing.T, step string, repo string, number int, want ...string) {
 	t.Helper()
 	want = slices.Clone(want)
@@ -195,7 +160,6 @@ func (r *marksRig) requireFormerHeads(t *testing.T, step string, repo string, nu
 	}
 }
 
-// requireHead fails the test unless repo's pull request number is in state at head.
 func (r *marksRig) requireHead(t *testing.T, step string, repo string, number int, state, head string) {
 	t.Helper()
 	if gotState, gotHead := r.headOf(t, repo, number); gotState != state || gotHead != head {
@@ -203,7 +167,6 @@ func (r *marksRig) requireHead(t *testing.T, step string, repo string, number in
 	}
 }
 
-// abbreviated is commits as their first seven characters, for a failure's message.
 func abbreviated(commits []string) []string {
 	short := make([]string, len(commits))
 	for index, commit := range commits {
@@ -212,18 +175,6 @@ func abbreviated(commits []string) []string {
 	return short
 }
 
-// TestAFormerHeadIsAHeadAPushEventNamed holds which heads become former heads of an open pull
-// request: the head a delivered `synchronize` names as its `before`, and nothing else. A push
-// records its `before` and not the head stored before it; a push delivered after the
-// delivery reconcile learned a newer head records its `before` alone, and the push's own head is
-// never one; a same-second force push back keeps both heads it replaced, also once the reconcile
-// reads the head back; a duplicate delivery records once and marks nothing more; a head the
-// reconcile learns records none; a force push back to a head leaves that head both the open head
-// and one former head; and a result's commit alone makes none. Each record of a former head marks
-// the pull request's issue, and the settler computes and publishes the issue's states at exactly
-// the open head and the former heads, a head both being one subject. Each case runs in a rig of
-// its own, so no case's heads are another's. Each fails where no write records a former head, and
-// each case that waits for a state fails at a settler that appends no check.state_changed.
 func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -331,16 +282,6 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	})
 }
 
-// TestAPullRequestsFormerHeadsEndWithItsOpenLifetime holds the end of a pull request's former
-// heads to its open lifetime: a merge and a close end them, a reopen ends those of the lifetime
-// before it, and a push belongs to the lifetime only when it is strictly after the
-// later of the close and the reopen, in whatever order the events arrive. A reopen that ends a
-// former head another pull request's open head shares marks the issue from the reopen alone, and a
-// close of a pull request an issue links marks that issue; each publishes the head's new state
-// from that write alone. The settler computes and publishes states at exactly the heads each
-// write leaves. Each case runs in a rig of its own. Each fails where no write records a former head
-// or bounds a lifetime, and each case that waits for a state fails at a settler that appends no
-// check.state_changed.
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -490,7 +431,6 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		r.writeHead(t, repo, 92, "ACME-1", pushOf(formerB, formerC, 10))
 		r.requireFormerHeads(t, "opened and a push of one second", repo, 92, formerB)
 		r.settle(t)
-		// #89 is at B with no former head, #90 at C with none, and #91 and #92 at C with B former.
 		r.requireSubjects(t, "decision B's cases", "ACME-1", repo, map[string][]int{formerB: {89, 91, 92}, formerC: {90, 91, 92}})
 	})
 
@@ -740,13 +680,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	})
 }
 
-// TestARepositoryChangeAloneAdmitsALinkedHead: the rig's issue links acme/gadgets#71, open at H7
-// and credited to no issue, while the issue resolves to acme/gadgets, so the link makes no head of
-// it (the attribution alone decides an issue's own repository's pull requests). A write that
-// changes only the repository the issue resolves to, to acme/widgets, marks the issue, and the
-// settler publishes its states at (acme/gadgets, H7), k3's from #71's record among them: through
-// the issue's own repo, its parent, its project and its project's default repository. It fails at a
-// settler that appends no check.state_changed.
 func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 	t.Parallel()
 	const linked, h7 = "acme/gadgets", "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"

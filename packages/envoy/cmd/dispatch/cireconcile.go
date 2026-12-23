@@ -1,3 +1,7 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
+//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
 
 import (
@@ -18,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
-
 
 // registeredInstance carries this process's registry id to each CI reconcile pass
 // (cireconcile.Reconciler.Instance). Step-on boot registers before the loops start.
@@ -63,7 +66,6 @@ func (r *registeredInstance) get() string {
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
-//
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {

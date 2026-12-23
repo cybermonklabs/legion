@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// check_states_ci.go is the check states settler's one read of CI evidence (checkStatesCIAt):
-// Dispatch's CI record of each head (cievents.Read through Deps.CIEvidence), which only the CI-lane
-// intake writes, and never GitHub. The results routes and the merge bot gate read the same record
-// through the same reader and decide by the same selection (ciSelect).
+// checkStatesCIAt reads Dispatch's CI event record after the switch. The
+// results routes and merge bot gate use the same selection (ciSelect).
 
 // checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
 // `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
@@ -37,11 +35,6 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
-// current head's applicability branch, even for a former head. Its rowRepo is where
-// the pull request is stored: the parent's repository for a pull request learned
-// through its fork, otherwise the subject's repository. isFormer is per pull request
-// because a commit can be the former head of one and the current head of another.
 type checkStatePullRequest struct {
 	number   int
 	branch   string
@@ -94,9 +87,6 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	if len(proved) == 0 {
 		return nil, nil
 	}
-	// The settler publishes no pull-request body line, so the `ci` lines are written with no
-	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
-	// for them.
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
@@ -143,8 +133,6 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	for _, p := range proved {
 		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, words, ciCaseReadFailed)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-			// A conclusion the event's cases do not list fails, as the results route reads it,
-			// and the event, whose cases are a closed list, names it failure.
 			ci.Case = ciCaseFailure
 		}
 		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
@@ -197,6 +185,4 @@ func ciRecordUnreadDetail(subject, sha string, err error) string {
 	return fmt.Sprintf("Dispatch could not read its CI record of %s at %s: %v.", subject, sha, err)
 }
 
-// ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,
-// one cicase.Ended does not take: GitHub's own failure.
 const ciCaseFailure = string(cievidence.ConclusionFailure)

@@ -48,27 +48,17 @@ const measureSubjects = "envoy-measure.>"
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxBytes is CIEventsStream's byte limit, ⌈259,200 × 1 × (r₁ × s₁ + r₂ × s₂) ÷ 0.7⌉
-// rounded up to a whole MiB (ciEventsLimit): workflow_job at r₁ = 27.014722222222222 messages a
-// second of s₁ = 10,615 B and workflow_run at r₂ = 3.099715531705423 messages a second of
-// s₂ = 24,963 B give 134,835,645,676.59 B, 128,589.29 MiB, so 128,590 MiB, which is
-// 134,836,387,840 bytes.
 const ciEventsMaxBytes = 128_590 << 20
 
 // Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
-	Stream *nats.StreamConfig
-	Bucket *nats.KeyValueConfig
-	Object *nats.ObjectStoreConfig
-	// Consumers are the stream's declared consumers, each a durable.
+	Stream    *nats.StreamConfig
+	Bucket    *nats.KeyValueConfig
+	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	// Owner identifies the rule or component that owns the row's values.
-	Owner string
-	// Source is where the row's settings come from.
-	Source string
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from readings,
-	// and nil for every other row.
-	Limit *ByteLimit
+	Owner     string
+	Source    string
+	Limit     *ByteLimit
 }
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
@@ -89,27 +79,18 @@ type Consumer struct {
 // age limit it is that age, so at those rates and sizes the stream holds each message until it
 // ages out. Larger messages or a higher rate fill it sooner.
 type ByteLimit struct {
-	// Loads are the kinds of message the stream holds, each with its size and rate.
-	Loads []Load
-	// Multiplier is how many times each load's Rate the limit holds.
+	Loads      []Load
 	Multiplier int
-	// Budget is how long the stream holds the writes of Multiplier times the loads' rates.
-	Budget time.Duration
-	// Fill is the share of the limit that Budget's writes fill.
-	Fill float64
-	// Source is where Multiplier, Budget and Fill come from.
-	Source string
+	Budget     time.Duration
+	Fill       float64
+	Source     string
 }
 
 // Load is one kind of message a stream holds, with the bytes of one message and the busiest hour's
 // rate of that kind.
 type Load struct {
-	// Kind names the kind of message; a file of topology/testdata names its readings
-	// <Kind>.size and <Kind>.rate.
 	Kind string
-	// Size is the bytes of one message.
 	Size Reading
-	// Rate is the busiest hour's write rate, in messages a second.
 	Rate Reading
 }
 
@@ -129,13 +110,9 @@ const (
 // Reading is one value a byte limit takes, as a file of topology/testdata records it beside the
 // other readings of its time.
 type Reading struct {
-	// Value is the value as its source returned it, with every digit.
-	Value string
-	// Source is where it was read: FromPrometheus, FromBigQuery, FromLogs or FromModel.
-	Source string
-	// Query is the query that returned it, or for a model the test or the rule that gives it.
-	Query string
-	// EvaluatedAt is the time the query was evaluated at, or the model read.
+	Value       string
+	Source      string
+	Query       string
 	EvaluatedAt time.Time
 }
 
@@ -263,9 +240,6 @@ func Declared() []Store {
 					MaxAckPending: 10_000,
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
-					// No replica count of its own: the durable takes its stream's, so the webhook
-					// listener can create it on a held stream of fewer copies than this row's,
-					// where nats-server refuses a consumer of more copies than its stream.
 				},
 				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
@@ -301,12 +275,6 @@ func (s Store) Config() nats.StreamConfig {
 	return *s.Stream
 }
 
-// bucketStream is the stream nats.go v1.55.0's CreateKeyValue makes for kv, a bucket with no
-// description, placement, republish, mirror, source or compression, on nats-server 2.7.2 or later
-// (kv.go:422-534): one subject, $KV.<bucket>.>; its history, 1 when unset, as the per-subject
-// limit; its TTL as the age; its byte and value-size limits, -1 when unset; roll-ups and direct
-// gets allowed and deletes refused; a duplicate window of 2 minutes, or the TTL where that is
-// shorter; no message or consumer limit; and discard new.
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {
@@ -347,7 +315,6 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	}
 }
 
-// objectStream matches nats.go's CreateObjectStore: chunks and metadata share one stream.
 func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
 	replicas := object.Replicas
 	if replicas == 0 {

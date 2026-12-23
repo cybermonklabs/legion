@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
 package api
 
 import (
@@ -18,7 +19,7 @@ import (
 
 type legacyHeadExpiry struct {
 	earliest, latest time.Time
-	multiKey bool
+	multiKey         bool
 }
 
 func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, map[int]legacyHeadExpiry, error) {

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// category buckets a check into one of the rollup groups.
 type category int
 
 const (
@@ -21,15 +20,6 @@ const (
 	catSkipped
 )
 
-// classify maps a check's (status, conclusion) to a group.
-//
-// A completed check is judged by its conclusion's class, the CI evidence contract's one table
-// (cievidence.Conclusion.Class): a pass is passed, a fail failed, no result (neutral or skipped)
-// skipped and cancelled cancelled. A conclusion GitHub does not document is a fail there, so a
-// failure-like new state is not hidden. A completed check whose conclusion has not completed (none,
-// pending or waiting) has not finished: it is running, so it holds its head (terminal) and the head
-// waits on its end (waitsOnAnEnd), whose read gives GitHub's conclusion. An incomplete check is
-// judged by its status; unknown statuses default to queued.
 func classify(c Check) category {
 	if c.Status == "completed" {
 		switch cievidence.Conclusion(c.Conclusion).Class() {
@@ -41,7 +31,7 @@ func classify(c Check) category {
 			return catCancelled
 		case cievidence.ClassNotCompleted:
 			return catRunning
-		default: // cievidence.ClassFail
+		default:
 			return catFailed
 		}
 	}
@@ -55,7 +45,6 @@ func classify(c Check) category {
 	}
 }
 
-// name is the name of c's group in a settlement (Summary).
 func (c category) name() string {
 	switch c {
 	case catPassed:
@@ -146,21 +135,12 @@ type ConcludedRunRef struct {
 // CheckRunRef names one check, its latest GitHub check-run id, GitHub's own conclusion of that
 // run, and the App that posted it.
 type CheckRunRef struct {
-	Name string `json:"name"`
-	ID   uint64 `json:"id"`
-	// Conclusion is the run's conclusion word as GitHub gave it and the record holds it (success,
-	// skipped, timed_out, and any word GitHub adds later), passed on as it is so a consumer names
-	// the check by GitHub's own word, and left out when the record holds none, as for a run that
-	// has not completed. It decides no group: the groups stay the listener's rule (classify).
+	Name       string `json:"name"`
+	ID         uint64 `json:"id"`
 	Conclusion string `json:"conclusion,omitempty"`
-	// AppID is the id of the GitHub App that posted the run (Check.AppID), and is left out where
-	// the record names none or one that is no App id (contracts.IsGithubAppID). A base branch's
-	// rules can require a check from one App, so a consumer that judges such a rule needs it. The
-	// snapshot (State.Hash) leaves it out, so it settles nothing by itself.
-	AppID uint64 `json:"app_id,omitempty"`
+	AppID      uint64 `json:"app_id,omitempty"`
 }
 
-// checkAppID is the App id a check's record names, as CheckRunRef.AppID carries it: 0 for none.
 func checkAppID(check Check) uint64 {
 	if !contracts.IsGithubAppID(check.AppID) {
 		return 0
@@ -181,8 +161,6 @@ type StatusRef struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// statusFailed reports whether a commit status in state failed: failure and error did, success
-// did not.
 func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
@@ -225,22 +203,22 @@ func SummaryOf(s State) Summary {
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:          "checks",
-		Repo:          s.Owner + "/" + s.Repo,
-		Number:        s.Number,
-		SHA:           s.SHA,
-		CheckRuns:     checkRuns,
+		Kind:           "checks",
+		Repo:           s.Owner + "/" + s.Repo,
+		Number:         s.Number,
+		SHA:            s.SHA,
+		CheckRuns:      checkRuns,
 		CheckRunsByApp: s.summaryAppRuns(checkRuns),
-		Generation:    s.Generation,
-		Snapshot:      s.Hash(),
-		Failed:        failed,
-		Running:       group(groups[catRunning]),
-		Passed:        group(groups[catPassed]),
-		Queued:        group(groups[catQueued]),
-		Cancelled:     group(groups[catCancelled]),
-		Skipped:       group(groups[catSkipped]),
-		FailingChecks: failingChecks,
-		ConcludedRuns: concludedRuns,
+		Generation:     s.Generation,
+		Snapshot:       s.Hash(),
+		Failed:         failed,
+		Running:        group(groups[catRunning]),
+		Passed:         group(groups[catPassed]),
+		Queued:         group(groups[catQueued]),
+		Cancelled:      group(groups[catCancelled]),
+		Skipped:        group(groups[catSkipped]),
+		FailingChecks:  failingChecks,
+		ConcludedRuns:  concludedRuns,
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
@@ -255,8 +233,6 @@ func SummaryOf(s State) Summary {
 	return sum
 }
 
-// group builds a StatusGroup from a name list: sorted names, explicit count, and
-// a non-nil slice so JSON marshals an empty group's checks as [] not null.
 func group(names []string) StatusGroup {
 	if names == nil {
 		names = []string{}

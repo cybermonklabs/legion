@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordRunsHead is the head every test below writes.
 const (
 	recordRunsOwner  = "example-org"
 	recordRunsRepo   = "example-repo"
@@ -29,7 +28,6 @@ const (
 	recordRunsSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 )
 
-// recordRunsCheck is one check run of recordRunsHead.
 func recordRunsCheck(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner:      recordRunsOwner,
@@ -45,8 +43,6 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 	}
 }
 
-// recordRunsStored is recordRunsHead's record as the bucket holds it, with its revision, read
-// through the bucket's jetstream handle, whose Get takes the test's deadline as its context.
 func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
@@ -60,8 +56,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
-// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
-// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
 func recordRunsPut(t *testing.T, s *Store) time.Time {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
@@ -71,10 +65,6 @@ func recordRunsPut(t *testing.T, s *Store) time.Time {
 	return entry.Created()
 }
 
-// A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
-// run never replaces the same run finished (observationMayReplace), an older run never replaces a
-// newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write
-// moves the record's revision once, and a batch that changes nothing writes nothing.
 func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -121,9 +111,7 @@ func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 	}
 }
 
-// A batch that would take the record past its bound is refused whole, never written in part: the
-// record is written as it was, marked Overflowed, holding none of the batch's runs, and it never
-// settles. Written one at a time, the runs that fitted would have landed before the refusal.
+// If this test fails because it is brittle, delete it.
 func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -132,8 +120,6 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	if err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	// Job names at the envelope text cap, in a character that costs six bytes in the record, twice
-	// over: about 16 of them fill the record's bound, and 200 pass it.
 	runs := make([]contracts.CIObservation, 0, 200)
 	for i := range 200 {
 		name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
@@ -159,8 +145,6 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	}
 }
 
-// waitCacheOverflowed waits (testwait.Until) until the store's cache holds recordRunsHead's record
-// marked Overflowed, so a summary pass reads the record the bucket holds.
 func waitCacheOverflowed(t *testing.T, s *Store) {
 	t.Helper()
 	key := Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
@@ -173,8 +157,6 @@ func waitCacheOverflowed(t *testing.T, s *Store) {
 	})
 }
 
-// A write carries the runs of one head: runs of two heads are refused before anything is read,
-// and neither head gets a record.
 func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -196,15 +178,11 @@ func TestRecordRunsRefusesTheRunsOfTwoHeads(t *testing.T) {
 	}
 }
 
-// concludedSkipped and concludedFailed are two runs of go-tests on recordRunsHead: the job of the
-// pull_request workflow run, which skipped it, and the same job of a workflow_dispatch run of the
-// head, which failed and has the lower check-run id.
 var (
 	concludedSkipped = recordRunsCheck("go-tests", 300, "completed", "skipped", "2026-11-22T00:05:00Z")
 	concludedFailed  = recordRunsCheck("go-tests", 200, "completed", "failure", "2026-11-22T00:04:00Z")
 )
 
-// recordAll records each run of runs through s's webhook path, in order.
 func recordAll(t *testing.T, s *Store, runs ...contracts.CIObservation) {
 	t.Helper()
 	for _, run := range runs {
@@ -214,9 +192,6 @@ func recordAll(t *testing.T, s *Store, runs ...contracts.CIObservation) {
 	}
 }
 
-// settleRecordRunsHead writes recordRunsHead's record back settled at its own snapshot, its last
-// event a minute before fake's now, so the next write that changes it must re-arm it, and answers
-// the record and its revision.
 func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, uint64) {
 	t.Helper()
 	recorded, _ := recordRunsStored(t, s)
@@ -230,15 +205,6 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 	return recordRunsStored(t, s)
 }
 
-// A run that concluded skipped does not hide an older run of its name that concluded otherwise:
-// with graph-only CI the pull_request workflow run's skipped job can have a higher check-run id
-// than a workflow_dispatch run's failed job of the same name, and either may arrive first. In both
-// orders the record keeps the skipped run as the check, the highest id as for every check, and the
-// failed run as its concluded run (Check.Concluded), and the second run's write is a change like
-// any other: it moves the snapshot, re-arms the settled head, clears its settled hash and restarts
-// its quiet period. The settlement names the skipped run in check_runs and in the skipped group,
-// and no failure in failed or failing_checks, exactly as without the concluded run, which it names
-// in concluded_runs with its group alone. The failed run delivered again changes nothing.
 func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 	for _, order := range []struct {
 		name          string
@@ -297,11 +263,6 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 	}
 }
 
-// A newer run of the name that concludes decides the check alone: a re-run that passed, with a
-// higher id than the skipped run, leaves the record no concluded run, and its settlement names no
-// concluded_runs. A re-run that has not finished keeps the concluded run in the record, where the
-// settlement names it nowhere, since the check's own run did not conclude skipped, and the re-run's
-// pass then clears it.
 func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -367,12 +328,6 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 	}
 }
 
-// A neutral run is a conclusion its job chose, not a skip: a neutral run newer than a failed run of
-// its name decides the check alone, as it did before checks kept concluded runs, in either order the
-// two arrive, and the failed run arriving after it changes nothing the settlement reads: it is kept
-// among the name's other runs (State.Runs) and moves neither the snapshot nor the generation. The
-// record keeps no concluded run, and the settlement names the check in the skipped group, where
-// classify puts a neutral run, and in no concluded_runs.
 func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 	neutral := recordRunsCheck("go-tests", 300, "completed", "neutral", "2026-11-22T00:05:00Z")
 	for _, order := range []struct {
@@ -406,10 +361,6 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 	}
 }
 
-// An older run that did not conclude is no concluded run: under a skipped run of its name, an older
-// run that is queued, in progress, completed with no conclusion (which classify reads as running)
-// or itself skipped changes nothing the settlement reads, so the record keeps no concluded run and
-// the settlement names none. The run is kept among the name's other runs (State.Runs).
 func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name string

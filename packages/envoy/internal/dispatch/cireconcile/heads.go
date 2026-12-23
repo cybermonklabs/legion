@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -72,7 +74,7 @@ type Writer interface {
 // CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
 // cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
 // import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
-// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
+// analyzer's file-local allowances without widening them.
 type (
 	headRecord   = cistore.HeadRecord
 	bucketMarks  = cistore.Marks

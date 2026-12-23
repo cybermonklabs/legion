@@ -18,16 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two commits these rows hold records of. heldCommit is written as GitHub writes a SHA-1
-// repository's commit (40 hexadecimal digits) and heldCommit2 as it writes a SHA-256 one's (64),
-// which some of Legion's repositories use: the commit index reads neither length.
 const (
 	heldCommit  = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 	heldCommit2 = "0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978"
 )
 
-// heldRun is the check run a delivery that names no pull request carries onto the records of its
-// commit: the rerun of a check that ended after its pull request merged.
 func heldRun(owner, repo, sha string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: owner, Repo: repo, SHA: sha,
@@ -36,8 +31,6 @@ func heldRun(owner, repo, sha string) contracts.CIObservation {
 	}
 }
 
-// bucketKeys is every key the CI bucket holds, read through its jetstream handle, and no key where
-// it holds none.
 func bucketKeys(t *testing.T, s *Store) []string {
 	t.Helper()
 	keys, err := s.watcher.KV().WatchHandle().Keys(testnats.Context(t))
@@ -50,7 +43,6 @@ func bucketKeys(t *testing.T, s *Store) []string {
 	return keys
 }
 
-// indexedKeys is the commit index as the store holds it, each commit with its keys.
 func indexedKeys(s *Store) map[string]map[string]struct{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -61,9 +53,6 @@ func indexedKeys(s *Store) map[string]map[string]struct{} {
 	return index
 }
 
-// copyIndex is the index the copy's own rows say the store should hold: every row of a record of a
-// pull request, keyed by its commit. A row with no number is no pull request's record and is left
-// out, as storedLocked leaves it out.
 func copyIndex(s *Store) map[string]map[string]struct{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -81,10 +70,6 @@ func copyIndex(s *Store) map[string]map[string]struct{} {
 	return want
 }
 
-// requireIndexFollowsCopy fails unless the commit index holds exactly the keys the copy holds,
-// grouped by commit, and unless it holds keys of wantKeys records: an index that followed nothing
-// and a copy that holds nothing read the same way, so each row says how many records the copy is
-// expected to hold.
 func requireIndexFollowsCopy(t *testing.T, s *Store, what string, wantKeys int) {
 	t.Helper()
 	index, want := indexedKeys(s), copyIndex(s)
@@ -100,8 +85,6 @@ func requireIndexFollowsCopy(t *testing.T, s *Store, what string, wantKeys int) 
 	}
 }
 
-// settledRecord writes h's record to the bucket settled at its own snapshot (putRecord), its last
-// event a minute before fake's now, so a held write that changes it must re-arm it.
 func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 	t.Helper()
 	putRecord(t, s, h, func(st *State) {
@@ -115,9 +98,6 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 	return getState(t, s, h.owner, h.repo, h.number, h.sha)
 }
 
-// A check run of a commit that names no pull request goes onto every record the store holds of
-// that commit, under either spelling of the repository, and onto no record of another commit or
-// another repository. Each record it changed is re-armed, so the summary loop settles it again.
 func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -165,10 +145,6 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 	}
 }
 
-// A held write makes no record. A commit the store holds no record of takes the delivery nowhere,
-// and a key the copy still holds that the bucket no longer does is never written again: the record
-// a purge took away would otherwise be made afresh, keyed by a pull request whose head has moved
-// on, and kept for the bucket's whole age.
 func TestRecordHeldMakesNoRecord(t *testing.T) {
 	t.Run("a commit with no record", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -188,8 +164,6 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 		defer cleanup()
 		s := openStore(t, conn)
 		h := head{"acme", "widgets", "42", heldCommit}
-		// The copy's row of a record purged from the bucket before the copy heard of it: the
-		// store's own hooks index it, as they index a row the watcher delivers.
 		purged := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 1, Schema: recordSchema}
 		_, epoch := s.watcher.Handle()
 		s.mu.Lock()
@@ -208,9 +182,6 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 	})
 }
 
-// staleKV is the CI bucket as a copy behind the stream's leader answers it: a direct read of key
-// answers it missing, though the leader holds it. The leader's own read is the store's other handle
-// (bus.KeyValue.GetFromLeader), which this wrapper does not reach.
 type staleKV struct {
 	natsgo.KeyValue
 	key   string
@@ -225,9 +196,6 @@ func (kv *staleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A held write that a copy of the bucket behind its leader answers missing reads the record from
-// the leader before it gives up on it: the record the index names is held, and the delivery is
-// written onto it rather than dropped with a 200.
 func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -250,8 +218,6 @@ func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 	}
 }
 
-// A completed check suite that names no pull request goes onto the records of its commit as a
-// listed one would: the suite is recorded, the record re-armed, and its webhook mark kept.
 func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -281,9 +247,6 @@ func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 	}
 }
 
-// The commit index holds what the copy holds, through every way the copy takes a row and gives one
-// up: a record stored and stored again, a delete marker and a purge, the sweep of a completed read
-// of the whole bucket, the expiry sweep's own drop, and a bucket deleted and created again.
 func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
 	t.Run("a put and an update", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -363,7 +326,6 @@ func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
 	})
 }
 
-// waitDropped waits until the copy holds no row of key.
 func waitDropped(t *testing.T, s *Store, key string) {
 	t.Helper()
 	testwait.Until(t, "the copy to drop its row of "+key, func() (bool, bool) {
@@ -372,9 +334,6 @@ func waitDropped(t *testing.T, s *Store, key string) {
 	})
 }
 
-// A held write leaves the record's webhook mark as it finds it: a record Dispatch's read made
-// stays unmarked, so Dispatch's pass keeps reading its head on its own wait, and a record a
-// webhook wrote keeps the time of that mark.
 func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

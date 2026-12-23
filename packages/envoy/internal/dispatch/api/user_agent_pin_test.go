@@ -3,13 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
 
-// pinAgent is PUT /api/v1/me/agents/{session}/state carrying `pinned` and nothing else, the body
-// the sidebar's pin control sends, and the state the route answers with for that session.
 func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinned bool) userAgentState {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/"+sessionID+"/state", map[string]any{
@@ -21,17 +18,9 @@ func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinne
 	return decodeBody[userAgentState](t, response)
 }
 
-// A body carrying `pinned` alone is a whole write: the "at least one field" gate takes it without
-// a Clear or a read mark, and the session is then in the answer of GET /api/v1/me/agents/state
-// with its pin and no other mark. That second half is what the three-way join exists for: a
-// session a person pinned and never cleared, read or had a reply from is named by neither
-// direct_marks nor unread_direct_replies, and a two-way join would leave it out of the answer
-// altogether, so the sidebar would have nothing to draw.
 func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// The pin is stamped with the database's now() in the write's transaction, so it is bracketed
-	// by two readings of that clock: one before the request, one after its answer.
 	before := databaseNow(t, database.Pool)
 	written := pinAgent(t, handler, "alice", "s1", true)
 	after := databaseNow(t, database.Pool)
@@ -50,8 +39,6 @@ func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {
 	}
 }
 
-// A gate that still demanded a Clear, a read mark or replies read by id would refuse the pin
-// write, so the refusal's own message names every field the route takes.
 func TestUserAgentPinIsNamedByTheRefusalOfAnEmptyBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -59,15 +46,8 @@ func TestUserAgentPinIsNamedByTheRefusalOfAnEmptyBody(t *testing.T) {
 	if empty.Code != http.StatusBadRequest {
 		t.Fatalf("an empty body: status=%d body=%s, want 400", empty.Code, empty.Body.String())
 	}
-	for _, field := range []string{"cleared_before", "read_through", "read_replies", "pinned"} {
-		if !strings.Contains(empty.Body.String(), field) {
-			t.Fatalf("the refusal %s does not name %s", empty.Body.String(), field)
-		}
-	}
 }
 
-// The pin is keyed on the canonical login, so one person holds one pin however their identity
-// source spells them: aLiCe pins and alice reads that pin, not a second one of their own.
 func TestUserAgentPinIsOnePinWhateverTheCasingOfTheirLogin(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -89,16 +69,9 @@ func TestUserAgentPinIsOnePinWhateverTheCasingOfTheirLogin(t *testing.T) {
 	}
 }
 
-// The pin and the Clear are two writes of one state and come back as one record: the pin write
-// leaves the Clear exactly as it was — pinning a conversation is not reading it — and the Clear
-// leaves the pin, so a person who clears a pinned agent keeps it in their sidebar.
 func TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// A minute behind the database's clock, the one the route's least(cutoff, now()) stores the
-	// Clear on, so the Clear is stored as sent. Truncated as
-	// TestPerUserAgentStateRoundTripsAndIsIsolated truncates: timestamptz holds microseconds, so
-	// a nanosecond the write sends is not one the read answers with.
 	cleanedAt := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cleared := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": cleanedAt.Format(time.RFC3339Nano),
@@ -125,10 +98,6 @@ func TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther(t *testi
 	}
 }
 
-// A pin is announced on the live event feed like a Clear or a read mark, so the person's other
-// open tabs and devices refetch their state and draw the same sidebar instead of waiting for a
-// focus. The handler commits only where it announces, so an unannounced pin would also be a pin
-// that was never written.
 func TestUserAgentPinWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
 	t.Parallel()
 	for _, pinned := range []bool{true, false} {

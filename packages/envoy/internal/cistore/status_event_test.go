@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// statusSHA is the commit the `status` deliveries of these tests name, and statusApp the App whose
-// webhook the listener serves (webhook.WithStatusApp).
 const (
 	statusSHA = "0123456789abcdef0123456789abcdef01234567"
 	statusApp = "901"
@@ -61,9 +59,6 @@ func newStatusRig(t *testing.T) *statusRig {
 	}}
 }
 
-// statusDelivery is a `status` delivery of context ci/preview on statusSHA, shaped from GitHub's
-// documented status payload, which writes its times with an offset. branches is the delivery's
-// list of the branches that contain the commit, as JSON.
 func statusDelivery(id int, state, at, branches string) string {
 	return fmt.Sprintf(`{
 		"id": %d, "sha": %q, "name": "acme/widgets",

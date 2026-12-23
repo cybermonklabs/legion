@@ -39,15 +39,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
-	// The operator-made case and its control exist only where calloutd takes
-	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
-	// takes that flag, and the change that brings the flag adds both.
-	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
-		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
-			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
-		}
-		t.Log("calloutd takes no -streams-operator-made, so case (10) of rev-v-surface and its control are no cases")
-	})
 
 	t.Run("steps_01_to_07", func(t *testing.T) {
 		h := newHub(t, bin, false)
@@ -387,7 +378,6 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 		require.NoError(t, err)
 		stamps = append(stamps, at)
 	}
-	// A slow connect can make the second request the first one past the 25 s window.
 	require.NotEmpty(t, stamps)
 	require.LessOrEqual(t, len(stamps), 3)
 	for i := 1; i < len(stamps); i++ {

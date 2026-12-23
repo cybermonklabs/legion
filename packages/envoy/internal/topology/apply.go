@@ -16,14 +16,9 @@ import (
 // Change is one change Apply made to the hub: a stream or a consumer it made (Field ""), or a field
 // of one that it set.
 type Change struct {
-	// Stream is the stream's name: a stream's own, or KV_<bucket> for a bucket.
-	Stream string
-	// Consumer is the consumer's name, "" for the stream itself.
+	Stream   string
 	Consumer string
-	// Field is the field set, by its name in the JetStream API, as Difference names it, or "" for
-	// a stream or a consumer Apply made.
-	Field string
-	// From and To are the field's value on the hub before and after, as a person reads them.
+	Field    string
 	From, To string
 }
 
@@ -42,7 +37,6 @@ func (c Change) String() string {
 // on no update; or a key Check holds no rule for.
 type Refusal struct {
 	Difference
-	// Reason is why Apply leaves the difference.
 	Reason string
 }
 
@@ -65,8 +59,6 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
-// unansweredWrite returns err as an UnansweredWrite carrying changes where the hub answered it
-// ErrCodeTemporarilyUnavailable, and err itself otherwise.
 func unansweredWrite(err error, changes ...Change) error {
 	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
 		return &UnansweredWrite{Changes: changes, Err: err}
@@ -213,7 +205,6 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	return changes, refusals, nil
 }
 
-// makeStream creates the stream config declares.
 func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
@@ -225,7 +216,6 @@ func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) e
 	return nil
 }
 
-// makeConsumer creates consumer on stream and returns the change naming it.
 func makeConsumer(ctx context.Context, conn Requester, stream string, consumer topology.Consumer) (Change, error) {
 	config := consumer.Config
 	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
@@ -238,17 +228,11 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	return Change{Stream: stream, Consumer: config.Durable}, nil
 }
 
-// update is the configuration an update of a stream or a consumer sends, held, a raw
-// configuration, and legacy, its legacy decode with the declared values set.
 type update[C any] struct {
 	held   rawConfig
 	legacy C
 }
 
-// updated is the update Apply sends for compared, with a change for each declared field and each
-// key Apply sets and a Refusal for each it leaves as the hub holds it: compared's raw configuration
-// with each declared field Apply sets at the value setFields writes, each other key Apply sets back
-// at its default, removed where the default is absent, and every other key as the hub holds it.
 func updated[C any](compared comparison[C], stream, consumer string) (update[C], []Change, []error, error) {
 	legacy := compared.deployed
 	changes, refusals := setFields(compared.fields, stream, consumer, &legacy)
@@ -291,8 +275,6 @@ func updated[C any](compared comparison[C], stream, consumer string) (update[C],
 	return update[C]{held: config, legacy: legacy}, changes, refusals, nil
 }
 
-// fieldKeys are the JSON keys a change of the declared field named field sets: the metadata for a
-// metadata key, both filter keys for the filter subjects, and its own name otherwise.
 func fieldKeys(field string) []string {
 	switch {
 	case strings.HasPrefix(field, metadataPrefix):
@@ -303,8 +285,6 @@ func fieldKeys(field string) []string {
 	return []string{field}
 }
 
-// removeMetadata removes each of names from config's metadata, and the metadata where none is
-// left.
 func removeMetadata(config rawConfig, names []string) error {
 	var metadata map[string]string
 	if err := json.Unmarshal(config["metadata"], &metadata); err != nil {
@@ -325,8 +305,6 @@ func removeMetadata(config rawConfig, names []string) error {
 	return nil
 }
 
-// setFields writes into config the declared value of each field of f that Apply sets, and returns
-// a change for each, and a Refusal for each field Apply leaves as the hub holds it.
 func setFields[C any](f fields[C], stream, consumer string, config *C) ([]Change, []error) {
 	var changes []Change
 	var refusals []error

@@ -1,10 +1,3 @@
-// results_named_commit_ci_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check
-// CI proves: a named commit that is the head of a merged or an open pull request of the issue is
-// read in Dispatch's CI record, in each repository whose pull request it heads, and the check
-// answers from the runs there; a named commit that heads no pull request is read at no head and
-// answers not_derived_at. No read asks GitHub for CI. The tests read the route's answer into the
-// package's own types, so they build at a commit before the rule and fail there on their own
-// assertions.
 package api
 
 import (
@@ -16,23 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The commits of this test: A, the final head of #70, which merged; B, the head of #71, which is
-// open; and C, a commit no pull request of the issue heads.
 const (
 	namedCIMergedHead = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 	namedCIOpenHead   = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
 	namedCIBareCommit = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
 )
 
-// TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere: a merged head A whose CI passed,
-// beside an open pull request at B. A read at A, the final head of a merged pull request, reads
-// the runs at A though no read naming no commit selects it (issueCIHeads): that read names no
-// subject at A. The read at A answers yes from A's run with A's derived result, whether the record
-// holds no row of B, so B is unread, or B's run failed: B's state never reaches A's. A fail at A
-// is no/fail with A's result. A read at C, a commit that heads no pull request of the issue,
-// answers not_derived_at and reads no run there, though the record holds a pass at C, which a read
-// there would derive; and a read at B, an open head, reads B. The check's `ci` is the read at the
-// named commit's head. No read asks GitHub for CI.
 func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -43,8 +25,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 71, namedCIOpenHead, "open", issue.Key)
 	github.deliver(t, "acme/widgets", namedCIMergedHead, completedRun(61, "go-checks", "success"))
 
-	// atMerged reads c1 at A and fails the test unless it answers yes from A's run alone, A's `ci`
-	// naming that run, and the read asked GitHub for no CI.
 	atMerged := func(t *testing.T, what string) {
 		t.Helper()
 		c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIMergedHead), "c1")
@@ -59,7 +39,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		github.requireNoCIRead(t, what+": the read at A")
 	}
 
-	// B's runs cannot be read: the record holds no row of B.
 	subjects := ciEachHeadRead(t, handler, issue.Key)
 	ciEachHeadWants(t, "B unread, read with no commit", subjects, namedCIOpenHead, "unknown", "read_failed")
 	if subject, named := subjects[namedCIMergedHead]; named {
@@ -107,27 +86,12 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	})
 }
 
-// namedCISharedHead is S, a commit acme/widgets and acme/infra both hold, as two repositories that
-// share history do.
 const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
 
-// TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere: R8 at a named commit. S heads #70
-// of acme/widgets, whose go-checks passed there, and #9 of acme/infra, which merged. A read at S
-// reads S's runs in the record of each repository, and asks GitHub for no CI. Where acme/infra's
-// go-checks failed there, the fail derives a result beside the pass and the commit holds both
-// (R4): c1 at S is unknown for pass_and_fail, naming the two, never yes from acme/widgets' pass
-// alone. It holds where #70 is open, a head every read selects, and where #70 merged too beside
-// #71, open at B, so that neither head at S is one a read naming no commit selects. Where the
-// record holds no row of acme/infra at S, c1 at S is unknown for read_failed and names no result,
-// though acme/widgets' pass is its `ci`: #70 is open, so acme/widgets' head comes first, and a read
-// that took the verdict from `ci` alone, or read acme/infra's head in acme/widgets' record, would
-// answer yes.
 func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T) {
 	t.Parallel()
 	passAndFail := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
 		Results: []string{"ci-run:81", "ci-run:82"}, Commit: namedCISharedHead}
-	// infra is the conclusion of acme/infra's go-checks at S, and "" where the record holds no row
-	// of acme/infra at S, so that head is unread.
 	for _, each := range []struct {
 		name, project, widgets, infra string
 		verdicts                      map[string]string
@@ -160,8 +124,6 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 
 			c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCISharedHead), "c1")
 			github.requireNoCIRead(t, "the read at S")
-			// With #70 open, acme/widgets' head is the first at S, so c1's `ci` is its pass
-			// whatever acme/infra read there.
 			if ci := c1.CI; each.widgets == "open" && (ci == nil || ci.State != model.CIStatePass || ci.Repo != "acme/widgets" || ci.Result != "ci-run:81") {
 				t.Fatalf("c1's ci at S is %+v, want the pass of ci-run:81 read in acme/widgets, the first head at S", ci)
 			}
@@ -182,16 +144,8 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 	}
 }
 
-// namedCILinkedHead is L, the final head of #9 of acme/infra, which merged.
 const namedCILinkedHead = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
 
-// TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere: the issue's one pull request is #9
-// of acme/infra, a repository it does not resolve to, which only its links name as its own and
-// which merged at L, so Dispatch holds no pull request attributed to the issue
-// (delivery.NewestPullRequestHead answers none). A read at L reads L's runs in acme/infra's record
-// and answers yes from that run's derived result, never no_head, though the record of acme/widgets,
-// the issue's repository, holds a fail at L, which a read there, or by the commit alone, would
-// take. GitHub is asked for no CI.
 func TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()

@@ -877,13 +877,15 @@ func runtimeInactive(t *testing.T) {
 				// the claim is due again one staging interval after it was taken. Two whole intervals
 				// of later steps, the last begun after they elapsed, give such a step every chance to
 				// write before the writes are counted.
+				interval := mergebot.FastIntervals().Staging
+				waitForSteps := 2 * interval
 				recordedAt, counted := time.Now(), inactiveStepsAfter(h.process.Output.String(), recorded)
 				testwait.Until(t, "two staging intervals of later bot steps", func() (withOutput[int], bool) {
 					steps := inactiveStepsAfter(h.process.Output.String(), recorded)
-					if time.Since(recordedAt) < 2*runtimeFastStagingInterval {
+					if time.Since(recordedAt) < waitForSteps {
 						counted = steps
 					}
-					return readWith(steps, h.process.Output), time.Since(recordedAt) >= 2*runtimeFastStagingInterval && steps > counted
+					return readWith(steps, h.process.Output), time.Since(recordedAt) >= waitForSteps && steps > counted
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-merge" {

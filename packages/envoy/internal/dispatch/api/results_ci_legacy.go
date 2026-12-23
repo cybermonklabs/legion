@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,9 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
+
+const (
+	ciReadDeadline        = 10 * time.Second
+	ciHeadReadConcurrency = 8
+	ciCheckRunPages       = 100
+)
+
+func (s *server) ciReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.ciReadHold != nil {
+		return s.ciReadHold(ctx)
+	}
+	return s.clock().WithTimeout(ctx, ciReadDeadline)
+}
 
 func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
 	if !d.StagedCI {
@@ -25,10 +40,15 @@ func (d Deps) eventCIServing(ctx context.Context) (bool, error) {
 }
 
 type legacyCIHead struct {
-	runs map[string]*ciRun
-	err error
+	runs    map[string]*legacyCIRun
+	err     error
 	skipped bool
-	unread map[string]bool
+	unread  map[string]string
+}
+
+type legacyCIRun struct {
+	ciRun
+	startedAt time.Time
 }
 
 // readLegacyCIHeads keeps the previous release's GitHub result read and the merge gate's
@@ -42,11 +62,19 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 				reads[i].skipped = true
 				continue
 			}
-			reads[i].runs = make(map[string]*ciRun)
-			reads[i].unread = make(map[string]bool)
+			reads[i].unread = make(map[string]string, len(names))
+			if snapshot.Head != head.HeadSHA || !strings.EqualFold(snapshot.Repo, head.Repo) {
+				detail := fmt.Sprintf("Dispatch's merge window judged no view of %s at %s.", head.Repo, head.HeadSHA)
+				for name := range names {
+					reads[i].unread[name] = detail
+				}
+				continue
+			}
+			reads[i].runs = make(map[string]*legacyCIRun)
+			view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
 			for name := range names {
-				if snapshot.Head != head.HeadSHA || !strings.EqualFold(snapshot.Repo, head.Repo) || slices.Contains(snapshot.Statuses, name) {
-					reads[i].unread[name] = true
+				if slices.Contains(snapshot.Statuses, name) {
+					reads[i].unread[name] = view + " holds a commit status named " + name + "; a check CI proves reads check runs alone."
 					continue
 				}
 				var status, conclusion string
@@ -58,18 +86,18 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 				case slices.Contains(snapshot.Successful, name):
 					status, conclusion = ciRunCompleted, "success"
 				default:
-					reads[i].unread[name] = true
+					reads[i].unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
 					continue
 				}
-				reads[i].runs[name] = &ciRun{name: name, status: status, conclusion: conclusion}
+				reads[i].runs[name] = &legacyCIRun{ciRun: ciRun{name: name, status: status, conclusion: conclusion}}
 			}
 		}
 		return reads
 	}
-	ctx, cancel := s.clock().WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	group, readCtx := errgroup.WithContext(ctx)
-	group.SetLimit(8)
+	group.SetLimit(ciHeadReadConcurrency)
 	for i, head := range heads {
 		group.Go(func() error {
 			reads[i].runs, reads[i].err = s.readLegacyCIRuns(readCtx, head, names)
@@ -80,30 +108,75 @@ func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestH
 	return reads
 }
 
-func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
+func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
+	ctx, cancel := s.ciReadBound(ctx)
+	defer cancel()
+	runs, err := s.scanLegacyCIRuns(ctx, owner, repo, head.HeadSHA, names)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
+	}
+	return runs, err
+}
+
+func (s *server) scanLegacyCIRuns(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*legacyCIRun, error) {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
-	newest := make(map[string]*ciRun)
-	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, head.HeadSHA, 100, func(runs []github.CheckRun) {
+	newest := make(map[string]*legacyCIRun)
+	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {
 			r := &runs[i]
 			name := r.GetName()
-			if _, asked := names[name]; !asked || (contracts.NamesCIOK(name) && !contracts.CIOKRunProves(r.GetStartedAt().Time)) {
+			if _, asked := names[name]; !asked {
 				continue
 			}
-			if held := newest[name]; held != nil && held.id >= r.GetID() {
+			started := r.GetStartedAt().Time
+			if held := newest[name]; held != nil && !legacyCIRunReplaces(held, r.GetID(), started) {
 				continue
 			}
-			newest[name] = &ciRun{id: r.GetID(), name: name, status: r.GetStatus(), conclusion: r.GetConclusion(),
-				completedAt: r.GetCompletedAt().Time, htmlURL: r.GetHTMLURL(), title: r.Output.GetTitle(), summary: r.Output.GetSummary(),
-				app: ciApp{id: r.App.GetID(), slug: r.App.GetSlug()}}
+			newest[name] = &legacyCIRun{
+				ciRun: ciRun{id: r.GetID(), name: name, status: r.GetStatus(), conclusion: r.GetConclusion(),
+					completedAt: r.GetCompletedAt().Time, htmlURL: r.GetHTMLURL(), title: r.Output.GetTitle(), summary: r.Output.GetSummary(),
+					app: ciApp{id: r.App.GetID(), slug: r.App.GetSlug()}},
+				startedAt: started,
+			}
 		}
 	})
-	return newest, err
+	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
+		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return newest, nil
+}
+
+func legacyCIRunReplaces(held *legacyCIRun, id int64, started time.Time) bool {
+	if provesNothing, heldProvesNothing := legacyCIOKProvesNothing(held.name, started), legacyCIOKProvesNothing(held.name, held.startedAt); provesNothing != heldProvesNothing {
+		return !provesNothing
+	}
+	return id > held.id
+}
+
+func legacyCIOKProvesNothing(name string, started time.Time) bool {
+	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
+}
+
+func legacyCIOKDetail(run *legacyCIRun, at string) string {
+	if run.startedAt.IsZero() {
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
+			run.name, at, ciOKEvidenceEndText)
+	}
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
+		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
+}
+
+func ciUnreadDetail(head delivery.NewestHead, err error) string {
+	return fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
+		head.Repo, head.HeadSHA, gitHubErrorText(err, false))
 }

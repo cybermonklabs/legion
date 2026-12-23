@@ -64,9 +64,6 @@ func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
 	}
 }
 
-// The read of a repository's visibility mints its token and reads GitHub on a context tagged
-// project_visibility, whoever asked for it (a pod's leak check through the API, or the launch's
-// guard), so its calls count under that kind and none under other.
 func TestProjectVisibilityCountsUnderItsOwnKind(t *testing.T) {
 	// Not parallel: githubrest.SetTransport changes the process's GitHub transport.
 	var reads []string

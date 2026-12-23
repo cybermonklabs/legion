@@ -8,22 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
-// head, the fields the summary loop schedules and claims the record by, and two facts it derives
-// from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
-// it can settle (SettlementReady) -- but never those runs, suites and statuses themselves.
-//
-// Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
-// record holds, so the copy grows with the number of heads, not with their size. The loop reads a
-// record whole from the bucket only where it needs more than a row: a claim and its publication
-// read it (casState, ClaimStillHeld, whose record every settlement is built from), and the line
-// that names what holds a head reads the record at the row's revision (logOwed).
 type cachedRecord struct {
 	contracts.CIHead
-	Revision uint64
-	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
-	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
-	// no marker, and the copy drops the row for it (Store.expired).
+	Revision         uint64
 	stored           int64
 	Generation       uint64
 	LastEventAt      int64
@@ -97,10 +84,6 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 	return row, true, nil
 }
 
-// waitsOnAnEnd reports whether st holds its head on something GitHub ends: a check run that has
-// not finished (terminal), or a suite that holds it (suiteHolds). An overflowed record waits on
-// nothing a read could bring, since it never settles; neither does a record whose checks have all
-// finished but carry no run id, nor one that holds no check at all.
 func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false

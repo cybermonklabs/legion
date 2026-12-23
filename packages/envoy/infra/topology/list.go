@@ -17,10 +17,6 @@ type listing struct {
 	Stores    []listedStore `json:"stores"`
 }
 
-// listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
-// stream, key-value bucket or object store; its owner; its rendered byte limit, message limit, age and copies
-// (topology.Store.Config), a limit of -1 or 0 being none and an age of 0s none; and its declared
-// durables.
 type listedStore struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`

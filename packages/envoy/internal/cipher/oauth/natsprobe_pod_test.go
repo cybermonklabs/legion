@@ -21,6 +21,7 @@ import (
 
 // The daemon registers a role's key before the role trades its pod token. The probe must present
 // that key, not a fresh one: the broker refuses a trade for the role with any other key.
+// If this test fails because it is brittle, delete it.
 func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -71,7 +72,6 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsprobe", Target: "../../../cmd/natsprobe"})
-	// No NATS server listens, so after a successful trade the probe fails only at the connect.
 	cmd := exec.CommandContext(t.Context(), binary, "--servers", "nats://"+testport.Refused(t), "--publish", "test.subject")
 	cmd.Env = []string{
 		cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,

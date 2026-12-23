@@ -104,30 +104,31 @@ readonly suite_created_at="2026-11-12T09:00:00Z"
 # time the run's deliveries carry.
 readonly lane_activated_at="2000-01-01T00:00:00Z"
 
-# lane_active: makes Dispatch's CI lane active from long before every GitHub time the run's
-# deliveries carry. Until an activation is recorded (ci_lane_controls), and while the latest control
-# is a suspension, the record reads no head whole; while it is active, a fact whose GitHub source
-# time (its check suite's created_at, its workflow run attempt's run_started_at) is not more than 5
-# minutes after the latest activation reads incomplete (packages/envoy/internal/dispatch/cievents/
-# lanestart.go). Either way every name the run feeds would read unread for read_failed. Where the
-# server's database holds no lane control, it records an activation at $lane_activated_at,
-# generation 1, as the CI intake writes one from the operator's lane control but for its time,
-# which the intake takes from the database's clock; a later run finds it and records nothing. It
-# fails the run where the latest control is a suspension, or the latest activation is not more than
-# 5 minutes before $suite_created_at.
+# Seed an already-serving generation in an empty test database. This fixture is for results
+# reads, not the operator command or the full backfill. Do not change an existing control.
 lane_active() {
-  local op activated after
-  sql setup "make Dispatch's CI lane active" -v at="$lane_activated_at" -v created="$suite_created_at" <<'SQL'
-insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-select 1, 'activate', 'ci-check-long-ago', 'ci-check', :'at'::timestamptz, 0, 0, 'lane-control:1:ci-check-long-ago', '{}'::jsonb
-where not exists (select 1 from ci_lane_controls);
-select l.op || '|' || a.recorded_at || '|' || (a.recorded_at + interval '5 minutes' < :'created'::timestamptz)
-from (select op from ci_lane_controls order by generation desc limit 1) l,
-  (select recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) a;
+  local serving activated after
+  sql setup "seed an already-serving CI generation if the test database has no controls" \
+    -v at="$lane_activated_at" <<'SQL'
+with seeded as (
+  insert into ci_lane_controls
+    (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+  select 1, 'activate', 'ci-check-long-ago', 'ci-check', :'at'::timestamptz, 0, 0,
+    'lane-control:1:ci-check-long-ago', '{}'::jsonb, clock_timestamp(), true
+  where not exists (select 1 from ci_lane_controls)
+  returning generation
+)
+select pg_notify('dispatch_ci_serving', '') from seeded;
 SQL
-  IFS='|' read -r op activated after <"$work/sql"
-  [[ "$op" == activate ]] ||
-    fail setup "Dispatch's CI lane is active" "its latest control is a suspension (ci_lane_controls), so the record reads no head whole"
+  sql setup "read the serving CI generation" -v created="$suite_created_at" <<'SQL'
+select s.serving || '|' || coalesce(c.recorded_at::text, '') || '|' ||
+  coalesce(c.recorded_at + interval '5 minutes' < :'created'::timestamptz, false)
+from ci_lane_serving s
+left join lateral (select recorded_at from ci_lane_controls order by generation desc limit 1) c on true;
+SQL
+  IFS='|' read -r serving activated after <"$work/sql"
+  [[ "$serving" == true ]] ||
+    fail setup "Dispatch serves event CI evidence" "the existing CI lane controls do not select event evidence"
   [[ "$after" == true ]] ||
     fail setup "Dispatch's CI lane is active from before the run's CI" "its latest activation, at $activated, is not more than 5 minutes before $suite_created_at, the earliest GitHub time the run's deliveries carry, so every name the run feeds would read unread"
   pass setup "Dispatch's CI lane is active since $activated, before every GitHub time the run's deliveries carry"

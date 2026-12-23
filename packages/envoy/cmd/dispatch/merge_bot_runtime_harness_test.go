@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -45,6 +47,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 	"gopkg.in/yaml.v3"
 )
+
+const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
 
 var mergeBotRuntimeControl = flag.String("control", os.Getenv("LEGION_MERGE_BOT_RUNTIME_CONTROL"), "plant one merge-bot runtime fault (see assertions.json)")
 
@@ -169,7 +173,7 @@ type runtimeScenario struct {
 	Members                   int
 	Stacked                   bool
 	// BeforePublish may record a result through Dispatch before the pull requests enter the group.
-	BeforePublish             func(*mergeBotRuntime)
+	BeforePublish func(*mergeBotRuntime)
 	// Gates is the open verdict published for a member's issue, by pull-request number; every other
 	// member's issue publishes an open gate, as its Legion daemon would.
 	Gates map[int]bool
@@ -509,9 +513,23 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		server = "envoy-dispatch-runtime-inactive"
 	}
 	var declaredServer bool
-	h.binary, declaredServer = runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_BUILDS", server)
+	h.binary, declaredServer = runtimeDeclaredBinary(t, runtimeBuildsEnv, server)
+	var commit string
+	if declaredServer {
+		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv(runtimeBuildsEnv)))
+		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+		if err != nil {
+			t.Fatalf("read declared runtime server's commit: %v", err)
+		}
+		commit = strings.TrimSpace(string(stamp))
+		if !fullCommit.MatchString(commit) {
+			t.Fatalf("declared runtime server's COMMIT is not a full commit: %q", commit)
+		}
+	} else {
+		commit = h.origin.Git(t, h.root, "rev-parse", "HEAD")
+	}
 	if !declaredServer || *mergeBotRuntimeControl != "" {
-		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", h.origin.Git(t, h.root, "rev-parse", "HEAD"), serverTag)
+		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", commit, serverTag)
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
@@ -525,16 +543,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	h.startServer()
-	if declaredServer && *mergeBotRuntimeControl == "" {
-		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_BUILDS")))
-		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
-		if err != nil {
-			t.Fatalf("read declared runtime server's commit: %v", err)
-		}
-		want := strings.TrimSpace(string(stamp))
-		if got := defectsServerCommit(t, h.process); !fullCommit.MatchString(want) || got != want {
-			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
-		}
+	if got := defectsServerCommit(t, h.process); got != commit {
+		t.Fatalf("runtime server reports commit %q; its build names %q", got, commit)
 	}
 	for _, issue := range slices.Sorted(maps.Keys(scenario.Verifications)) {
 		h.cli("artifact", "--issue", fmt.Sprintf("ACME-%d", issue), "--name", "verification.md", "--content", scenario.Verifications[issue])
@@ -707,7 +717,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
-		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
+		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
@@ -786,6 +796,33 @@ func (h *mergeBotRuntime) pushTriggers(branch string) bool {
 		return branch == pattern
 	})
 }
+
+// The design-gate scenario needs a daemon acceptance, so a missing acceptance
+// cannot account for a Legion pull request being kept out of the group.
+func (h *mergeBotRuntime) recordLegionAcceptance(p runtimePull) {
+	h.t.Helper()
+	ctx, at := h.t.Context(), time.Now().UTC()
+	issue := strings.TrimPrefix(h.pullBody(p.Number), "Dispatch: ")
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
+	if err := pgx.BeginFunc(ctx, h.database.Pool, func(tx pgx.Tx) error {
+		if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+			Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
+		}, actor, at); err != nil {
+			return err
+		}
+		_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Task: new("build"), Place: new(contracts.AssigneeAcceptancePlace),
+			Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+			StartedAt: new(at), EndedAt: new(at), Result: new(workflowstore.ResultPassed), EndCommit: new(p.Head),
+			PullRequest: &workflowstore.StepPullRequest{Repo: runtimeRepo, Number: p.Number},
+		}, actor, at)
+		return err
+	}); err != nil {
+		h.t.Fatalf("record daemon acceptance of %s#%d at %s: %v", runtimeRepo, p.Number, p.Head, err)
+	}
+}
+
 func (h *mergeBotRuntime) publishPull(p runtimePull) {
 	h.publishPullAction(p, "opened")
 }
@@ -880,6 +917,10 @@ func (h *mergeBotRuntime) acceptPulls() {
 	for _, p := range h.pulls {
 		issue := strings.TrimPrefix(h.pullBody(p.Number), "Dispatch: ")
 		if number, err := strconv.Atoi(strings.TrimPrefix(issue, "ACME-")); err != nil || number > h.issues() {
+			continue
+		}
+		if h.scenario.LegionBranches[p.Number] {
+			h.recordLegionAcceptance(p)
 			continue
 		}
 		id := workflowstore.AcceptanceStepID(issue, runtimeRepo, p.Number, p.Head)

@@ -225,8 +225,8 @@ the work that added it, and each runs that check's `run` and asserts its `negati
   `read_failed`, never the old head's pass), and a head the fake GitHub serves that Dispatch's own
   head record does not hold yet.
 
-Dispatch reads a check CI proves only from its own CI record, which its CI intake fills from the
-copies of GitHub's CI deliveries that the Envoy listener publishes on the CI lane. So the script
+When Dispatch serves event evidence, it reads a check CI proves from its own CI record, which its
+CI intake fills from the listener's copies of GitHub CI deliveries. The script
 builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
 the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
 the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
@@ -236,19 +236,16 @@ as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `
 waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
 post, and after each head until the intake has applied each delivery (`applied_deliveries`).
 
-Dispatch's CI record reads no head whole before an activation of its CI lane is recorded
-(`ci_lane_controls`), nor while the latest control is a suspension, and reads a fact whose GitHub
-time is not more than 5 minutes after the latest activation as incomplete. So before the first post
-the script makes the lane active from long before every GitHub time it posts: where the server's
-database holds no lane control, it records an activation on 2000-01-01, as the CI intake writes one
-but for its time; it fails at setup where the latest control is a suspension, or the latest
-activation is not more than 5 minutes before `2026-11-12T09:00:00Z`, the earliest GitHub time it
-posts.
+Before the first post, the script seeds an already-serving generation in a test database with no
+CI lane controls. It sets the activation before the recorded GitHub times in the fixtures. This
+sets up a results-read test; it does not exercise the operator command or full backfill. If a
+control already exists, the script leaves it unchanged and fails unless it selects event evidence
+and predates the earliest GitHub fixture by more than five minutes.
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
-GitHub the server reads), `DATABASE_URL` (the server's own database), `DEV_SIGNIN_LOGIN` (a
-document socket admits a person alone, so the sockets of `k1` sign that person in) and
-`DISPATCH_E2E_NATS_URLS` (the bus the server runs with). No `pull_request` delivery reaches the
+GitHub the server reads), `DATABASE_URL` (the server's disposable test database),
+`DEV_SIGNIN_LOGIN` (a document socket admits a person alone, so the sockets of `k1` sign that person
+in) and `DISPATCH_E2E_NATS_URLS` (the bus the server runs with). No `pull_request` delivery reaches the
 server, so the script stages each head with `psql` as one `pull_request_heads` row attributed to
 its issue, and gives the fake one repository holding the same pull requests and each fed head as a
 commit, replacing every repository the fake served. That repository is `PROJECT`'s default where
@@ -449,11 +446,11 @@ it, `priority-page-request.json`, holds them: its rows per page, its path and qu
 package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
 `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
 at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
-container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
-browser. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
-steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
-(`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
-`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+container logs the `elapsed_ms` of each read. It opens no browser. It uses the same inputs and
+resume values as `priority-list-production.sh`. It stops after 21 reads took more than 1,000 ms
+by curl's clock (`PROBE_STOPPED=reads:<n>`). It prints `the first rows: p90 N ms over M reads,
+at most 200 ms` or `…, over 200 ms`. It uses the same exit codes, including 2 if the fixture
+does not describe a first-page
 request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
 the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 

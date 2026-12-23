@@ -1,74 +1,4 @@
 #!/usr/bin/env bash
-# Drives Dispatch's verification rules end to end against a running server, as an agent sees them:
-# a `plan_task` and a `check` that serve a spec's `requirement`, and the `serves` and `needs` edges
-# `GET /api/v1/references` lists for them; every attribute a `check` carries, read back by
-# `dispatch read --ref`; the refusals a pointer earns — a block no document holds, a block of an
-# issue in another tree, a `needs` naming a block outside its own plan — and a `when` the schema
-# does not know; a requirement's id through a move; `dispatch result` and `dispatch results`, with
-# an unknown check and a pass that counts a skipped case refused; a closed issue's result for an
-# `after_merge` check, which it takes beside a comment and a message, and the two it still refuses; the coverage flags
-# `dispatch read --issue` prints, cleared by a check of the issue and by a check of a child, and
-# back when that check is deleted, with the missing plan task named only once a plan document
-# exists; the gap an approval request names and the covered spec that earns none; `dispatch
-# plan-approve`, refused on a spec, and `dispatch request-approval`, refused on a plan; and the one
-# request that names a spec and its Verification document together; a person's review and the CLI
-# pin the fetched version's UTF-8 bytes, even after the latest version changes; and, with a
-# default repository set, every result of a check read whole — all forty characters of each
-# commit, so a commit that only reads like the head is told apart from it — beside a result at a
-# commit that repository does not hold refused.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), and optionally FAKE_GITHUB_PORT (the
-# harness's fake GitHub, packages/dispatch/e2e/fake-github.ts, which the server reads as
-# DISPATCH_GITHUB_API_BASE: the run gives it one repository holding one pull request and one
-# commit beside its head, replacing every repository it served, so the results of a check are
-# compared with that pull request's head, one at a commit the repository holds is stored, and one
-# at a commit it does not hold is refused `400 RESULT_COMMIT_UNKNOWN`; unset, one
-# `SKIP: reading …` line stands in for the section, which no other way of running has a pull
-# request's head to read) and DEV_SIGNIN_LOGIN (a login the server's dev sign-in route,
-# /auth/_dev/signin, signs in: the local harness has it, a deployed server does not). Recording a
-# review is a person's write alone, so the two review sections sign that person in with a cookie
-# jar; with DEV_SIGNIN_LOGIN unset each prints one `SKIP: … POST /api/v1/artifacts/{id}/reviews
-# needs a person's credential holding the approve scope …` line and every other section runs.
-#
-# Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
-# run gives its own session the tester role of each issue it records a result on, as the Legion
-# daemon of PROJECT publishes it (`hold_roles`, lib.sh). The shared bearer may publish that only on
-# a PROJECT with proven sessions off, as on the local harness; elsewhere the write is refused 403
-# and the run fails there.
-#
-# The server must be a Dispatch release that lists `default_repo` on GET /api/v1/projects and
-# serves PUT /api/v1/projects/{key}/default-repository (dispatch://INFRA-4402). An earlier release
-# lists no default repository and refuses that write, so the run fails against it.
-#
-# The run reads PROJECT's default repository once, in its setup (`default_repo` on GET
-# /api/v1/projects), since every result it records names a commit the repository of its issue
-# must hold. Dispatch asks GitHub about a default repository by the name it stores, in lower case
-# and with no `.git`, so that is the name this run must drive. Where PROJECT has no default
-# repository, its issues resolve to none, nothing is ever asked about them, and the commits are
-# the synthetic ones below. The reading section then sets a repository of its own as PROJECT's
-# default for the one check that needs a pull request, and the cleanup clears it again.
-# Where PROJECT already has one, every issue this script writes resolves to that repository, so
-# the setup reads the repository's default-branch head from GitHub with gh and every result is
-# recorded at that head: no check stands down. A repository gh cannot read fails the run, naming
-# it. Where FAKE_GITHUB_PORT is set the setup gives the fake, once and for the whole run, the one
-# repository the run drives — PROJECT's default, or the reading section's own — with that head, a
-# look-alike of it and a pull request, since a server reading the fake asks the fake and not
-# GitHub; a server reading the real GitHub needs no such seeding, and a fake-backed run proves this
-# script's fixture and its count rather than a server talking to GitHub.
-#
-# It writes four issues in PROJECT — a root, a child of it, a sibling in another tree and one more
-# whose spec and Verification document are approved together — with a spec, a Verification document
-# and, on the root, a plan; it closes every one of them, also when a check fails, and an approval
-# request it left open is withdrawn with the issue that holds it. Nothing it writes is read by a
-# second run, so it may be run again at once.
-# Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script. A negative check — `grep -q … ||
-# fail` and the like — is written as the AND list it reads as, and is safe for that same reason:
-# its failing command is not the last one, so `set -e` leaves the `|| fail` to decide.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -102,13 +32,9 @@ fi
 readonly dev_login="${DEV_SIGNIN_LOGIN-}"
 require_commands bun curl jq sha256sum cut
 read_bearer
-# No child process inherits the bearer from here: read_bearer has unset it from the environment,
-# curl reads it from a header file, and the CLI gets it in an environment this script builds.
 
 # shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
-# The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
-# authenticates must name it (enforceCookieOrigin).
 base_host="${base#*://}"
 readonly origin="${base%%://*}://${base_host%%/*}"
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
@@ -123,14 +49,11 @@ work_dir
 cli_env
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-# The issues the run writes, each cleared from the list once it is closed, and whether the reading
-# section set PROJECT's default repository, which the cleanup clears again.
 written=()
 closed=()
 set_default=0
 seeded_github=0
 
-# close_written ISSUE: closes ISSUE, an issue this script wrote, from cleanup.
 close_written() {
   cli issue-update --issue "$1" --status "done" \
     --reason "verification.sh stopped before its last check; closing the issue it wrote." \
@@ -163,10 +86,6 @@ trap 'exit 143' TERM
 
 q() { jq -rn --arg v "$1" '$v|@uri'; }
 
-# request AS METHOD PATH [JSON]: sends METHOD PATH as AS: `agent`, with the bearer in $work/auth,
-# or `person`, with the session cookie the dev sign-in left in $work/jar and the dashboard's origin,
-# which the server requires of every write a cookie authenticates. The answer's body goes to
-# $work/body and its HTTP status to $status.
 request() {
   local -a auth data=()
   if [[ "$1" == person ]]; then
@@ -179,21 +98,16 @@ request() {
     "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 
-# send METHOD PATH [JSON]: request as the agent.
 send() { request agent "$@"; }
-# person_send METHOD PATH [JSON]: request as the person DEV_SIGNIN_LOGIN signed in.
 person_send() { request person "$@"; }
 
-# get PATH: send GET PATH.
 get() { send GET "$1"; }
 body() { head -c 600 "$work/body"; }
 
-# want_status CODE SECTION WHAT: the last answer's status is CODE.
 want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
 }
 
-# expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
 expect() {
   local section="$1" what="$2" want="$3" got
   shift 3
@@ -202,8 +116,6 @@ expect() {
   pass "$section" "$what"
 }
 
-# issue SECTION TITLE FILE [PARENT]: creates an issue with the spec FILE; sets $key to its key and
-# records it for cleanup.
 issue() {
   local -a parent=()
   [[ $# -lt 4 ]] || parent=(--parent "$4")
@@ -217,7 +129,6 @@ issue() {
   pass "$1" "created $key in $project"
 }
 
-# close_issue SECTION ISSUE: closes ISSUE and marks it closed for cleanup.
 close_issue() {
   local index
   run "$1" "close $2" issue-update --issue "$2" --status "done" \
@@ -228,10 +139,6 @@ close_issue() {
   pass "$1" "closed $2"
 }
 
-# upload SECTION ISSUE NAME FILE [BASE]: uploads FILE as the document NAME of ISSUE. --force writes the
-# next version of a name the issue already holds, which spec.md always is, and BASE is the document
-# token of the version that upload replaces, which Dispatch asks of every such upload; a first
-# upload of a name replaces no version and has none to name.
 upload() {
   if [[ -n "${5:-}" ]]; then
     run "$1" "upload $3 to $2" artifact --issue "$2" --name "$3" --path "$4" --force \
@@ -242,22 +149,17 @@ upload() {
   pass "$1" "uploaded $3 to $2"
 }
 
-# token_of SECTION ISSUE SLUG: sets $doc_token to the document token of ISSUE's document SLUG,
-# the base an upload replacing it names.
 token_of() {
   get "/api/v1/issues/$2/artifacts/$3/text"
   want_status 200 "$1" "read $2's $3 token"
   doc_token="$(jq -er '.token' "$work/body")" || fail "$1" "read $2's $3 token" "$(body)"
 }
 
-# document_body ISSUE NAME FILE: the JSON an artifact POST takes for FILE under NAME.
 document_body() {
   jq -cn --arg a "$session" --arg n "$2" --rawfile c "$3" \
     '{actor: {kind: "session", id: $a}, name: $n, content: $c}'
 }
 
-# refusal SECTION WHAT SUBSTRING: the last answer's `error` holds SUBSTRING. The message is read
-# out of the JSON, so the comparison is the words a reader sees, not their escaping on the wire.
 refusal() {
   local message
   message="$(jq -er '.error' "$work/body")" || fail "$1" "$2 names $3" "no error in: $(body)"
@@ -265,8 +167,6 @@ refusal() {
   pass "$1" "$2 names $3"
 }
 
-# refused_document SECTION WHAT ISSUE NAME FILE CODE SUBSTRING: posting FILE as ISSUE's document
-# NAME is refused 400 CODE, and the refusal holds SUBSTRING.
 refused_document() {
   send POST "/api/v1/issues/$3/artifacts" "$(document_body "$3" "$4" "$5")"
   want_status 400 "$1" "$2"
@@ -274,7 +174,6 @@ refused_document() {
   refusal "$1" "$2" "$7"
 }
 
-# artifact_id SECTION ISSUE NAME: sets $artifact to the id of ISSUE's document NAME.
 artifact_id() {
   get "/api/v1/issues/$2/artifacts"
   want_status 200 "$1" "read $2's documents"
@@ -282,20 +181,17 @@ artifact_id() {
     fail "$1" "find $2's $3" "$(body)"
 }
 
-# version_of SECTION ISSUE SLUG: sets $version to the current version of ISSUE's document SLUG.
 version_of() {
   get "/api/v1/issues/$2/artifacts/$3/text"
   want_status 200 "$1" "read $2's $3 version"
   version="$(jq -er '.version' "$work/body")" || fail "$1" "read $2's $3 version" "$(body)"
 }
 
-# edit SECTION WHAT ISSUE ARTIFACT OPS: applies OPS through `dispatch doc-edit`.
 edit() {
   run "$1" "$2" doc-edit --issue "$3" --artifact "$4" --ops-json "$5"
   pass "$1" "$2"
 }
 
-# refused_edit SECTION WHAT ISSUE ARTIFACT OPS SUBSTRING: the edit is refused and names SUBSTRING.
 refused_edit() {
   cli doc-edit --issue "$3" --artifact "$4" --ops-json "$5" >"$work/out" 2>&1 &&
     fail "$1" "$2" "the edit was accepted: $(<"$work/out")"
@@ -303,8 +199,6 @@ refused_edit() {
   pass "$1" "$2"
 }
 
-# gaps SECTION WHAT ISSUE WANT: the `Coverage:` lines `dispatch read --issue ISSUE` prints, in
-# order, as a JSON array, equal WANT.
 gaps() {
   local got
   run "$1" "read $3" read --issue "$3"
@@ -315,7 +209,6 @@ gaps() {
   pass "$1" "$2"
 }
 
-# record SECTION WHAT ISSUE ARGS...: records a result through `dispatch result`.
 record() {
   local section="$1" what="$2" issue="$3"
   shift 3
@@ -323,10 +216,6 @@ record() {
   pass "$section" "$what"
 }
 
-# refused_result SECTION WHAT ISSUE JSON CODE STATUS: POST …/results is refused STATUS CODE.
-# The wanted status is held under any name but `status`: that one holds the answer's own status,
-# which `request` writes and `want_status` reads, and a local of that name here would take both
-# writes and leave every status check comparing a value with itself.
 refused_result() {
   local want_code="$5" want_status_code="$6"
   send POST "/api/v1/issues/$3/results" "$4"
@@ -334,30 +223,12 @@ refused_result() {
   expect "$1" "$2 is refused $want_code" "\"$want_code\"" '.code'
 }
 
-# The commits the run records at, where PROJECT has no default repository: no issue this script
-# writes resolves to a repository then, so no result's commit is ever asked about, and these are
-# the script's own. Where PROJECT has one, the setup below replaces all three with that
-# repository's default-branch head, which GitHub holds, and a look-alike of that head, which only
-# the fake GitHub the setup seeds holds.
 commit_one=1111111111111111111111111111111111111111
 commit_two=2222222222222222222222222222222222222222
-# The shape of the incident this rule came of: a commit whose first twelve characters are the
-# head's, so a line printing twelve reads exactly like the head, and whose other twenty-eight are
-# not. GitHub holds no such commit; the fake GitHub the setup seeds is given it, so the result at
-# it is stored rather than refused, and the reading section that records it runs against that
-# fake alone.
 commit_lookalike=2222222222223333333333333333333333333333
-# A commit no repository holds, which the record route must refuse.
 readonly commit_unknown=4444444444444444444444444444444444444444
 
-# --- setup ---------------------------------------------------------------------------------------
 
-# PROJECT's default repository, read once and read by every section that records a result. Dispatch
-# asks GitHub about it by the name it stores. With one set, every issue of the project resolves to
-# it, so Dispatch asks GitHub whether it holds the commit each result names and refuses the ones it
-# does not. This run therefore records every result at that repository's own default-branch head,
-# which gh reads from GitHub below: no check stands down, and a repository gh cannot read fails the
-# run by name rather than skipping it.
 get "/api/v1/projects"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
@@ -378,16 +249,12 @@ if [[ -n "$default_repo" ]]; then
   readonly head_commit
   commit_one="$head_commit"
   commit_two="$head_commit"
-  # The look-alike of that head: its first twelve characters, then its other twenty-eight with
-  # every character replaced, so the two read alike only where a line cut to twelve shows them.
   commit_lookalike="${head_commit:0:12}$(printf '%s' "${head_commit:12}" |
     tr '0123456789abcdef' '89abcdef01234567')"
   pass setup "read $default_repo's $branch head $head_commit with gh"
 fi
 readonly commit_one commit_two commit_lookalike
 
-# The root's spec marks three requirements: r1 is served by a check and a plan task, r2 by a check
-# alone, and r3 by nothing until a child's check serves it.
 cat >"$work/root-spec.md" <<'SPEC'
 The verification check's root spec.
 
@@ -437,19 +304,9 @@ issue setup "Verification rules, approved with its proof" "$work/both-spec.md"
 both="$key"
 readonly both
 
-# The repository the run drives on the fake: PROJECT's default repository, where it has one, since
-# every issue this script writes then resolves to that repository, and otherwise one of this run's
-# own, which the reading section sets as PROJECT's default.
 driven_repo="${default_repo:-acme/verification-$$}"
 readonly driven_repo
 
-# A server reading the harness's fake GitHub asks the fake, not GitHub, whether that repository
-# holds a result's commit, so the fake is given the repository here, once and for the whole run:
-# the head (the one gh named, where PROJECT has a default repository, and this script's own
-# otherwise), the look-alike beside it, and pull request 7 of the root issue, which is what the
-# reading section's results are compared with. A server reading the real GitHub needs
-# no seeding of any kind — it reads the same repository gh did — and a fake-backed run proves
-# this script's fixture and its count rather than a server talking to GitHub.
 if [[ -n "$fake_github_port" ]]; then
   curl -sS -o /dev/null -X PUT -H 'Content-Type: application/json' --data-binary "$(
     jq -cn --arg r "$driven_repo" --arg k "$root" --arg sha "$commit_two" \
@@ -463,7 +320,6 @@ if [[ -n "$fake_github_port" ]]; then
   pass setup "seeded the fake GitHub with $driven_repo, its head $commit_two, $commit_lookalike and pull request 7"
 fi
 
-# --- check: a check's attributes, and the `when` the schema does not know ------------------------
 
 cat >"$work/root-verification.md" <<VERIFICATION
 How $root is proved.
@@ -511,7 +367,6 @@ printf ':::check{#cwhen when="sometimes"}\nA check whose when the schema does no
 refused_document check 'a check with when="sometimes"' "$root" bad-when.md "$work/bad-when.md" \
   INVALID_MARKDOWN 'attribute "when": must be one of before_merge, after_merge, default_branch, got "sometimes"'
 
-# --- pointer: what a `serves` may and may not name -----------------------------------------------
 
 printf ':::check{#cmissing serves="%s#b-nothing"}\nA check serving a block no document holds.\n:::\n' \
   "$root_spec" >"$work/missing-serves.md"
@@ -535,7 +390,6 @@ expect pointer "?to=r2 lists the serves edge from the saved check" \
   "$(jq -cn --arg k "$root" '[["serves", "\($k)/verification-md#c2"]]')" \
   '[.edges[] | select(.kind == "serves") | [.kind, .node.id]]'
 
-# --- coverage-plan: a requirement with a check and no plan task, before any plan document --------
 
 get "/api/v1/issues/$root/coverage"
 want_status 200 coverage-plan "the coverage route answers"
@@ -543,7 +397,6 @@ expect coverage-plan "$root has no plan document yet" false '.has_plan'
 gaps coverage-plan "a requirement with a check and no plan task carries no flag" "$root" \
   '["r3 has no check"]'
 
-# --- plan: a plan task that serves, one that waits on another, and what `needs` may not name -----
 
 cat >"$work/root-plan.md" <<PLAN
 How $root is built.
@@ -594,12 +447,10 @@ refused_document plan "a needs naming a task of another plan" "$root" outside-ne
   "$work/outside-needs.md" INVALID_MARKDOWN \
   "attribute \"needs\" points at $root_plan#b-t1, a block of $root/plan-md; it points only at a block of its own document"
 
-# --- coverage-task: the missing plan task is named once the plan document exists -----------------
 
 gaps coverage-task "a requirement with a check and no plan task is flagged once plan.md exists" \
   "$root" '["r2 has no plan task","r3 has no check","r3 has no plan task"]'
 
-# --- coverage-child: a child's check clears the root's flag, and its deletion brings it back -----
 
 cat >"$work/child-verification.md" <<VERIFICATION
 How $child proves what $root states.
@@ -625,7 +476,6 @@ edit coverage-child "delete the child's check" "$child" verification.md \
 gaps coverage-child "deleting the child's check brings the root's flag back" "$root" \
   '["r2 has no plan task","r3 has no check","r3 has no plan task"]'
 
-# --- move: a requirement's id survives the block moving ------------------------------------------
 
 edit move "move the third requirement above the first" "$root" spec \
   '[{"op":"move","block":"r3","before":"block:r1"}]'
@@ -641,11 +491,7 @@ want_status 200 move "?to=r1 answers after the move"
 expect move "r1 keeps both edges that serve it through the move" 2 \
   '[.edges[] | select(.kind == "serves")] | length'
 
-# --- result: recording one, and the two refusals a result's own fields earn ----------------------
 
-# Dispatch stores the role the recording session holds on the issue it records on, and the reads
-# below print the tester's passes by that role, so this run's session holds the tester role of
-# each issue it records on before its first result there.
 hold_roles result "$root" "tester=$session"
 record result "record a pass for c1" "$root" --check c1 --verdict pass \
   --commit "$commit_one" --surface cli --run "bash e2e/acceptance/verification.sh" \
@@ -672,7 +518,6 @@ refused_result result "a pass counting a skipped case" "$root" \
     '{actor: {kind: "session", id: $s}, check: "c1", role: "tester", verdict: "pass", commit: $c, skipped: 1}')" \
   RESULT_CONTRADICTS 400
 
-# --- closed: the after-merge result a closed issue takes -----------------------------------------
 
 hold_roles closed "$child" "tester=$session"
 close_issue closed "$child"
@@ -690,7 +535,6 @@ send POST "/api/v1/issues/$child/artifacts" "$(document_body "$child" note.md "$
 want_status 409 closed "a document write on the closed issue"
 expect closed "a document write on the closed issue is refused ISSUE_CLOSED" '"ISSUE_CLOSED"' '.code'
 
-# --- approval: the gap a request names, the plan review, and what each refuses --------------------
 
 run approval "request approval of $root's spec" request-approval --issue "$root" \
   --summary "The verification check asks for this spec, which still has a gap."
@@ -737,7 +581,6 @@ want_status 409 approval "an approval request on a plan"
 expect approval "an approval request on a plan is refused PLAN_APPROVED_BY_REVIEW" \
   '"PLAN_APPROVED_BY_REVIEW"' '.code'
 
-# --- review: one request over two documents, and one over the spec alone -------------------------
 
 cat >"$work/both-verification.md" <<VERIFICATION
 How $both is proved.
@@ -787,8 +630,6 @@ else
   h1="$(sha256sum "$work/approved-spec.md" | cut -d' ' -f1)"
   cp "$work/approved-spec.md" "$work/revised-spec.md"
   printf '\nA new line the person has not approved.\n' >>"$work/revised-spec.md"
-  # This upload replaces the spec whole, so it names the token of the version it replaces, through the multipart
-  # form `--path` sends.
   token_of review "$both" spec.md
   upload review "$both" spec.md "$work/revised-spec.md" "$doc_token"
   get "/api/v1/artifacts/$artifact/versions/2"
@@ -826,7 +667,6 @@ else
     '[]' '[.[] | [.state, .kind, .version]]'
 fi
 
-# --- reading: every result of a check, each commit whole, and one the repository does not hold ---
 
 if [[ -z "$fake_github_port" ]]; then
   skip reading "a result at the pull request's head: FAKE_GITHUB_PORT is unset; only a server reading the harness's fake GitHub can be told a pull request's head"
@@ -841,8 +681,6 @@ else
     pass reading "set $driven_repo as $project's default repository"
   fi
 
-  # The incident, driven: a result at a commit that reads like the head, and then the head's
-  # own results, every one of which the read prints.
   record reading "record a pass at the commit that reads like the head" "$root" --check c1 \
     --verdict pass --commit "$commit_lookalike" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the result at the look-alike" \
@@ -855,8 +693,6 @@ else
     --run "bash e2e/acceptance/verification.sh" --observed "the last of the three results" \
     --negative-control "Deleted the check and the flag came back."
   run reading "read the results of $root" results --issue "$root"
-  # The head line counts the open pull requests, and the line under it names pull request 7's
-  # head, all forty characters of it, with when Dispatch learned it and the tester's pass there.
   grep -qxF -- "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: yes, from tester." \
     "$work/out" ||
     fail reading "c1 counts the one open pull request it compares with, and a pass of it standing from the tester" "$(<"$work/out")"
@@ -886,7 +722,6 @@ else
     RESULT_COMMIT_UNKNOWN 400
 fi
 
-# --- close: the issues the run wrote -------------------------------------------------------------
 
 close_issue close "$root"
 close_issue close "$other"

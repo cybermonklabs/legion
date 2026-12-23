@@ -26,11 +26,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// TestMain gives cmdtest ownership of the calloutd binary and its cleanup.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// isolationService is one listed service, with the token of its own test account and a reply
-// prefix its grant subscribes.
 type isolationService struct {
 	entry config.NATSService
 	token string
@@ -44,7 +41,6 @@ type isolationStatic struct {
 	user              testnats.StaticUser
 }
 
-// staticIdentity makes an nkey user beside the callout with grant's allow lists.
 func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permissions) isolationStatic {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -52,23 +48,17 @@ func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permission
 		user: testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe}}
 }
 
-// isolationHub is a three-member hub whose service clients go through the real calloutd process.
-// Its admin and the clients a test watches all connect to member zero, so a flush orders their
-// observations on that server, not on another member's route.
 type isolationHub struct {
 	*hub
 	adminConn *nats.Conn
 	adminUser isolationStatic
 }
 
-// isolationBinary builds calloutd from the Envoy module's root, also under Bazel's runfiles.
 func isolationBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: testcheckout.In(t, "../.."), Target: "./internal/testnats/cmd/calloutd"})
 }
 
-// startIsolationHub starts a hub of its own, writes calloutd's seeds and service tokens, and
-// waits for its ready line. Every directory and process belongs to this test alone.
 func startIsolationHub(t *testing.T, binary string, services []isolationService, static ...isolationStatic) *isolationHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -94,8 +84,6 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	return &isolationHub{hub: &hub{cluster: cluster, js: js, api: conn, admin: js}, adminConn: conn, adminUser: admin}
 }
 
-// applied applies as the admin and waits for the declared copies through authorized clients.
-// hub.applied's routing probe connects anonymously, which a callout hub intentionally refuses.
 func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
 	t.Helper()
 	changes, err := h.apply(t, stores)
@@ -104,7 +92,6 @@ func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcil
 	return changes
 }
 
-// settle waits for each stream's and consumer's copies through the admin's authorized connection.
 func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
@@ -115,7 +102,6 @@ func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	}
 }
 
-// isolationJetStream opens the legacy API with the shared test deadline rather than its default.
 func isolationJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -123,14 +109,11 @@ func isolationJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-// isolationErrors records the server's asynchronous errors without dropping one. Each identity
-// sends one request at a time, so one refused publish has exactly one error to read.
 func isolationErrors() (chan error, nats.Option) {
 	errs := make(chan error, 32)
 	return errs, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err })
 }
 
-// connectIsolationStatic connects once as a static user, with the name and cleanup a test owns.
 func connectIsolationStatic(t *testing.T, url string, identity isolationStatic) (*nats.Conn, <-chan error) {
 	t.Helper()
 	errs, handler := isolationErrors()
@@ -141,7 +124,6 @@ func connectIsolationStatic(t *testing.T, url string, identity isolationStatic) 
 	return conn, errs
 }
 
-// connect connects as this listed service, using the CONNECT user its parsed entry asks for.
 func (s isolationService) connect(t *testing.T, url string) (*nats.Conn, <-chan error) {
 	t.Helper()
 	errs, handler := isolationErrors()
@@ -172,9 +154,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the listed topology service creates every store and the one declared durable,
-// clickhouse-ci. Removing only clickhouse-ci's creates from a static copy of the grant stops the
-// same Apply at that publish.
+// Applying as the topology service creates every declared store and durable. Removing only
+// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
