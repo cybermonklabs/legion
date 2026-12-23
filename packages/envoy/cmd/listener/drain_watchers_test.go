@@ -56,17 +56,19 @@ var listenerKVWatchers = []string{"interest registry", "role claims", "session r
 //     the subscription. nats.go deletes that one once the answer comes and it finds the
 //     subscription closed (nats.go v1.55.0 js.go, resetOrderedConsumer), but in a goroutine nothing
 //     waits for, so a connection closed first leaves it for the server to remove once its interest
-//     is gone. So that row requires no empty bucket, only that End met no consumer gone. Its time
-//     is nats.go's: the replacement comes only from the activity check, which runs every hbcThresh
-//     (2) × the ordered consumer's 5 s idle heartbeat (orderedHeartbeatsInterval, js.go:222-226,
-//     2505-2550) and resets a consumer only once a whole check heard nothing, so 5 to 20 s after
-//     the delete, 10 s in CI. Nothing shortens it: jetstream's KV Watch builds its subscribe
-//     options itself and takes no heartbeat (nats.go v1.55.0 jetstream/kv.go:1335-1348), and the
-//     reset a delivery out of sequence starts at once (js.go, checkOrderedDelivery) cannot be sent
-//     by a client, since nats-server refuses a client's publish whose reply is a JetStream ack
-//     subject ($JS.ACK., nats-server v2.15.1 server/client.go:4467-4471, isReservedReply), the one
-//     reply nats.go reads a delivery's sequences from. So the row waits for the replacements
-//     through testwait, beside the other rows.
+//     is gone. So that row requires no empty bucket, only that End met no consumer gone. The time
+//     of nats.go's own replacement is nats.go's: it comes only from the activity check, which runs
+//     every hbcThresh (2) × the ordered consumer's 5 s idle heartbeat (orderedHeartbeatsInterval,
+//     js.go:222-226, 2505-2550) and resets a consumer only once a whole check heard nothing, so 5
+//     to 20 s after the delete, 10 s in CI; the listener's own, which the row also takes, comes when
+//     it makes its watcher again (awaitReplacedConsumer). Nothing shortens nats.go's: jetstream's
+//     KV Watch builds its subscribe options itself and takes no heartbeat (nats.go v1.55.0
+//     jetstream/kv.go:1335-1348), and the reset a delivery out of sequence starts at once (js.go,
+//     checkOrderedDelivery) cannot be sent by a client, since nats-server refuses a client's
+//     publish whose reply is a JetStream ack subject ($JS.ACK., nats-server v2.15.1
+//     server/client.go:4467-4471, isReservedReply), the one reply nats.go reads a delivery's
+//     sequences from. So the row waits for the replacements through testwait, beside the other
+//     rows.
 //   - Connection reconnecting at the drain: the server stops answering until the listener's
 //     connection reads as lost, which the main client's pings find 2 to 3 s into the freeze
 //     (bus.WithSilentCutDetection), and is then stopped, so the drain runs its hooks on a context
@@ -132,6 +134,10 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			holds := map[string]*testnats.ConsumerHold{}
 			// deleted is each bucket's watcher consumer the replaced row deleted, by bucket.
 			deleted := map[string]string{}
+			// warmUps is how many warm-up lines each bucket's cache watcher had logged when the
+			// replaced row deleted its consumer (awaitReplacedConsumer).
+			warmUps := map[string]int{}
+			everyRecord := func(map[string]any) bool { return true }
 			for _, bucket := range buckets {
 				stream := "KV_" + bucket
 				switch {
@@ -140,6 +146,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				case test.replaced:
 					watcher := cacheWatcherConsumer(t, js, stream)
 					deleted[bucket] = watcher
+					warmUps[bucket] = countRecords(listener, cacheWatcher[bucket]+" cache warm-up", everyRecord)
 					if err := js.DeleteConsumer(t.Context(), stream, watcher); err != nil {
 						t.Fatalf("delete %s's watcher consumer %s: %v", bucket, watcher, err)
 					}
@@ -148,7 +155,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			// Each bucket's replacement is waited for once both are lost, so the waits overlap.
 			if test.replaced {
 				for _, bucket := range buckets {
-					awaitReplacedConsumer(t, js, "KV_"+bucket, deleted[bucket])
+					awaitReplacedConsumer(t, js, listener, "KV_"+bucket, deleted[bucket], cacheWatcher[bucket], warmUps[bucket])
 				}
 			}
 			if test.frozen {
@@ -186,7 +193,6 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 					t.Fatalf("the shutdown logged an error: %s", line)
 				}
 			}
-			everyRecord := func(map[string]any) bool { return true }
 			lostAtDrain, remade := mainConnection(output, instance)
 			leftToServer := 0
 			for _, watcher := range listenerKVWatchers {
@@ -394,16 +400,22 @@ func replacedByNATS(consumer *jetstream.ConsumerInfo) bool {
 	return consumer.Config.DeliverPolicy == jetstream.DeliverByStartSequencePolicy
 }
 
+// watcherConsumer says whether consumer is one a cache watcher of the listener made: it reads
+// values, from each key's last record, where nats.go's replacement starts at a sequence
+// (replacedByNATS) and the interest marker collector's scan, which holds a consumer of its own on
+// the interest bucket while it runs, reads metadata only (store/interest_markers.go, MetaOnly).
+func watcherConsumer(consumer *jetstream.ConsumerInfo) bool {
+	return !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy
+}
+
 // cacheWatcherConsumer is the name of the consumer of the cache's own watcher on stream, read from
-// the consumers' configurations rather than by waiting for the others to end: the watcher reads
-// values, from each key's last record, where the interest marker collector's scan, which holds a
-// consumer of its own on the interest bucket while it runs, reads metadata only
-// (store/interest_markers.go, MetaOnly). It fails unless exactly one consumer reads that way.
+// the consumers' configurations (watcherConsumer) rather than by waiting for the others to end. It
+// fails unless exactly one consumer is a watcher's.
 func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) string {
 	t.Helper()
 	var watchers []string
 	for _, consumer := range streamConsumerInfos(t, js, stream) {
-		if !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy {
+		if watcherConsumer(consumer) {
 			watchers = append(watchers, consumer.Name)
 		}
 	}
@@ -414,31 +426,51 @@ func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) s
 }
 
 // awaitReplacedConsumer waits until a consumer stands on stream in the place of the watcher
-// consumer deleted from it: one nats.go made itself (replacedByNATS), or one the listener's watcher
-// made again, reading values from each key's last record as cacheWatcherConsumer's does, under any
-// name but the deleted one. The listener makes its watcher again, with a consumer of its own, on a
-// reconnect (the reconnect hook's rewatch), on a re-read of its bucket (internal/kvwatch: a read
-// whose stream could not be confirmed, or whose newest records could not be read, is read again)
-// and on a self-health rebuild (cmd/listener/main.go, rebuildListenerDependencies), none of which
-// needs the main connection to have been lost; each stops the previous watcher
-// (internal/kvwatch/kvwatch.go, Watcher.watch, "if previous != nil"). nats.go's heartbeat check
-// then finds the previous watcher's subscription closed and returns (nats.go v1.55.0 js.go:2508,
-// activityCheck), so nats.go replaces nothing, and the listener's consumer is the one End meets.
-// Such a run cannot judge nats.go's reset. In a run where the listener made no watcher again, only
-// nats.go's consumer stands in the deleted one's place, so a broken ordered reset still fails the
-// row. It logs, under -v, which consumer replaced the deleted one.
-func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, stream, deleted string) {
+// consumer deleted from it: one nats.go made itself (replacedByNATS), or one the listener's cache
+// watcher, named watcher, made again under any name but the deleted one (watcherConsumer). The
+// listener makes its watcher again on its own, after a reconnect and also with its connection up,
+// and Watcher.watch then stops the previous watcher (internal/kvwatch/kvwatch.go, "if previous !=
+// nil"), so nats.go's heartbeat check finds its subscription closed and resets nothing (nats.go
+// v1.55.0 js.go:2508, activityCheck): such a run cannot judge nats.go's reset. In a run where the
+// listener made no watcher again, only nats.go's consumer stands in the deleted one's place, so a
+// broken ordered reset still fails the row.
+//
+// The listener's consumer counts only once its watcher stands on it. The server lists a consumer as
+// soon as it is made, before the watch installs it, and a SIGTERM in that gap leaves End the
+// previous watcher, whose consumer the test deleted, so End finds it gone. Every read logs its
+// watcher's warm-up line at its scan's end (internal/kvwatch, logWarmUp), after the install, so the
+// listener's consumer counts once the watcher has logged more warm-up lines than warmUps, its count
+// at the delete.
+//
+// The listing runs on the wait's own context: one that fails before the give-up fails the test at
+// once, and one the give-up ends is the wait's last reading, so a wait that no consumer ends fails
+// as itself, naming what the last listing found. It logs, under -v, which consumer replaced the
+// deleted one.
+func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, stream, deleted, watcher string, warmUps int) {
 	t.Helper()
-	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the watcher's own under a new name", func() (string, bool) {
-		for _, consumer := range streamConsumerInfos(t, js, stream) {
+	ctx := testwait.Context(t)
+	reading := "no listing answered"
+	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the "+watcher+" watcher's own under a new name once the watcher stands on it", func() (string, bool) {
+		installed := countRecords(listener, watcher+" cache warm-up", func(map[string]any) bool { return true }) > warmUps
+		consumers, err := bus.ListConsumers(ctx, js.Conn(), stream)
+		if err != nil {
+			if ctx.Err() != nil {
+				return reading + "; the listing the give-up ended: " + err.Error(), false
+			}
+			t.Fatalf("list %s's consumers: %v", stream, err)
+		}
+		listed := make([]string, 0, len(consumers))
+		for _, consumer := range consumers {
 			switch {
 			case replacedByNATS(consumer):
 				return "nats.go's ordered consumer " + consumer.Name, true
-			case consumer.Name != deleted && !consumer.Config.HeadersOnly && consumer.Config.DeliverPolicy == jetstream.DeliverLastPerSubjectPolicy:
+			case installed && consumer.Name != deleted && watcherConsumer(consumer):
 				return "the watcher's own consumer " + consumer.Name + ", made again by the listener, so this run does not judge nats.go's reset", true
 			}
+			listed = append(listed, consumer.Name+" ("+consumer.Config.DeliverPolicy.String()+", headers only "+strconv.FormatBool(consumer.Config.HeadersOnly)+")")
 		}
-		return "none of nats.go's, and none of the watcher's own under a new name", false
+		reading = "consumers [" + strings.Join(listed, ", ") + "]; the " + watcher + " watcher logged a warm-up since the delete: " + strconv.FormatBool(installed)
+		return reading, false
 	})
 	t.Logf("%s: the deleted watcher consumer %s was replaced by %s", stream, deleted, by)
 }
