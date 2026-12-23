@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -54,6 +55,23 @@ func (l *refusalLog) names(seq uint64) bool {
 		_, refused := attrs["error"].(error)
 		return attrs["stream"] == native.MailboxStream && attrs["seq"] == seq && refused
 	})
+}
+
+// headerValues is the values of header name in the headers of the record that names seq as its
+// sequence, each value its own, and nil where no record names seq or its headers are no header
+// map.
+func (l *refusalLog) headerValues(seq uint64, name string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, attrs := range l.records {
+		if attrs["seq"] != seq {
+			continue
+		}
+		if headers, ok := attrs["headers"].(map[string][]string); ok {
+			return headers[name]
+		}
+	}
+	return nil
 }
 
 // An item of the context's own mailbox that the frame builder refuses, a marker of a kind it does
@@ -124,6 +142,60 @@ func TestAnInheritedItemTheBuilderRefusesEndsTheReadBeforeIt(t *testing.T) {
 	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
 	if !log.names(refused) {
 		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	}
+}
+
+// An item of a predecessor P's mailbox that the frame builder refuses ends the successor's
+// inherited read before it though the item is not for the successor: with P's direct copies at 1
+// to 3 and 5, and at 4 a copy whose origin subject is another session's agent subject, which
+// carries Envoy-Origin-Subject twice with two values, the copies at 1 to 3 go out as frames, the
+// read answers unavailable with its retry interval, no frame of 5 goes out, the successor's
+// progress through P reaches no further than 3, the item counts persisting, and the replica's log
+// line names both values of the header, each its own.
+func TestAnInheritedItemNotForTheSuccessorWithAHeaderTwiceEndsTheReadBeforeIt(t *testing.T) {
+	const (
+		successor   = "ses_link_twice_successor"
+		predecessor = "ses_link_twice_predecessor"
+	)
+	chains := catchuptest.NewChains()
+	log := &refusalLog{}
+	lr := newLinkRig(t, replicaConfig{chain: chains, logger: slog.New(log)}, successor)
+	chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+	lc := lr.scopedContext(successor)
+	mailbox := newContext()
+	var before []uint64
+	for range 3 {
+		before = append(before, lr.linkCopy(predecessor, mailbox, nil))
+	}
+	values := []string{
+		contracts.AgentSubject(catchuptest.CopyProject, "ses_link_twice_first_other"),
+		contracts.AgentSubject(catchuptest.CopyProject, "ses_link_twice_second_other"),
+	}
+	refused := lr.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: predecessor, ContextID: mailbox, OriginSubject: values[0], SecondOriginSubject: values[1]})
+	after := lr.linkCopy(predecessor, mailbox, nil)
+	misses := mailboxMisses(t, lr.a.service)
+	what := fmt.Sprintf("the inherited read of %s's copies %v, the copy at %d with %s twice and the copy at %d", predecessor, before, refused, native.HeaderOriginSubject, after)
+	answer, frames := lc.c.inherit("", nil)
+	if refusal := answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		t.Errorf("%s was answered %s, want unavailable with retry_after_ms %d", what, encoded(answer), listenerwire.CatchupUnavailableRetryAfterMs)
+	}
+	var sent []uint64
+	for _, d := range frames {
+		sent = append(sent, d.frame.Sequence)
+	}
+	if !slices.Equal(sent, before) {
+		t.Errorf("%s sent the frames %v, want %v and none past them", what, sent, before)
+	}
+	last := before[len(before)-1]
+	if progress := lr.r.predecessorProgress(lc.sid, lc.n, predecessor); progress.Progress > last || progress.SentThrough > last {
+		t.Errorf("%s left the successor's progress through %s at %d, sent through %d, want neither past %d", what, predecessor, progress.Progress, progress.SentThrough, last)
+	}
+	requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: 1})
+	if !log.names(refused) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	}
+	if got := log.headerValues(refused, native.HeaderOriginSubject); !slices.Equal(got, values) {
+		t.Errorf("%s logged %s as %q, want both its values, %q", what, native.HeaderOriginSubject, got, values)
 	}
 }
 

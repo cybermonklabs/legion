@@ -73,6 +73,9 @@ type SessionCopy struct {
 	// direct subject under CopyProject. Envoy-Origin-Project is the project fan-out resolves for
 	// it (contracts.SubjectProject), none for a subject of no project.
 	OriginSubject string
+	// SecondOriginSubject is a second Envoy-Origin-Subject value, after OriginSubject's, which
+	// fan-out never writes and the frame builder refuses; empty for none.
+	SecondOriginSubject string
 	// SourceStreamID is the ENVOY_NOTIFICATIONS identity fan-out read the source under,
 	// Envoy-Source-Stream-Id; empty for NotificationsIdentity at the write.
 	SourceStreamID string
@@ -154,6 +157,9 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	}
 	if value := w.predecessorValue(c.Predecessor, c.PredecessorValue); value != "" {
 		header.Set(native.HeaderMailboxPredecessor, value)
+	}
+	if c.SecondOriginSubject != "" {
+		header.Add(native.HeaderOriginSubject, c.SecondOriginSubject)
 	}
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header, Data: c.Data})
 }
