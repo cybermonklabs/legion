@@ -301,6 +301,11 @@ var (
 	// issue. Each is answered again by the same write once the other has landed, so its answer
 	// releases the request key rather than being kept for a repeat under it.
 	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
