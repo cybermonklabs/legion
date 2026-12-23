@@ -18,19 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's start read waits for the GitHub consumer to apply every message the notification
-// stream held at the start (the daemon's awaitGitHubBacklog): GitHubCaughtUp, read against the
-// stream's last sequence then (DispatchTarget), says so once the consumer's ack floor reaches it, or
-// once nothing on its filter subjects waits for it. Three GitHub messages wait at the start. The
-// consumer is behind while they wait, while it holds them delivered and not acknowledged - in their
-// handlers - with nothing else waiting, and while two of them are acknowledged; it is caught up once
-// the third is, though a fourth published since waits. Against a later position past which the
-// stream holds only a Dispatch event, which the GitHub consumer does not take, it is caught up once
-// it has acknowledged the fourth, though its ack floor never reaches that position, and stays
-// caught up while a sixth GitHub message, published after that position, is delivered and naked
-// for a retry: that message holds the ack floor below the position, but nothing at or before it
-// waits. Against the position after the sixth, the same naked message is one the start read waits
-// for, so the consumer is behind.
 func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
