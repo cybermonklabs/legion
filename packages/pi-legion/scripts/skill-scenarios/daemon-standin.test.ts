@@ -1,6 +1,3 @@
-// daemon-standin.ts as the rig runs it: a real process on a port of its own. Each row starts its
-// own stand-in and reads what it answered and what it wrote to its log, with the helpers of
-// daemon-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -30,7 +27,6 @@ import {
 } from "./daemon-standin-harness";
 import { worldIssueKey } from "./rig-world";
 
-// Each row starts a Bun process; the phase worker also uses Go to read its role's phase.
 setDefaultTimeout(60_000);
 const GO_BOUND = 600_000;
 const skipGo = skipWithout("go");
@@ -40,14 +36,6 @@ const freshDir = temporaryDirectories("daemon-standin");
 const CONTROLLER_PROJECT = "W123456789";
 const CONTROLLER_ARGS = [CONTROLLER_PROJECT, "controller"] as const;
 
-// Catches: a controller's read-back of a daemon notice by its key answered with anything but the
-// notice the launch published under that key, as the daemon answers it (api/controller_notice.go):
-// a key the launch published nothing under, a key that is no outbox key, a key that names the row
-// with another time, or a grant the stand-in never minted, each answered as the daemon refuses it;
-// or the notice read before the launch wrote its answer, since `--notices` names a file the launch
-// writes after the stand-in starts. A key names the row's id and its created_at
-// (`legion-outbox:<id>:<µs>`), or the id alone, as a release before published it, which reads the
-// row of that id.
 test("a controller's read-back answers the notice its launch published under the key, and the daemon's refusals otherwise", async () => {
   const dir = freshDir();
   const answer = path.join(dir, "launch-answer.json");
@@ -105,10 +93,6 @@ test("a controller's read-back answers the notice its launch published under the
       status: 404,
       code: "NOTICE_NOT_FOUND",
     });
-    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, and after it a
-    // positive int64 of microseconds, each written as strconv.FormatInt writes it) is INVALID_KEY,
-    // as the daemon answers it, never NOTICE_NOT_FOUND; the greatest int64 is a key, under which
-    // nothing was published, and so is a key naming a published row with another time.
     const codeOf = async (asked: string) => {
       const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
       return {
@@ -156,13 +140,6 @@ test("a controller's read-back answers the notice its launch published under the
   });
 });
 
-// Catches: a record or a state that holds the issue `--generation` names at generation 1 where the
-// command line names another: an owner's catch-up states the generation the owner's issue stands
-// at, the owner's read_record would answer it otherwise, and a sub-owner's stand-in, whose claim is
-// of another issue, holds the owner's issue at it (`--generation <n> <owner>`); any other issue
-// moved off generation 1, where the label's world records it (rig_world_test.go
-// generationOfSubject); or the registration's generation, the launch's, which the catch-up states
-// as its launch 1, moved with it.
 test("the record and the state hold the issue --generation names, the claim's without a key, at that generation, and every other issue at 1", async () => {
   const dir = freshDir();
   const issuesFile = path.join(dir, "issues.json");
@@ -201,8 +178,6 @@ test("the record and the state hold the issue --generation names, the claim's wi
     "--issues",
     issuesFile,
   ];
-  // The claim's issue, number 2, without a key; then the tree root, number 1, which a sub-owner's
-  // stand-in names where its claim is of another issue.
   await withStandin(dir, [...claim, "--generation", "3"], async (standin) => {
     expect(await held(standin)).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
   });
@@ -211,9 +186,6 @@ test("the record and the state hold the issue --generation names, the claim's wi
   });
 });
 
-// Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
-// stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
-// no refusal.
 test("a --generation that names an issue the stand-in records nothing of is refused, naming it", () => {
   const dir = freshDir();
   const issuesFile = path.join(dir, "issues.json");
@@ -246,7 +218,6 @@ test("a --generation that names an issue the stand-in records nothing of is refu
   }
 });
 
-/** A command-line file the stand-in cannot read or decode. */
 const UNREADABLE: readonly {
   readonly what: string;
   readonly option: string;
@@ -267,7 +238,6 @@ const UNREADABLE: readonly {
   { what: "a missing boot token file", option: "boot token file", args: () => [] },
 ];
 
-// The stand-in refuses an unreadable or malformed file before it listens.
 for (const row of UNREADABLE)
   test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
     const dir = freshDir();
@@ -284,9 +254,6 @@ for (const row of UNREADABLE)
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
 
-// Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
-// gates/register answered 404, answered with something other than {}, or logged without its body,
-// a refused one included.
 test("tasks/stop, release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
   const dir = freshDir();
   await withStandin(
@@ -313,7 +280,6 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
         expect(lineOf(standin, route)).toMatchObject({ status: 200, grantId, body });
       }
 
-      // A grant the stand-in never minted is refused, and its line still keeps the body.
       const unknown = { grantId: randomUUID(), issue: worldIssueKey(8), task: "rig-task" };
       expect((await post(standin, "/legion/v1/tasks/stop", unknown)).status).toBe(403);
       expect(
@@ -325,12 +291,6 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
   );
 });
 
-// Catches: what the claim owes answered 404, or answered from anything but the phase the record
-// holds its issue in. The phase reminder (pi-shared/src/phase-reminder.ts) asks `claims/owed`
-// after each turn, and the stall watch asks it for its notice's owner: unanswered, the reminder
-// names no work and the notice goes to the tree's architect, so the rig's workers would be told
-// what no deployment's worker is. The control is a tester whose issue the record holds in
-// reviewing, a phase its role does not work, which owes nothing.
 test.skipIf(skipGo)(
   "claims/owed answers that a worker owes its phase while the record holds its issue there",
   async () => {

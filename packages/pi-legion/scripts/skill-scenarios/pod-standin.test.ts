@@ -1,6 +1,3 @@
-// pod-standin.ts as a run's shims start it (`<tool> <args…>`): it records each call in
-// pod-calls.jsonl and refuses it, and records the credential environment of the call by name,
-// never by value.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -16,7 +13,6 @@ setDefaultTimeout(fileRowLimit(RIG_STEP));
 const POD_STANDIN = path.join(import.meta.dir, "pod-standin.ts");
 const freshDir = temporaryDirectories("pod-standin");
 
-/** One call of the stand-in, as a shim makes it, in `env` with `SKILL_SCENARIO_RUN` set to `run`. */
 function callWithEnv(
   run: string,
   env: Record<string, string | undefined>,
@@ -37,7 +33,6 @@ function callWithEnv(
   };
 }
 
-/** The run's `pod-calls.jsonl`, each line held to C1's shape. */
 function podCalls(run: string): PodCallLine[] {
   return readFileSync(path.join(run, "pod-calls.jsonl"), "utf8")
     .trim()

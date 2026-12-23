@@ -1,6 +1,3 @@
-// What the tests of daemon-standin.ts share: starting it as the rig runs it, on a port of its
-// own, and reading what it answered and logged; its claim and grant; and a planted label checkout.
-// It holds no state: each test file keeps its own directories.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -19,13 +16,9 @@ import { RIG_WORLD } from "./rig-world";
 import { StandinLogLine } from "./scored-runs-contracts";
 
 const STANDIN = path.join(import.meta.dir, "daemon-standin.ts");
-/** The contract this checkout's plugin speaks, as the stand-in computes it without `--label`. */
 export const OWN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
-/** A Legion project token: lower-case letters and digits (`isLegionProjectToken`). */
 export const PROJECT = "skillsstandin";
-/** The repository and default branch the stand-in's state puts every issue on: its seventh and
- *  eighth words, the rig's world (rig-world.json), which the pane's addressing reads too. */
 const REPOSITORY = RIG_WORLD.repository;
 const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
 export const REPO = [REPOSITORY, DEFAULT_BRANCH] as const;
@@ -37,8 +30,6 @@ export interface Standin {
   readonly process: Subprocess;
 }
 
-/** Waits for the stand-in's `listening on` line and answers its URL, or throws with its stderr
- *  when it exits first. */
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
@@ -59,8 +50,6 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts daemon-standin.ts on a port the kernel picks, with a boot token file of its own, and
- *  runs `body` with it; the process is stopped when `body` ends. */
 export async function withStandin(
   dir: string,
   args: readonly string[],
@@ -84,8 +73,6 @@ export async function withStandin(
   }
 }
 
-/** The stand-in's exit and stderr for a command line it must refuse before it listens, with `boot`
- *  as its boot token file, else a fresh one that holds a token. */
 export function refused(
   dir: string,
   args: readonly string[],
@@ -108,7 +95,6 @@ export function post(standin: Standin, route: string, body: unknown): Promise<Re
   });
 }
 
-/** Every line of the stand-in's log, each held to C3's shape. */
 export function logLines(standin: Standin): StandinLogLine[] {
   return readFileSync(standin.log, "utf8")
     .trim()
@@ -116,7 +102,6 @@ export function logLines(standin: Standin): StandinLogLine[] {
     .map((line) => StandinLogLine.parse(JSON.parse(line)));
 }
 
-/** The one log line of `route`, which the row made one request to. */
 export function lineOf(standin: Standin, route: string): StandinLogLine {
   const [line, ...others] = logLines(standin).filter((each) => each.path === route);
   expect(others).toHaveLength(0);
@@ -132,12 +117,10 @@ async function registrationBody(standin: Standin): Promise<unknown> {
   return response.json();
 }
 
-/** The tree claim the stand-in registers for the boot token. */
 export async function register(standin: Standin): Promise<LegionRegistration> {
   return LegionRegisterResponse.parse(await registrationBody(standin));
 }
 
-/** The project's controller claim, which carries neither tree field. */
 export async function registerController(standin: Standin): Promise<LegionControllerRegistration> {
   const raw = await registrationBody(standin);
   expect(raw).not.toHaveProperty("tree");
@@ -147,7 +130,6 @@ export async function registerController(standin: Standin): Promise<LegionContro
 
 export const SESSION = "rig-session-1";
 
-/** A grant of the claim, as the `legion` tool mints one before each daemon call. */
 export async function grant(
   standin: Standin,
   claim: LegionRegistration | LegionControllerRegistration
@@ -161,18 +143,6 @@ export async function grant(
   return LegionGrantResponse.parse(await response.json()).grantId;
 }
 
-/** A label checkout with the parts the stand-in reads: its plugin's `package.json`, which states
- *  its contract as a number, or, given `released` and `entries`, states none and leaves it to the
- *  checkout's frozen list and its count of entry fixtures (one file beside them is no entry); and a
- *  stub of the entry at the path the rig calls it by. With `planted-feature-answers.json` beside it,
- *  the stub logs each request to `feature-requests.jsonl` and answers the feature reader
- *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
- *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
- *  the file's `roles` is true; a `launch` of a sub-owner's claim it refuses as an unknown field
- *  `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt of the
- *  role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
- *  `Write the parts of task <task>.`, and fails naming the role where the map holds no prompt of
- *  it. */
 export function plantLabel(
   dir: string,
   contract: number | { readonly released: readonly number[]; readonly entries: number }

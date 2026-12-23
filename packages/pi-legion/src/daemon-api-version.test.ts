@@ -7,13 +7,6 @@ function json(relative: string): unknown {
   return JSON.parse(readFileSync(path.resolve(import.meta.dir, relative), "utf8"));
 }
 
-// The daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) holds the installed
-// manifest's `legion.daemonApiVersion` to its `DaemonAPIVersion()`, L plus its count of entries.
-// The committed manifest names no number: every pack writes the tree's, L, the greatest number of
-// `released-contracts.json`, plus the count of entry fixtures (`<14-digit id>_<slug>.json`), one
-// for each entry the daemon registers (`TestEveryEntryHasOneFixture`). So a contract change is one
-// entry, and neither side is bumped by hand. Run from this checkout, the plugin speaks that same
-// number.
 test("package.json names no daemon API contract, and the plugin speaks this tree's", () => {
   const manifest = json("../package.json") as PluginManifest;
   expect(manifest.legion?.daemonApiVersion).toBeUndefined();

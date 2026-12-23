@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# Harness for dispatch-stack-rows-check.py, the check of //packages/pi-legion:bun_test, over Bun
-# JUnit reports this harness writes, each holding the check's rows (its --list) as a case says, each
-# in its own file's suite, beside an unrelated test of each such file and a test of another file
-# inside a describe:
-#   one skipped      in CI the check fails, naming that row and no other; outside CI it passes and
-#                    names the row as skipped;
-#   one to do        in CI a test.todo row fails as a row that did not run;
-#   one absent       the check fails naming the row, in CI and outside it;
-#   one elsewhere    the row's name in another file is no row: the row is absent;
-#   one twice        a row written twice fails, naming it;
-#   one failed       a failed row fails, outside CI too;
-#   unreadable       no report, a report that is not XML, and a root that is not <testsuites> exit 2;
-# and through bazel/bun/runner.sh --junit --check, with a stand-in command that writes the report:
-#   runner skipped   the command passes and the check fails: the test fails with the check's status,
-#                    naming the check and the row;
-#   runner fails     the command fails: the test fails with the command's status, and the check
-#                    never runs;
-#
-# Run from anywhere: bash packages/pi-legion/scripts/dispatch-stack-rows-check.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -44,9 +25,6 @@ trap 'rm -rf "$work"' EXIT
 
 mapfile -t rows < <("$check_py" --list | cut -f2)
 
-# report <path> <outcome of row 1> ... <outcome of row 4>: a Bun JUnit report, each outcome one of
-# pass, skip, todo, fail, absent, twice (two passing entries) and elsewhere (a passing entry in
-# another file).
 report() {
   python3 - "$check_py" "$@" <<'PY'
 import subprocess, sys, xml.etree.ElementTree as ET
@@ -90,8 +68,6 @@ ET.ElementTree(root).write(path, encoding="UTF-8", xml_declaration=True)
 PY
 }
 
-# run <name> <CI value, or - for unset> <command>...: the command's stderr in out, its status in
-# status.
 run() {
   local name=$1 ci=$2
   shift 2
@@ -160,15 +136,11 @@ printf '<testsuite name="x"/>\n' > "$work/root.xml"
 run root true "$check_py" "$work/root.xml"
 check "a root that is not <testsuites> exits 2" "$(is "$status:$(contains "$out" "not Bun's <testsuites>")" 2:true)"
 
-# The runner's runfiles: the check at its runfiles path, as $(rlocationpath) names it, and a Bun
-# that is never run. The stand-in command copies $REPORT to the --reporter-outfile the runner
-# appends, then exits $COMMAND_STATUS.
 runfiles=$work/runfiles
 mkdir -p "$runfiles/_main/packages/pi-legion/scripts"
 cp "$check_py" "$runfiles/_main/packages/pi-legion/scripts/"
 : > "$runfiles/bun"
 standin='cp "$REPORT" "${1#--reporter-outfile=}"; echo "stand-in ran"; exit "${COMMAND_STATUS:-0}"'
-# run_runner <name> <command status>: run the dispatch check over the skipped-row report.
 run_runner() {
   local name=$1 command_status=$2
   mkdir -p "$work/$name.tmp"

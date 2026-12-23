@@ -17,9 +17,6 @@ const asOf = `as_of=${encodeURIComponent(at)}`;
 const issue = { key: "DEMO-21", title: "Plan DEMO-21", referenced_by_count: 7, children: [] };
 const missing = { error: "issue DEMO-9 not found", code: "ISSUE_NOT_FOUND" };
 
-/** A stand-in of three captured reads (an issue, a missing issue's 404, the issue's comments)
- *  whose served Dispatch reads `referenced_by_count` or not (`issueReadCounts`), its read log's
- *  directory, and a GET of it that gives the status, the cut header and the JSON body. */
 async function standIn(issueReadCounts: boolean) {
   const directory = fresh();
   const json = (route: string, status: number, body: unknown) => ({
@@ -62,11 +59,6 @@ async function standIn(issueReadCounts: boolean) {
 
 const INVALID_VALUES = ["all", "", "none&referenced_by_count=none"];
 
-// Catches a stand-in that answers the dispatch CLI's issue read (DispatchClient.getIssue sends
-// referenced_by_count=none) as not captured, so every `dispatch read`, `doc-read` and
-// `issue-update` of a replayed turn fails, or that answers it as a Dispatch that reads the member
-// does where the served one, older than issueReadCountsBacklinks, ignores it: a null count, or a
-// refusal of a value that Dispatch never read. The row below is its control.
 test("where the served Dispatch ignores referenced_by_count, the stand-in answers an issue read that names it as the captured read, whatever its value", async () => {
   const { get, logged } = await standIn(false);
   const captured = { status: 200, cut: at, body: issue };
@@ -91,9 +83,6 @@ test("where the served Dispatch ignores referenced_by_count, the stand-in answer
   ]);
 });
 
-// Catches a stand-in that answers the CLI's issue read as not captured, or, where the served
-// Dispatch declares issueReadCountsBacklinks, with the captured count rather than null, or takes a
-// value that Dispatch refuses 400 INVALID_QUERY. The row above is its control.
 test("where the served Dispatch reads referenced_by_count, the stand-in answers none with a null count and refuses any other value 400 INVALID_QUERY", async () => {
   const { get, logged } = await standIn(true);
   const uncounted = { ...issue, referenced_by_count: null };

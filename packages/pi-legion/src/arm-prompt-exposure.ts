@@ -79,7 +79,6 @@ export class TrialPromptLineage {
       )
         return;
       const resolved = this.#resolve(request.sessionID);
-      // A different registered roster must not win the reply race with an empty answer.
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -186,7 +185,6 @@ export class TrialPromptLineage {
   }
 }
 
-// Agent Registry is process-wide, including nested Task sessions whose plugins load independently.
 const lineageKey = Symbol.for("@legion/pi-legion/authenticated-trial-prompts");
 const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
@@ -209,7 +207,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** A previously prepared Legion policy can survive in a provider prefix after process restart. */
 export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   return entries.some((entry) => {
     const row = recordOf(entry);
@@ -228,7 +225,6 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
-/** Intent deduplicates only on the active branch that may retain the prepared policy. */
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
   return entries.some((entry) => {
     const row = recordOf(entry);

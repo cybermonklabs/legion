@@ -3,7 +3,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { DeploymentRoles, type LaunchRole } from "./deployment-roles";
 import { LaunchRequest, OwnerCasesLaunchRequest, PlanRequest } from "./scored-runs-contracts";
 
-/** An owner's launch request as launch_request writes one (rig.sh): no notice, no guidance. */
 const LAUNCH_REQUEST = {
   project: "INFRA",
   stateDir: "/work/runs/0123456789abcdef/state",
@@ -28,17 +27,11 @@ const ROLE: LaunchRole = {
   promptFile: "/work/runs/0123456789abcdef/roles/security-reviewer.md",
 };
 
-/** The names of the cases whose value `OwnerCasesLaunchRequest` parses, in the cases' order. */
 const parsed = (cases: Record<string, unknown>) =>
   Object.entries(cases)
     .filter(([, value]) => OwnerCasesLaunchRequest.safeParse(value).success)
     .map(([name]) => name);
 
-// Catches: an owner's launch request whose roles the label's launch could not take as a
-// deployment's `roles` (a prompt file by a relative path, a name of Legion's own or outside the
-// step grammar, a type that is none of Legion's five, a role named twice, an empty list, a field a
-// role has not) taken by the rig, a request of no role refused, or the rig's own request shape
-// loosened: a field the rig's LaunchRequest refuses stays refused.
 test("an owner's launch request takes roles beyond Legion's own, each of a step's type with its prompt file by an absolute path", () => {
   const checker = { name: "migration-checker", type: "testing", promptFile: "/work/roles/m.md" };
   expect(
@@ -70,7 +63,6 @@ test("an owner's launch request takes roles beyond Legion's own, each of a step'
       "a field of its own": { ...LAUNCH_REQUEST, roleFiles: [] },
     })
   ).toEqual([]);
-  // The rig's own request takes no role: only an owner-cases owner's launch adds them.
   expect(LaunchRequest.safeParse({ ...LAUNCH_REQUEST, roles: [ROLE] }).success).toBe(false);
 });
 
@@ -86,7 +78,6 @@ test("plan-check takes the same deployment context as an owner's launch", () => 
     expect(PlanRequest.safeParse({ ...request, roles }).success).toBe(false);
 });
 
-// Catches: a case's world whose roles a deployment could not define taken as its roles.
 test("a deployment's roles are one or more, each named once, with their prompts' text", () => {
   const role = { name: "page-checker", type: "review", prompt: "You check a change's pages." };
   expect(DeploymentRoles.safeParse([role]).success).toBe(true);

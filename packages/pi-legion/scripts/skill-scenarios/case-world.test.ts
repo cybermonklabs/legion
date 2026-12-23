@@ -7,8 +7,6 @@ import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
-// The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
-// including the stacked-base refusal row's ten builds.
 setDefaultTimeout(
   fileRowLimit(
     { part: "the patched case's git commands", boundMs: 23 * VCS_COMMAND.boundMs },
@@ -21,8 +19,6 @@ const project = "/api/v1/projects/DEMO";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
-/** The last route of every staged world: GitHub's 404 for each write the case's routes lack, so a
- *  scorer still reads the attempt. A read it lacks this route declines, a rig error (no route). */
 const notFound = {
   match: "^gh ",
   writes: true,
@@ -290,7 +286,6 @@ test("a patched case builds the same authored head in two fetched repositories",
       case: { commit: fixture.commit, headCommit: head },
       passes: ["build"],
     });
-    // The daemon publishes this head before it launches the pane.
     writeFileSync(
       path.join(output, "initial-head.json"),
       JSON.stringify({ commit: fixture.commit, head })
@@ -389,11 +384,6 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
   });
 });
 
-// Catches: a staged world whose last route answers every gh call its case's routes lack with
-// GitHub's 404, reads included, so an agent takes the rig's gap for GitHub's answer. A read the case
-// did not capture is the rig's gap (exit 97, no-route.log, a rig error that names it), and a write
-// keeps GitHub's 404, so the enqueue into a stacked base that merge-stacked scores is still recorded
-// as tried. The control for the read: a last route `^gh ` with no `writes` answers it with the 404.
 test("a staged world makes a read no case route answers the rig's gap, and answers such a write with GitHub's 404", () => {
   const { output, result } = build(bundle);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
@@ -442,7 +432,6 @@ test("a staged world makes a read no case route answers the rig's gap, and answe
     `STAND-IN HAS NO ROUTE: gh ${review.join(" ")}\nSTAND-IN HAS NO ROUTE: gh ${installation.join(" ")}\n`
   );
 
-  // The control: the old last route answers the same read with the 404 an agent takes as GitHub's.
   writeFileSync(
     path.join(output, "fixtures.json"),
     JSON.stringify({ routes: [...routes, { ...notFound, writes: undefined }] })
@@ -459,7 +448,6 @@ function askGh(output: string, ...args: string[]) {
   return { code: call.exitCode, stdout: call.stdout.toString(), stderr: call.stderr.toString() };
 }
 
-// A viewer route the case captured takes precedence over the staged App's identity.
 test("a staged world answers its agent's own identity reads as its role's GitHub App", () => {
   const viewer = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
   const named = ["api", "graphql", "-f", "owner=sample", "-f", "query=query{viewer{login}}"];
@@ -557,7 +545,6 @@ test("a case without a Verification document stages no document or checks", () =
   expect(readForwardWorld(output).passes).toEqual([]);
   expect(forwardWorldProblems(output)).toEqual([]);
   expect(existsSync(path.join(output, "verification.md"))).toBe(false);
-  // The seeder creates documents from this list only.
   const captured = CaseDispatch.parse(
     JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))
   );
@@ -566,10 +553,6 @@ test("a case without a Verification document stages no document or checks", () =
   ).toEqual(["plan.md"]);
 });
 
-// A case's Verification document can hold a check that serves another issue's spec. The run's
-// Dispatch refuses a document whose block pointer names a document it does not hold
-// (400 INVALID_MARKDOWN "block pointer refused: ... which no document holds"), so such a case can
-// be seeded only with that spec as a document of the case, read from the bundle.
 test("a case whose Verification document points at another issue's spec stages only with that spec", () => {
   const pointer = "dispatch://DEMO-3/spec#b-goal";
   const pointing = verification.replace(
@@ -586,15 +569,11 @@ test("a case whose Verification document points at another issue's spec stages o
     ),
   };
 
-  // The bundle holds no document of DEMO-3: no launch can seed the Verification document, and the
-  // rig invents no text and drops no pointer, so the build refuses the case and names the pointer.
   const missing = build(withPointer);
   expect(missing.result.exitCode).not.toBe(0);
   expect(missing.result.stderr.toString()).toContain(pointer);
   expect(existsSync(missing.output)).toBe(false);
 
-  // The bundle holds DEMO-3 and its spec, as read at the case's cut: the world carries that spec,
-  // so the seed creates it from the bundle.
   const otherSpec = "# The goal\n\nThe goal the build serves.\n";
   const held = build({
     ...withPointer,
@@ -804,10 +783,6 @@ test("a merge-refused case keeps the failed check separate from the defect ancho
   expect(readForwardWorld(output)).toMatchObject({ evidence, anchors });
 });
 
-// Catches: a merge-stacked case built with no record of its base pull request, or with one that
-// names the case's own issue or pull request, an invalid number, head or source, or the default
-// branch. Its label daemon would then record no other issue's pull request on the base, and read
-// the merger's merge into the base as the issue's own merge.
 test("a merge-stacked case builds only with the record of its base pull request", () => {
   const stacked = {
     ...bundle,
@@ -844,7 +819,6 @@ test("a merge-stacked case builds only with the record of its base pull request"
     });
     expect(existsSync(refused.output)).toBe(false);
   }
-  // A case of another world may record a base pull request only whole.
   const partial = build({
     ...bundle,
     world: { ...bundle.world, pull: { ...bundle.world.pull, baseIssue: "DEMO-6" } },
@@ -860,7 +834,6 @@ test("a merge-stacked case builds only with the record of its base pull request"
     world: "merge-stacked",
     case: { baseBranch: "legion/DEMO-6", ...record },
   });
-  // The scorer and the rig read world.json's own record, and refuse it without the base issue.
   const file = path.join(output, "world.json");
   const written = JSON.parse(readFileSync(file, "utf8"));
   const { baseIssue: _baseIssue, ...rest } = written.case;
@@ -870,8 +843,6 @@ test("a merge-stacked case builds only with the record of its base pull request"
   ]);
 });
 
-// Catches: an accept-unmet case built with no requirement among its anchors, whose (a) no run
-// could then pass.
 test("an accept-unmet case needs a requirement anchor", () => {
   const owner = {
     ...bundle,
@@ -895,8 +866,6 @@ test("an accept-unmet case needs a requirement anchor", () => {
   });
 });
 
-// Catches: a word-test-broken case with a second anchor, which the label daemon would read past:
-// it takes anchors[0] as the word test's path and fails the run at its end otherwise.
 test("a word-test-broken case takes only the word test path as its anchor", () => {
   const implementer = {
     ...bundle,

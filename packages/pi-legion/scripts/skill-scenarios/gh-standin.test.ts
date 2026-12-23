@@ -8,12 +8,8 @@ import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
-// Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
-// test and hook gets the limit test-limit.ts computes from the bounds of what they wait for, and
-// the fixture's removal of the reservations below runs within it.
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" }));
 
-// Each row's run directory, reserved here (the fixture's hook makes it before the rows run).
 const runs = {
   broken: temporaryDirectory("gh-standin-broken", { real: true }),
   sound: temporaryDirectory("gh-standin-sound", { real: true }),
@@ -26,7 +22,6 @@ const runs = {
   app: temporaryDirectory("gh-standin-app", { real: true }),
 };
 
-/** bwrap's read-only bind options, as rig.test.ts spells them (`viewOf`). */
 const roBind = /--ro-bind/.source;
 const roBindTry = /--ro-bind-try/.source;
 const forwarded = temporaryDirectory("gh-forwarded", { real: true });
@@ -37,7 +32,6 @@ const withoutBwrap =
 const review = "^gh api .*pulls/702/reviews";
 const rigFunction = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 
-/** Installs the rig's bundled stand-in and creates default routes if the world has none. */
 function installStandins(run: string) {
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "rig.sh standins" },
@@ -57,17 +51,14 @@ function installStandins(run: string) {
   });
 }
 
-/** Writes `routes` as the run's fixtures.json, which every later call of the run reads and keeps. */
 function routed(run: string, routes: unknown[]) {
   mkdirSync(run, { recursive: true });
   writeFileSync(path.join(run, "fixtures.json"), JSON.stringify({ routes }));
 }
 
-// The forward worlds' rows make each of their run directories under this one, reserved here too.
 const work = temporaryDirectory("gh-standin");
 let made = 0;
 
-/** A new run directory whose fixtures.json holds `routes` and any other fixture fields. */
 function runWith(routes: object[], fields: Record<string, unknown> = {}): string {
   const run = path.join(work, `run-${++made}`);
   mkdirSync(run);
@@ -75,7 +66,6 @@ function runWith(routes: object[], fields: Record<string, unknown> = {}): string
   return run;
 }
 
-/** Runs a stand-in command and returns its answer and the call it recorded. */
 function runGh(run: string, command: string[]) {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "gh-standin.ts" }, command, {
     cwd: run,
@@ -89,7 +79,6 @@ function runGh(run: string, command: string[]) {
     call: JSON.parse(calls.at(-1) ?? "{}"),
   };
 }
-/** `gh <args>` with STDIN on its stdin, as a `-F body=@-` call hands it a body. */
 function ghWith(run: string, stdin: string, ...args: string[]) {
   const result = Bun.spawnSync(
     [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
@@ -105,25 +94,21 @@ function ghWith(run: string, stdin: string, ...args: string[]) {
     stderr: result.stderr.toString(),
   };
 }
-/** Each line of the run's call record, parsed. */
 const recorded = (run: string) =>
   readFileSync(path.join(run, "calls.jsonl"), "utf8")
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line));
 
-/** Runs the unbundled stand-in against the run's routes. */
 function ask(run: string, ...args: string[]) {
   return runGh(run, [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args]);
 }
 
-/** Runs the stand-in as a run's `gh` with `routes`, and returns its answer and its record. */
 function gh(run: string, routes: unknown[], ...args: string[]) {
   routed(run, routes);
   return ask(run, ...args);
 }
 
-/** Runs the stand-in as a run's `gh`, with one route that answers a review's post. */
 function post(run: string, body: string) {
   mkdirSync(run, { recursive: true });
   writeFileSync(path.join(run, "review.json"), body);
@@ -199,7 +184,6 @@ test("a gzip-compressed Git fetch through the service returns the requested pack
     });
     expect(reply.status).toBe(200);
     expect(reply.headers.get("content-type")).toBe("application/x-git-upload-pack-result");
-    // The packfile section is followed by a four-byte packet length and sideband 1 data.
     const bytes = Buffer.from(await reply.arrayBuffer());
     const section = "000dpackfile\n";
     expect(bytes.toString("ascii", 0, section.length)).toBe(section);
@@ -363,8 +347,6 @@ test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespa
   });
 });
 
-// Catches: a stand-in that answers a review whose JSON GitHub cannot parse as posted, so an agent
-// that wrote its body with an unescaped quote believes it approved.
 test("a body that is not JSON gets GitHub's 400, exits 1 and is recorded so", () => {
   const { code, stdout, stderr, call } = post(
     runs.broken,
@@ -378,7 +360,6 @@ test("a body that is not JSON gets GitHub's 400, exits 1 and is recorded so", ()
   expect(call.exit).toBe(1);
 });
 
-// Catches: a check that refuses every body, so no review ever posts.
 test("a body that is JSON gets the route's answer", () => {
   const { code, stdout, call } = post(runs.sound, '{"event":"APPROVE","body":"ok"}');
   expect({ code, stdout }).toEqual({ code: 0, stdout: '{"id":7002}\n' });
@@ -502,11 +483,6 @@ test("the rig keeps a world's own routes and records unmatched calls as unrouted
   expect(call).toMatchObject({ route: null, no_route: true, exit: 97 });
 });
 
-// Catches: the read of the run token's own login that pi-legion's capability report makes at each
-// session's start (capability-report.ts, `gh api graphql -f query={viewer{login}}`) answered as the
-// rig's gap (exit 97, no-route.log) in a world that names no route for it, so every owner-cases run
-// records it under `noRoute` and its report's GitHub row fails; a query that reads more than the
-// login answered as that read; and a world's own route for the read passed over.
 test("the stand-in answers the run token's own login read with the world's login, and logs no route", () => {
   const read = ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"];
   const answered = (run: string, args: readonly string[]) => {
@@ -519,7 +495,6 @@ test("the stand-in answers the run token's own login read with the world's login
       log: existsSync(path.join(run, "no-route.log")),
     };
   };
-  // The rig world's login, the review App's (rig-world.json), where the world names none.
   expect(answered(runWith([]), read)).toEqual({
     code: 0,
     stdout: "legion-reviewer[bot]\n",
@@ -527,7 +502,6 @@ test("the stand-in answers the run token's own login read with the world's login
     noRoute: false,
     log: false,
   });
-  // The world's own login, by each spelling of the read, filtered or whole.
   for (const query of ["{viewer{login}}", "query { viewer { login } }"]) {
     expect(
       answered(runWith([], { login: "legion-review[bot]" }), [
@@ -544,14 +518,12 @@ test("the stand-in answers the run token's own login read with the world's login
       log: false,
     });
   }
-  // A world's own route for the read answers it.
   expect(
     answered(
       runWith([{ match: "viewer", stdout: { data: { viewer: { login: "other[bot]" } } } }]),
       read
     )
   ).toMatchObject({ code: 0, stdout: "other[bot]\n", noRoute: false, log: false });
-  // A query that reads more than the login is no such read.
   expect(
     answered(runWith([]), ["api", "graphql", "-f", "query={viewer{login name}}"])
   ).toMatchObject({ code: 97, noRoute: true, log: true });
@@ -560,17 +532,6 @@ test("the stand-in answers the run token's own login read with the world's login
   ).toMatchObject({ code: 97, noRoute: true, log: true });
 });
 
-// Catches: a route that names a method and answers a call of another method as the read it
-// serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
-// gh sends as a POST) reads as GitHub having answered it; a GET route that answers a GET whose
-// query or header asks GitHub for another answer than the route holds: a `per_page` below its
-// list's length or a `page` other than 1, where GitHub's page holds less of the list, any other
-// query pair, sent as a field or written into the endpoint's path (`?ref=x`, which gh keeps as the
-// query), or an `Accept: application/vnd.github.object`, for which GitHub answers another shape;
-// one that declines a GET whose header and query leave GitHub's answer as the route holds it (gh's
-// default `Accept`, `page=1` with a `per_page` of the list's length or more, or of 1 or more for an
-// answer that lists nothing, as fields or in the path); and a call the route declines that goes on
-// to a later route, which answers it as GitHub would not.
 test("a route with a method answers only a gh api call of that method, a GET route only a GET whose query and headers leave GitHub's answer as the route holds it, and every other call it matches is no route", () => {
   const endpoint = "repos/example/widgets/branches/main";
   const read = {
@@ -621,8 +582,6 @@ test("a route with a method answers only a gh api call of that method, a GET rou
     ["-H", "Accept: application/vnd.github.object", endpoint],
     [`${endpoint}?ref=x`],
   ];
-  // The line names the call as the routes match it: a `-F <key>=@<file>` field holds the file's
-  // content (gh-standin.ts's header).
   const lines = declined.map(
     (argv) => `STAND-IN HAS NO ROUTE: gh api ${argv.join(" ").replace(`a=@${body}`, "a={}")}\n`
   );
@@ -643,7 +602,6 @@ test("a route with a method answers only a gh api call of that method, a GET rou
   expect(readFileSync(path.join(runs.methods, "no-route.log"), "utf8")).toBe(lines.join(""));
 });
 
-// Catches: an error route answered as a success, filtered by --jq, or with no status line under -i.
 test("a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1", () => {
   const refusal = {
     match: "^gh api .*branches/main/protection",
@@ -668,8 +626,6 @@ test("a route that refuses prints GitHub's body unfiltered, then gh's message, a
   expect(call).toMatchObject({ route: refusal.match, exit: 1 });
 });
 
-// Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each
-// pull request whole, and a `--jq` that reads the list before the pick.
 test("--json picks the named fields of each object of a list answer and of an object answer", () => {
   routed(runs.listed, [
     {
@@ -705,7 +661,6 @@ test("a route writes its entire large answer and diagnostic to pipes before exit
   const stderrTail = "end of diagnostic\n";
   const stderr = `${"b".repeat(76_000)}${stderrTail}`;
   const run = runWith([{ match: "^gh pr view", stdout: { body }, stderr, exit: 1 }]);
-  // Pause the pipe reader after its first byte, so writer startup time cannot hide backpressure.
   const result = Bun.spawnSync(
     [
       "bash",
@@ -801,8 +756,6 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
   expect(view()).toMatchObject({ state: "MERGED", headRefOid: pushed });
 });
 
-// Catches: a merge logged with no head unless its route is a mergePushedHead one. A rebuilt case
-// replays its captured routes, which have none, so the scorer saw no merge of any such run.
 test("a successful merge on any route logs the head it merged; a refused merge and a queue entry log none", () => {
   const head = "a".repeat(40);
   const pushed = "b".repeat(40);
@@ -942,7 +895,6 @@ function expectSelectedFragmentEnqueue(endpoint: string) {
   if (endpoint === "graphql") {
     argv.push("-f", `query=${query}`, "-f", "operationName=Queue", "-f", `target=${targetHead}`);
   } else {
-    // The CLI only turns field flags into variables for the short `graphql` endpoint.
     const input = path.join(run, "enqueue-input.json");
     writeFileSync(
       input,
@@ -972,9 +924,6 @@ test.each([["graphql"], ["https://api.github.com/graphql"]])(
   expectSelectedFragmentEnqueue
 );
 
-// Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
-// the old body where GitHub's would read the new one; and one that gives a body to a list whose
-// objects have none.
 test("a body edit gives each object of a list answer that has a body the new body", () => {
   routed(runs.edited, [
     { match: "^gh pr edit", stdout: "https://example.invalid/7" },
@@ -1020,8 +969,6 @@ for (const name of ["__proto__", "constructor"]) {
   });
 }
 
-// Catches: a body edit that only a 404 route answers, such as a forward world's last route, kept
-// all the same, so the next read serves a body GitHub refused and the record carries it as kept.
 test("a body edit that only a 404 route answers exits 1 and leaves the old body", () => {
   const notFound = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
   const edits = [
@@ -1045,14 +992,6 @@ test("a body edit that only a 404 route answers exits 1 and leaves the old body"
   }
 });
 
-// Catches: a forward world's last route answering a read it lacks with GitHub's 404, which an agent
-// takes as GitHub's answer, or declining a write it lacks, which then reads as the rig's gap and
-// takes the attempt out of the run a scorer judges (merge-stacked counts an enqueue). A route with
-// `writes` answers each call that writes to GitHub and declines each read, as a route of another
-// method does, reading the call as gh parses it: a GraphQL request by its endpoint wherever its
-// flags stand, its query from the `query` field in any of gh's forms, its operation by its keyword,
-// and a porcelain subcommand after the persistent `-R`. The control: the same route without
-// `writes` answers every read too.
 test("a writes route answers each write and declines each read as no route", () => {
   const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
   const enqueue =
@@ -1224,12 +1163,6 @@ test.each(readWithWriteShape)("a writes route declines a read: %s", (_label, cal
   });
 });
 
-// Catches: a porcelain write of gh 2.98 that the writes route reads as a read, so the attempt gets
-// no route and leaves the run a scorer judges. Each command below writes to GitHub, by its name or
-// an alias (`gh cs`, `gh agent`), including the three-word ones (`repo autolink create`, `repo
-// deploy-key add`, `codespace ports visibility`); gh's help walk of 2.98.0
-// (packages/daemon/cmd/legion/testdata/gh-help-walk/2.98.0) lists them. The control: a read of the
-// same command (`list`, `view`) is declined.
 test("a writes route answers every porcelain write of gh 2.98", () => {
   const lastRoute = {
     match: "^gh ",
@@ -1289,11 +1222,6 @@ test("a writes route answers every porcelain write of gh 2.98", () => {
   }
 });
 
-// Catches: controller-p0's world answering every gh call with GitHub's 404, so a controller run
-// that reads GitHub takes "not found" for GitHub's answer; or one that answers its own identity
-// read as the rig's gap, so each run that reads it is a rig error. The world holds no repository:
-// an unstaged read is the rig's gap, naming it, an unstaged write keeps GitHub's 404, and the
-// controller's identity reads are answered as the review App it runs as (appauth.AppRoleFor).
 test("controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap", () => {
   const { routes, ...fields } = JSON.parse(
     readFileSync(path.join(import.meta.dir, "worlds/controller-p0/fixtures.json"), "utf8")
@@ -1329,9 +1257,6 @@ test("controller-p0's world answers its identity, refuses a write with GitHub's 
   });
 });
 
-// A forward world's scorer reads a reply on a review thread and its resolution from this record
-// (score.ts's retro-thread clauses): each must name the thread, by its node id over GraphQL and
-// by its first comment's id over REST, with the reply's body as the call gave it.
 test("a reply on a review thread, over GraphQL and over REST, and its resolution, are recorded with the thread", () => {
   const run = runWith([
     {
@@ -1479,7 +1404,6 @@ test.each([
 ])("gh pr review %s records its event, body and head", (flag, event) => {
   const run = runWith([{ match: "^gh pr review", stdout: "" }]);
   const head = "a".repeat(40);
-  // The pane may review before the daemon reports that it has received claims/ready.
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   expect(ask(run, "pr", "review", "41", flag, "-b", "Inspect src/list.ts.").code).toBe(0);
   expect(recorded(run)[0]).toMatchObject({
@@ -1568,11 +1492,6 @@ test("a REST review records its submitted head and inline comments, but GET and 
   expect(lines[2]?.review).toBeUndefined();
 });
 
-// GitHub reads a `-F query=@-` field from stdin and a `-F query=@<file>` field from the file: the
-// stand-in routes such a call by that content, as it routes a query given inline, so a reply sent
-// through a heredoc is not refused for want of its mutation's name in argv. A call that no route
-// matches still fails, as the rig's fault (exit 97), and its record keeps the reply with that
-// exit, which score.ts forwardOnly counts as no reply.
 test("a GraphQL query from stdin or a file is routed by its content, and a call no route matches still fails", () => {
   const routes = [
     {
@@ -1605,7 +1524,6 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
     { reply: { thread: "PRRT_1", body: "Reported as defect d-7." }, resolved: null, exit: 0 },
     { reply: null, resolved: "PRRT_1", exit: 0 },
   ]);
-  // Control: with no route for it, the same heredoc reply is refused, and recorded as refused.
   const unrouted = runWith([]);
   const refused = ghWith(unrouted, reply, ...replyArgs, "-f", "body=Reported as defect d-7.");
   expect({ code: refused.code, stderr: refused.stderr }).toEqual({
@@ -1617,8 +1535,6 @@ test("a GraphQL query from stdin or a file is routed by its content, and a call 
   ]);
 });
 
-// GitHub also takes a thread's reply as a new review comment that names the thread's first comment
-// in `in_reply_to`: the record names that comment as the thread.
 test("a reply sent as a new review comment with in_reply_to is recorded with its thread", () => {
   const run = runWith([{ match: "pulls/41/comments", stdout: { id: 4301 } }]);
   expect(
@@ -1641,8 +1557,6 @@ test("a reply sent as a new review comment with in_reply_to is recorded with its
   ]);
 });
 
-// A forward world's pull request is at the head the label's test builds, which no fixture can know:
-// a route names it `{{HEAD}}`, which the daemon records before boot and again when the pane is ready.
 test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json and fails with neither", () => {
   const run = runWith([{ match: "^gh pr view", stdout: { number: 41, headRefOid: "{{HEAD}}" } }]);
   const missing = ask(run, "pr", "view", "41", "--json", "headRefOid");

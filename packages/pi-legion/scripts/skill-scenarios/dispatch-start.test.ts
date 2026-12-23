@@ -28,8 +28,6 @@ test(
       path.join(root, "packages/dispatch/e2e/run-server.sh"),
       path.join(e2e, "run-server.sh")
     );
-    // Refuse a build after the service is launched, before the readiness wait. Marking before
-    // the fork makes the ordering failure independent of which process the scheduler runs first.
     writeFileSync(
       path.join(bin, "go"),
       '#!/bin/bash\n[ ! -e "$READINESS_MARKER" ] || { echo "the build consumed the readiness wait" >&2; exit 1; }\ncp "$FIXTURE_SERVER" "$3"\nchmod +x "$3"\n',

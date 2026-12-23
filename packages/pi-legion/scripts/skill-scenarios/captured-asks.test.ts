@@ -28,9 +28,6 @@ import { dispatchReplayStandIn } from "./dispatch-replay";
 import { ReplayWrites } from "./replay-writes";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
-/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
- *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
- *  A run that selects no row of this file builds nothing. */
 let repository: DispatchBlocks;
 beforeAll(
   ...rowWithLimit(() => {
@@ -64,10 +61,6 @@ const answered: CapturedAsk = {
 
 let served: { build: DispatchBlocks; module: string; oracle: string } | undefined;
 
-/** The served commit's parser, kept and shared with the other files that read it (servedParser),
- *  and an independent direct call of its ask writer (servedAskOracle), both from the checkout of
- *  the commit kept beside that parser (servedCheckout), or the builds served-parsers.ts made of it
- *  ahead of the run: one fetch, checkout and parser build serve the suite. */
 function servedBuild() {
   if (served !== undefined) return served;
   const build = servedParser(commit, servedDirectory);
@@ -158,7 +151,6 @@ function read(writes: ReplayWrites, route: string) {
   return JSON.parse(String(result.body));
 }
 
-// Catches a captured answer omitted before the first render or lost by an edit's tree rebuild.
 test(
   "a captured answered ask survives edits with the served commit's own rendering",
   ...rowWithLimit(async () => {
@@ -187,7 +179,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches /blocks rendering the captured markdown without restoring its ask state first.
 test(
   "a captured blocks read restores answered and copied ask attributes before listing",
   ...rowWithLimit(() => {
@@ -214,7 +205,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches losing the capture's counts or embedding while recomputing ranges and attributes.
 test(
   "captured block metadata survives restored text and blocks reads without counting an ask twice",
   ...rowWithLimit(async () => {
@@ -276,7 +266,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches restoration before nameListed, which would leave the captured id's answer unapplied.
 test(
   "captured ask state is applied after the listing assigns the block ids",
   ...rowWithLimit(() => {
@@ -307,8 +296,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches positional naming when a captured listing is incomplete or disagrees in type: such a
-// listing names a block only where a listed block has its type and its exact range.
 test(
   "a missing or differently typed listed block retains the sparse range fallback",
   ...rowWithLimit(() => {
@@ -333,7 +320,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches replacement parsing resetting server state even though the upload carries the ask's id.
 test(
   "uploads over a captured document retain the served ask answer through repeated replacements",
   ...rowWithLimit(async () => {
@@ -364,12 +350,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches a captured answer dropped once a write removes its ask block, so the block a later write
-// brings back under the same id reads open, where Dispatch gives it back the state it had: it keeps
-// the row of an answered ask whose block leaves the document, and the block that comes back is
-// indexed by that row again (docs/ask_blocks.go reconcileAskBlocks). Both forms of the ask-state
-// glue: the served commit's attributes, against the oracle of its own writer, and this
-// repository's node asks, whose text read answers the entry in its asks member.
 test(
   "an answered ask whose block a write removes reads answered again once a later write brings the block back",
   ...rowWithLimit(async () => {
@@ -402,7 +382,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches answering held text with an empty asks member when this build stores answers on nodes.
 test(
   "node-only served builds retain captured text asks through edits and uploads without writing answer attributes",
   ...rowWithLimit(async () => {
@@ -457,9 +436,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches a text read's asks member listing only the ask blocks the capture answered, where
-// Dispatch's lists every ask block of the text in document order, one no ask indexes by its id
-// alone.
 test("a node-asks build's text read lists each ask block in document order, one the run added by its id alone", async () => {
   const { writes } = fixture(repository);
   const added = `:::ask{#a-added urgency="med" multiple="false"}
@@ -484,10 +460,6 @@ Ship the docs too?
   }
 });
 
-// Catches asks anchored to blocks being hard-coded to zero, double-counted across reads, or
-// counted from inline metadata instead of the asks table's anchors; and a table cell listed as a
-// block of its own, or named otherwise than the captured read lists it under its table, which
-// leaves the asks anchored to it off the table's count.
 test("block references count captured anchored asks in every state and include table descendants", () => {
   const build = repository;
   const source = "| Heading |\n| --- |\n| Value |\n";
@@ -512,8 +484,6 @@ test("block references count captured anchored asks in every state and include t
     row("answered-ask", "answered"),
     row("resolved-ask", "resolved"),
   ];
-  // Dispatch's read answers each block without the parser's `markdown` and `descendants`
-  // (model.ArtifactBlock), so the cell's id reaches the replay only under the table's rows.
   reads.push(
     capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
       markdown: source,
@@ -533,7 +503,6 @@ test("block references count captured anchored asks in every state and include t
   expect(listed.references.asks).toBe(3);
 });
 
-// Catches the proxy bypassing restoration for a text read that precedes every write.
 test(
   "the replay serves restored captured text before the first write",
   ...rowWithLimit(async () => {
@@ -568,7 +537,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches guessed glue forms, test-only declarations, comments, or unsupported signatures.
 test(
   "ask-state glue follows the served docs declarations and rejects unknown writers",
   ...rowWithLimit(() => {
