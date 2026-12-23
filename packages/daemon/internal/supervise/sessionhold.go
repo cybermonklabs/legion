@@ -189,7 +189,7 @@ func (e *NamesCarriedError) Error() string {
 // for as long as it runs, which no daemon revokes once the block is off (RevokeEnrollment leaves
 // it to its lease), and a stopped one carries its grants for BROKER_SESSION_CARRY_SECONDS from its
 // lease's lapse. No bound an operator can work out covers a pod that still runs, so such a
-// daemon's names are released only with agent_secrets on (docs/kubernetes.md; review of #4355).
+// daemon's names are released only with agent_secrets on (docs/kubernetes/operator-configuration.md; review of #4355).
 //
 // A release with no name to free asks no broker (CheckedNothing), and still marks an abandoned
 // session the record does not yet mark released. Every name of that session is freed or is a name
@@ -487,7 +487,7 @@ func RecordedHolds(session, sessionFile string) []Hold {
 	}
 	holds = append(holds, Hold{Kind: HoldFileName, Name: base})
 	if stem, ok := strings.CutSuffix(base, ".jsonl"); ok {
-		if _, id, ok := strings.Cut(stem, "_"); ok && id != "" {
+		if id := ompSessionFileID(stem); id != "" {
 			holds = append(holds, Hold{Kind: HoldFileID, Name: id})
 		}
 		if claudelaunch.IsSessionID(stem) && stem != session {
@@ -495,6 +495,11 @@ func RecordedHolds(session, sessionFile string) []Hold {
 		}
 	}
 	return holds
+}
+
+func ompSessionFileID(stem string) string {
+	_, id, _ := strings.Cut(stem, "_")
+	return id
 }
 
 // byIDHolds is every name a resume of session by its id alone runs under (Machine.start, for a
@@ -890,6 +895,15 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 	if m.Admits(c.Session, c.SessionFile) {
 		return nil
 	}
+	if err := HoldRecordedSession(ctx, &m.deps, &c); err != nil {
+		return err
+	}
+	m.admitted.Store(&admittedSession{c.Session, c.SessionFile})
+	return nil
+}
+
+// HoldRecordedSession holds each name the claim records or returns its refusal.
+func HoldRecordedSession(ctx context.Context, deps *Deps, c *Claim) error {
 	if invalid := invalidSessionNames(c.Session, c.SessionFile); len(invalid) > 0 {
 		what := "session id"
 		if invalid[0].hold.Kind == HoldFileName {
@@ -899,8 +913,8 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 	}
 	holds := RecordedHolds(c.Session, c.SessionFile)
 	if len(holds) > 0 {
-		asking, cancel := m.bounded(ctx)
-		holders, err := m.deps.Store.HoldSessions(asking, c.Project, c.Token, holds)
+		asking, cancel := boundClaimWrite(ctx, deps)
+		holders, err := deps.Store.HoldSessions(asking, c.Project, c.Token, holds)
 		cancel()
 		switch {
 		case errors.Is(err, ErrHeldNamesCap):
@@ -914,7 +928,6 @@ func (m *Machine) HoldsItsSession(ctx context.Context) error {
 			return fmt.Errorf("%s as %s %s: %w", c.Token, h.Kind, h.Name, claim.SessionHeldRefusal(h.Name))
 		}
 	}
-	m.admitted.Store(&admittedSession{c.Session, c.SessionFile})
 	return nil
 }
 

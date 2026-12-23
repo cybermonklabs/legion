@@ -1,12 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_broker_test.go
-//
-// The fake broker `enroll --pod` is driven against: it takes the token login, the enrollment and
-// a renewal, and records each, so a test can say exactly what the pod sent and in which order.
-// It verifies nothing — the real broker's own tests do that — and holds no key. A test can have
-// it answer a route the broker's own 503 first (podBrokerOutages), and stamp each call with the
-// clock the code under test waits on (podBrokerClock).
 package main
 
 import (

@@ -1,0 +1,37 @@
+package formtable
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// deltaOf reads a version's delta from the table of the versions' forms, past the accessor.
+const deltaOf = `select f.delta from artifact_version_forms f where f.version_id = $1`
+
+// formsWithVersions reads every form row of a document's versions, naming no column of the table.
+func formsWithVersions(ctx context.Context, q querier, artifactID string) error {
+	rows, err := q.Query(ctx, `
+		select v.number, f.* from artifact_versions v
+		join public.artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, artifactID)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return nil
+}
+
+// writeForms copies form rows into the table, past the accessor's bulk write.
+func writeForms(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_version_forms"}, []string{"version_id", "schema_version"}, pgx.CopyFromRows(rows))
+	return err
+}
+
+// emptyForms empties the table, naming no column of it.
+const emptyForms = `truncate artifact_version_forms`
+
+// cutReadTables names the table as a key and in its reason, and as no relation of a statement.
+var cutReadTables = map[string]string{
+	"artifact_version_forms": "Only the rows of artifact_version_forms of the versions at the cut.",
+}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -32,8 +33,7 @@ const (
 // refused before any git runs. Each row fails where its call's guard is undone. The last row runs
 // whole requests with valid commits and refs under the same stand-in git.
 //
-// Not parallel: t.Setenv puts the stand-in git first on the test process's PATH, where execute's
-// exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
+//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where execute's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
 func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	git := newStandInGit(t)
 	sha := strings.Repeat("a", 40)
@@ -345,15 +345,15 @@ func (g *standInGit) plant(t *testing.T, answers ...plantedAnswer) {
 	t.Helper()
 	script := "#!/bin/sh\n" +
 		"line=$(printf '%s\\037' \"$@\")\n" +
-		"printf '%s\\n' \"$line\" >> " + shellQuote(t, g.log) + "\n"
+		"printf '%s\\n' \"$line\" >> " + shellword.Word(g.log) + "\n"
 	if len(answers) > 0 {
 		script += "case \"$line\" in\n"
 		for _, a := range answers {
-			script += "*" + shellQuote(t, a.pattern) + "*) printf '%s' " + shellQuote(t, a.stdout) + "; exit " + strconv.Itoa(a.code) + " ;;\n"
+			script += "*" + shellword.Word(a.pattern) + "*) printf '%s' " + shellword.Word(a.stdout) + "; exit " + strconv.Itoa(a.code) + " ;;\n"
 		}
 		script += "esac\n"
 	}
-	script += "exec " + shellQuote(t, g.real) + " \"$@\"\n"
+	script += "exec " + shellword.Word(g.real) + " \"$@\"\n"
 	written := g.script + ".new"
 	if err := testexec.WriteFile(written, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -400,15 +400,6 @@ func (g *standInGit) refusedBeforeGit(t *testing.T, requests ...refusal) {
 	if calls := g.calls(t); len(calls) != 0 {
 		t.Errorf("the requests to refuse ran git %d times, want none: %q", len(calls), shown(calls))
 	}
-}
-
-// shellQuote single-quotes value for the stand-in's script, refusing a value that holds a '.
-func shellQuote(t *testing.T, value string) string {
-	t.Helper()
-	if strings.Contains(value, "'") {
-		t.Fatalf("%q holds a ', which the stand-in git does not quote", value)
-	}
-	return "'" + value + "'"
 }
 
 // afterMarker requires that a call of subcommand carries each of values, and that every call that

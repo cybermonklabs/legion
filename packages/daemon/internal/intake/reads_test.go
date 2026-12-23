@@ -9,8 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // probeHandler is a handler that runs probe in its ReadFact, and in its Apply too where inApply is
@@ -42,8 +43,8 @@ func (h *probeHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, err
 	return Result{}, nil
 }
 
-// tryFactLock tries, on a connection of raw of its own, the lock every fact applies under
-// (SerializeFacts). It lets the lock go again where it got it.
+// tryFactLock tries, on a connection of raw of its own, the lock every exclusive holder of the
+// project barrier takes (legion_take_exclusive). It lets the lock go again where it got it.
 func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	conn, err := raw.Acquire(ctx)
 	if err != nil {
@@ -84,13 +85,16 @@ func applyProbing(t *testing.T, pool store.TxPool, eventID string, probe func(ct
 //     control asks inside the transaction, where the fact holds the turn, and waits out its guard.
 //   - A fact applied inside a transaction already open reads nothing, since its read would run
 //     inside that transaction.
+//   - Two applies of one fact on the context ReadFirst answered read once, in ReadFirst, and each
+//     apply's handler sees what that read carried. The control applies the same fact twice on a
+//     plain context, which reads twice.
 func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	t.Run("the fact lock", func(t *testing.T) {
 		t.Parallel()
 		raw := migratedPool(t)
-		pool := store.NewPool(raw)
+		pool := testpg.ForProject(raw)
 		lock := func(ctx context.Context) (bool, error) { return tryFactLock(ctx, raw) }
 		handler := applyProbing(t, pool, "lock-in-read", lock, false)
 		if len(handler.read) != 1 {
@@ -108,11 +112,11 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("the pool's turn", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t)).(*store.Pool)
 		takeTurn := func(ctx context.Context) (bool, error) {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnGuard)
 			defer cancel()
-			release, err := pool.FactTurn(bounded)
+			release, err := pool.FactGate(bounded, true)
 			if err != nil {
 				return false, err
 			}
@@ -135,9 +139,10 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("a fact inside an open transaction reads nothing", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t))
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
-		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, _ pgx.Tx) error {
+		// A fact joins only a transaction the runner opened, as every production join does.
+		if err := store.TransactScoped(ctx, pool, "the open transaction", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
 			return err
 		}); err != nil {
@@ -147,4 +152,51 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 			t.Fatalf("ApplyFact inside an open transaction ran ReadFact %d times, want none: a read there runs inside that transaction", len(handler.read))
 		}
 	})
+	t.Run("applies on what ReadFirst read read nothing again", func(t *testing.T) {
+		t.Parallel()
+		pool := testpg.ForProject(migratedPool(t))
+		handler := &carryingReader{}
+		fact := DispatchConsumerPosition{AckFloorStream: 1}
+		read := ReadFirst(ctx, pool, fact, handler)
+		for _, id := range []string{"read-first-1", "read-first-2"} {
+			if _, err := ApplyFact(read, pool, "test", id, fact, handler); err != nil {
+				t.Fatalf("ApplyFact %s: %v", id, err)
+			}
+		}
+		if handler.reads != 1 || handler.sawRead != 2 {
+			t.Fatalf("two applies on ReadFirst's context ran ReadFact %d times and saw its read %d times, want 1 and 2", handler.reads, handler.sawRead)
+		}
+		t.Run("control: two applies on a plain context read twice", func(t *testing.T) {
+			plain := &carryingReader{}
+			for _, id := range []string{"plain-1", "plain-2"} {
+				if _, err := ApplyFact(ctx, pool, "test", id, fact, plain); err != nil {
+					t.Fatalf("ApplyFact %s: %v", id, err)
+				}
+			}
+			if plain.reads != 2 || plain.sawRead != 2 {
+				t.Fatalf("two applies on a plain context ran ReadFact %d times and saw a read %d times, want 2 and 2", plain.reads, plain.sawRead)
+			}
+		})
+	})
+}
+
+// carryingReader counts its reads, carries a mark of each in the context its read answers, and
+// counts the applies that see that mark.
+type carryingReader struct {
+	reads, sawRead int
+}
+
+// readMark is the context key of carryingReader's mark.
+type readMark struct{}
+
+func (h *carryingReader) ReadFact(ctx context.Context, _ store.TxPool, _ Fact) context.Context {
+	h.reads++
+	return context.WithValue(ctx, readMark{}, true)
+}
+
+func (h *carryingReader) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+	if marked, _ := ctx.Value(readMark{}).(bool); marked {
+		h.sawRead++
+	}
+	return Result{}, nil
 }

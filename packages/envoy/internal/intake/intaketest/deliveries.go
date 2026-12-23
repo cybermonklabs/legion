@@ -31,9 +31,9 @@ func Delivery(route delivery.Route, senderID string, body []byte) delivery.Deliv
 		Body:     body,
 	}
 	if len(body) > delivery.InlineLimit {
-		identity, err := delivery.NewIdentity(route, senderID, d.Digest)
+		identity, err := d.Identity()
 		if err != nil {
-			panic(err) // A fixture must describe an identity the receiver can store.
+			panic(err)
 		}
 		d.Object = delivery.ObjectName(identity, d.Attempt)
 	}
@@ -41,9 +41,9 @@ func Delivery(route delivery.Route, senderID string, body []byte) delivery.Deliv
 }
 
 // Identity constructs a validated receipt identity for a test's expected addresses.
-func Identity(t testing.TB, route delivery.Route, senderID, digest string) delivery.Identity {
+func Identity(t testing.TB, d delivery.Delivery) delivery.Identity {
 	t.Helper()
-	identity, err := delivery.NewIdentity(route, senderID, digest)
+	identity, err := d.Identity()
 	if err != nil {
 		t.Fatalf("make the delivery identity: %v", err)
 	}

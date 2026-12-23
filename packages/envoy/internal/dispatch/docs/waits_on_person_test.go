@@ -2,6 +2,7 @@ package docs
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// inquiryBlock is a block of `inquiry`, the type useInquiryAsTheWaitingType makes wait on a
-// person, and nonwaitingAskBlock an ask block, which that manifest no longer treats as one.
 const (
 	inquiryBlock = `:::inquiry{#q1 urgency="med"}
 Which transport?
@@ -35,9 +34,6 @@ Which region?
 `
 )
 
-// useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person, and clears that
-// property on `ask`. The caller restores the process-wide schema (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -63,6 +59,9 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 
 		update graph_nodes set attributes = attributes || '{"waits_on_person":false}'::jsonb
 		where kind = 'supertag' and id = 'ask';
+
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', coalesce(attributes->'parents', '[]'::jsonb) || '["inquiry"]'::jsonb)
+		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}
@@ -71,8 +70,8 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -111,8 +110,9 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 // `inquiry` waiting and `ask` cleared, the read holds the document's inquiry block q1 as an ask
 // block and not its ask block a1, both in the block index's rows it selects and in the type it
 // reads off each. A read that names the type `ask` holds a1 and not q1.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -147,13 +147,193 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-	// The spec is a document the issue does not hold, so the read selects the document's blocks by
-	// their type alone.
 	r := &issueRestore{tx: tx, issue: "DOC-1", spec: issueDocument{id: uuid.NewString()}}
 	if err := r.readState(ctx, false); err != nil {
 		t.Fatalf("read the issue's state: %v", err)
 	}
-	if held := r.askBlocks[artifactID]; !held["q1"] || held["a1"] || len(held) != 1 {
+	held := r.askBlocks[artifactID]
+	if _, q1 := held["q1"]; !q1 || len(held) != 1 {
 		t.Errorf("the read holds the ask blocks %v of the document, want q1, the inquiry block, alone", held)
+	}
+}
+
+const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
+
+func inquiry(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
+
+func sourceless(t *testing.T, issue *restoreIssue, typ string) (string, string, string) {
+	t.Helper()
+	issue.replaceAsPerson(issue.spec, specHead+"\n"+strings.Replace(inquiry("q5"), ":::inquiry{", ":::"+typ+"{", 1))
+	held := issue.answer(issue.spec, "q5", "REST.")
+	issue.replace(issue.spec, specHead)
+	if _, err := issue.database.Pool.Exec(t.Context(), `update asks set block_id = 'z5' where id = $1`, held); err != nil {
+		t.Fatalf("point the row of q5 at a block no version held: %v", err)
+	}
+	return "z5", "Which transport?", held
+}
+
+// The decisions step's restore writes each block of a type the store's manifest makes wait on a
+// person with the type of the block it takes the content from: the block the decisions document
+// holds, or the block of the spec's last version that held it, else the type the decisions
+// document's block index holds for a block an agent dropped from its room before the room settled.
+// With `inquiry` waiting and `ask` cleared, a restored inquiry block stays an inquiry block, so
+// the spec's next settlement still collects it and its ask stands on it in the state it held,
+// under the id it held where a row named it. That holds where the restore moves the block,
+// rebuilds it from its row's wording, moves a block no row names, returns a block the spec held,
+// with the reading of a decisions section that restates its ask where the pass converts, and
+// rebuilds a block the room no longer holds, whether the finder's work or the pass's own plan
+// of the decisions document moves it. Written as an ask block, the settlement would collect no
+// block of it: it would retract the ask of a block with a row and open none for a block without
+// one. A block the restore builds from its ask's row alone, with no block or index entry
+// to take a type from, is an ask block while ask waits.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
+func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
+	const reworded = "Which wire protocol carries the calls?"
+	for _, test := range []struct {
+		name              string
+		waits, typ, state string
+		write             func(t *testing.T, issue *restoreIssue) (block, wording, held string)
+		unlisted          bool
+		convert           bool
+		reading           string
+	}{
+		{name: "moved with its question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q1"))
+			return "q1", "Which transport?", blockAskOn(t, issue.service, decisions, "q1").ID
+		}},
+		{name: "rebuilt from its row's wording", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q2"))
+			held := blockAskOn(t, issue.service, decisions, "q2").ID
+			if _, err := issue.database.Pool.Exec(t.Context(), `update asks set question = $2, edited_at = now() where id = $1`, held, reworded); err != nil {
+				t.Fatalf("reword the row of q2: %v", err)
+			}
+			return "q2", reworded, held
+		}},
+		{name: "moved with no question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("p3"))
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			if _, err := joinedReplaceText(issue.service, decisions, "# Decisions\n\n"+inquiry("p3")+"\n"+inquiry("q3"), alice); err != nil {
+				t.Fatalf("add q3 to the decisions document: %v", err)
+			}
+			if _, err := issue.database.Pool.Exec(t.Context(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
+				t.Fatalf("close DOC-1: %v", err)
+			}
+			settleCurrentGeneration(t, issue.service, decisions)
+			if _, err := issue.database.Pool.Exec(t.Context(), `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
+				t.Fatalf("open DOC-1 again: %v", err)
+			}
+			for _, row := range askRowsOn(t, issue.service, decisions) {
+				if blockOf(row) == "q3" {
+					t.Fatalf("the closed issue's settlement opened ask %s on q3, want q3 with no row", row.ID)
+				}
+			}
+			return "q3", "Which transport?", ""
+		}},
+		{name: "returned as the spec held it", waits: "inquiry", typ: "inquiry", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			issue.replaceAsPerson(issue.spec, specHead+"\n"+inquiry("q4"))
+			held := issue.answer(issue.spec, "q4", "REST.")
+			issue.replace(issue.spec, specHead)
+			return "q4", "Which transport?", held
+		}},
+		{name: "returned with the reading of the section that restates it", waits: "inquiry", typ: "inquiry", state: "answered", convert: true, reading: "We keep one port for every call.", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			issue.replaceAsPerson(issue.spec, specHead+"\n"+inquiry("q8"))
+			held := issue.answer(issue.spec, "q8", "REST.")
+			issue.replace(issue.spec, specHead)
+			issue.document("decisions-md", "decisions.md", false, "decisions",
+				"# Decisions\n\n## Calls go over REST\n\nWe keep one port for every call. Decided in dispatch://DOC-1/ask/"+held+".\n")
+			return "q8", "Which transport?", held
+		}},
+		{name: "rebuilt after an agent dropped it from the room before the room settled", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q6"))
+			held := blockAskOn(t, issue.service, decisions, "q6").ID
+			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
+			return "q6", "Which transport?", held
+		}},
+		{name: "rebuilt by the pass's own plan after an agent dropped it from the room", waits: "inquiry", typ: "inquiry", state: "open", unlisted: true, write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q7"))
+			held := blockAskOn(t, issue.service, decisions, "q7").ID
+			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
+			return "q7", "Which transport?", held
+		}},
+		{name: "built from its row alone while ask waits", waits: "ask", typ: "ask", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			return sourceless(t, issue, "ask")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, installedSchema(t))
+			issue := newRestoreIssue(t, specHead)
+			if test.waits == "inquiry" {
+				useInquiryAsTheWaitingType(t, issue.database)
+			}
+			block, wording, held := test.write(t, issue)
+
+			if test.unlisted {
+				issue.restoreWith(nil, test.convert)
+			} else {
+				issue.run(test.convert)
+			}
+			opener := ":::" + test.typ + "{#" + block + " "
+			holdsReading := func(markdown string) bool {
+				at := strings.Index(markdown, ":"+opener)
+				if at < 0 {
+					return false
+				}
+				body := markdown[at:]
+				end := strings.Index(body, "\n::::\n")
+				return end >= 0 && strings.Contains(body[:end], ":::reading{") && strings.Contains(body[:end], test.reading)
+			}
+			markdown := issue.latest(issue.spec)
+			if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {
+				t.Fatalf("the spec's newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+			}
+			if !strings.Contains(markdown, wording) {
+				t.Errorf("the spec's newest version holds no %q:\n%s", wording, markdown)
+			}
+			if test.reading != "" && !holdsReading(markdown) {
+				t.Errorf("the spec's newest version holds no reading %q in %s:\n%s", test.reading, block, markdown)
+			}
+			settleCurrentGeneration(t, issue.service, issue.spec)
+			markdown = issue.latest(issue.spec)
+			if !strings.Contains(markdown, opener) {
+				t.Errorf("after the spec's settlement its newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+			}
+			if test.reading != "" && !holdsReading(markdown) {
+				t.Errorf("after the spec's settlement its newest version holds no reading %q in %s:\n%s", test.reading, block, markdown)
+			}
+			rows := askRowsOn(t, issue.service, issue.spec)
+			at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block })
+			if at < 0 || rows[at].State != test.state || held != "" && rows[at].ID != held {
+				t.Errorf("the spec's asks are %s, want an %s ask on %s (%q where its row was)", askRowSummaries(rows), test.state, block, held)
+			}
+		})
+	}
+}
+
+// A block the decisions step's restore builds from its ask's row alone, with no block or index
+// entry to take a type from, has no type while ask does not wait on a person: the pass fails DOC-1
+// on its unresolved type, writes no version of the spec, and leaves the ask's row as it was,
+// answered and naming the block.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
+func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoTypeThatWaits(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	issue := newRestoreIssue(t, specHead)
+	useInquiryAsTheWaitingType(t, issue.database)
+	block, _, held := sourceless(t, issue, "inquiry")
+
+	before := specVersions(t, issue.database, issue.spec)
+	step := NewDecisionStep(issue.database, "", nil)
+	step.UseDocuments(issue.service)
+	pass, err := step.RestoreAndConvert(t.Context(), "DOC", false, false)
+	if err != nil || len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !strings.Contains(pass.Failed[0].Err.Error(), "unresolved") {
+		t.Fatalf("the third phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
+	}
+	if after := specVersions(t, issue.database, issue.spec); after != before {
+		t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
+	}
+	rows := askRowsOn(t, issue.service, issue.spec)
+	if at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block }); at < 0 || rows[at].State != "answered" || rows[at].ID != held {
+		t.Errorf("the spec's asks are %s, want an answered ask on %s (%q where its row was)", askRowSummaries(rows), block, held)
 	}
 }

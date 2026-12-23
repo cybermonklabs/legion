@@ -97,16 +97,16 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 		return err == nil && unbound == ""
 	})
 	cutShort()
-	<-ended
+	testwait.Receive(t, "the first launch to end once cut short", ended)
 }
 
 // Through the supervisor, a try that runs out of its bound is a launch failure like a refusal: the
 // claim is charged one, and the next try begins at the next generation while the claim is still
 // launching. Each try runs out the same way here, so the launch budget runs out and the claim
 // fails, its last error naming the bound.
+//
+//nolint:paralleltest // it reads the second 500 ms try while that try runs, which other tests' load could make it read only after the try ran out.
 func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
-	// Not parallel: it reads the second 500 ms try while that try runs, which other tests' load could
-	// make it read only after the try ran out.
 	g := newRig(t, nil)
 	g.autoStart.Store(false)
 	g.r.launchBound = 500 * time.Millisecond
@@ -121,7 +121,7 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 			view.State, view.Generation, view.Budgets.LaunchFailures, view.Locator)
 	}
 
-	err := <-launched
+	err := testwait.Receive(t, "the supervised launch", launched)
 	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
 		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
 	}
@@ -151,7 +151,7 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	g.pendingPod(SandboxName(spec.Claim), pulling)
 	cancel()
 
-	err := <-launched
+	err := testwait.Receive(t, "the cut-short launch", launched)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "the launch try's bound") {
 		t.Fatalf("the launch ended with %v, want the caller's cancellation, naming no bound", err)
 	}
@@ -172,21 +172,21 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 // 10 (config), and ProvisionBound's 295 minutes (workspace.FetchBudget, whose terms hold the
 // fetch's 15-minute attempt on the repository cache's bucket, workspace.BucketFetchTimeout, +
 // workspace.CloneTimeout + workspace.CheckoutTimeout) — the start bound is the boot timeout, and
-// the sum is 6 h 7 min 11 s with relaunchCalls at 89: well past the 295-minute floor a
+// the sum is 6 h 15 min 11 s with relaunchCalls at 105: well past the 295-minute floor a
 // provisioning pod's rightful wait sets, and never under the boot timeout, ProvisionBound and the
 // grace together. With keep_volume on, the start bound is the kept-volume bound of 7 minutes
-// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 12 min 11 s. The rig's runtime
+// (keptVolumeAttachWait), and the sum is 5 minutes more, 6 h 20 min 11 s. The rig's runtime
 // answers the same arithmetic over its own options.
 func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	t.Parallel()
 	boot, provision, grace := 120*time.Second, 295*time.Minute, 10*time.Second
-	if relaunchCalls(len(claim.Roles)) != 89 || cacheEnsureCalls != 15 {
-		t.Fatalf("relaunchCalls = %d, want 89: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
+	if relaunchCalls(len(claim.Roles)) != 105 || cacheEnsureCalls != 15 {
+		t.Fatalf("relaunchCalls = %d, want 105: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
 	}
 	cache := 5*boot + 15*apiTimeout
 	waits := 3*boot + cache + (boot + boot + provision + 2*recheckInterval) + grace
-	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+89*apiTimeout; got != want || want != 6*time.Hour+7*time.Minute+11*time.Second {
-		t.Fatalf("launchBound = %s, want %s (6h7m11s)", got, want)
+	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+105*apiTimeout; got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
+		t.Fatalf("launchBound = %s, want %s (6h15m11s)", got, want)
 	}
 	production := testOptions()
 	production.BootTimeout, production.TerminationGrace = boot, grace
@@ -202,8 +202,8 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	if r, err = configure(kept); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+12*time.Minute+11*time.Second {
-		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h12m11s)", got, want)
+	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+20*time.Minute+11*time.Second {
+		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h20m11s)", got, want)
 	}
 	g := newRig(t, nil)
 	if got, want := g.r.LaunchBound(), launchBound(g.opts.BootTimeout, g.opts.BootTimeout, g.r.ProvisionBound(), g.opts.TerminationGrace, len(claim.Roles)); got != want {

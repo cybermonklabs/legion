@@ -29,13 +29,16 @@ import (
 // time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
 // timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
 // gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
-// spell the lookup out with any change of its words, its variables or that time; run
-// the xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
-// the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
-// sha256sum` in the shared check's own repository.
+// spell the lookup out with any change of its words, its variables or that time; read the words
+// _read_visibility (from leak-check-v54) looks for in its gh's standard error against those
+// `legion gh` prints when it cannot answer that read (leakguard's notFoundText and
+// rateLimitError); run the xcheck4069 harness against the new check with 0 mismatching rows; then
+// write its tag here and the sha256 of its public_leak_check.py,
+// `git show <tag>:leak-check/public_leak_check.py | sha256sum` in the shared check's own
+// repository.
 const (
-	ReadsProvenCheckTag    = "leak-check-v54"
-	ReadsProvenCheckSHA256 = "81d490e119d7f16a1493b3263475af5ef8ef3913e62d1fc753f2d6c0d80c24ef"
+	ReadsProvenCheckTag    = "leak-check-v65"
+	ReadsProvenCheckSHA256 = "c9de67d5912999d7f7aa144a3c56c87761fa28a67d2c9a731d32f1f395da6bb4"
 )
 
 // readLeaves are the leaves that send GitHub no request that writes, by the canonical path the

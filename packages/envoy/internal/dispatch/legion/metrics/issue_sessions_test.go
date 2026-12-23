@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -100,15 +101,6 @@ func requireControlSpares(t *testing.T, name string, found findings, spared ...s
 			t.Errorf("control %q fails the checks %q, including the one that starts %q, which its defect must not fail", name, found, prefix)
 		}
 	}
-}
-
-// pgCode is the SQLSTATE of err, or "" where err is no Postgres error.
-func pgCode(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code
-	}
-	return ""
 }
 
 func mustExec(t *testing.T, ctx context.Context, q sqlRunner, what, sql string, args ...any) {
@@ -513,7 +505,7 @@ func (c controlFill) batch(ctx context.Context, pool *store.Pool) (bool, error) 
 	defer tx.Rollback(ctx)
 	for _, lock := range []string{`lock table events in access share mode nowait`, lockTableAttempt} {
 		if _, err := tx.Exec(ctx, lock); err != nil {
-			if pgCode(err) == "55P03" {
+			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				return false, errTableLocked
 			}
 			return false, err
@@ -1077,16 +1069,16 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 	}
 	found := recomputeCases(t, ctx, db)
 	requireControlFails(t, "an update function that recomputes both sides whatever each names", found, "case (i)")
-	if !strings.Contains(found.String(), "SQLSTATE 23502") {
-		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE 23502)", found)
+	if !store.TextNamesSQLState(found.String(), pgerrcode.NotNullViolation) {
+		t.Errorf("the control fails case (i) with %q, want a not null violation (SQLSTATE %s)", found, pgerrcode.NotNullViolation)
 	}
 }
 
 // deleteScenario seeds two projects and deletes events from the table's database in the three ways
 // the delete trigger must keep issue_sessions equal to events through: the oldest event of a pair of
-// several, an insert and a delete of one event in one transaction, and the statement of
-// evals/independent/read_test.go:18, which names no table but events and issues. It answers what
-// differs from main.
+// several, an insert and a delete of one event in one transaction, and a delete of a project's
+// events through issues (`delete from events e using issues i where ...`), which names no table but
+// events and issues. It answers what differs from main.
 func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings {
 	t.Helper()
 	var found findings
@@ -1161,7 +1153,7 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 		found.addf("insert then delete: issue_sessions differs from main's group by: %s", diff)
 	}
 
-	// evals/independent/read_test.go:18's own delete, which names no table but events and issues.
+	// A delete of a project's events through issues, which names no table but events and issues.
 	mustExec(t, ctx, db.Pool, "delete the events of project DELA", `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1`, "DELA")
 	if n := pairsOf("DELA"); n != 0 {
 		found.addf("project delete: %d pairs of the deleted project remain, want 0", n)
@@ -1185,7 +1177,7 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 // TestDeletingEventsKeepsIssueSessionsEqualToEvents (R2): a delete of events leaves issue_sessions
 // equal to main's group by over the events left, in three deletes: the oldest event of a pair of
 // several (the row's first_at moves to the second oldest), an INSERT then a DELETE in one
-// transaction (no row), and the delete of evals/independent/read_test.go:18, which does not name
+// transaction (no row), and a delete of a project's events through issues, which does not name
 // issue_sessions (no pair of the deleted project, the other project's unchanged). All four reads
 // answer main's rows after it.
 //
@@ -1661,7 +1653,7 @@ func TestTwoFillsEachReturnOnlyOnceTheFillHasEnded(t *testing.T) {
 		t.Errorf("two fills at once: %s", found)
 	}
 	gives := controlledFill(controlFill{statements: statements, returnWhenLocked: true})
-	requireControlFails(t, "a fill that returns on 55P03", twoFillsAtOnce(t, gives), "return: ")
+	requireControlFails(t, "a fill that returns on "+pgerrcode.LockNotAvailable, twoFillsAtOnce(t, gives), "return: ")
 }
 
 // fillRowCondition is the condition of the fill-row migration's insert, which the controls replace.

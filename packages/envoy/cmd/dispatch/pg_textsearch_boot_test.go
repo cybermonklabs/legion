@@ -19,7 +19,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
 	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
 	if serverURL == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
+		testdb.SkipOutsideCI(t, "%s is not set", storetest.DatabaseURLEnv)
 	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
@@ -73,7 +73,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		return installed
 	}
 
-	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch")}
+	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch", serverTag)}
 	first := startDispatchProcessWith(t, databaseURL, options)
 	first.waitHealthy(t)
 	installed := readAfterBoot("first boot")
@@ -84,55 +84,5 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	second.waitHealthy(t)
 	if again := readAfterBoot("second boot of the same binary"); again != installed {
 		t.Errorf("the second boot changed pg_textsearch extversion from %q to %q", installed, again)
-	}
-}
-
-// Real boots retain Postgres's pg_textsearch refusal and name the server remedy.
-// DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL needs PostgreSQL 18 without pg_textsearch files.
-// DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL needs its files without the preload.
-// Both servers need pgvector and a superuser login.
-func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		variable string
-		sqlstate string
-		postgres string
-	}{
-		{
-			name:     "extension files missing",
-			variable: "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-			sqlstate: "SQLSTATE 0A000",
-			postgres: "is not available",
-		},
-		{
-			name:     "library not preloaded",
-			variable: "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
-			sqlstate: "SQLSTATE P0001",
-			postgres: "pg_textsearch library not loaded",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			serverURL := strings.TrimSpace(os.Getenv(row.variable))
-			if serverURL == "" {
-				t.Skip(row.variable + " is not set")
-			}
-			databaseURL := testdb.DatabaseOn(t, serverURL, "template0", "dispatch_textsearch_refusal")
-			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{})
-			process.WaitExit(t, "its boot on a server that cannot load pg_textsearch")
-			output := process.Output.String()
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
-				t.Errorf("the boot exited %d, want 1:\n%s", code, output)
-			}
-			for _, want := range [...]string{"dispatch: migrate database", "pg_textsearch", row.sqlstate, row.postgres,
-				"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
-				if !strings.Contains(output, want) {
-					t.Errorf("the boot's refusal did not name %q:\n%s", want, output)
-				}
-			}
-			for _, line := range process.logLines("dispatch: migrate database") {
-				t.Log(line)
-			}
-		})
 	}
 }

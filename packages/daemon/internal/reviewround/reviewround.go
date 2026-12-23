@@ -1,20 +1,11 @@
 // Package reviewround writes the sentences that end each task of a worker that reviews, and reads
-// them back. A reviewer's task ends with one (RoundSentence): the commit the reviewer's newest
-// recorded deciding review read, or `none`. A task of a review step of a role the deployment or the
-// plan defines ends with one where that step's row holds a commit (CommitSentence): a deployment
-// role's row holds the commit its step's newest run read, and a plan role's row holds its agent's
-// newest review whose commit is spelled as a head; where its row holds none, it ends with the
-// newest commit another agent reviewed on the same task and role, if any (AnotherAgentsSentence).
-// Review history survives agent changes at the same place; a new generation clears it. Two places
-// write the reviewer's sentence, and both through RoundSentence: the workflow, onto each task of
-// the reviewer it queues (workflow's namingTheReviewRound) and onto a reviewer's start queued for
-// news alone, which the daemon's start executor names when it composes that task
-// (workflow.RoundTask, from the daemon's newsForStart); and the claim's send of a task that no such
-// queue named, a task the release before this one queued or an operator wrote (supervise's
-// Delivery.message), which names `none`. One reads the sentence back off a task's end, through
-// Split: the daemon's render of a task that carries news of the approved design, which puts that
-// news before it so that it stays the task's last. The package also holds the clause that ends the
-// failure of a reviewer whose assigned pull request moved (MovedHeadFix).
+// them back. The reviewer's task names the commit its agent last reviewed or `none`
+// (RoundSentence). A plan-defined review step names its own agent's reviewed commit
+// (CommitSentence), or the commit another agent reviewed on the same task and role
+// (AnotherAgentsSentence). The daemon puts approved-design news before the final sentence
+// so it remains at the end of the task.
+//
+// MovedHeadFix tells the architect how to retry a review whose assigned pull request moved.
 package reviewround
 
 import "strings"
@@ -60,9 +51,7 @@ func RoundSentence(commit string) string {
 }
 
 // CommitSentence is the sentence " Last reviewed commit: <commit>.", naming commit as it is given.
-// It is the one place that sentence is written: the reviewer's (RoundSentence), and the last
-// sentence of a task of a review step of a role the deployment or the plan defines, which the
-// workflow writes only where that step's row holds a head (IsHead, workflow's namingTheReviewRound).
+// The workflow writes it for a plan-defined review step only where its agent has a reviewed head.
 func CommitSentence(commit string) string {
 	return " " + CommitLabel + ": " + commit + "."
 }
@@ -86,12 +75,10 @@ func Split(task string) (body, sentence string, named bool) {
 	return task[:at], task[at:], true
 }
 
-// IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
-// lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
-// a commit only by chance. It is the one test of that spelling: the head the daemon records with a
-// review it submits is held to it (record.SubmittedReview), and workflow's namingTheReviewRound
-// reads a deployment review step's recorded commit through it before calling CommitSentence, so
-// every commit either form writes is one Split reads back.
+// IsHead reports whether the review round can use commit: a SHA-1 object ID of exactly 40
+// lowercase hexadecimal characters. A head of 64 digits is refused at review assignment,
+// since the reviewer's object store only supports SHA-1. Both the submitted review and a
+// plan-defined review step's final commit sentence use this check.
 func IsHead(commit string) bool {
 	if len(commit) != 40 {
 		return false

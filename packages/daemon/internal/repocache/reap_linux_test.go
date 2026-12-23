@@ -103,16 +103,15 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 		// Return runs the helper's defers and prevents entry into the parent re-execution path.
 		return
 	}
-	args := []string{"-test.run=^TestReapExitedReapsOrphans$"}
-	// The child gets the remaining time minus five seconds, truncated to whole seconds.
-	// Those five seconds leave the parent time to report the result.
-	// Floor the timeout at one second to avoid unlimited -test.timeout=0s.
-	// With no deadline, omit the flag and leave the child unbounded.
-	if deadline, ok := t.Deadline(); ok {
-		left := time.Until(deadline.Add(-5 * time.Second)).Truncate(time.Second)
-		args = append(args, "-test.timeout="+max(left, time.Second).String())
-	}
-	command := exec.Command(os.Args[0], args...)
+	// The child runs under testwait.Context, and its -test.timeout ends five seconds before that
+	// context does, truncated to whole seconds and floored at one second (-test.timeout=0s would be
+	// no bound): the child's own alarm prints its goroutines, and those five seconds leave the
+	// parent time to report the result.
+	run := testwait.Context(t)
+	end, _ := run.Deadline()
+	left := time.Until(end.Add(-5 * time.Second)).Truncate(time.Second)
+	args := []string{"-test.run=^TestReapExitedReapsOrphans$", "-test.timeout=" + max(left, time.Second).String()}
+	command := exec.CommandContext(run, os.Args[0], args...)
 	command.Env = append(os.Environ(), "REPOCACHE_REAP_HELPER=1")
 	out, err := command.CombinedOutput()
 	t.Logf("%s", out)

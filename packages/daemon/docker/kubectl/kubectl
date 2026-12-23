@@ -1,5 +1,4 @@
 #!/bin/bash
-# The image's kubectl is first on PATH; keep the real binary reachable by its absolute path.
 # shellcheck disable=SC1091
 . /opt/legion/lib/kubectl-incluster/fallback.sh
 legion_kubectl_incluster /var/run/secrets/kubernetes.io/serviceaccount /opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig "$@" || :

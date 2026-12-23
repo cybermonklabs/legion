@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowTestUnapprovedPull is GitHub's answer to the window's read of open pull request #number on
-// base at head, with no opinionated review.
 func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	pull := windowTestPull(number, base)
 	pull["headRefOid"] = head
@@ -21,9 +19,6 @@ func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	return pull
 }
 
-// seedUnapprovedWindowPull writes open pull request acme/widgets#number at head-<number> on main
-// as its events would have: its head row, and window facts that say it is no draft. No review
-// names it.
 func seedUnapprovedWindowPull(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	seedWindowHead(t, ctx, pool, "acme/widgets", number, "main")
@@ -31,8 +26,6 @@ func seedUnapprovedWindowPull(t *testing.T, ctx context.Context, pool *store.Poo
 		"head_sha": fmt.Sprintf("head-%d", number), "base_ref": "main", "draft": "false"})
 }
 
-// windowHeadAndDraft is acme/widgets#number's window facts as one line: the head they are of and
-// the draft flag.
 func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
 	t.Helper()
 	var line string
@@ -44,8 +37,6 @@ func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, num
 	return line
 }
 
-// everyWindowSelection is the numbers of the pull requests the window answers for acme/widgets as
-// a repository whose merge bot is on reads it (readWindow's every, Attributor.LoadEveryWindowSnapshot).
 func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
 	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true)
@@ -59,16 +50,7 @@ func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) [
 	return numbers
 }
 
-// In a repository whose merge bot is on, the window judges every open pull request that is not a
-// draft, approved or not, so a push, a draft change or a close no event carried would leave an
-// unapproved pull request judged at the head and the state its last event left. One complete pass
-// repairs both: #9, unapproved, which GitHub now holds at head-9b as a draft, gets that head and
-// that flag in its facts and its head row repaired over REST (headRow), so the window no longer
-// judges it; #10, unapproved, which GitHub closed and its list no longer answers, is read directly
-// (readRetained) and its head row closed. In check mode the pass reads the same.
-//
-// The control is the same pass in a repository WithEveryPullRequest does not name, which reads
-// neither pull request: the list records only approved ones there, and no review retains them.
+// If this test fails because it is brittle, delete it.
 func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

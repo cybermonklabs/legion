@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -202,7 +203,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 			citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
 			citingBlock := random(t, text.MaxBlockIDBytes)
 			blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
-			if _, _, _, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
+			if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 				t.Fatalf("write the reference at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 			}
 			var fromComment, fromBlock int
@@ -282,7 +283,7 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	}
 	citingBlock := random(t, text.MaxBlockIDBytes)
 	blocks := []model.ArtifactBlock{{ID: citingBlock, Type: "paragraph", From: 0, To: len(markdown)}}
-	if _, _, _, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("write the references at the bound from a block of %d bytes: %v", text.MaxBlockIDBytes, err)
 	}
 	for _, table := range []string{"refs", "block_refs"} {
@@ -539,49 +540,6 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	}
 	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
 		t.Fatalf("edges after the rewrite = %v; want %v", targets, want)
-	}
-}
-
-// A chain of ten documents, the first of which the issue's comment cites and each of which cites
-// the next, answers its first document alone, at depth 1 via the comment: the references read
-// reads one hop, so no document past the first is a member, where the eight-hop walk this test
-// was named for answered eight of them and marked the ninth hop truncated.
-func TestClosureFollowsArtifactLinksToDepthEightAndReportsTruncation(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin fixture transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
-
-	artifactIDs := make(map[string]string)
-	artifactRefs := make(map[string]string)
-	for index := 1; index <= 10; index++ {
-		slug := "d" + strconv.Itoa(index)
-		artifactIDs[slug], artifactRefs[slug] = createReferenceArtifact(t, tx, "", "CORE", slug)
-	}
-	commentID := createReferenceComment(t, tx, "CORE-1")
-	insertReference(t, tx, "comment", commentID, "artifact", artifactRefs["d1"])
-	for index := 1; index < 10; index++ {
-		from := "d" + strconv.Itoa(index)
-		to := "d" + strconv.Itoa(index+1)
-		insertReference(t, tx, "artifact", artifactIDs[from], "artifact", artifactRefs[to])
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit fixture: %v", err)
-	}
-
-	references, err := Closure(ctx, database.Pool, model.Actor{}, "CORE-1", text.Origins{})
-	if err != nil {
-		t.Fatalf("read closure: %v", err)
-	}
-	want := []Member{documentMember(t, database.Pool, artifactRefs["d1"], model.ReferenceVia{Kind: "comment", ID: commentID})}
-	if got := references.Members; !reflect.DeepEqual(got, want) {
-		t.Fatalf("closure = %#v; want %#v", got, want)
 	}
 }
 

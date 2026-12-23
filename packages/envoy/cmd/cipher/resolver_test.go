@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/resolver_test.go
-//
-// The test's resolver: a row owns the answer for each host name its requests look up, and for each
-// address it names where nothing must answer, so no row takes its result from the machine's
-// resolver or from what listens on the machine. useResolver sets it in this process, and
-// runResolved runs agent-secrets as a child process with it.
 package main
 
 import (
@@ -113,8 +107,9 @@ func runResolved(t *testing.T, hosts map[string]string, broker, keyDir string, e
 // replaces agent-secrets. The built binary's main adds only os.Exit to run. This helper also
 // runs TestMain, which unsets inheritedSettings and disables launchRenewer. A test that
 // runResolved runs holds no sign-in to renew (hostIsolation).
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it replaces a value of the whole process (main.useResolver, http.DefaultTransport set at resolver_test.go:83); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 func TestAgentSecretsResolvedHelper(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it replaces a value of the whole process (main.useResolver, http.DefaultTransport set at resolver_test.go:83); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	encoded := os.Getenv(resolvedHostsVar)
 	if encoded == "" {
 		t.Skip("subprocess helper")

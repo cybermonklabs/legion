@@ -56,16 +56,72 @@ func agentNumber(name string) (prefix string, n int, ok bool) {
 // no agent of an issue, and no pod's role list holds the sub-owner. A role named so would share
 // its name with another role's agent, and an agent of each role would then hold one claim token. A
 // role is no numbered agent of itself: a name that is one of roles is read as the numbered agent of
-// another of them only.
+// another of them only. It is NumberedAgentRoles asked of one name, the one decider of the rule.
 func NumberedAgentRole(name string, roles []Role) (Role, bool) {
-	prefix, n, ok := agentNumber(name)
-	if !ok {
-		return "", false
+	role, ok := NumberedAgentRoles([]string{name}, roles)[name]
+	return role, ok
+}
+
+// NumberedAgentRoles is NumberedAgentRole of each of names over roles, in time linear in names and
+// roles: the role each name is the numbered agent name of, for each name that is one. A numbered
+// name `<prefix>-<n>` is the agent of a role that is prefix itself, or, where the name fills
+// maxAgentName, of a role longer than prefix that starts with it (NumberedAgentName cuts such a role
+// to fit). A name NumberedAgentName writes for no role is no one's and is not asked: one longer
+// than maxAgentName, or whose number is not written as strconv.Itoa writes it (`r-007`), so every
+// name asked is answered by the first role it is of. One pass over roles, in their order, reads
+// each role's prefixes once and answers every name asked of each, so the first role a name is of
+// answers it.
+func NumberedAgentRoles(names []string, roles []Role) map[string]Role {
+	type asked struct {
+		name string
+		n    int
 	}
-	for _, role := range roles {
-		if role != Role(name) && strings.HasPrefix(string(role), prefix) && NumberedAgentName(role, n) == Agent(name) && IsRole(role) {
-			return role, true
+	exact := map[string][]asked{}
+	cut := map[string][]asked{}
+	for _, name := range names {
+		prefix, n, ok := agentNumber(name)
+		if !ok || len(name) > maxAgentName || name[len(prefix)+1:] != strconv.Itoa(n) {
+			continue
+		}
+		exact[prefix] = append(exact[prefix], asked{name, n})
+		if len(name) == maxAgentName {
+			cut[prefix] = append(cut[prefix], asked{name, n})
 		}
 	}
-	return "", false
+	found := map[string]Role{}
+	// answer answers each name of byPrefix[prefix] that role is the numbered agent of and keeps
+	// the others, which a later role may answer.
+	answer := func(byPrefix map[string][]asked, prefix string, role Role) {
+		left := byPrefix[prefix][:0]
+		for _, a := range byPrefix[prefix] {
+			if _, done := found[a.name]; done {
+				continue
+			}
+			if role != Role(a.name) && NumberedAgentName(role, a.n) == Agent(a.name) {
+				found[a.name] = role
+				continue
+			}
+			left = append(left, a)
+		}
+		if len(left) == 0 {
+			delete(byPrefix, prefix)
+			return
+		}
+		byPrefix[prefix] = left
+	}
+	for _, role := range roles {
+		if !IsRole(role) {
+			continue
+		}
+		name := string(role)
+		if _, ok := exact[name]; ok {
+			answer(exact, name, role)
+		}
+		for k := 1; k < len(name) && len(cut) > 0; k++ {
+			if _, ok := cut[name[:k]]; ok {
+				answer(cut, name[:k], role)
+			}
+		}
+	}
+	return found
 }

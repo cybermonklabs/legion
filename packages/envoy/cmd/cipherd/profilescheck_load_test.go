@@ -1,8 +1,3 @@
-// profilescheck_load_test.go holds `profiles check --secrets-json` to the policy load itself: for
-// each refusal the load makes of a name behind Cipher's proxy, a store and a profiles file where
-// the load makes it, run once through the load and once through the check with the store's tags
-// as gcloud lists them, and the check must refuse with the load's reason and detail. So the check
-// cannot pass a file the load refuses for a fault of its kinds, its profiles or its proxy tags.
 package main
 
 import (
@@ -108,7 +103,8 @@ type loadRow struct {
 // holds runs the row through the load first, so the row is the refusal it names, then through the
 // check with the store's tags as gcloud lists them: the check must exit 1 with no report, naming
 // the subject with the load's reason and the load's detail and with the reasons the row names, and
-// no other, or, for the control, exit 0 with nothing on stderr.
+// no other, or, for the control, exit 0 with nothing on stderr. A row compared against a file in
+// force gives the check its file at generation 1, the change of that file, which writes none.
 func (r loadRow) holds(t *testing.T) {
 	t.Helper()
 	set := policytest.ProfiledCurrent(t, memory.New(r.store...), r.file).Get()
@@ -131,7 +127,7 @@ func (r loadRow) holds(t *testing.T) {
 
 	args := []string{profilesFile(t, r.file), "--secrets-json", gcloudList(t, r.store)}
 	if r.against != "" {
-		args = append(args, "--against", profilesFile(t, r.against))
+		args = []string{profilesFile(t, atGeneration(t, r.file, 1)), "--secrets-json", gcloudList(t, r.store), "--against", profilesFile(t, r.against)}
 	}
 	code, stdout, stderr := runCheck(t, args...)
 	if r.reason == "" {
@@ -351,8 +347,6 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			// Each file declares legion, the deployment's own namespace, whose rows' secrets
-			// shared owns.
 			file := policytest.Declaring(policytest.KindsFileOf(faultKinds, c.profiles...), "legion")
 			loadRow{file: file, store: c.store, profile: c.profile, secret: c.secret, reason: c.reason, also: c.also}.holds(t)
 		})

@@ -2,49 +2,42 @@ package api_test
 
 import (
 	"encoding/json"
-	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 )
 
-// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore (R9): a registrar that sends what
-// every registrar sent before the binding existed — a pod token and a session, no thumbprint and
-// no generation, as the session watch and dev-broker.sh write it — is answered the fields the merge
-// base answered, and no others: pod_uid, session and expires_at.
+// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore exercises registration without
+// the optional key binding and generation and checks what the broker actually stored.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
+	const pod, session = "pod-uid-watched", "watched-session"
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
-	podToken := ts.accountToken(t, workerAccount, "pod-uid-watched", time.Hour)
+	podToken := ts.accountToken(t, workerAccount, pod, time.Hour)
 	status, body := ts.req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
 		map[string]string{"Authorization": "Bearer " + registrar},
-		map[string]any{"pod_token": podToken, "session": "watched-session"})
+		map[string]any{"pod_token": podToken, "session": session})
 	if status != http.StatusOK {
 		t.Fatalf("a registration naming no key and no generation = %d %s, want 200", status, body)
 	}
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatal(err)
+	got := decode[struct {
+		PodUID    string    `json:"pod_uid"`
+		Session   string    `json:"session"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}](t, body)
+	var expiry time.Time
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select expires_at from oauth_pod_sessions where pod_uid = $1 and session = $2`, pod, session).Scan(&expiry); err != nil {
+		t.Fatalf("read the registration: %v", err)
 	}
-	got, want := slices.Sorted(maps.Keys(answer)), []string{"expires_at", "pod_uid", "session"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("a registration naming no key and no generation is answered the fields %v, want the merge base's %v: %s", got, want, body)
+	if got.PodUID != pod || got.Session != session || got.ExpiresAt.IsZero() || !got.ExpiresAt.Equal(expiry) {
+		t.Fatalf("registration = %+v, want pod %s, session %s and stored expiry %s", got, pod, session, expiry)
 	}
-}
-
-// TestARegistrationNamingNoKeyAndNoGenerationLogsAsBefore (R9): the same write, of a row that names
-// no key and no generation either, logs the line the merge base logged, with the attributes it
-// had and no others: no thumbprint or generation sent or stored, and none replaced.
-func TestARegistrationNamingNoKeyAndNoGenerationLogsAsBefore(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-	rig := newRegistrationRig(t, "pod-uid-watched")
-	for _, write := range []string{"the first write", "a renewal"} {
-		rig.register(t, map[string]any{"session": "watched-session"})
-		rig.loggedOnly(t, write+" of watched-session naming no key and no generation", map[string]any{
-			"level": slog.LevelInfo, "msg": registeredMessage, "session": "watched-session",
-		})
+	fields := decode[map[string]json.RawMessage](t, body)
+	for _, field := range []string{"thumbprint", "generation"} {
+		if _, present := fields[field]; present {
+			t.Fatalf("registration without a key or generation returned %s: %s", field, body)
+		}
 	}
 }

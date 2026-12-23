@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// heldTestTokens is the listener's broker-token credential over broker, its verifier reading clock,
-// as apiAuth reads it once the spent-proof bucket is open.
 func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *listenerClock) *brokerTokens {
 	t.Helper()
 	tokens := newBrokerTokens(listenerBrokerConfig{
@@ -32,8 +30,7 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.Now,
-		// The held answers' tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -42,23 +39,10 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 	return tokens
 }
 
-// listenerHeldText is the listener's 401 MEMBERSHIP_HELD for a broker token whose broker answers
-// person held: true under every rule that signs people in to Dispatch, since the answer carries
-// none and the listener knows none.
 func listenerHeldText(person string) string {
 	return "Dispatch holds " + person + "'s credentials; they work again once Dispatch confirms them"
 }
 
-// TestAPIAuthRefusesAHeldBrokerToken (K2, K3): a broker token whose introspection answers its
-// person held is refused 401 MEMBERSHIP_HELD, naming the person in words true under any rule that
-// signs people in to Dispatch (a sign-in under a Google rule, the Workspace Directory under IAP),
-// and never reaches the route; only after the listener's own checks, so the same token under a
-// stranger's proof is the 401 every refused credential gets here, with no code. Once the broker
-// answers the person not held, the same token is served at the first request after the answer the
-// check kept lapses (ciphertoken.AffirmativeCacheTTL).
-//
-// Control: the Verifier leaving Caller.Held false whatever the answer says; the held token is
-// served 200 and the test fails naming it.
 func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -111,22 +95,36 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	assertBrokerRejectionLog(t, logged, "", token, "")
 }
 
-// brokerUnavailableText is the listener's 503 BROKER_UNAVAILABLE for a broker token whose broker
-// answers its person not held only until a deadline that has passed.
+// If this test fails because it is brittle, delete it.
+func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	tokens := heldTestTokens(t, broker, &listenerClock{now: time.Now()})
+	const token = "access-token-of-a-held-box"
+	held := serviceAnswer("ses_box", "box", caller.JKT())
+	held.Held = true
+	broker.Says(token, held)
+	var served int
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served++
+		w.WriteHeader(http.StatusOK)
+	})
+	var logged logtest.Buffer
+	response := httptest.NewRecorder()
+	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
+	var refusal listenerwire.APIError
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	const want = "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them"
+	if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != want || served != 0 {
+		t.Fatalf("a box's held broker token naming no person = %d %s, served %d times; want 401 MEMBERSHIP_HELD saying %q", response.Code, response.Body.String(), served, want)
+	}
+	assertBrokerRejectionLog(t, logged.String(), "membership_held", token, request.Header.Get("DPoP"))
+}
+
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"
 
-// TestAPIAuthRefusesAnExpiredStanding (K11, c-iap-deadline): a broker token whose introspection
-// answers its person not held until a deadline (not_held_until) is served until the verifier's
-// clock reaches it, a millisecond before it from the answer the check kept. At the deadline the
-// check asks the broker again, and an answer whose deadline is not after the verifier's clock is
-// 503 BROKER_UNAVAILABLE with Retry-After 60, saying whether the token's person may still act
-// could not be read and to try again in a minute, and never reaches the route; the rejection line
-// names the class deadline_passed and neither the token nor the proof. A held token carrying the
-// same deadline is 401 MEMBERSHIP_HELD before and after it.
-//
-// Controls: apiAuth without its deadline check (ada's token is served at her deadline, and the
-// test fails naming it); refuseLapsedBrokerToken with no Retry-After (the 503 carries none, and the
-// test fails naming it).
 func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

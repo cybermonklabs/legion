@@ -38,7 +38,6 @@ func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *tes
 	if err := svc.Store.Pool.QueryRow(ctx, `select key_thumbprint from launcher_credentials where id = $1`, cred.ID).Scan(&thumbprint); err != nil {
 		t.Fatalf("read the credential's key: %v", err)
 	}
-	// The subject a sign-in's own trades mint its credential under (oauth.Provider.personCredential).
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set subject = $1 where id = $2`,
 		google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint), cred.ID); err != nil {
 		t.Fatalf("key the credential by the sign-in's subject: %v", err)
@@ -49,7 +48,7 @@ func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *tes
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com", Account: account,
 		EndUnrecorded: true,
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {
@@ -115,7 +114,7 @@ func TestATradeUnderASignInRecordingNoAccountKeepsItWithoutDispatch(t *testing.T
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person},
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {
@@ -178,7 +177,7 @@ func TestATradeUnderASignInRecordingNoAccountLeavesAnotherCredentialOfItsKey(t *
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: person, Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}, EndUnrecorded: true,
 	}, google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint)); err != nil {

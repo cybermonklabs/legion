@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_fifo_linux_test.go
-//
-// The skip decision and a named pipe, observed so the check cannot miss: Linux's inotify reports
-// every open of the pipe, and a pipe filled before the decision runs holds bytes whatever order
-// the goroutines are scheduled in.
 package main
 
 import (
@@ -77,8 +72,9 @@ func TestProxyRootsTrustedDoesNotOpenANamedPipeItLooksAt(t *testing.T) {
 // and the root is still in the pipe for the bundle writer. The pipe is filled through an end the
 // test holds open read-write, which it closes once the decision's open has returned, so the bytes
 // are there and no writer is left, however the goroutines run.
+//
+//nolint:paralleltest // swaps trustSourceOpen
 func TestProxyRootsTrustedReadsNoBytesOfAPipeSwappedInAfterTheLook(t *testing.T) {
-	// Not parallel: swaps trustSourceOpen
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
 	settings := proxyStoreSettings(t, writeLoginFile(t, "system.pem", root))
@@ -116,8 +112,6 @@ func TestProxyRootsTrustedReadsNoBytesOfAPipeSwappedInAfterTheLook(t *testing.T)
 			t.Errorf("swap the named pipe in: %v", err)
 		}
 		fd, openErr := realOpen(path, mode, perm)
-		// A reader of the test's own keeps the pipe's bytes alive after the decision's reader
-		// closes, so what is left in it can be read below; then the writer goes.
 		var keepErr error
 		if kept, keepErr = os.OpenFile(target, os.O_RDONLY|syscall.O_NONBLOCK, 0); keepErr != nil {
 			t.Errorf("open a reader of the test's own: %v", keepErr)

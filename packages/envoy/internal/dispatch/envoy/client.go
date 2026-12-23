@@ -232,6 +232,9 @@ type Session struct {
 	// machine and keeps its routing meaning. The listener falls back to MachineID when a
 	// session's plugin predates this field, so Host is never empty here.
 	Host string `json:"host"`
+	// MachineLabel is the listener's listenerwire.SessionInfo.MachineLabel. Empty, and no key of an
+	// agents row, for a session that names none and on a role lookup's answer, which carries none.
+	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as the listener answered it, and GET
 	// /api/v1/agents answers it unchanged, where packages/contracts' TmuxPlace declares it for the
 	// pages that draw a machine's tmux layout. Nil for a session in no pane — one in Kubernetes,
@@ -278,6 +281,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Dir:          info.Dir,
 		MachineID:    info.MachineID,
 		Host:         info.Host,
+		MachineLabel: info.MachineLabel,
 		TmuxPlace:    info.TmuxPlace,
 		Roles:        info.Roles,
 		Capabilities: info.Capabilities,
@@ -339,6 +343,7 @@ type SendResult struct {
 	Recipient  string
 	Duplicate  bool
 	State      string
+	Kept       bool
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -1409,7 +1414,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
 	}
-	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient}, nil
+	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true}, nil
 }
 
 // sendTransportError classifies what stopped a delivery posted to route from being answered.

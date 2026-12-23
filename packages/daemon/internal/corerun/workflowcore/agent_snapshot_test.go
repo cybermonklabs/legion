@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The core must see both the plan's logical agent and the actual claim agent.
-// A name reserved for another role cannot make two steps appear unrelated.
 func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)

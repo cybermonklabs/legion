@@ -1,11 +1,5 @@
 //go:build unix
 
-// natscallout_issuers_test.go drives the REAL compiled broker running the NATS auth service in
-// front of a hub with an auth callout, trusting two named Kubernetes issuers
-// (BROKER_K8S_OIDC_ISSUER=a=<URL>,b=<URL>), each a local OpenID issuer standing in for one
-// cluster: a service's connection is admitted only with a token of an issuer its
-// BROKER_NATS_SERVICES entry names, and an entry that names none takes the first issuer alone.
-// Every connection and its answer is logged, with no token, as the live run's transcript.
 package main
 
 import (
@@ -119,8 +113,6 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 		})
 	}
 
-	// Each refusal is counted as the service counts a subject no entry lists, and none as a token
-	// it could not verify.
 	const (
 		notListed   = `kind="service",outcome="refused",reason="service_not_listed"`
 		notVerified = `kind="service",outcome="refused",reason="service_token_not_verified"`

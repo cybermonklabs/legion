@@ -221,10 +221,10 @@ func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIden
 	}})
 	counter := githubrate.NewCounter()
 	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: broker.command}},
-		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(nil)}, Counter: counter, Stderr: io.Discard})
+		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(server.URL, nil)}, Counter: counter, Stderr: io.Discard})
 	defer tokens.Close()
 
-	lease, err := tokens.Token(context.Background(), Implement, "acme", []string{"legion"})
+	lease, err := tokens.Token(context.Background(), Implement, "acme")
 	if err != nil {
 		t.Fatalf("Token: %v", err)
 	}

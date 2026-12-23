@@ -1,11 +1,5 @@
 package main
 
-// The document rooms' measurements (README "Document rooms"): the round trips Dispatch's
-// connections made and how many were room work (the proxy's wire counts, proxy.go), the
-// connections the rooms held (a 100 ms sampler of pg_locks and pg_stat_activity), the append
-// batches Dispatch reports on /debug/vars (dispatch_rooms), and what whole-markdown versions cost
-// (artifact_versions' growth and the proxy's timing of its inserts).
-
 import (
 	"context"
 	"encoding/json"
@@ -15,14 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// roomConnectionsQuery counts, in one read, the backends of database dispatch that hold rooms'
-// connections: those that hold or wait for a single-key advisory lock other than the events
-// commit-order lock ($1, $2: its classid and objid), and those not idle whose statement names
-// doc_updates; then how many of them are not on Dispatch's room pools (dispatch-room-appends,
-// dispatch-rooms) or its compaction pool (dispatch-compaction), the shared pool's share.
-// The query uses the part of application_name after the last slash as the pool name.
-// A prefix from DATABASE_URL (for example, <name>/dispatch-rooms) does not change the pool.
-// loadgen's own backends (application_name loadgen-*) are left out.
 const roomConnectionsQuery = `
 with held as (
   select l.pid from pg_locks l
@@ -37,23 +23,17 @@ select count(*)::int,
 from held h left join pg_stat_activity a on a.pid = h.pid
 where coalesce(a.application_name, '') not like 'loadgen-%'`
 
-// roomSample is one look at the rooms' connections: the backends counted, and those of them on
-// the shared pool.
 type roomSample struct {
 	held, shared int
 }
 
 type roomSampler struct {
 	samples []roomSample
-	errors  int // failed reads (poll), a failed connect included
+	errors  int
 }
 
-// roomSamplerInterval is how often the room sampler reads.
 const roomSamplerInterval = 100 * time.Millisecond
 
-// loop samples every roomSamplerInterval from from to to over its own direct connection, named
-// so that roomConnectionsQuery leaves it out. A failed connect counts as one failed read, as
-// pollPG counts it.
 func (s *roomSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
 	conn, err := connectAs(ctx, url, "loadgen-room-sampler")
 	if err != nil {
@@ -72,8 +52,6 @@ func (s *roomSampler) loop(ctx context.Context, url string, from, to time.Time, 
 	})
 }
 
-// connectAs opens a direct connection over url under application name name. loadgen's own
-// connections take a name starting loadgen-, which roomConnectionsQuery leaves out.
 func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
@@ -83,8 +61,6 @@ func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, config)
 }
 
-// dispatchRooms is the part of Dispatch's dispatch_rooms variable (/debug/vars) the tables use:
-// what the rooms' browser append transactions committed.
 type dispatchRooms struct {
 	AppendBatches    uint64            `json:"append_batches"`
 	AppendedUpdates  uint64            `json:"appended_updates"`
@@ -92,24 +68,18 @@ type dispatchRooms struct {
 	BatchSizes       map[string]uint64 `json:"batch_sizes"`
 }
 
-// windowReading is what the rooms' counters read at one end of the window. Each source's error
-// says why it has no value.
 type windowReading struct {
-	proxy    *proxyStats
-	proxyErr string
-	rooms    *dispatchRooms
-	roomsErr string
-	// versionBytes and versionRows are pg_total_relation_size('artifact_versions') and its rows.
+	proxy                     *proxyStats
+	proxyErr                  string
+	rooms                     *dispatchRooms
+	roomsErr                  string
 	versionBytes, versionRows int64
 	versionsAt                time.Time
 	versionsErr               string
 }
 
-// notServed is the reason given for a build whose profiler serves no dispatch_rooms.
 const notServed = "not served by this build"
 
-// readWindow reads the proxy's wire counts, Dispatch's dispatch_rooms and artifact_versions'
-// size, in that order.
 func readWindow(ctx context.Context, ep endpoints) windowReading {
 	var r windowReading
 	switch {
@@ -153,7 +123,6 @@ func readWindow(ctx context.Context, ep endpoints) windowReading {
 	return r
 }
 
-// getJSON decodes the body of a GET of url (getOK) into v.
 func getJSON(url string, v any) error {
 	body, err := getOK(context.Background(), shortClient, url)
 	if err != nil {
@@ -168,26 +137,20 @@ type roomsSummary struct {
 	RoundTripsNote  string             `json:"round_trips_note,omitempty"`
 	Connections     *roomConnections   `json:"connections"`
 	ConnectionsNote string             `json:"connections_note,omitempty"`
-	// Batches is dispatch_rooms' append figures, the window's end minus its start.
-	Batches     *dispatchRooms  `json:"batches"`
-	BatchesNote string          `json:"batches_note,omitempty"`
-	Versions    versionsSummary `json:"versions"`
+	Batches         *dispatchRooms     `json:"batches"`
+	BatchesNote     string             `json:"batches_note,omitempty"`
+	Versions        versionsSummary    `json:"versions"`
 }
 
-// roundTripsSummary is the proxy's counts between its readings at the window's start and end
-// (IntervalS apart).
 type roundTripsSummary struct {
-	IntervalS           float64 `json:"interval_s"`
-	All                 int64   `json:"all"`
-	Room                int64   `json:"room"`
-	Flush               int64   `json:"flush"`
-	UnparsedConnections int64   `json:"unparsed_connections"`
-	// RoomPerUpdate is Room divided by the editor updates sent in the window; null without any.
-	RoomPerUpdate *float64 `json:"room_per_update"`
+	IntervalS           float64  `json:"interval_s"`
+	All                 int64    `json:"all"`
+	Room                int64    `json:"room"`
+	Flush               int64    `json:"flush"`
+	UnparsedConnections int64    `json:"unparsed_connections"`
+	RoomPerUpdate       *float64 `json:"room_per_update"`
 }
 
-// roomConnections is the 100 ms sampler's counts: Held per sample, and SharedPoolShare, the share
-// of all counted backends, over every sample, that were on the shared pool.
 type roomConnections struct {
 	Samples         int      `json:"samples"`
 	Errors          int      `json:"errors"`
@@ -195,25 +158,17 @@ type roomConnections struct {
 	SharedPoolShare *float64 `json:"shared_pool_share"`
 }
 
-// versionsSummary is the measurement of whole-markdown versions in the window.
 type versionsSummary struct {
-	// Bytes is artifact_versions' growth (pg_total_relation_size: heap, TOAST and indexes) and
-	// BytesPerS that over the seconds between the two reads; Written its rows' growth.
-	Bytes     *int64   `json:"bytes"`
-	BytesPerS *float64 `json:"bytes_per_s"`
-	Written   *int64   `json:"written"`
-	Note      string   `json:"note,omitempty"`
-	// InsertCount and InsertTotalMs are the proxy's version-insert round trips and their time in
-	// all; InsertMs their distribution from the proxy's ring, which held InsertCount minus
-	// InsertSamplesMissing of them.
+	Bytes                *int64   `json:"bytes"`
+	BytesPerS            *float64 `json:"bytes_per_s"`
+	Written              *int64   `json:"written"`
+	Note                 string   `json:"note,omitempty"`
 	InsertCount          *int64   `json:"insert_count"`
 	InsertTotalMs        *float64 `json:"insert_total_ms"`
 	InsertMs             stat     `json:"insert_ms"`
 	InsertSamplesMissing int64    `json:"insert_samples_missing"`
 }
 
-// summarizeRooms reduces the two window readings and the room sampler's samples (sampler nil when
-// it did not run). sent is the editor updates sent in the window.
 func summarizeRooms(start, end windowReading, sampler *roomSampler, sent int) *roomsSummary {
 	out := &roomsSummary{}
 	switch {

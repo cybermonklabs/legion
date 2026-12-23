@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/keydir_printed_test.go
-//
-// What the forms print about a file that holds a session's key or a person's sign-in: key.pem in
-// the key dir or the machine cache, the files beside it, keygen's --out, the machine cache's move
-// from the key dir, and the sign-in store. Each is named by the setting that names its directory,
-// or by where it is, never by its path, which is where a person who pasted the credential itself
-// puts it. Each test runs a form in-process (runIn), or the function that words the line where no
-// form reaches it alone (keyDirName, lockFile, keepGoogleAudience), with a made-up secret where a
-// person could put one, and a control row that shows the clean case still works.
 package main
 
 import (
@@ -182,8 +173,9 @@ func TestKeygenNamesKeyPemByItsFlagNeverItsPath(t *testing.T) {
 // a key there that cannot be read or holds no key, and a key that cannot be written there, are
 // refused naming key.pem in the machine cache, never its path. A cache that holds a session still
 // signs, and one that can be written still keeps the key (the controls).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:191); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
 func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:191); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
 	const secret = "hunter2pw-statehome-9d61c2"
 	useCache := func(t *testing.T) string {
 		t.Helper()
@@ -236,8 +228,6 @@ func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
 		meter := testwait.StartStallMeter(t)
 		started := time.Now()
 		stdout, stderr, code := runIn(signArgs...)
-		// A cached session signs with no network call, so the sign waits for nothing: it is timed
-		// against no deadline, allowing for the time this process was held up (requireOnTime).
 		requireOnTime(t, meter, "the sign of a cached session, which makes no network call", started, 0)
 		if code != 0 || strings.Count(strings.TrimSpace(stdout), ".") != 2 {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and a compact JWS", code, stdout, stderr)
@@ -337,8 +327,9 @@ func TestTheKeyDirIsNamedByItsSettingNeverItsPath(t *testing.T) {
 // resolves it by, never its path: AGENT_SECRETS_KEY_DIR, else under XDG_RUNTIME_DIR, else under
 // /run/user/$UID, where helper.DefaultSocket looks when XDG_RUNTIME_DIR is unset. The last row
 // shows keyDir is there, so the name is not a place the key dir is not.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:347).
 func TestTheKeyDirsNameIsWhereTheKeyDirIs(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:347).
 	for _, row := range []struct{ keyDir, runtime, want, dir string }{
 		{"/elsewhere/keys", "/run/elsewhere", "AGENT_SECRETS_KEY_DIR", "/elsewhere/keys"},
 		{"", "/run/elsewhere", "$XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)", "/run/elsewhere/agent-secrets"},
@@ -434,8 +425,9 @@ func TestAKeyDirMachineSessionMovesWithoutItsPaths(t *testing.T) {
 // there that cannot be opened, and a cached session the broker no longer holds with no identity to
 // register it again each name the cache by where it is, never by its path. A key.pem there that
 // is no PEM file is TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath's (keyPemFaults).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:443); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 func TestTheMachineCacheIsNamedByWhereItIsNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:443); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-cachename-c4a917"
 	useCache := func(t *testing.T) string {
 		t.Helper()

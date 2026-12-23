@@ -1,16 +1,13 @@
-// Package fixtureimports holds the exemption of issuecolumns.Writers that rests on what the
-// server imports: a writer marked ServerImportsNone may write an issue's status, labels or parent
-// past the Legion status guard (refuseLegionStatusWrite) only because no request reaches it, since
-// no package of the server imports its package (today the delivery history fixture,
-// internal/dispatch/delivery/deliveryseed). A server package that imported it would let a request
-// reach writes the guard never judges.
+// Package fixtureimports prevents the Dispatch server from importing the offline writers that
+// issuecolumns.Writers marks ServerImportsNone. The fixtures insert historical issue rows outside
+// the production issue-write paths. No request may reach those writes.
 //
 // The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
 // package of the module its non-test files import, directly or through another (package
 // program's summary of each package's own imports), and the tests import the fixtures by design.
 // Each import, by a package of that program, of a package in the directory of such a writer's
-// file or below it that declares a function is reported at the import. The exemption is held to
-// the one fixture it names, so a rule that judged no writer cannot pass unseen.
+// file or below it that declares a function is reported at the import. Counting both fixtures
+// prevents the check from passing without examining either.
 package fixtureimports
 
 import (
@@ -28,10 +25,8 @@ import (
 // issuecolumns.Writers exempts as imported by no server package.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
-// serverPackage is the server's main package, whose pass judges the rule.
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
@@ -46,8 +41,6 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
 	}
-	// fixtures are the writers the census exempts as imported by no package of the server, each
-	// by its file and its package.
 	type exempt struct{ writer, pkg string }
 	var fixtures []exempt
 	for _, writer := range writers {
@@ -55,8 +48,8 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
 		}
 	}
-	if len(fixtures) != 1 {
-		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the one fixture the rule holds to that exemption",
+	if len(fixtures) != 2 {
+		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want 2 offline fixtures",
 			len(fixtures))
 	}
 	p := result.Program()
@@ -64,8 +57,6 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	if server == nil {
 		return nil
 	}
-	// The server program is what the non-test files of cmd/dispatch import, directly or through
-	// another package; a test variant's pass holds its test files' imports besides.
 	held := map[string]bool{server.Path: true}
 	for queue := []*program.Package{server}; len(queue) > 0; queue = queue[1:] {
 		for _, imported := range queue[0].Imports {

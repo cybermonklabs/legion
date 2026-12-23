@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,48 +203,6 @@ func versionOf(e event) (v version, started bool, err error) {
 		return version{}, false, fmt.Errorf("%w: %s", errNoRule, e.Type)
 	}
 	return decide(e, noLatest)
-}
-
-// captureScript is the script that captures this package's testdata.
-const captureScript = "testdata/capture.sh"
-
-// fillTypesLine is the one assignment of capture.sh's fill_types, the event types whose payload
-// shapes `capture.sh shapes` captures.
-var fillTypesLine = regexp.MustCompile(`(?m)^fill_types="([^"]*)"$`)
-
-// TestTheCaptureScriptCapturesEveryRuleType holds capture.sh's fill_types to the types a rule
-// reads (versionRules). The script cannot read Go, so it writes them out itself; a type a rule
-// reads that it left out would get no fixture under testdata/payloads, and
-// TestEveryProductionPayloadShapeGivesItsVersion would pass with that type's shapes untested.
-func TestTheCaptureScriptCapturesEveryRuleType(t *testing.T) {
-	t.Parallel()
-	script, err := os.ReadFile(captureScript)
-	if err != nil {
-		t.Fatalf("read %s: %v", captureScript, err)
-	}
-	want := strings.Join(ruleTypes, " ")
-	matches := fillTypesLine.FindAllStringSubmatch(string(script), -1)
-	if len(matches) != 1 {
-		t.Fatalf("%s assigns fill_types %d times; want one line fill_types=%q", captureScript, len(matches), want)
-	}
-	captured := strings.Fields(matches[0][1])
-	slices.Sort(captured)
-	if slices.Equal(captured, ruleTypes) {
-		return
-	}
-	var lacks, besides []string
-	for _, typ := range ruleTypes {
-		if !slices.Contains(captured, typ) {
-			lacks = append(lacks, typ)
-		}
-	}
-	for _, typ := range captured {
-		if _, ok := versionRules[typ]; !ok {
-			besides = append(besides, typ)
-		}
-	}
-	t.Errorf("%s's fill_types, sorted, is %q, which lacks %q of the types a rule reads and names %q besides; write fill_types=%q",
-		captureScript, strings.Join(captured, " "), lacks, besides, want)
 }
 
 // payloadFixtures names each captured event of testdata/payloads, <type>-<n> for

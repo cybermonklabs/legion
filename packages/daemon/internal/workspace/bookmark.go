@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -19,6 +22,8 @@ import (
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
 	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// operationID is a jj operation id as `jj evolog` answers one: lowercase hexadecimal digits.
+	operationID = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a
@@ -72,11 +77,28 @@ var (
 //     branches with it. A task's working copy is offered the first two alone: it has no default
 //     branch to start at, and a deletion on GitHub would delete the task's commits, after which
 //     its next provisioning is refused as a branch neither the clone nor origin has.
-//   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
-//     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
-//     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
-//     copy names no default branch (ProvisionTask), and with no row is refused by name.
+//   - If the issue has no bookmark locally or on origin, start from the default branch without
+//     creating a local issue bookmark. Once origin has the issue branch, jj can track it without
+//     reconciling a separate local target. A task's working copy has no default branch and refuses
+//     to start without its branch.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
+	return addWorkspace(ctx, run, workspace, log, nil)
+}
+
+// virtualCopy is what addWorkspace's `jj workspace add` takes for jj's vws working copy: the
+// fork point vwsd mounted as the workspace's lower layer, the record socket jj reads the overlay's
+// changes from, and the environment the add runs in, the one-shot credential's, through which
+// jj's git fetches a blob the shallow, blob-less clone lacks.
+type virtualCopy struct {
+	base, record string
+	env          []string
+}
+
+// addWorkspace is createWorkspace, with virtual, when set, making the workspace jj's vws working
+// copy of the directory vwsd mounted: its add names the vws flags and --no-colocate, so it writes only
+// diff(base, revision) and leaves no git worktree entry; and no checkout marker is written, since
+// that add is the whole checkout.
+func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
@@ -108,7 +130,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 			"Restore it: %s. "+
 			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
 			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
-			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
+			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
 			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
 		if !workspace.TaskCopy {
 			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
@@ -129,14 +151,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 				remote, revision, listed(now.added), workspace.Dir)
 		}
 	}
-	fromBase := revision == ""
-	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
-	// at the task's branch, which GitHub has from the task's start, and nowhere else.
-	if fromBase && workspace.TaskCopy {
-		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
-			workspace.Bookmark, cloneDir, workspace.Dir)
-	}
-	if fromBase {
+	if revision == "" {
+		if workspace.TaskCopy {
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+				workspace.Bookmark, cloneDir, workspace.Dir)
+		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {
 			return err
 		}
@@ -158,9 +177,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// inside Remove), or jj forgot the workspace after its directory went, which leaves the
 	// colocated worktree, and `jj workspace add` would stop at git's `missing but already registered
 	// worktree`. Only that entry goes: a bare `git worktree prune` also deletes the entry of every
-	// other workspace whose directory this process cannot see.
-	if err := removeGitWorktree(cloneDir, workspace.Dir); err != nil {
-		return err
+	// other workspace whose directory this process cannot see. A virtual workspace never has one.
+	if virtual == nil {
+		if err := removeGitWorktree(cloneDir, workspace.Dir); err != nil {
+			return err
+		}
 	}
 
 	// `jj workspace add` is the one jj command on an existing shared clone not built by onClone: it
@@ -176,9 +197,17 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}
+	var env []string
+	if virtual != nil {
+		add = []string{
+			"jj", "workspace", "add", "--working-copy", "vws", "--vws-base", virtual.base, "--vws-record", virtual.record,
+			"--name", workspaceName, "--revision", byCommitID(revision), "--no-colocate", workspace.Dir, "-R", cloneDir,
+		}
+		env = virtual.env
+	}
 	// The add and its retry run in the shared clone, the directory their own -R names: it is
 	// there, since the clone is what this workspace is added to.
-	result, err := runCommand(ctx, run, add, nil, cloneDir)
+	result, err := runCommand(ctx, run, add, env, cloneDir)
 	if err != nil {
 		return runFailure(add, result, err)
 	}
@@ -191,7 +220,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "workspace", "forget", workspaceName); err != nil {
 			return err
 		}
-		if _, err := RunChecked(ctx, run, add, nil, cloneDir); err != nil {
+		if _, err := RunChecked(ctx, run, add, env, cloneDir); err != nil {
 			return err
 		}
 	}
@@ -199,20 +228,15 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// any of its files is written: a provisioning that fails or stops anywhere after this, up to
 	// its checkout's end, leaves the workspace marked, so the next one removes it and adds it again
 	// from nothing (Provision, checkoutMarkerFile, resetUnfinishedWorkspace).
-	if err := writeCheckoutMarker(workspace.Dir); err != nil {
-		return err
+	if virtual == nil {
+		if err := writeCheckoutMarker(workspace.Dir); err != nil {
+			return err
+		}
 	}
 	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
 	// leaves the workspace marked, and the workspace the next one adds again records its own
 	// creation (Created).
-	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
-		return err
-	}
-	if !fromBase {
-		return nil
-	}
-	_, err = RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"})
-	return err
+	return RecordCreated(workspace.Dir, time.Now())
 }
 
 // undescribedMove is what the local bookmark's move added beyond what it removed
@@ -229,7 +253,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	var commits []string
 	for _, line := range nonEmptyLines(result.Stdout) {
 		id, described, ok := strings.Cut(line, "|")
-		if !ok || !commitID.MatchString(id) || described != "0" && described != "1" {
+		if !ok || !commitid.Valid(id) || described != "0" && described != "1" {
 			return nil, fmt.Errorf("Bookmark %s's move %s printed %q, not a commit id and 0 or 1; workspace %s was not created", workspace.Bookmark, revset, line, workspace.Dir)
 		}
 		if described == "1" {
@@ -283,7 +307,7 @@ func baseCommit(ctx context.Context, run Runner, workspace Workspace) (string, e
 	switch base, origin := rows.local, rows.origin; {
 	case base.conflict:
 		return "", fmt.Errorf("Bookmark %s is conflicted %s; workspace %s was not created. Keep origin's: %s, and the next provisioning starts there",
-			branch, base.sides(), workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", originRow(branch), "--allow-backwards"))
+			branch, base.sides(), workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", jjrevset.Origin(branch), "--allow-backwards"))
 	case base.present:
 		return base.added[0], nil
 	case origin.conflict:
@@ -291,7 +315,7 @@ func baseCommit(ctx context.Context, run Runner, workspace Workspace) (string, e
 			remote, origin.sides(), branch, workspace.Clone, workspace.Dir, branch)
 	case origin.present && origin.tracked:
 		return "", fmt.Errorf("Bookmark %s was deleted in the shared clone %s while %s is tracked at %s; workspace %s was not created. Restore it: %s, and the next provisioning starts there",
-			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", originRow(branch)))
+			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "set", jjString(branch), "-r", jjrevset.Origin(branch)))
 	case origin.present:
 		return "", fmt.Errorf("Bookmark %s is not tracked in the shared clone %s, where %s is at %s untracked; workspace %s was not created. Track it: %s, and the next provisioning starts there",
 			branch, workspace.Clone, remote, origin.added[0], workspace.Dir, wayOut(workspace.Clone, "bookmark", "track", originRow(branch)))
@@ -317,8 +341,7 @@ func wayOut(cloneDir string, args ...string) string {
 // holds: `jj bookmark list`, `delete` and `forget` take one, as does `jj git fetch --branch`.
 func exactName(name string) string { return "exact:" + jjString(name) }
 
-// originRow is the bookmark name's row on origin as jj reads it: `jj bookmark track`'s argument,
-// and a revset naming origin's commit of it.
+// originRow names a remote bookmark for `jj bookmark track`, which takes a bookmark pattern.
 func originRow(name string) string { return jjString(name) + "@origin" }
 
 // deleteOnGitHub is the printed command that deletes the issue's branch on GitHub.
@@ -424,7 +447,7 @@ func parseBookmarkRow(line string) (string, bookmarkRow, bool) {
 	}
 	row := bookmarkRow{present: flags[0], conflict: flags[1], tracked: flags[2], added: commitList(fields[4]), removed: commitList(fields[5])}
 	for _, id := range slices.Concat(row.added, row.removed) {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return "", bookmarkRow{}, false
 		}
 	}

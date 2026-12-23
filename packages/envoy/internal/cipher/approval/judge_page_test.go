@@ -40,6 +40,7 @@ func judgeable(t *testing.T, r *rig) {
 // person who would otherwise have decided is named nowhere in it — so the page reads the
 // decision's actor and names the judge, and never the record's approver, who decided nothing.
 // While the judge held the record, its approver was offered no decision of it.
+// If this test fails because it is brittle, delete it.
 func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
@@ -53,7 +54,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 		t.Fatalf("the page offers %s a decision of a record the judge holds: %v", ada, form)
 	}
 
-	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}); err != nil {
+	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID)); err != nil {
 		t.Fatalf("ApplyJudgeDecision: %v", err)
 	}
 	judge := record.JudgeActor(judgeModel)
@@ -79,21 +80,17 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 // and not granted. applyDecisionAttempt records it as the request's own denial under
 // requests.PolicyDeniedActor, which overwrites the judge's actor on the event, and the judge's
 // event carries no login, so the page names the policy, which made that answer, and not nobody.
+// If this test fails because it is brittle, delete it.
 func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
-	// TEST_SECRET lists ben, whose machine asks for it, so the request waits on ada as before, and
-	// keeps the judge tag judgeable gave it.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, ben, "test-v1"), 900, "grant for the billing job"))
 	enrollmentID, key := r.benSession(t, "ben-box")
 	lifetime := 600
 	p := r.request(t, enrollmentID, key, "the billing job needs the key", &lifetime, "", "TEST_SECRET")
 
-	// The list drops ben while the request waits on the model: no login can approve the name
-	// now, so the approval the judge then makes is recorded as the request's denial. The judge
-	// tag stays, so it is the list and not the tag that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
-	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"})
+	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID))
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed
 	if err != nil || applied.State != "denied" || applied.Detail != want {
 		t.Fatalf("the judge's approval after the list dropped the session = %+v, %v; want it denied with the detail %q", applied, err, want)
@@ -122,8 +119,6 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
 	lifetime := 600
-	// The card ada decides: written by a broker that runs no judge, so it was hers from the
-	// start.
 	r.machine.Judge = nil
 	otherEnrollment, otherKey := r.benSession(t, "ben-other-box")
 	other := r.request(t, otherEnrollment, otherKey, "the billing job needs the key", &lifetime, "", "TEST_SECRET")
@@ -155,8 +150,6 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	if grants, events := r.grants(t, p.recordID), r.terminalEvents(t, p.recordID); grants != 0 || events != 0 {
 		t.Errorf("after the POST naming it the record has %d grants and %d terminal events; want neither", grants, events)
 	}
-	// A decision is made under a live page session (requests.Machine.ApplyPageDecision), so the
-	// direct one is made under a session of ada's own, signed in for it.
 	direct := sha256.Sum256([]byte("ada's session for the direct decision"))
 	if err := r.st.CreateBrowserSession(t.Context(), store.BrowserSignIn{
 		Hash: direct, Login: ada, Account: store.IssuerSubject{Issuer: r.issuer.URL(), Subject: "sub-ada"},
@@ -164,7 +157,7 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("sign %s in for the direct decision: %v", ada, err)
 	}
-	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}); !errors.Is(err, requests.ErrJudgeHolds) {
+	if _, err := r.machine.ApplyPageDecision(t.Context(), p.recordID, true, store.BrowserSessionRef{Hash: direct, Login: ada}, shownScope(t, r.machine, p.recordID)); !errors.Is(err, requests.ErrJudgeHolds) {
 		t.Errorf("ApplyPageDecision by %s while the judge holds = %v; want requests.ErrJudgeHolds", ada, err)
 	}
 

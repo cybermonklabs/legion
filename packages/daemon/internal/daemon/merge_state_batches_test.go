@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownWork is the key the merge-state reads hold the pull request of key's own work under: seedOnMain
-// and seedCapture give CAPTURE-<n> the pull request #85+n of acme/widgets, and this is that pull
-// request's key (pullRead).
 func ownWork(key string) pullRead {
 	number, seeded := map[string]int{"CAPTURE-1": 86, "CAPTURE-2": 87, "CAPTURE-3": 88, "CAPTURE-4": 89}[key]
 	if !seeded {
@@ -41,23 +38,24 @@ func ownWork(key string) pullRead {
 	return pullReadOf("acme/widgets", number)
 }
 
-// batchRequest is the GraphQL query a read of a base's batch sends (chunkQuery), as the stand-ins
-// read it.
 type batchRequest struct {
 	Query     string `json:"query"`
 	Variables struct {
 		Owner string `json:"owner"`
 		Name  string `json:"name"`
+		Head  string `json:"head"`
+		After string `json:"after"`
 	} `json:"variables"`
 }
 
-// askedAlias is one pull request a batch query asks for: its alias and its number.
 var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 
-// readBatchRequest decodes r as a read of acme/widgets's pull requests by number, failing the test
-// (from the stand-in's own goroutine, so with Errorf) for any other request to the GraphQL
-// endpoint, and answers the numbers it asks for, in order.
 func readBatchRequest(t *testing.T, r *http.Request) []int {
+	t.Helper()
+	return readMergeQuery(t, r, nil)
+}
+
+func readMergeQuery(t *testing.T, r *http.Request, headPage func(batchRequest)) []int {
 	t.Helper()
 	var request batchRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -68,6 +66,10 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 		request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || strings.Contains(request.Query, "pullRequests(") {
 		t.Errorf("GraphQL was sent %s %+v with %q, want acme/widgets's pull requests by number under the implement App's token",
 			r.Method, request.Variables, r.Header.Get("Authorization"))
+	}
+	if headPage != nil && request.Variables.Head != "" {
+		headPage(request)
+		return nil
 	}
 	var numbers []int
 	for _, match := range askedAlias.FindAllStringSubmatch(request.Query, -1) {
@@ -80,20 +82,12 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 	return numbers
 }
 
-// batchNode is one pull request as the by-number query answers it: open on main at answeredBase
-// and at head, with GitHub's `mergeable` and `mergeStateStatus` in GraphQL's capitals, no review
-// request open, and the head's rollup SUCCESS, as GitHub answers a pull request whose checks are
-// done and that asks nobody for a review. A test that needs another count or rollup sets it on
-// the node.
 func batchNode(number int, head, mergeable, state string) map[string]any {
 	return map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": fmt.Sprintf("legion/CAPTURE-%d", number-85),
 		"baseRefName": "main", "baseRefOid": answeredBase, "mergeable": mergeable, "mergeStateStatus": state,
 		"reviewRequests": map[string]any{"totalCount": 0}, "commits": rollupOf(head, "SUCCESS")}
 }
 
-// rollupOf is the `commits(last: 1)` of a pull request whose head commit is head and whose
-// `statusCheckRollup` state is state, or null when state is "", with the counts GitHub gives such
-// a rollup: one check run in state, IN_PROGRESS for a PENDING rollup, and no commit status.
 func rollupOf(head, state string) map[string]any {
 	if state == "" {
 		return rollupCounted(head, "", nil, nil)
@@ -105,9 +99,6 @@ func rollupOf(head, state string) map[string]any {
 	return rollupCounted(head, state, map[string]int{run: 1}, nil)
 }
 
-// rollupCounted is the `commits(last: 1)` of a pull request whose head commit is head, whose
-// rollup state is state, null when state is "", and whose check runs and commit statuses GitHub
-// counts by state as runs and statuses say, every other state counted 0, as GitHub lists each.
 func rollupCounted(head, state string, runs, statuses map[string]int) map[string]any {
 	var rollup any
 	if state != "" {
@@ -126,9 +117,6 @@ func rollupCounted(head, state string, runs, statuses map[string]int) map[string
 	return map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": head, "statusCheckRollup": rollup}}}}
 }
 
-// batchAnswer is the by-number query's answer to asked: each of nodes under its alias, and for
-// each number asked that nodes holds none of, null and a NOT_FOUND error naming its alias, as
-// GitHub answers a pull request it cannot resolve.
 func batchAnswer(t *testing.T, asked []int, nodes ...map[string]any) string {
 	t.Helper()
 	repository := map[string]any{}
@@ -157,11 +145,6 @@ func batchAnswer(t *testing.T, asked []int, nodes ...map[string]any) string {
 	return string(body)
 }
 
-// graphQLAnswerOf is rest, an answer to GET /pulls/86, as the by-number query answers the same
-// pull request when asked: GitHub's `mergeable` null, true and false are UNKNOWN, MERGEABLE and
-// CONFLICTING, its `mergeStateStatus` is the `mergeable_state` in capitals, and its base, base
-// commit and head are the REST answer's. An answer that is no 2xx is the query's own status and
-// body.
 func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	t.Helper()
 	if rest.status >= http.StatusMultipleChoices {
@@ -198,10 +181,6 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	return http.StatusOK, batchAnswer(t, asked, node)
 }
 
-// batchRig is a readRuntime whose GraphQL stand-in answers each query as answer says, given its
-// count among the queries, the numbers it asks for and the answer's headers to set, and counts both the queries and the
-// REST reads of a pull request, which a batch makes none of; and the log the runtime writes. Its
-// waits are cut to readRigWait and its reader runs until the test ends.
 type batchRig struct {
 	w       *workflowRuntime
 	logs    *syncBuffer
@@ -211,7 +190,7 @@ type batchRig struct {
 	asked   [][]int
 }
 
-func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string)) *batchRig {
+func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string), contexts ...headContextAnswer) *batchRig {
 	t.Helper()
 	rig := &batchRig{logs: &syncBuffer{}}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +199,10 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 			http.NotFound(w, r)
 			return
 		}
-		asked := readBatchRequest(t, r)
+		asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+		if handled {
+			return
+		}
 		rig.mu.Lock()
 		rig.asked = append(rig.asked, asked)
 		rig.mu.Unlock()
@@ -236,28 +218,22 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 	return rig
 }
 
-// askedOf is every query's numbers, in the order the queries came.
 func (rig *batchRig) askedOf() [][]int {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	return slices.Clone(rig.asked)
 }
 
-// ended is whether no batch ladder runs and none waits to.
 func (rig *batchRig) ended() bool {
 	running, waiting := ladders(rig.w)
 	return running == 0 && waiting == 0
 }
 
-// seedOnMain records issue key of CAPTURE in at, with status, and its pull request number open on
-// base main at head head-<number>, GitHub's last read finding it MERGEABLE and clean; the issue's
-// implementer, and in reviewing a reviewer that has decided nothing.
 func seedOnMain(t *testing.T, pool *store.Pool, key string, number int, at phase.Phase, status, rank string) {
 	t.Helper()
 	seedOnBase(t, pool, key, number, "main", at, status, rank)
 }
 
-// seedOnBase is seedOnMain with the pull request open on base.
 func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base string, at phase.Phase, status, rank string) {
 	t.Helper()
 	records := record.NewStore()
@@ -286,7 +262,6 @@ func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base str
 	}
 }
 
-// recordedPull is the pull request issue's record holds.
 func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequest {
 	t.Helper()
 	recorded, err := issueRecord(context.Background(), pool, record.NewStore(), issue, "")
@@ -297,8 +272,6 @@ func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequ
 	return pr
 }
 
-// pushOntoMain applies another pull request's merge onto main of acme/widgets, as Envoy relays the
-// push (intake's decodePush reads it as an intake.BasePush), through w's engine.
 func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after string) {
 	t.Helper()
 	applyFact(t, pool, "github", "push-onto-main-"+after, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: after}, w.handlers...)
@@ -419,8 +392,6 @@ func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
-	// second is the stand-in's word that the batch asked for its second chunk, which it does only
-	// once it has applied the first.
 	second := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var once sync.Once
@@ -442,8 +413,6 @@ func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the batch asked for no second chunk")
 	}
-	// While the second chunk is held, a read of 86 made after the first chunk was answered finds
-	// it CONFLICTING, and the record takes it as its first conflicting read.
 	applyFact(t, pool, "github", "newer-read-of-86", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main",
 		HeadSHA: "head-86", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now().UTC(),
 		Rules: &record.BaseRules{Required: []string{"lint"}}}, rig.w.handlers...)
@@ -574,7 +543,6 @@ func TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the batch read no second chunk")
 	}
-	// Another push onto main asks for both reads again while the failing read runs.
 	pushOntoMain(t, pool, rig.w, "main-3")
 	releaseFailure()
 	testwait.Eventually(t, "the reads after the failure to answer both and the batch to end", func() bool {
@@ -643,6 +611,93 @@ func TestARateLimitedBatchReadWaitsWhatGitHubAsks(t *testing.T) {
 	defer mu.Unlock()
 	if len(at) != 2 || at[1].Sub(at[0]) < time.Second {
 		t.Fatalf("GitHub was queried at %v, want twice, the second at least the second GitHub's Retry-After asked after the first", at)
+	}
+}
+
+func TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		retrySeconds int
+		wantContexts int32
+	}{
+		{name: "GitHub rate limit", retrySeconds: 60, wantContexts: 1},
+		{name: "token mint failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+			seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
+			seedOnMain(t, pool, "CAPTURE-3", 88, phase.Testing, "testing", "W")
+			armed := &armedFailure{}
+			var counts, contexts atomic.Int32
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				asked := readMergeQuery(t, r, func(request batchRequest) {
+					contexts.Add(1)
+					if tc.retrySeconds == 0 || request.Variables.Head != "head-86" {
+						t.Errorf("unexpected context read of %q", request.Variables.Head)
+						http.Error(w, "unexpected context read", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Retry-After", strconv.Itoa(tc.retrySeconds))
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
+				})
+				if len(asked) == 0 {
+					return
+				}
+				if counts.Add(1) == 1 && tc.retrySeconds == 0 {
+					armed.on.Store(true)
+				}
+				if !slices.Equal(asked, []int{86, 87}) {
+					t.Errorf("count query asked for %v, want only the first chunk [86 87]", asked)
+				}
+				_, _ = io.WriteString(w, eachAsked(t, asked, func(n int) map[string]any {
+					head := fmt.Sprintf("head-%d", n)
+					node := batchNode(n, head, "MERGEABLE", "BLOCKED")
+					node["commits"] = rollupOf(head, "PENDING")
+					return node
+				}))
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			w.tokens = failingTokens{Tokens: w.tokens, armed: armed}
+			w.baseChunk = 2
+			w.mergeStateRetry = readRigWait
+			clock := clocktest.New(time.Now().UTC())
+			w.mergeStateClock = clock
+			repo := ghrepo.MustParse("acme/widgets")
+			key := baseReadKey(repo, "main")
+			w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-1")}, {pull: ownWork("CAPTURE-2")}, {pull: ownWork("CAPTURE-3")}}, false)
+			clock.Advance(2 * w.mergeStateWait())
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			w.readBase(ctx, key)
+			if ctx.Err() != nil {
+				t.Errorf("the base read waited on the installation hold instead of returning: %v", ctx.Err())
+			}
+			if counts.Load() != 1 || contexts.Load() != tc.wantContexts {
+				t.Errorf("made %d count reads and %d context reads, want one count read and %d context reads", counts.Load(), contexts.Load(), tc.wantContexts)
+			}
+			for _, issue := range []string{"CAPTURE-1", "CAPTURE-2"} {
+				pr := recordedPull(t, pool, issue)
+				if pr.MergeState != record.MergeStateBlocked || pr.HeadChecks != record.HeadChecksUnread || pr.ReviewsRequested == nil {
+					t.Errorf("%s: merge state = %s, checks = %q, review count = %v; want blocked with unread checks and the review count intact",
+						issue, pr.MergeState, pr.HeadChecks, pr.ReviewsRequested)
+				}
+			}
+			if pr := recordedPull(t, pool, "CAPTURE-3"); pr.MergeState != record.MergeStateClean {
+				t.Errorf("the later chunk changed the third pull request to %s; want clean from its previous read", pr.MergeState)
+			}
+			wantDue := clock.Now().Add(max(4*w.mergeStateWait(), time.Duration(tc.retrySeconds)*time.Second))
+			for _, issue := range []string{"CAPTURE-1", "CAPTURE-2", "CAPTURE-3"} {
+				place, owed := w.baseReads[key].owed[ownWork(issue)]
+				if !owed || place.attempt != 1 || !place.due.Equal(wantDue) {
+					t.Errorf("%s: owed = %t, attempt = %d, due = %s; want one attempt and next read due %s",
+						issue, owed, place.attempt, place.due, wantDue)
+				}
+			}
+		})
 	}
 }
 
@@ -826,8 +881,6 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	}
 
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "head-86"}}, false)
-	// 86's first read is due two waits after handover, then four and eight after the previous
-	// read. Its fourth is due sixteen waits after its third.
 	for _, due := range []int{2, 6, 14} {
 		moveLadderTo(t, ladder, fmt.Sprintf("86's read due %d of the ladder's waits after its handover", due), after(due))
 	}
@@ -835,8 +888,6 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	if follows := followsOf("CAPTURE-1"); len(follows) != 3 {
 		t.Fatalf("86's reads after its handover logged %v before its fourth one's wait, want three", follows)
 	}
-	// 87 is handed over at 86's third read. Its own first two reads are due two and four waits
-	// on, both before 86's fourth.
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-2"), head: "head-87"}}, false)
 	for _, due := range []int{16, 20, 30} {
 		moveLadderTo(t, ladder, fmt.Sprintf("the read due %d of the ladder's waits after 86's handover", due), after(due))
@@ -937,8 +988,6 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 	w := readRuntime(nil, "", quietLogger())
 	repo := ghrepo.MustParse("acme/widgets")
 	from, to := baseReadKey(repo, "main"), baseReadKey(repo, "release")
-	// owedOnMain puts CAPTURE-1 in main's batch alone, following old, and answers its place there
-	// as a read of that batch takes it up.
 	owedOnMain := func() baseOwed {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
@@ -993,24 +1042,20 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 			handOver()
 		}()
 		close(start)
-		both.Wait()
+		testwait.Returns(t, "the raced move and handover to end", both.Wait)
 		if held, head := followed(); held != to || head != "newer" {
 			t.Fatalf("round %d: with the older move and the newer handover raced, CAPTURE-1 is followed by %q at %q; want release's batch at newer", round, held, head)
 		}
 	}
 }
 
-// timedOutAnswer is GitHub's answer to a query that ran out of its time, which it sends with 502.
 const timedOutAnswer = `{"message":"We couldn't respond to your request in time. Sorry about that. Please try resubmitting your request and contact us if the problem persists."}`
 
-// queryAt is one query a stand-in served: the pull requests it asked for, and when the stand-in
-// began and ended its answer.
 type queryAt struct {
 	asked      []int
 	start, end time.Time
 }
 
-// queryLog keeps the queries a stand-in served, safely for its goroutines.
 type queryLog struct {
 	mu      sync.Mutex
 	queries []queryAt
@@ -1028,7 +1073,6 @@ func (l *queryLog) all() []queryAt {
 	return slices.Clone(l.queries)
 }
 
-// eachAsked is the batch answer that answers each pull request asked as node says.
 func eachAsked(t *testing.T, asked []int, node func(number int) map[string]any) string {
 	t.Helper()
 	nodes := make([]map[string]any, 0, len(asked))

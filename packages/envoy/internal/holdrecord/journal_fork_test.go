@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// handRepair is the wording a refusal names when no route can clear what it refused.
 const handRepair = "a database admin deletes or restores the rows named here"
 
-// restoreRefusal restores the row at gen through c, as the operator does, and answers the route's
-// refusal as the operator's client reads it, its Message included; nil when the row was stored.
 func restoreRefusal(t *testing.T, c *holdrecord.Client, gen uint64, phase natsgrant.OperatorPhase, holdID string) *holdrecord.RouteError {
 	t.Helper()
 	_, err := c.RestoreRow(context.Background(), gen, phase, holdID, "the lost row")
@@ -34,8 +31,6 @@ func restoreRefusal(t *testing.T, c *holdrecord.Client, gen uint64, phase natsgr
 	return refusal
 }
 
-// refusedWith reports whether got is a refusal of status and code whose Message holds every one
-// of want.
 func refusedWith(got *holdrecord.RouteError, status int, code string, want ...string) bool {
 	if got == nil || got.Status != status || got.Code != code {
 		return false
@@ -48,8 +43,6 @@ func refusedWith(got *holdrecord.RouteError, status int, code string, want ...st
 	return true
 }
 
-// refusalText is got as a failure prints it: its status, code and message, or that the row was
-// stored.
 func refusalText(got *holdrecord.RouteError) string {
 	if got == nil {
 		return "nothing: the row was stored"
@@ -57,7 +50,6 @@ func refusalText(got *holdrecord.RouteError) string {
 	return fmt.Sprintf("%d %s %q", got.Status, got.Code, got.Message)
 }
 
-// holdIDOf is the hold id got names, "" for none or a stored row.
 func holdIDOf(got *holdrecord.RouteError) string {
 	if got == nil {
 		return ""
@@ -71,7 +63,8 @@ func holdIDOf(got *holdrecord.RouteError) string {
 // signing order disagree across histories, so each restore is refused, and the refusal names the
 // hand repair, since no held restore of the hold is admitted either. A refusal advises the held
 // restore only when the route admits it.
-func forkRows(t *testing.T) {
+func TestHoldJournalForkedHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stored := func(t *testing.T, r rig) (int64, string, string) {
 		t.Helper()
@@ -110,9 +103,6 @@ func forkRows(t *testing.T) {
 		}
 		return held
 	}
-	// refusedEvery asserts that a released restore naming each of names, sent by a new process,
-	// is refused 400 bad_transition naming live and the hand repair, never the held restore, and
-	// that no row is stored.
 	refusedEvery := func(t *testing.T, r rig, live string, names ...string) {
 		t.Helper()
 		for _, name := range names {
@@ -130,8 +120,6 @@ func forkRows(t *testing.T) {
 	}
 
 	t.Run("B: a point-in-time restore, then a later history's prepare put back mid-hold: every released restore is refused", func(t *testing.T) {
-		// Claude's round-8 probe B. Fails while a later gen's prepare of another hold ends the live
-		// hold (endedInLog's later-prepare rule): released is stored naming h-k2.
 		r := newRig(t)
 		c := r.client(t)
 		endedHold(t, c, "h-a")
@@ -179,9 +167,6 @@ func forkRows(t *testing.T) {
 	})
 
 	t.Run("B3: a log cut back and restored, then a saved later prepare put back mid-hold: the released restore is refused", func(t *testing.T) {
-		// The writer cuts the log back to gen 4 and deletes h-k1's and h-k2's journals with it, as
-		// a cut consistent with the log does: a journal left naming rows the cut log no longer
-		// holds would refuse the first restore (journalBindingRows).
 		r := newRig(t)
 		c := r.client(t)
 		for _, id := range []string{"h-a", "h-k1", "h-k2"} {
@@ -238,8 +223,6 @@ func forkRows(t *testing.T) {
 	})
 
 	t.Run("a released restore mid-hold, with the log intact, advises the held restore, which is stored", func(t *testing.T) {
-		// The log's latest entry is the live hold's own held entry, so the route admits the held
-		// restore, and the refusal says so. Fails while the refusal names the hand repair here.
 		r := newRig(t)
 		c := r.client(t)
 		liveHold(t, c, "h-intact")
@@ -256,9 +239,6 @@ func forkRows(t *testing.T) {
 	})
 
 	t.Run("one unsigned journal under an unused hold id blocks every released restore until it is deleted by name", func(t *testing.T) {
-		// TN deep's R8-4, the database-writer residual: no route can tell a writer's record from a
-		// live hold's broken one, so the refusal names the record and the hand repair. Fails while
-		// it names neither, as at c23c8c1b87.
 		r := newRig(t)
 		c := r.client(t)
 		endedHold(t, c, "A")

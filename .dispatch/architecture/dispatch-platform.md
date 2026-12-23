@@ -1,10 +1,11 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-listener, weborigin, dispatch-auth, pgmigrate]
+depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-listener, weborigin, dispatch-auth, pgmigrate, dispatch-versions]
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
+  - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
@@ -24,7 +25,6 @@ paths:
   - packages/envoy/internal/dispatch/tables
   - packages/envoy/cmd/dispatch-route-adopt
   - packages/envoy/cmd/dispatch-modules
-  - packages/envoy/cmd/dispatch-readme-guard
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
 ---

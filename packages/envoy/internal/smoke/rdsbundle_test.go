@@ -5,19 +5,25 @@ package smoke
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		os.Exit(testwait.Run(m))
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 // rdsBundleInImage is where the Envoy image ships the RDS CA bundle (docker/Dockerfile).
 const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
@@ -26,22 +32,21 @@ const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 // repository vendors, byte for byte, and Go's system root pool, loaded inside the image as every
 // binary there loads it, holds none of its certificates, while a pool made from the bundle holds
 // all of them. A bundle copied under /etc/ssl/certs, which crypto/x509 reads file by file, would
-// make every binary in the image trust each RDS CA for every TLS connection. The probe is a small
-// static program (systemroots) built here for the image's architecture, which is this host's.
+// make every binary in the image trust each RDS CA for every TLS connection.
 func TestRDSBundle(t *testing.T) {
 	t.Parallel()
 	image := smokeImage(t)
 	ctx := context.Background()
 
-	probe := cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:   "systemroots",
-		Target: "./systemroots",
-		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
-	})
+	probe, err := os.Open(systemrootsProbe(t))
+	if err != nil {
+		t.Fatalf("open the systemroots probe: %v", err)
+	}
+	defer probe.Close()
 
 	container, err := testcontainers.Run(ctx, image,
 		testcontainers.WithEntrypoint("sleep", "300"),
-		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
+		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
 		// The image only sleeps while the probe reads its root pool.
 		capped(1, 256),
 	)
@@ -78,19 +83,43 @@ func TestRDSBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the probe's output: %v", err)
 	}
-	report := strings.TrimSpace(string(printed))
-	t.Logf("systemroots in the image: %s", report)
+	t.Logf("systemroots in the image: %s", printed)
 	if code != 0 {
-		t.Fatalf("the systemroots probe exited %d: %s", code, report)
+		t.Fatalf("the systemroots probe exited %d: %s", code, printed)
 	}
-	var system, bundle, total int
-	if _, err := fmt.Sscanf(report, "system=%d bundle=%d total=%d", &system, &bundle, &total); err != nil {
-		t.Fatalf("the probe printed %q: %v", report, err)
+	var report struct {
+		System *int `json:"system"`
+		Bundle int  `json:"bundle"`
+		Total  int  `json:"total"`
 	}
-	if total == 0 || bundle != total {
-		t.Fatalf("a pool made from the bundle holds %d of its %d certificates; the probe cannot tell whether the system pool holds any", bundle, total)
+	if err := json.Unmarshal(printed, &report); err != nil {
+		t.Fatalf("decode the probe's output %q: %v", printed, err)
 	}
-	if system != 0 {
-		t.Fatalf("Go's system root pool in the image holds %d of the RDS bundle's %d certificates: every binary there trusts them for every TLS connection", system, total)
+	if report.Total <= 0 || report.Bundle != report.Total {
+		t.Fatalf("a pool made from the bundle holds %d of its %d certificates; the probe cannot tell whether the system pool holds any", report.Bundle, report.Total)
 	}
+	if report.System == nil {
+		t.Fatal("the probe did not report a system root count")
+	}
+	if *report.System != 0 {
+		t.Fatalf("Go's system root pool in the image holds %d of the RDS bundle's %d certificates; the system pool must hold none", *report.System, report.Total)
+	}
+}
+
+func systemrootsProbe(t *testing.T) string {
+	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		path := os.Getenv("ENVOY_SMOKE_SYSTEMROOTS")
+		if path == "" {
+			t.Fatal("Bazel did not set ENVOY_SMOKE_SYSTEMROOTS to the probe runfile")
+		}
+		return filepath.Join(root, path)
+	}
+	// Direct go test in the release workflow has no Bazel runfiles. Build only the probe,
+	// not the already-built release image.
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:   "systemroots",
+		Target: "./systemroots",
+		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
+	})
 }

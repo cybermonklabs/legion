@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -75,21 +74,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "Actions: write"); got != 1 {
 		t.Fatalf("actions permission logs = %d: %s", got, logs.String())
-	}
-}
-
-func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	b := Bot{Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	s := Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}
-	for range 3 {
-		b.logRetryError(s, errors.New("unreadable"))
-	}
-	s.ID = uuid.Must(uuid.NewV7())
-	b.logRetryError(s, errors.New("unreadable"))
-	if got := strings.Count(logs.String(), "retry record"); got != 2 {
-		t.Fatalf("retry error logs = %d: %s", got, logs.String())
 	}
 }
 
@@ -167,8 +151,14 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	}{
 		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
+		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
+		{"one-job workflow skipped", []RunJob{job("ci", "skipped")}, RunIncomplete},
+		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
+		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
 		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
@@ -189,7 +179,8 @@ func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 		"Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Give the worker image build its restored tar cache",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)

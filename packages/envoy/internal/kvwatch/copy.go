@@ -23,31 +23,17 @@ type Copy[V any] struct {
 	revisions map[string]uint64
 	marks     marks
 	readEpoch uint64
-	// taken holds, for each key a write site applied after a read of the stream had begun and
-	// before that read's BeginRead, the watcher's stream-read count at the take
-	// (Watcher.StreamReads); begun is the latest Read.StreamRead a BeginRead has seen. A take with no
-	// read in that gap, and one the fence dropped, records nothing (stamp).
-	taken map[string]uint64
-	begun uint64
+	taken     map[string]uint64
+	begun     uint64
 }
 
 // Rows is how one copy turns a record into its entry, and what the cache that keeps it records
 // beside its entries when one is stored or removed. The copy calls each under the cache's mutex.
 type Rows[V any] struct {
-	// Decode turns a put record into the entry the copy keeps for its key. keep false with a nil
-	// error removes the key as a delete marker does: the cache keeps no entry for that record. An
-	// error, a value it cannot decode, removes the key as well and is returned for the caller to
-	// log.
-	Decode func(entry Entry) (value V, keep bool, err error)
-	// Stored, when not nil, follows every entry the copy stores.
-	Stored func(key string, value V)
-	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
-	// record or an Evict that passed the fence, and by a completed read that found no evidence of
-	// it when Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
+	Decode  func(entry Entry) (value V, keep bool, err error)
+	Stored  func(key string, value V)
 	Removed func(key string, value V)
-	// Swept, when not nil, is handed in place of Removed each entry a completed read removes for
-	// lack of evidence.
-	Swept func(key string, value V)
+	Swept   func(key string, value V)
 }
 
 // Outcome is what became of a KV call's result handed to a copy (Put, Apply, Evict).
@@ -120,11 +106,12 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 // The read's marks start with every key a write site applied (Put, Apply, Evict) once the read's
 // stream read had begun (Read.StreamRead), at a revision past the last sequence that stream read
 // found (Read.LastSeq): a write-through, read-through or delete whose record the bucket stored
-// after that read of the stream, and which reached the copy before this call. One the watcher's
-// snapshot holds, the scan delivers anyway; one stored after the snapshot, the watcher delivers
-// only after its scan's end. Without its mark, the sweep that completes the read would remove a
-// row the bucket holds, until that update arrived, or until the next read when the connection
-// ended first.
+// after that read of the stream, and which reached the copy before this call. A read completes
+// only once its watcher has delivered every record of its keys up to the newest the bucket held
+// when its scan ended (Watcher.completeRead), so the watcher's delivery marks each such key before
+// the sweep as well. These marks still decide one case: a record that left the stream before the
+// watcher delivered it (a purge, an expiry, kvchunk's marker purge), whose key the copy keeps on
+// the write it took rather than sweep a row a write site put there.
 //
 // The marks go by when the copy applied a key, not by its revision alone, and a take the fence
 // dropped counts for nothing, since the revision the fence holds is not that take's. A key the
@@ -132,11 +119,12 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 // sequence space no longer reaches - a JetStream restore keeps the stream's creation time, so the
 // watch sees no recreated bucket - and the read removes it, and its fence, if it does not find it,
 // as it removes any key it does not find; the restored bucket's own record then reaches the copy
-// when the watcher delivers it. Three gaps are still removed until their record arrives: a
-// recreated bucket's first read, which clears the fence first; a record the replaced watcher
-// delivered in the gap (Delivered takes no stream-read count); and, of two watches that overlap,
-// every take after the earlier watch's stream read that its snapshot lacks, when the earlier one
-// installs last, since the later one's BeginRead has already dropped those takes' counts.
+// when the watcher delivers it. Three gaps are not marked here: a recreated bucket's first read,
+// which clears the fence first; a record the replaced watcher delivered in the gap (Delivered
+// takes no stream-read count); and, of two watches that overlap, every take after the earlier
+// watch's stream read that its snapshot lacks, when the earlier one installs last, since the later
+// one's BeginRead has already dropped those takes' counts. None of them is swept while the bucket
+// holds its record: the read's wait has the watcher deliver that record first.
 func (c *Copy[V]) BeginRead(read Read) {
 	c.marks.begin()
 	c.readEpoch = read.Epoch
@@ -227,8 +215,6 @@ func (c *Copy[V]) FenceFor(epoch uint64, key string) uint64 {
 	return c.revisions[key]
 }
 
-// current reports whether a result through a handle of epoch may reach the copy, and marks key
-// for the read under way when it may.
 func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	if w.Epoch() != epoch {
 		return false
@@ -237,9 +223,6 @@ func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	return true
 }
 
-// stamp records key, which a write site has just applied, for the read whose stream read has begun
-// and which has not begun yet (BeginRead), with the watcher's stream-read count. A take with no such
-// read records nothing.
 func (c *Copy[V]) stamp(w *Watcher, key string) {
 	if at := w.StreamReads(); at > c.begun {
 		if c.taken == nil {
@@ -249,15 +232,10 @@ func (c *Copy[V]) stamp(w *Watcher, key string) {
 	}
 }
 
-// fenced reports whether the fence drops a result for key at revision: the copy already took a
-// higher revision of it in the current epoch.
 func (c *Copy[V]) fenced(key string, revision uint64) bool {
 	return revision < c.revisions[key]
 }
 
-// apply takes one record whose key is already marked: one the fence drops leaves the copy as it
-// is, undecoded; a put the cache keeps is stored; and a delete or purge marker, a put the cache
-// does not keep and one it cannot decode remove the key.
 func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
 	if c.fenced(entry.Key, entry.Revision) {
 		return Fenced, nil
