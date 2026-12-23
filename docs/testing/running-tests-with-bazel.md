@@ -113,6 +113,8 @@ Its report names each call it converts, pins or refuses, and why.
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
+`//packages/envoy/cmd/listener:listener_natslive_test` starts the pinned `nats-server` from `bazel/tools` with the grants under test and takes PostgreSQL from `services = ["postgres"]`.
+For a plain `go test -tags=natslive` run of that package, set `TESTNATS_SERVER_2_15_4` to the absolute path of the pinned NATS 2.15.4 server binary.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.
@@ -281,9 +283,9 @@ Service connection addresses remain ordinary connection settings, never proof th
 The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 The full-lane browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
-The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach an `external` target without its own services: `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`.
-A Go target tagged `no-test-services` takes none.
-Neither `.bazelrc` nor a configuration's flags pass them to a test.
+A target that starts its own service, a Go target tagged `no-test-services`, a Dispatch two-build test, and a `step_test` with `go_program = True` do not inherit job service variables.
+Other external targets that start no services can still inherit the job's server URLs and its PostgreSQL connection-budget directory.
+The Bazel configuration itself does not pass these values to tests.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
 

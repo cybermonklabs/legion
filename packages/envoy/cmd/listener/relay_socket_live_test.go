@@ -5,7 +5,7 @@ package main
 // relay_socket_live_test.go holds rows 1-10 of the relay socket (relay_socket.go), and row 5b, an
 // owner's Reset, against what a deployment runs:
 //
-//   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
+//   - the pinned hub release of nats-server whose only users are the two edge replicas', each holding
 //     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
 //     the stream and publishes each row's messages; there is no session user and no no_auth_user.
 //     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
