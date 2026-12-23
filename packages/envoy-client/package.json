@@ -321,7 +321,7 @@
     "zod": "4.3.6"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.7",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "1.4.2",
     "ajv": "8.20.0",

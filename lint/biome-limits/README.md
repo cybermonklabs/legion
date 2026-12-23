@@ -1,8 +1,7 @@
 # Biome limits
 
-Biome is pinned to 2.5.15 in the root [`package.json`](../../package.json) and
-[`bun.lock`](../../bun.lock), which also selects the repository's patch. The
-limits checks will use that same dependency and a separate configuration.
+The limits checks will use the Biome version in the root [`package.json`](../../package.json)
+and [`bun.lock`](../../bun.lock), with a separate configuration.
 The root Biome check keeps its existing rules.
 
 ## When the Bazel checks are added

@@ -320,7 +320,12 @@ jobs:
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-        run: .github/scripts/check-biome-tree.sh
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/base.txt" ]] || ! base=$(cat "$RUNNER_TEMP/base.txt") || [[ -z "$base" ]]; then
+            echo "::error::Biome design lint requires the comparison commit from the quality-base step in $RUNNER_TEMP/base.txt"
+            exit 2
+          fi
+          LEGION_BASE_SHA="$base" .github/scripts/check-biome-tree.sh --design
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.

@@ -30,6 +30,42 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+design=false
+design_base=
+design_scope=()
+case ${1:-} in
+  --design)
+    design=true
+    shift
+    if [[ ${CI_COMPARISON_KIND+x} ]]; then
+      if [[ $CI_COMPARISON_KIND != none || -n ${LEGION_BASE_SHA:-} ]]; then
+        echo "check-biome-tree: design lint requires a comparison base or CI_COMPARISON_KIND=none, not both" >&2
+        exit 2
+      fi
+    else
+      if [[ -z ${LEGION_BASE_SHA:-} ]]; then
+        echo "check-biome-tree: design lint requires LEGION_BASE_SHA (CI writes it to base.txt)" >&2
+        exit 2
+      fi
+      if ! design_base=$(GIT_NO_LAZY_FETCH=1 git rev-parse --verify --end-of-options "$LEGION_BASE_SHA^{commit}" 2>/dev/null) ||
+        ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$design_base^{commit}" 2>/dev/null; then
+        echo "check-biome-tree: design lint base $LEGION_BASE_SHA names no commit this checkout holds" >&2
+        exit 2
+      fi
+      if ! GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$design_base" HEAD; then
+        echo "check-biome-tree: design lint base $design_base must be an ancestor of HEAD" >&2
+        exit 2
+      fi
+    fi
+    # Remove changed-file selection when both source trees have migrated.
+    design_scope=(--changed --since="$design_base")
+    ;;
+esac
+if [[ $# != 0 ]]; then
+  echo "usage: check-biome-tree.sh [--design]" >&2
+  exit 2
+fi
+
 # The Biome that bun.lock pins, which is what `bunx biome` runs after `bun install`. Without the
 # install, `bunx biome` would fetch whatever npm serves under that name.
 biome=node_modules/.bin/biome
@@ -116,3 +152,35 @@ if [[ "$checked" =~ ^Checked\ 0\  ]]; then
   exit 2
 fi
 echo "check-biome-tree: Biome skipped no file for its size"
+
+if ! "$design"; then
+  exit 0
+fi
+if [[ -z $design_base && ${#design_scope[@]} -ne 0 ]]; then
+  echo "check-biome-tree: design lint not applicable (base=none, files=0)"
+  exit 0
+fi
+
+design_status=0
+"$biome" lint --config-path=biome.design.jsonc --only=plugin --colors=off \
+  --max-diagnostics=none --no-errors-on-unmatched --error-on-warnings \
+  "${design_scope[@]}" . 2>&1 | tee "$log" || design_status=${PIPESTATUS[0]}
+if [[ $design_status == 0 ]]; then
+  checked=$(grep -E '^Checked [0-9]+ files? in ' "$log") || {
+    echo "check-biome-tree: design lint printed no file count (base=${design_base:-none})" >&2
+    exit 2
+  }
+else
+  checked=$(grep -E '^Checked [0-9]+ files? in ' "$log") || checked=
+fi
+if [[ $checked =~ ^Checked\ ([0-9]+)\ files?\ in\  ]]; then
+  files=${BASH_REMATCH[1]}
+  if [[ $files == 0 && $design_status == 0 ]]; then
+    echo "check-biome-tree: design lint not applicable (base=${design_base:-none}, files=0)"
+  else
+    echo "check-biome-tree: design lint base=${design_base:-none}, files=$files"
+  fi
+else
+  echo "check-biome-tree: design lint base=${design_base:-none}, files=unknown" >&2
+fi
+exit "$design_status"

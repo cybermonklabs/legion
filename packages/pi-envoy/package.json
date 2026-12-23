@@ -33,7 +33,7 @@
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.7",
     "@legion/cipher-client": "workspace:*",
     "@legion/contracts": "workspace:*",
     "@legion/envoy-client": "workspace:*",

@@ -200,7 +200,7 @@
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.7",
     "@legion/contracts": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/test-fixtures": "workspace:*",

@@ -39,7 +39,7 @@
     "lint": "bunx biome check --max-diagnostics=none web/src e2e scripts"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.7",
     "@happy-dom/global-registrator": "^20.14.0",
     "@legion/envoy-client": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
