@@ -469,23 +469,64 @@
             { "name": "scripted", "part": "scripted" },
             { "name": "inductive-init", "part": "inductive", "obligation": "init" },
             { "name": "inductive-false-init", "part": "inductive", "obligation": "false-init" },
-            { "name": "inductive-gateway", "part": "inductive", "obligation": "preserve", "step": "proofGateway" },
-            { "name": "inductive-driver", "part": "inductive", "obligation": "preserve", "step": "proofDriverLog" },
-            { "name": "inductive-driver-lease", "part": "inductive", "obligation": "preserve", "step": "proofDriverLease" },
-            { "name": "inductive-executor", "part": "inductive", "obligation": "preserve", "step": "proofExecutor" },
-            { "name": "inductive-faults", "part": "inductive", "obligation": "preserve", "step": "proofFaults" },
-            { "name": "inductive-crash", "part": "inductive", "obligation": "preserve", "step": "proofCrash" },
+            {
+              "name": "inductive-gateway",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofGateway"
+            },
+            {
+              "name": "inductive-driver",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofDriverLog"
+            },
+            {
+              "name": "inductive-driver-lease",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofDriverLease"
+            },
+            {
+              "name": "inductive-executor",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofExecutor"
+            },
+            {
+              "name": "inductive-faults",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofFaults"
+            },
+            {
+              "name": "inductive-crash",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofCrash"
+            },
             {
               "name": "inductive-log",
               "part": "inductive",
               "obligation": "implies",
-              "members": ["NoLostInput", "OneResultPerCall", "FencedWrites", "CheckpointKeepsPairs", "MayHaveRunOnlyWithoutRecord"]
+              "members": [
+                "NoLostInput",
+                "OneResultPerCall",
+                "FencedWrites",
+                "CheckpointKeepsPairs",
+                "MayHaveRunOnlyWithoutRecord"
+              ]
             },
             {
               "name": "inductive-start",
               "part": "inductive",
               "obligation": "implies",
-              "members": ["NoSecondStart", "NotStartedOnlyWithoutStart", "NoStartAfterNewerReconcile", "NoStartAfterCancel"]
+              "members": [
+                "NoSecondStart",
+                "NotStartedOnlyWithoutStart",
+                "NoStartAfterNewerReconcile",
+                "NoStartAfterCancel"
+              ]
             },
             { "name": "hold-one", "part": "hold" },
             { "name": "hold-two", "part": "hold" },
