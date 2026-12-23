@@ -808,12 +808,6 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 			}
 			pending = nil
 		}
-		if ctx.Err() == nil && followed.closedUnder(got.err) {
-			if named := followed.client.lostOrClosed(got.err, false); !errors.Is(named, ErrRequestLostWithConnection) {
-				return got.value, true, named
-			}
-			return zero, false, jetStreamCallLost(followed.client, got.err)
-		}
 		return got.value, true, got.err
 	}
 	for {
