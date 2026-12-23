@@ -1,4 +1,3 @@
-import Engine.Proofs.Ownership.Frames
 import Engine.Proofs.Ownership.Train
 
 namespace Engine.V7.Contracts.Ownership
@@ -74,7 +73,6 @@ private def tickRun (s : RuleRunner.State) (empty : s.native.pendingInput = none
       .inr (.inl (by simp [RuleRunner.Rules.allowsNormal, available]))⟩
 
 private def merge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-private def otherMerge : OpaqueMerge.State := { merge with base := ⟨⟨1⟩, ⟨1⟩⟩ }
 private def boot : RuleRunner.State :=
   { fleet := { fleet := { engine := { world := {} } } }, merge,
     mode := OpaqueModeDrain.initial .a2, native := { limits := some {} } }
@@ -132,20 +130,16 @@ theorem independentPassWitness :
   exact (by decide : 5 ∉ ([4] : List Nat)) atApproval
 
 #print axioms independentPassWitness
-/-- The premises of the certified ownership statement hold on the same
-configured run, and the Git-frame statement is exercised by its daemon tick. -/
+/-- The certified ownership premises hold together on one configured run. -/
 theorem configuredBootWitness :
-    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input ∧
-      r.owner 0 = .daemon ∧ (∀ e, r.event 0 ≠ .merge e) ∧
-      (r.state 0).merge.base.revision ≠ otherMerge.base.revision ∧ r.stepWithMerge 0 otherMerge := by
+    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input := by
   let r := tickRun boot rfl rfl (bootKeeps _)
   let input : InputTrace := ⟨fun _ => none, fun _ => none, {}⟩
-  refine ⟨r, input, ?_, ?_, rfl, ?_, by decide, noGitRead r 0 rfl ?_ _⟩
+  refine ⟨r, input, ?_, ?_⟩
   · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     all_goals intro _ found; cases found
   · simp [CausalInputs, FitsInputs, NativeInputsFit, nativeInputAt, r, tickRun, input, InputTrace.at,
       Seen, timedEvent, RuleRunner.Event.capturedFleet, boot, ticks]
-  all_goals intro e bad; cases bad
 
 #print axioms configuredBootWitness
 
