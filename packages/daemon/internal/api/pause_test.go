@@ -61,10 +61,9 @@ type pauseHarness struct {
 }
 
 // pauseCapable is a configuration that can hold a pause: runtime: kubernetes with the idle release
-// on and a wake pacing of 8 a minute, as every production project runs (pause.Unavailable).
+// on (pause.Unavailable).
 func pauseCapable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 }
 
 // newPauseHarness is a daemon of project LEGION whose API runs the real pause service, built with
@@ -654,8 +653,6 @@ func TestPauseRoutes(t *testing.T) {
 	t.Run("a daemon that cannot hold a pause says which setting", func(t *testing.T) {
 		offIdle := pauseCapable()
 		offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-		offPacing := pauseCapable()
-		offPacing.WorkerWakesPerMinute = 0
 		for _, tc := range []struct {
 			name    string
 			cfg     config.Config
@@ -663,7 +660,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"runtime: tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, pause.SettingTmux},
 			{"idle_minutes: 0", offIdle, pause.SettingIdleReleaseOff},
-			{"worker_wakes_per_minute: 0", offPacing, pause.SettingWakePacingOff},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := newPauseHarness(t, tc.cfg)

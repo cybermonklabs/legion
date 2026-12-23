@@ -63,7 +63,7 @@ func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 }
 
 // firstMessagePauseRuntime gives r the Kubernetes runtime the operator's pause needs, while the
-// rig's workers still run as local processes, at the shipped wake pacing of eight a minute in
+// rig's workers still run as local processes, at a configured wake rate of eight a minute in
 // bursts of one, and fails t when the pause is still unavailable on it.
 func firstMessagePauseRuntime(t *testing.T, r *rig) {
 	t.Helper()
