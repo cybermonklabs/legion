@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -168,6 +171,125 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 			result.Result.CheckSHA256, digest)
 	}
 }
+
+func TestAPinnedResultCannotMoveToNewWordsDuringAWrite(t *testing.T) {
+	t.Parallel()
+	t.Run("first attempt", func(t *testing.T) { checkPinAcrossResultRequest(t, "/results", false, false) })
+	t.Run("last attempt", func(t *testing.T) { checkPinAcrossResultRequest(t, "/results", true, false) })
+	t.Run("index still owed", func(t *testing.T) { checkPinAcrossResultRequest(t, "/results", false, true) })
+	t.Run("current pin owes the index after the last attempt", func(t *testing.T) {
+		checkPinAcrossResultRequest(t, "/results", true, true)
+	})
+}
+
+func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
+	t.Parallel()
+	checkPinAcrossResultRequest(t, "/results/dry-run", false, false)
+}
+
+func checkPinAcrossResultRequest(t *testing.T, path string, restoreBeforeRetry, deferIndex bool) {
+	t.Helper()
+	reads := &heldResultStatements{
+		preview: path == "/results/dry-run", stop: t.Context().Done(),
+		held: make(chan struct{}), release: make(chan struct{}, resolutionAttempts),
+	}
+	const blockBound = 20
+	options := testServerOptions{tracer: reads, deferBlockIndexBlocks: blockBound}
+	var clock *clocktest.Fake
+	if restoreBeforeRetry && deferIndex {
+		clock = clocktest.New(time.Time{})
+		options.clock = clock
+	}
+	handler, database, _ := newTestServer(t, options)
+	issue := createInteractionIssue(t, handler, "RESP", "Pinned result during an edit", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
+	body := resultBody(ref, "pass", headCommit, nil)
+	reworded := siblingChecksReworded
+	large := "\n" + strings.Repeat("- A list item.\n", blockBound)
+	if reads.preview {
+		delete(body, "negative_control")
+		reworded = strings.Replace(reworded, "#k1 ", `#k1 when="after_merge" `, 1)
+	}
+	if deferIndex && !restoreBeforeRetry {
+		reworded += large
+	}
+	request := newDispatchRequest(t, http.MethodPost, owner+path, body, "alice").
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	recorded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		recorded <- response
+	}()
+
+	testwait.Receive(t, "the result request to resolve the pin before the edit", reads.held)
+	uploadDocument(t, handler, owner, "verification.md", reworded)
+	if deferIndex && !restoreBeforeRetry && blockIndexVersion(t, database, document) != nil {
+		t.Fatal("the edited version should still owe its block index")
+	}
+	if restoreBeforeRetry {
+		uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	}
+	reads.release <- struct{}{}
+	wantStatus, wantCode := http.StatusBadRequest, "UNKNOWN_CHECK"
+	if restoreBeforeRetry {
+		testwait.Receive(t, "the retry to resolve the restored words", reads.held)
+		uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
+		if deferIndex {
+			// The pin is current again; only the index still holds the other words.
+			uploadDocument(t, handler, owner, "verification.md", siblingChecks+large)
+			wantStatus, wantCode = http.StatusConflict, "BLOCK_INDEX_OWED"
+		}
+		reads.release <- struct{}{}
+	}
+	if clock != nil {
+		until := clock.Now().Add(time.Duration(checkContendedRetryAfter) * time.Second)
+		clock.AwaitArmedAt(t, "the last attempt's wait for the owed index", until)
+		clock.Set(until)
+	}
+	response := testwait.Receive(t, "the pinned result request to answer", recorded)
+	results := checkOf(t, readResults(t, handler, issue.Key), "k1").Results
+	if code, _ := refusalOf(t, response); response.Code != wantStatus || code != wantCode || len(results) != 0 {
+		t.Fatalf("%s during an edit: status=%d body=%s, stored %d results, want %d %s and no rows",
+			path, response.Code, response.Body, len(results), wantStatus, wantCode)
+	}
+}
+
+// Hold only the marked request, just before its owner lock or its preview's last preflight read.
+type heldResultStatements struct {
+	preview bool
+	stop    <-chan struct{}
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (h *heldResultStatements) hold(ctx context.Context) {
+	if ctx.Value(heldCheckReadKey{}) != nil && offerCheckRead(h.held, struct{}{}, h.stop) == nil {
+		_ = awaitCheckGate(h.release, h.stop)
+	}
+}
+
+func (h *heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if h.preview && data.SQL == "select key from projects" {
+		h.hold(ctx)
+	}
+	return ctx
+}
+
+func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if !h.preview && len(data.Batch.QueuedQueries) == 2 &&
+		data.Batch.QueuedQueries[0].SQL == store.OwnerLockStatement && data.Batch.QueuedQueries[1].SQL == parentKeyRead {
+		h.hold(ctx)
+	}
+	return ctx
+}
+
+func (*heldResultStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*heldResultStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 // contendedCheckReads holds the marked request at each of its first two reads of the
 // Verification document and lets the test write a version while it waits, so the version and

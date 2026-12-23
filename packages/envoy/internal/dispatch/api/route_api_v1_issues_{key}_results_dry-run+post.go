@@ -14,6 +14,8 @@ var _ = declareRoute(routeDecl{
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
 		"refusals. On success it gives 200 {line} using the session's current role. It writes no result row " +
 		"or event.\n\n" +
+		"A versioned reference must name the check's current words. If it does but the block index " +
+		"still holds different words after one retry, the dry run returns 409 BLOCK_INDEX_OWED.\n\n" +
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
 	Handler:        (*server).dryRunCheckResult,

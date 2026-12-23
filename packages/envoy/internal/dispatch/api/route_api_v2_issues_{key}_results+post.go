@@ -20,6 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
 			"proven sessions (PATCH /api/v2/projects/<project>), a credential must prove the session and the daemon " +
 			"must have published the holder with its own proof. Otherwise Dispatch records with no role. " +
+			"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
+			"If the pin matches but the block index still holds different words after one retry, the request " +
+			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +
