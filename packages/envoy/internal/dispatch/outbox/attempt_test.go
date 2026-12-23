@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -123,6 +124,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
+	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -132,12 +134,25 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("make the record write fail: %v", err)
 	}
 	publisher := &countingPublisher{}
-	outbox := outboxOn(database, publisher, broker)
+	var logs lockedBuffer
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
+		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
 	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
 	atRest("the holder to rest after the failing record write")
+	const warning = `msg="dispatch outbox: invalid direct session destination"`
+	if strings.Contains(logs.String(), warning) {
+		t.Error("logged a direct session refusal before the failed record was stored")
+	}
+	var rejected map[string]string
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if len(rejected) != 0 {
+		t.Fatalf("the failed write left recorded refusals: %v", rejected)
+	}
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, event.ID) != nil {
 		t.Fatalf("published_destinations = %v, attempt_count = %d, published = %v, though the record write failed",
@@ -161,6 +176,53 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	})
 	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 4 || attempts != 0 {
 		t.Fatalf("published_destinations = %v and attempt_count %d, want the four destinations and no attempt", destinations, attempts)
+	}
+	stop()
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
+		t.Fatalf("after retry: refusals = %v, warnings = %d; want a recorded refusal and one warning",
+			rejected, strings.Count(logs.String(), warning))
+	}
+}
+
+func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	const subject = "notifications.agent.TT.victim"
+	first := deps.settleEvent(&batchEvent{
+		pendingEvent:   pendingEvent{event: event},
+		directRefusals: map[string]struct{}{subject: {}},
+		resolveErr:     errors.New("another destination needs to retry"),
+	}, false)
+	stale := first
+	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
+	}
+	var refused map[string]string
+	var attempts int
+	var pending bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select refused_destinations, attempt_count, published_at is null from events where id = $1
+	`, event.ID).Scan(&refused, &attempts, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if refused[subject] != invalidDirectSubject || attempts != 1 || !pending {
+		t.Fatalf("refusals = %v, attempts = %d, pending = %t; want the refusal and one backed-off attempt", refused, attempts, pending)
+	}
+	const warning = `msg="dispatch outbox: invalid direct session destination"`
+	if count := strings.Count(logs.String(), warning); count != 1 {
+		t.Fatalf("current and former holders logged %d warnings for the refusal, want one", count)
 	}
 }
 

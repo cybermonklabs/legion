@@ -118,7 +118,7 @@ type unfenced struct{}
 func (unfenced) Deadline() time.Time { return openDeadline }
 
 // errMentionPending is what publish returns when the event's destinations held a copy back for a
-// mention still being sent - a mentioned session's own (destinations.leftToMention), or a role
+// mention still being sent - a mentioned session's own (destinations.leftTo), or a role
 // route's copy waiting for the mention its key comes from (resolveRoleHolders) - and nothing
 // else kept the event from finishing: the batch blocks such an event for mentionPendingDelay
 // (settleEvent).

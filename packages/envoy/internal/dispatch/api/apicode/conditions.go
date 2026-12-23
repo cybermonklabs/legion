@@ -586,6 +586,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
+	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
