@@ -30,6 +30,12 @@ module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
+With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
+files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
+each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
+name the versions a move map's module_merge can read in its go mod tidy
+(tools/moves/registry/inputs.bzl), and may be files of another repository, which go at their paths
+in that repository.
 
 graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
 workspace's build list, the worker image's (worker_drops), and each module's own.
@@ -58,7 +64,8 @@ go=$PWD/$1
 out=$PWD/$2
 pinned=$PWD/$3
 downloader=$PWD/$4
-shift 4
+mode=$5
+shift 5
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for pair in "$@"; do
@@ -72,7 +79,7 @@ if [ -n "${GO_MODULE_PROXY_GRAPH:-}" ]; then
   worker_drops=${GO_MODULE_PROXY_WORKER_DROPS:+$PWD/$GO_MODULE_PROXY_WORKER_DROPS}
   bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$skeleton" "$worker_drops"
 else
-  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy
+  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
 fi
 """
 
@@ -84,16 +91,22 @@ def _go_module_proxy_impl(ctx):
     args.add(out.path)
     args.add(ctx.file._pinned)
     args.add(ctx.file._downloader)
+    args.add(ctx.attr.mode)
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
 
-        if src.owner.workspace_name:
+        # Sums mode reads only the sums, so a src's path does not matter: @registry_inputs writes
+        # the go.sum files a move map's fold can read in its own repository.
+        root = src.owner.workspace_root
+        if root and ctx.attr.mode != "sums":
             fail("go_module_proxy %s: %s is not a file in the main repository" % (ctx.label, src.owner))
-        args.add("%s=%s" % (src.path, src.short_path))
+        args.add("%s=%s" % (src.path, src.path[len(root) + 1:] if root else src.short_path))
     env = {"PATH": "/usr/bin:/bin"}
     graph_inputs = []
     if ctx.attr.graph:
+        if ctx.attr.mode != "workspace":
+            fail("go_module_proxy %s: graph takes mode workspace" % ctx.label)
         env["GO_MODULE_PROXY_GRAPH"] = "1"
         for src, key in [
             (ctx.file.skeleton, "GO_MODULE_PROXY_SKELETON"),
@@ -119,7 +132,8 @@ def _go_module_proxy_impl(ctx):
 go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+        "mode": attr.string(default = "workspace", values = ["workspace", "sums"], doc = "module-proxy.sh's mode: workspace for this repository's own module files, sums for go.sum and go.work.sum files that name more than any go.mod among the srcs requires."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
         "graph": attr.bool(doc = "The tree of a check that reads every module of each build list: `go mod download all`, and what go downloads is kept whether or not the srcs' sums pin it (the module docstring)."),
         "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action also runs go mod tidy -diff and go work sync (the module docstring)."),
         "worker_drops": attr.label(allow_single_file = True, doc = "With graph, the worker image's workspace -dropuse flags, one per line."),
