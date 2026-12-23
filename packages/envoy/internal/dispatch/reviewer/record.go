@@ -84,7 +84,7 @@ type Document struct {
 // that declares one this build does not read is refused as an element this build does not know,
 // before any parse.
 func (d Document) admit() error {
-	return versions.Stored{SchemaVersion: d.SchemaVersion}.Admit()
+	return versions.Stored{SchemaVersion: d.SchemaVersion, Text: d.Markdown}.Admit()
 }
 
 // Record is Dispatch's record of one text: every input of a model call about the

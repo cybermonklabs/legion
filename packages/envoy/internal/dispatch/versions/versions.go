@@ -443,7 +443,7 @@ type Stored struct {
 // declares one this build does not read is refused as an element it does not know, before any
 // parse, and a version that declares none is left to its parse.
 func (s Stored) Admit() error {
-	return pmdoc.AdmitDeclared(s.SchemaVersion)
+	return pmdoc.AdmitDeclared(s.SchemaVersion, s.Text)
 }
 
 // Tree is the version's text read back into a tree as every parse of a stored version reads it:

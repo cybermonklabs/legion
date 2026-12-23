@@ -2,16 +2,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -22,7 +26,11 @@ import (
 // room holds the document or only the store does. The message says to try again in one minute and
 // not to replace or rebuild the document, and an upload over the document is refused, so the
 // element stays. Each refusal writes one WARN line, which names the elements the document holds
-// and carries nothing of the error (requireNewerContentWarnings).
+// and carries nothing of the error (requireNewerContentWarnings). A stored version that holds the
+// element and declares the schema version after this build's, as a newer build stores one, is
+// refused by that declaration before any parse that serves it (pmdoc.AdmitDeclared): each route
+// that reads the version answers 409 DOC_NEWER_CONTENT with one message, which names the element
+// and then both schema versions, and writes the WARN line naming the element.
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {
@@ -92,6 +100,46 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 			requireNewerContentWarnings(t, logs, len(messages))
 		})
 	}
+	t.Run("declared", func(t *testing.T) {
+		logs := &logtest.Recorder{}
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: slog.New(logs), settle: time.Hour})
+		addVersionFormTable(t, database)
+		issue := createInteractionIssue(t, handler, "NEWER", "A version a newer build wrote", "The spec.\n")
+		owner := "/api/v1/issues/" + issue.Key
+		uploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe first text.\n")
+		document := uploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe second text.\n").Artifact
+		settleServed(t, served)
+		reads := pmdoc.SchemaVersion()
+		storeDeclaredVersion(t, database, document.ID, 2, declaredVariant{name: "an unknown element declaring a newer schema version", unknown: true, declares: reads + 1, newer: true})
+		cut := databaseCut(t, database)
+		declares := fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", reads+1, reads)
+		base := "/api/v1/artifacts/" + document.ID
+		messages := map[string]string{}
+		for target, response := range map[string]*httptest.ResponseRecorder{
+			"changes":                   dispatchRequest(t, handler, http.MethodGet, base+"/changes?from=1&to=2", nil, "alice"),
+			"version blocks":            dispatchRequest(t, handler, http.MethodGet, base+"/versions/2?blocks=true", nil, "alice"),
+			"v2 version blocks":         dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/versions/2?include=blocks", nil, "alice"),
+			"blocks at a cut":           dispatchRequest(t, handler, http.MethodGet, withAsOf(t, owner+"/artifacts/"+document.Slug+"/blocks", cut), nil, "alice"),
+			"text with blocks at a cut": textRead(t, handler, withAsOf(t, base+"/text?blocks=true", cut), false),
+		} {
+			answer := decodeBody[struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}](t, response)
+			element, versions := strings.Index(answer.Error, docs.UnknownElementForTest), strings.Index(answer.Error, declares)
+			if response.Code != http.StatusConflict || answer.Code != "DOC_NEWER_CONTENT" || !strings.Contains(answer.Error, "Try again in one minute. Do not replace or rebuild the document") || element < 0 || versions < element {
+				t.Errorf("GET %s of a version declaring schema version %d: status=%d body=%s, want 409 DOC_NEWER_CONTENT naming %q and then %q", target, reads+1, response.Code, response.Body.String(), docs.UnknownElementForTest, declares)
+			}
+			messages[target] = answer.Error
+		}
+		first := messages["changes"]
+		for target, message := range messages {
+			if message != first {
+				t.Errorf("%s answered %q, the changes %q: want one message on every route", target, message, first)
+			}
+		}
+		requireNewerContentWarnings(t, logs, len(messages))
+	})
 }
 
 // newerContentWarning is the WARN line writeHandlerError writes for a document holding an element

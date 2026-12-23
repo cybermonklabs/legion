@@ -28,7 +28,8 @@ var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: document
 // the source's URL from a file, makes a PostgreSQL cluster of its own from the binaries pg_config
 // --bindir names, under the TMPDIR the test gives it, copies the documents there, runs the pass
 // and compares every version's manifest. It exits 0 with `versions-repack-check: ok`, rows in the
-// old form before and none after, never prints zanzibar, and leaves nothing under its TMPDIR.
+// old form before and none after, prints that it copied all 3 of the 3 documents it read and left
+// none out for size, never prints zanzibar, and leaves nothing under its TMPDIR.
 func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	t.Parallel()
 	pgConfig, err := exec.LookPath("pg_config")
@@ -129,6 +130,9 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	}
 	if number(6) != 5 {
 		t.Errorf("versions-repack-check found a longest run of %d equal versions, want 5", number(6))
+	}
+	if !regexp.MustCompile(`(?m)^versions-repack-check: candidates=3 copied=3 left_out_for_size=0 max_text_bytes=\d+$`).MatchString(out) {
+		t.Errorf("versions-repack-check did not print that it read 3 candidates and left none out for size")
 	}
 	left, err := os.ReadDir(tmp)
 	if err != nil {

@@ -30,13 +30,14 @@ import (
 )
 
 // versionsRepackCheckUsage is what `envoy-dispatch versions-repack-check -h` prints.
-const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 8GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]
+const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]
 
 Copies the versions of the source database's documents with the most versions into a PostgreSQL
 cluster of its own, runs the version pass over the copy, stopping it after --stop-after calls and
-starting it again, and compares a manifest of every version before and after. It prints counts,
-bytes, read times and digests, never a version's text, then ok or one differs line for each
-version that changed or went missing.
+starting it again, and compares a manifest of every version before and after. It prints how many
+of those documents it copied and how many it left out for size, counts, bytes, read times and
+digests, never a version's text, then ok or one differs line for each version that changed or
+went missing.
 
 It reads the source on one connection, in short SELECT statements outside any transaction, each
 read whole before the copy is written, and sets no setting of the source's session: the source
@@ -49,7 +50,8 @@ and tries again, until --connect-for has passed.
                      pg_textsearch and pgvector
   --documents        the most documents to copy, those with the most versions first
   --min-versions     the fewest versions the copy may hold
-  --max-text-bytes   the most bytes of text the copy may hold (KiB, MiB, GiB or TiB)
+  --max-text-bytes   the most bytes of text the copy may hold (KiB, MiB, GiB or TiB); a document
+                     whose text would pass it is left out, and the next ones are taken
   --batch-bytes      the most stored bytes of the version rows one source statement reads; a
                      larger row is read alone
   --connect-for      how long the command tries to connect while the login's connections are
@@ -91,7 +93,7 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 	pgBin := flags.String("pg-bin", "", "the directory of PostgreSQL's initdb and postgres")
 	documents := flags.Int("documents", 100, "the most documents to copy")
 	minVersions := flags.Int("min-versions", 10000, "the fewest versions the copy may hold")
-	maxTextBytes := flags.String("max-text-bytes", "8GiB", "the most bytes of text the copy may hold")
+	maxTextBytes := flags.String("max-text-bytes", "32GiB", "the most bytes of text the copy may hold")
 	batchBytesFlag := flags.String("batch-bytes", "16MiB", "the most stored bytes one source statement reads")
 	connectFor := flags.Duration("connect-for", 30*time.Minute, "how long to try to connect while the login's connections are in use")
 	stopAfter := flags.Int("stop-after", 2, "the calls of the pass after which it is stopped and started again")
@@ -145,7 +147,7 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 	report, err := runRepackCheck(ctx, cluster, sourceURL, *connectFor, dispatchversions.RepackCheckOptions{
 		Documents: *documents, MinVersions: *minVersions, MaxTextBytes: textBytes, BatchBytes: batchBytes, StopAfterCalls: *stopAfter,
 	}, errOut)
-	writeRepackCheck(out, report)
+	writeRepackCheck(out, report, textBytes)
 	for _, version := range report.Differing {
 		repackSay(out, "versions-repack-check: differs %s\n", version)
 	}
@@ -236,10 +238,15 @@ func connectSource(ctx context.Context, sourceURL string, bound, wait time.Durat
 	}
 }
 
-// writeRepackCheck prints report's counts, its statements on the source, bytes, read times and
-// digests, which hold no text: the counts and the rest once a copy was made, the statements once
-// one was sent.
-func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport) {
+// writeRepackCheck prints report's selection of the documents under maxTextBytes, its counts, its
+// statements on the source, bytes, read times and digests, which hold no text: the selection once
+// the documents were read, the counts and the rest once a copy was made, the statements once one
+// was sent.
+func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport, maxTextBytes int64) {
+	if report.Candidates > 0 {
+		repackSay(out, "versions-repack-check: candidates=%d copied=%d left_out_for_size=%d max_text_bytes=%d\n",
+			report.Candidates, report.Documents, report.LeftOutForSize, maxTextBytes)
+	}
 	if report.Documents > 0 {
 		repackSay(out, "versions-repack-check: documents=%d versions=%d old_form_before=%d old_form_after=%d changed=%d longest_equal_run=%d\n",
 			report.Documents, report.Versions, report.OldFormBefore, report.OldFormAfter, report.Changed, report.LongestEqualRun)

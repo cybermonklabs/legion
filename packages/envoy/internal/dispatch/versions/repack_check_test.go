@@ -114,8 +114,9 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		if !stoppedMidway {
 			t.Errorf("the pass owed nothing when the check stopped it after %d of %d calls, so the stop fell after the end", options.StopAfterCalls, calls)
 		}
-		if report.Documents != 2 || report.Versions != 36 {
-			t.Errorf("the check copied %d documents of %d versions, want 2 of 36", report.Documents, report.Versions)
+		if report.Documents != 2 || report.Versions != 36 || report.Candidates != 2 || report.LeftOutForSize != 0 {
+			t.Errorf("the check copied %d documents of %d versions of %d candidates, leaving %d out for size; want 2 of 36 of 2, leaving none out",
+				report.Documents, report.Versions, report.Candidates, report.LeftOutForSize)
 		}
 		if report.OldFormBefore == 0 || report.Changed != report.OldFormBefore || report.OldFormAfter != 0 {
 			t.Errorf("the pass changed %d rows of %d in the old form and left %d, want every one changed and none left",
@@ -137,6 +138,28 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		if report.SourceStatements == 0 || report.LongestSourceStatement <= 0 || report.ScratchWrites <= 0 {
 			t.Errorf("the copy reports %d source statements, the longest %v, and %v of scratch writes; want each above zero",
 				report.SourceStatements, report.LongestSourceStatement, report.ScratchWrites)
+		}
+	})
+
+	t.Run("a document whose own text passes MaxTextBytes is left out and the next one copied", func(t *testing.T) {
+		t.Parallel()
+		var plainBytes int64
+		if err := source.Pool.QueryRow(ctx, `select pg_catalog.sum(pg_catalog.octet_length(markdown))::bigint from artifact_versions where artifact_id = $1::uuid`, plain).Scan(&plainBytes); err != nil {
+			t.Fatalf("read the text bytes of the document plain: %v", err)
+		}
+		bounded := options
+		bounded.MaxTextBytes, bounded.MinVersions = plainBytes, 16
+		report, err := check(t, source, bounded, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(ctx context.Context) (versions.PassReport, error) {
+				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+			}
+		})
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if report.Candidates != 2 || report.LeftOutForSize != 1 || report.Documents != 1 || report.Versions != 16 {
+			t.Errorf("the check copied %d documents of %d versions of %d candidates, leaving %d out for size; want 1 of 16 of 2, leaving out run, whose 20 versions pass %d bytes of text on their own",
+				report.Documents, report.Versions, report.Candidates, report.LeftOutForSize, plainBytes)
 		}
 	})
 

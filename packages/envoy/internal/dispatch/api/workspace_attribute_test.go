@@ -62,5 +62,5 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "the release before", dispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", fmt.Sprintf("the version declares schema version %d", versions.Since))
+		http.StatusConflict, "DOC_NEWER_CONTENT", fmt.Sprintf(`typed block "plan_task" does not declare attribute "workspace"; the version declares schema version %d`, versions.Since))
 }

@@ -140,7 +140,7 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 // so one that declares a schema version this build does not read is an *UnreadableError before
 // any parse, as a version that holds an element this build does not know is.
 func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, markdown); err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}
 	return ExtractDocument(document, version, markdown)

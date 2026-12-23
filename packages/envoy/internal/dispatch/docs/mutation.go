@@ -2400,7 +2400,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 // reads as no document, as one holding an element it does not know does. It is the one rule a
 // whole document is compared by; a fragment cut from one is compared by pmdoc.FragmentReadsAs.
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared) != nil {
+	if pmdoc.AdmitDeclared(declared, stored) != nil {
 		return false
 	}
 	again, rendered := renderAgain(stored)

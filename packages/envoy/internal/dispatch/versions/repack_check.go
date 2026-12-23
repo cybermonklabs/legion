@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RepackCheckOptions bound the copy a repack check (RepackCheck) makes: the Documents with the
-// most versions, as many of them as fit within MaxTextBytes of text, holding at least MinVersions
-// versions, read in batches of version rows whose stored bytes stay within BatchBytes (one row
-// larger than that is a batch of its own). StopAfterCalls is the call of the pass after which the
-// check stops it and starts it again.
+// RepackCheckOptions bound the copy a repack check (RepackCheck) makes: of the Documents with the
+// most versions, each one whose text fits within MaxTextBytes beside the ones taken before it, the
+// others left out for their own size, holding at least MinVersions versions, read in batches of
+// version rows whose stored bytes stay within BatchBytes (one row larger than that is a batch of its
+// own). StopAfterCalls is the call of the pass after which the check stops it and starts it again.
 type RepackCheckOptions struct {
 	Documents, MinVersions   int
 	MaxTextBytes, BatchBytes int64
@@ -28,16 +28,18 @@ type RepackCheckOptions struct {
 }
 
 // RepackCheckReport is what a repack check found, with no version's text in it: the documents and
-// versions it copied; the rows the pass owed before it ran and after (Left), and the rows it
-// changed; the longest run of versions with equal text, and how long a read of that run's oldest
-// version took, at the 95th percentile and at most, over 20 reads; the bytes of version text
-// before and after the pass, the vectors excepted, and the live bytes of markdown and delta; the
-// digests of the manifest before and after; each version whose manifest entry differs or is
-// missing, as "<artifact> <number>"; and the copy's statements on the source, the longest of
-// them, each timed from its send until its last row was read, and the time its writes to scratch
-// took.
+// versions it copied, of the Candidates it read, the documents with the most versions, and how
+// many of those it left out because their text would pass MaxTextBytes (LeftOutForSize); the rows
+// the pass owed before it ran and after (Left), and the rows it changed; the longest run of
+// versions with equal text, and how long a read of that run's oldest version took, at the 95th
+// percentile and at most, over 20 reads; the bytes of version text before and after the pass, the
+// vectors excepted, and the live bytes of markdown and delta; the digests of the manifest before
+// and after; each version whose manifest entry differs or is missing, as "<artifact> <number>";
+// and the copy's statements on the source, the longest of them, each timed from its send until its
+// last row was read, and the time its writes to scratch took.
 type RepackCheckReport struct {
 	Documents, Versions, OldFormBefore, OldFormAfter, Changed, LongestEqualRun int
+	Candidates, LeftOutForSize                                                 int
 	TextBytesBefore, TextBytesAfter, LiveTextBytesBefore, LiveTextBytesAfter   int64
 	LongestRunReadP95, LongestRunReadMax                                       time.Duration
 	DigestBefore, DigestAfter                                                  string
@@ -62,9 +64,10 @@ const manifestChunk = 64
 //
 //  1. connect opens the source's connection, which reads outside any transaction, so each
 //     statement is short and none leaves its session idle in a transaction; repackSourceTables
-//     must be tables with row security off, and the documents with the most versions are chosen
-//     while their text stays within MaxTextBytes; fewer than MinVersions versions, or a source
-//     without artifact_version_forms, is refused;
+//     must be tables with row security off, and of the documents with the most versions each one
+//     whose text fits within MaxTextBytes beside those taken before it is chosen, the others left
+//     out for size; fewer than MinVersions versions, or a source without artifact_version_forms,
+//     is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
 //     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off
 //     (copyRepackDocuments); the source's connection closes once the copy ends;
@@ -245,20 +248,22 @@ func selectRepackDocuments(ctx context.Context, source *repackSource, options Re
 	if err != nil {
 		return nil, fmt.Errorf("read the source's documents with the most versions: %w", err)
 	}
+	source.report.Candidates = len(candidates)
 	var selected []repackDocument
 	var bytes int64
 	versions := 0
 	for _, document := range candidates {
 		if bytes+document.bytes > options.MaxTextBytes {
-			break
+			source.report.LeftOutForSize++
+			continue
 		}
 		selected = append(selected, document)
 		bytes += document.bytes
 		versions += document.versions
 	}
 	if versions < options.MinVersions {
-		return nil, fmt.Errorf("the %d documents with the most versions whose text fits within %d bytes hold %d versions, fewer than the %d the check needs",
-			len(selected), options.MaxTextBytes, versions, options.MinVersions)
+		return nil, fmt.Errorf("the %d of the %d documents with the most versions whose text fits within %d bytes hold %d versions, fewer than the %d the check needs",
+			len(selected), len(candidates), options.MaxTextBytes, versions, options.MinVersions)
 	}
 	return selected, nil
 }
