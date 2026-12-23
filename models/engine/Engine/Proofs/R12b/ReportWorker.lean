@@ -302,9 +302,10 @@ private theorem commitCaptured (merge : OpaqueMerge.State) :
       have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
       exact ⟨issue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
-    · change (decide (7 = id) && _) = true at wrote
-      have exactId : 7 = id := of_decide_eq_true (Bool.and_eq_true_iff.mp wrote).1
-      exact (atId exactId.symm).elim
+    · have queuedRequest : (afterReboot merge).fleet.fleet.workRequests 6 = some (.deliver 7) := rfl
+      have unequal : decide (7 = id) = false := decide_eq_false (Ne.symm atId)
+      simp only [NativeDrain.captureCommit, queuedRequest, unequal, Bool.false_and] at wrote
+      cases wrote
 
 def recordedReport (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
   let s := afterReboot merge
