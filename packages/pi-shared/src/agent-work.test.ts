@@ -784,6 +784,49 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a resume dated at the millisecond a child's run ended went to the run that end ended, whether it is read before that end or after it",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 1, call: "A", child: "c2" },
+        { at: 5, call: "B", resumed: "c1" },
+        { at: 5, ended: "c1", state: "incomplete" },
+        { at: 5, ended: "c2", state: "incomplete" },
+        { at: 5, call: "C", resumed: "c2" },
+      ],
+      returned: [true, true, false, true, true, false],
+      calls: { A: "incomplete", B: undefined, C: undefined },
+      states: {
+        c1: { endedAt: 5, startedAt: 1, state: "incomplete" },
+        c2: { endedAt: 5, startedAt: 1, state: "incomplete" },
+      },
+      under: { c1: "A", c2: "A" },
+    },
+  ],
+  [
+    "past the bound of resumes kept for all children together, the child kept longest lets go of its oldest, so its end runs no call, while another child's end runs the first of its own dated after that end",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 1, call: "A", child: "c2" },
+        { at: 9, call: "B", resumed: "c1" },
+        ...Array.from({ length: 4_096 }, (_, index) => ({
+          at: 9,
+          call: `C${index}`,
+          resumed: "c2",
+        })),
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 5, ended: "c2", state: "completed" },
+      ],
+      calls: { A: "completed", B: undefined, C0: "in_progress", C1: undefined },
+      states: {
+        c1: { endedAt: 5, startedAt: 1, state: "completed" },
+        c2: { startedAt: 9, state: "running" },
+      },
+      under: { c1: "A", c2: "A" },
+    },
+  ],
+  [
     "a completed child its runtime judged stopped after its run reads incomplete at its old end, with its message",
     {
       steps: [

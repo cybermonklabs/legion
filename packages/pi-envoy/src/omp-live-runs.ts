@@ -17,13 +17,7 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import {
-  EndedServings,
-  mergedWindow,
-  type OmpLiveWindow,
-  ranIn,
-  runWindows,
-} from "./omp-live-ended";
+import { EndedServings, type OmpLiveWindow, ranIn, runWindows } from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
@@ -97,9 +91,9 @@ interface Agent {
    *  until then (`session/agent-session.ts:10036-10042`). */
   bound?: boolean;
   stoppedAt?: number;
-  /** The one window of the runs let go of past `RUNS_KEPT` that this process saw start
-   *  (`mergedWindow`). */
-  past?: OmpLiveWindow;
+  /** The windows of the runs let go of past `RUNS_KEPT` that this process saw start, each apart,
+   *  the newest `REMEMBERED` of them. */
+  past?: OmpLiveWindow[];
 }
 
 /** One serving of a session by this process: from its `session_start` or `session_switch` on. */
@@ -162,8 +156,9 @@ export class OmpLiveRuns {
    *  go as it stops. */
   readonly #begunBy = new WeakMap<object, Set<string>>();
   /** The subagent each binding of this process that has not stopped runs, with the serving of the
-   *  session it belongs to: the release runs it on across the host's moves, so its open run goes
-   *  on into the session's next serving (`#begin`). */
+   *  session it belongs to: the release runs it on across the host's moves, so its run that goes
+   *  on, an open one or one parked at a terminal `yield`, goes on into the session's next serving
+   *  (`#begin`). */
   readonly #subs = new Set<LiveSub>();
 
   /** A handle for one binding's hooks, which loaded at `loadedAt`; `changed` hears of each new
@@ -531,23 +526,23 @@ export class OmpLiveRuns {
   }
 
   /** The windows this process ran the subagent of `facts` in, its records written then being this
-   *  process's own (`runWindows`), those of the runs let go of in one: the last to its binding's
-   *  stop where a binding of this process ran it. None for one no run of which this process saw
-   *  start. */
+   *  process's own (`runWindows`), those of the runs let go of among them (`Agent.past`): the last
+   *  to its binding's stop where a binding of this process ran it. None for one no run of which
+   *  this process saw start. */
   #windows(facts: Agent | undefined): OmpLiveWindow[] {
     if (facts === undefined) return [];
     const stopped =
       facts.bound === true ? (facts.stoppedAt ?? Number.POSITIVE_INFINITY) : undefined;
     const windows = runWindows(facts.runs, stopped);
-    return facts.past === undefined ? windows : [facts.past, ...windows];
+    return facts.past === undefined ? windows : [...facts.past, ...windows];
   }
 
   /** The windows of the runs of the subagent `id` of `session` this process saw start that own
    *  the work they began while they ran (`OmpLiveSource.owned`): its runs in `serving`, the
-   *  current one, which holds every open run of a subagent's own subagent an earlier serving saw
-   *  (`#begin`), and the later runs an earlier serving saw. The release reaps every job a subagent
-   *  owns as the run its call began ends, but cancels only the turn of a later run, whose work
-   *  runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
+   *  current one, which holds every run of a subagent's own subagent an earlier serving saw that
+   *  goes on (`#begin`), and the later runs an earlier serving saw. The release reaps every job a
+   *  subagent owns as the run its call began ends, but cancels only the turn of a later run, whose
+   *  work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
   #owning(session: string, serving: Serving, id: string): OmpLiveWindow[] {
     return [
       ...this.#windows(serving.agents.get(id)),
@@ -575,8 +570,8 @@ export class OmpLiveRuns {
 
   /** The top-level agent `main` begins serving `session` at `start` for the binding `owner`: what
    *  an earlier serving saw starts no work of this one, but each subagent's run that an earlier
-   *  serving saw start and nothing ended goes on in it, with its start and whether its `task` call
-   *  began it, and the runs it kept of each subagent number this serving's runs on
+   *  serving saw start and that goes on (`#goesOn`) goes on in it, with its start and whether its
+   *  `task` call began it, and the runs it kept of each subagent number this serving's runs on
    *  (`Serving.earlierRuns`). Such a run is found in the earlier serving whose facts are kept, or
    *  in the one a subagent bound in this process reports to though its facts went. */
   #begin(session: string, main: string, owner: object, start: number): Serving | undefined {
@@ -604,13 +599,13 @@ export class OmpLiveRuns {
     const cancelled = this.#kept.cancelledAt(session);
     for (const from of before) {
       for (const [id, facts] of from.agents) {
-        const open = this.#open(facts, from);
-        if (open === undefined || serving.agents.has(id)) continue;
+        const run = this.#goesOn(facts, from);
+        if (run === undefined || serving.agents.has(id)) continue;
         // A move away cancelled the job of each of the session's own subagents, which aborts its
         // run (`session/agent-session.ts:5310-5323`), so that run goes on in no serving.
-        if (facts.spawner === undefined && (open.start ?? cancelled) <= cancelled) continue;
+        if (facts.spawner === undefined && (run.start ?? cancelled) <= cancelled) continue;
         facts.dropped += facts.runs.length - 1;
-        facts.runs.splice(0, facts.runs.length, { ...open, serving: serving.number });
+        facts.runs.splice(0, facts.runs.length, { ...run, serving: serving.number });
         serving.agents.set(id, facts);
       }
     }
@@ -942,8 +937,8 @@ export class OmpLiveRuns {
   }
 
   /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`, whose window
-   *  goes into the window of those let go of before: the run its `task` call began where it is the
-   *  subagent's first and `began` says that call began it. */
+   *  is kept apart with those let go of before (`Agent.past`): the run its `task` call began where
+   *  it is the subagent's first and `began` says that call began it. */
   #push(facts: Agent, began: boolean, run: Omit<Run, "first">): void {
     facts.runs.push({ ...run, first: began && facts.runs.length === 0 && facts.dropped === 0 });
     while (facts.runs.length > RUNS_KEPT) {
@@ -951,9 +946,10 @@ export class OmpLiveRuns {
       facts.dropped += 1;
       const until = gone?.end ?? facts.runs[0]?.start;
       const [window] = gone === undefined ? [] : runWindows([gone], until);
-      if (window !== undefined) {
-        facts.past = mergedWindow(facts.past === undefined ? [window] : [facts.past, window]);
-      }
+      if (window === undefined) continue;
+      facts.past ??= [];
+      facts.past.push(window);
+      if (facts.past.length > REMEMBERED) facts.past.shift();
     }
   }
 
@@ -961,6 +957,18 @@ export class OmpLiveRuns {
   #open(facts: Agent, serving: Serving): Run | undefined {
     const last = facts.runs.at(-1);
     return last?.end === undefined && last?.serving === serving.number ? last : undefined;
+  }
+
+  /** The run of `facts` this serving started that goes on: one nothing ended yet, or one the
+   *  release parked at a terminal `yield` that neither its end frame nor its binding's stop
+   *  finalized, which the release goes on from with a notice turn while its own jobs run
+   *  (`#settled`, `#started`). The stop marks only an open run, so a parked one reads it off
+   *  `Agent.stoppedAt`. */
+  #goesOn(facts: Agent, serving: Serving): Run | undefined {
+    const last = facts.runs.at(-1);
+    if (last?.serving !== serving.number) return undefined;
+    const parked = last.parked === true && !last.framedEnd && facts.stoppedAt === undefined;
+    return last.end === undefined || parked ? last : undefined;
   }
 
   #notify(session: string, agent: string): void {

@@ -488,8 +488,11 @@ export class AgentWork<T> {
    * process's that came before any record said it ran, waits for the end its own records give the
    * run before, read later as a reader reads a parent's records before a child's, which reaches
    * the call before: where that end is dated before the message, the message's call takes the next
-   * run then (`PendingResumes`). Whether it moved: false for an id that is no child the module
-   * knows, one the call already runs, older news, and a message that waits.
+   * run then (`PendingResumes`). A message dated at that end's own millisecond went to the run it
+   * ended, read before that end or after it, as Codex records a `followup_task` and the interrupt
+   * that ends the run it went to. Whether it moved: false for an id that is no child the module
+   * knows, one the call already runs, older news, a message to the run that ended, and a message
+   * that waits.
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
@@ -504,6 +507,7 @@ export class AgentWork<T> {
       if (at !== undefined) this.#resumes.keep(id, toolCallId, at);
       return false;
     }
+    if (at !== undefined && at === work.endedAt) return false;
     this.#calls.handedOver(work.toolCallId);
     work.toolCallId = toolCallId;
     work.startedAt = at;
@@ -677,12 +681,14 @@ export class AgentWork<T> {
    * process before keeps it ended, but an end dated after `at` that came too early for it
    * (`ended`) ends that run, and so does the host's cancel of its job read before it
    * (`laterRunCancelled`). A run started at or before the end of a process that has ended ends
-   * at once, as `jobStarted`'s does. Whether it was known.
+   * at once, as `jobStarted`'s does. A run that follows an end is a later run, but for the run its
+   * call began (`began`) read after a record that ended the child, as a restore reads the records
+   * before the runs this process's events gave. Whether it was known.
    */
-  restarted(id: string, at: number): boolean {
+  restarted(id: string, at: number, options: { readonly began?: boolean } = {}): boolean {
     const work = this.#work(id);
     if (work === undefined) return false;
-    if (agentStreamSubagentEnded(work.state)) work.again = true;
+    if (agentStreamSubagentEnded(work.state) && options.began !== true) work.again = true;
     work.startedAt = work.again === true ? at : (work.openedAt ?? at);
     work.endedAt = undefined;
     work.message = undefined;

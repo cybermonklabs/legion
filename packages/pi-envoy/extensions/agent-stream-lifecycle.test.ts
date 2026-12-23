@@ -5005,6 +5005,37 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
+  // The runs past those the process keeps whole stay apart, so the time between two of them,
+  // while another process served the session, is no run of this process's.
+  test("back on a session after `/resume` away, the work another process's run of a worker child started while the host was away ends at the take-up, though this process woke that child again more times than the runs it keeps whole", async () => {
+    const host = await omp("worker-wake-gap", "ses_lc_wwake_gap1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      const { worker } = await wokenWorker(host);
+      await resume(host, "ses_lc_wwake_gap2");
+      lifecycle(host, "W", "aborted", "T");
+      worker.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+      recordCall(worker, "n3", "task", {
+        async: { jobId: "W.H2", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "W.H2", status: "running" }],
+        results: [],
+      });
+      for (let index = 0; index < 9; index += 1) {
+        worker.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+        lifecycle(host, "W", "started", "T");
+        lifecycle(host, "W", "completed", "T");
+      }
+      await resume(host, "ses_lc_wwake_gap1");
+      const back = await viewUntil(host, "W.H2 read", (at) => stateOf(at, "W.H2") !== "absent");
+      seen = [stateOf(back, "W.H"), stateOf(back, "W.H2")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["running", "incomplete"]);
+  });
+
   // The process keeps a subagent's eight newest runs; the work a wake run started stays this
   // process's once the process let go of that run.
   test("back on a session after `/resume` away past the list's retention, the work a worker child's wake started runs on after that child woke more times than the runs the process keeps of it", async () => {
@@ -5027,6 +5058,62 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await stop(host);
     }
     expect(seen).toBe("running");
+  });
+
+  // W's first wake spawns W.H, bound in this process, and ends; W.H's first run then starts the
+  // background job J and parks at a terminal `yield` on it, to go on from it with a notice turn
+  // (`task/executor.ts:2143-2150`, `:2845-2868`), and W wakes again. J began between W's two
+  // wakes, in no run of W's, so only W.H's run owns it; the move's cancel ends W's second wake
+  // alone, so W.H and J run on across the move away and back.
+  test("back on a session after `/resume` away past the list's retention, the background job a child's own child started between two wakes of that child, and parked its first run at a terminal yield on, reads in progress on its page", async () => {
+    const host = await omp("parked-own-child", "ses_lc_parked_own1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["W"]);
+      const worker = await bind(host, "W");
+      await worker.run("prompt");
+      await worker.end();
+      lifecycle(host, "W", "completed", "T");
+      lifecycle(host, "W", "started", "T");
+      await worker.run("wake");
+      await worker.delegate("n1", ["W.H"]);
+      lifecycleOn(worker, "W.H", "started", "n1");
+      const own = await bind(host, "W.H", { parent: worker });
+      await own.run("prompt");
+      await worker.end();
+      lifecycle(host, "W", "completed", "T");
+      await past(Date.now());
+      await own.background("j1", "bg_j");
+      const reply = {
+        completedAt: Date.now(),
+        content: [{ arguments: { data: {} }, id: "y1", name: "yield", type: "toolCall" }],
+        role: "assistant",
+        stopReason: "toolUse",
+      };
+      await own.message(reply);
+      await own.result("y1", "yield");
+      const yielded = { content: [], details: {}, isError: false, role: "toolResult" };
+      await own.hook("agent_end", {
+        messages: [reply, { ...yielded, toolCallId: "y1", toolName: "yield" }],
+      });
+      const parked = await pageStatus(host, await view(host), "W.H", "j1");
+      await past(Date.now());
+      lifecycle(host, "W", "started", "T");
+      await worker.run("wake");
+      host.jobs.running = [];
+      host.jobs.recent = [];
+      await resume(host, "ses_lc_parked_own2");
+      await worker.end({ stopReason: "aborted" });
+      lifecycle(host, "W", "aborted", "T");
+      await resume(host, "ses_lc_parked_own1");
+      const back = await viewUntil(host, "W.H read", (at) => stateOf(at, "W.H") !== "absent");
+      seen = [parked, await pageStatus(host, back, "W.H", "j1")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["in_progress", "in_progress"]);
   });
 
   test("a same-file reload in the other session keeps a never-launched child of the first ended at the move's cut, though a child of its name starts there", async () => {
@@ -5536,19 +5623,29 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     return at.subagents.map(({ endedAt, id, state }) => [id, state, endedAt]);
   }
 
+  /** When the `subagents` frame of `at` says each child started. */
+  function startsOf(at: View): unknown[] {
+    return at.subagents.map(({ id, startedAt }) => [id, startedAt]);
+  }
+
   /** The session's child G, whose own `task` call started G.E in the background, each ended by its
    *  own last reply and then parked, as in the row above, once a replay shows each read from its
-   *  own session: the rows that replay gives them, and G's own session's key. */
-  async function parkedWithGrandchild(
-    host: Host
-  ): Promise<{ readonly rows: unknown[]; readonly file: string }> {
+   *  own session: the rows that replay gives them, when each one's own session was made, a
+   *  millisecond past its start frame, and G's own session's key. */
+  async function parkedWithGrandchild(host: Host): Promise<{
+    readonly rows: unknown[];
+    readonly starts: unknown[];
+    readonly file: string;
+  }> {
     await host.main.hook("session_start");
     await replay(host);
     await spawn(host, "T", ["G"]);
+    await past(Date.now());
     const child = await bind(host, "G");
     await child.run("prompt");
     await child.call("n1", "task", { tasks: ["G.E"] });
     lifecycleOn(child, "G.E", "started", "n1");
+    await past(Date.now());
     await child.result("n1", "task", {
       async: { jobId: "G.E", state: "running", type: "task" },
       progress: [{ assignment: "Task G.E", id: "G.E", index: 0, status: "pending" }],
@@ -5576,7 +5673,14 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     await viewUntil(host, "G and G.E read from their own sessions", (at) =>
       Bun.deepEquals(rowsOf(at), rows)
     );
-    return { file: child.file.file, rows };
+    return {
+      file: child.file.file,
+      rows,
+      starts: [
+        ["G", child.file.createdAt],
+        ["G.E", grandchild.file.createdAt],
+      ],
+    };
   }
 
   /** The host's leaf moves past the one the view read last, and a move along the session's tree
@@ -5585,6 +5689,21 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     host.journalOf(host.current).add({ model: "stand-in/model", type: "model_change" });
     await host.main.hook("session_tree");
   }
+
+  test("a child and its own child keep the start their own sessions' headers gave across a move along the session's tree, as live", async () => {
+    const host = await omp("tree-start", "ses_lc_tree_start");
+    let seen: unknown[] = [];
+    let starts: unknown[] = [];
+    try {
+      ({ starts } = await parkedWithGrandchild(host));
+      const live = startsOf(await view(host));
+      await movedAlongTree(host);
+      seen = [live, startsOf(await view(host))];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([starts, starts]);
+  });
 
   test("a replay answered right after a move along the session's tree holds the grandchild the work held, in its place, though its parent's own session is read again only after the replay was asked", async () => {
     const storage = new RowSessionStorage();
@@ -5677,6 +5796,46 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await stop(second);
     }
     expect(seen).toEqual(rows);
+  });
+
+  test("a replay asked with no watch while a new process reads its children's own sessions is answered at once, and empty", async () => {
+    const root = scratch();
+    const storage = new RowSessionStorage();
+    const session = "ses_lc_unwatched_replay";
+    const first = await omp("unwatched-replay-live", session, { root, storage });
+    let entries: Entry[] = [];
+    let file = "";
+    try {
+      ({ file } = await parkedWithGrandchild(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    const held = Promise.withResolvers<void>();
+    storage.held.set(file, held.promise);
+    const second = await omp("unwatched-replay-2", session, { root, storage });
+    let seen: unknown;
+    try {
+      second.journalOf(session).entries.push(...entries);
+      await second.main.hook("session_start");
+      const inbox = `inbox-lifecycle-${++inboxes}`;
+      natsState.controls.get(agentStreamControlSubject(second.current))?.push(
+        JSON.stringify({
+          frames: ["plan", "subagents"],
+          type: "replay",
+          v: AGENT_STREAM_PROTOCOL,
+        }),
+        inbox
+      );
+      await settle();
+      seen = natsState.published
+        .filter(({ subject }) => subject === inbox)
+        .map(({ data }) => (JSON.parse(decoder.decode(data)) as { frames: unknown }).frames);
+    } finally {
+      held.resolve();
+      await stop(second);
+    }
+    expect(seen).toEqual([[]]);
   });
 
   test("a child whose own last reply was aborted ended then, though its own background job still ran: that end stays after a crash and after a clean restart", async () => {

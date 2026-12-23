@@ -9,7 +9,8 @@ body: |-
   started while the host was away ends at the take-up, also where this process saw an earlier
   wake of that subagent or wakes it again, where it read running for good: only the work that a
   run this process saw start began while that run ran runs on, also after that subagent woke
-  more times than the process keeps runs of it.
+  more times than the process keeps runs of it, up to 4,096 runs, each kept apart, so the time
+  between two of them while another process served the session is no run of this process's.
   A subagent's own record dated between two of its runs that this process saw, or before the
   end frame of a subagent no run of which this process saw start, now counts as another
   process's, so it dates the end a take-up gives that process's work.

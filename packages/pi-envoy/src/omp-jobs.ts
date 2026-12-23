@@ -400,9 +400,12 @@ export interface RunsNoted {
  * goes on from (`:2143-2150`, `:2845-2868`), as the child's records read that reply as a pause
  * (`BranchCalls`), so its work ends with it only once its end frame came or its binding stopped.
  * A later run ends none of it. A start only a frame reported moves no start the child's own
- * session gave before while the work reads it running, the frame coming late. A later run's start
- * that the record of its turn's first message moved while it runs moves in the work too. What the
- * work holds of the runs now.
+ * session gave before while the work reads it running, the frame coming late. The run its `task`
+ * call began is no later run, though a record read before it ended the child, as a restore reads
+ * the records before the runs (`AgentWork.restarted`'s `began`), so the first record of the
+ * child's own session still gives its start, as it did live. A later run's start that the record
+ * of its turn's first message moved while it runs moves in the work too. What the work holds of
+ * the runs now.
  */
 export function noteRuns<T>(
   work: AgentWork<T>,
@@ -423,7 +426,7 @@ export function noteRuns<T>(
         work.running(id, run.start);
         work.dated(id, run.start);
       } else {
-        work.restarted(id, run.start);
+        work.restarted(id, run.start, { began: fresh && run.first });
       }
     }
     // A run the release went on with after the end its own `agent_end` gave, as it does with its
