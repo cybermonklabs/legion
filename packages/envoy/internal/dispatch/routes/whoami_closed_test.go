@@ -16,19 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// whoami_closed_test.go holds the access-log line of GET /auth/whoami to what ended the request
-// while the router's login read the cookie's session (CookieIdentity.Login's one read,
-// CurrentSessionGeneration): a client that left is logged 499 (accesslog.StatusClientClosed), and
-// a session store that fails under a live client is still a 5xx, with its error in the log.
-// Production logged one whoami whose client had left as a 500 IDENTITY_ERROR on 2026-12-01, and
-// nothing in any log said what the read had failed on.
-
-// whoamiClosedLogin is the person each request of this file's tests signs in as.
 const whoamiClosedLogin = "alice@d.example"
 
-// sessionReads is a session store whose read of a person's session generation is read, the one
-// read the router's login makes of a cookie (identity.CookieIdentity); it ensures and revokes
-// nothing.
 type sessionReads struct {
 	read func(ctx context.Context, login string) (int64, bool, error)
 }
@@ -41,9 +30,6 @@ func (sessionReads) EnsureSession(context.Context, string) (int64, error) { retu
 
 func (sessionReads) RevokeSessions(context.Context, string) error { return nil }
 
-// whoamiOnSessions is the router production mounts (New) for a person's browser, its access-log
-// lines and all, with cookie identity read through sessions, as a dev sign-in server's is: no
-// sign-in issuer, so no membership to confirm after the session read.
 func whoamiOnSessions(t *testing.T, sessions auth.SessionStore) http.Handler {
 	t.Helper()
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
@@ -53,8 +39,6 @@ func whoamiOnSessions(t *testing.T, sessions auth.SessionStore) http.Handler {
 	return handler
 }
 
-// signedInCookie is the session cookie a sign-in issues login at generation, signed under keys
-// (auth.IssueSessionCookie).
 func signedInCookie(t *testing.T, login string, generation int64, keys auth.SigningKeys) *http.Cookie {
 	t.Helper()
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, false))
@@ -64,9 +48,6 @@ func signedInCookie(t *testing.T, login string, generation int64, keys auth.Sign
 	return cookie
 }
 
-// serveWhoamiOn serves GET /auth/whoami on handler with whoamiClosedLogin's cookie, on ctx, on a
-// goroutine of its own, and answers the channel its response arrives on. The request is built
-// here, on the test's goroutine.
 func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://dispatch.test/auth/whoami", nil)
@@ -80,8 +61,6 @@ func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-ch
 	return answered
 }
 
-// whoamiLineStatus is the status of the one access-log line of GET /auth/whoami logged holds,
-// failing the test when it holds not exactly one.
 func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
 	t.Helper()
 	lines := routeLines(logged, "/auth/whoami")

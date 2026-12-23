@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockOrderFiring is how a test fires the second transaction's deferred triggers before the
-// commits. Each fires them in the order the commit fires them: a row's triggers in name order, so
-// agent_activity_event_written_settled (kept_values_settle) runs before events_session_title on an
-// event's row, and takes what it locks before that trigger waits for the lock. A firing that stops
-// at a named trigger fires every trigger the commit fires before it as well, since none of them
-// can be passed over at a commit.
 type lockOrderFiring struct {
 	name string
 	all  bool
@@ -31,8 +25,6 @@ type lockOrderFiring struct {
 
 var lockOrderFirings = []lockOrderFiring{{name: "to_the_named_trigger"}, {name: "in_commit_order", all: true}}
 
-// constraint is what the firing sets immediate: the triggers of upTo, which name in commit order
-// each trigger up to the one the test names, or every deferred trigger.
 func (f lockOrderFiring) constraint(upTo ...string) string {
 	if f.all {
 		return "all"
@@ -40,8 +32,6 @@ func (f lockOrderFiring) constraint(upTo ...string) string {
 	return strings.Join(upTo, ", ")
 }
 
-// eventTriggersToTitle are the deferred triggers an event's insert queues, in commit order, up to
-// and including events_session_title.
 var eventTriggersToTitle = []string{"agent_activity_event_written_settled", "events_issue_sessions_inserted", "events_session_title"}
 
 const lockOrderSession = "ses_lock_order"

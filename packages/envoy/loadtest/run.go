@@ -62,33 +62,29 @@ type runConfig struct {
 	grace                            time.Duration
 	mix                              eventMix
 	routes                           routeMix
-	// tokens are the people's own agent tokens (tokens.json) a route of the token identity
-	// sends; nil when no route of the step has that identity.
-	tokens personTokens
-	// eventHead fills a route's {event_head}: the event log's newest id, read once before the
-	// warm-up (readEventHead), and "" for a step whose mixes use no such route.
-	eventHead                 string
-	human                     float64
-	live                      int
-	liveResume                bool
-	liveStale                 int
-	restartAt                 time.Duration
-	stackSh                   string
-	mentionFrac               float64
-	mentions                  int
-	dashboard                 string
-	rngSeed                   uint64
-	natsConns                 int
-	heapSamples               bool
-	buildCommit               string
-	buildDirty                bool
-	serverCPUs, generatorCPUs string
-	serverCPUCount            int
-	boxBusyBefore             float64
-	busyGate                  busyGate
-	xactInterval              time.Duration
-	editors                   editorConfig
-	args                      []string
+	tokens                           personTokens
+	eventHead                        string
+	human                            float64
+	live                             int
+	liveResume                       bool
+	liveStale                        int
+	restartAt                        time.Duration
+	stackSh                          string
+	mentionFrac                      float64
+	mentions                         int
+	dashboard                        string
+	rngSeed                          uint64
+	natsConns                        int
+	heapSamples                      bool
+	buildCommit                      string
+	buildDirty                       bool
+	serverCPUs, generatorCPUs        string
+	serverCPUCount                   int
+	boxBusyBefore                    float64
+	busyGate                         busyGate
+	xactInterval                     time.Duration
+	editors                          editorConfig
+	args                             []string
 
 	schedule       schedule
 	recoveryRefP99 *float64
@@ -377,8 +373,6 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
-	// A route of the token identity sends a person's own token: the file that holds them is read,
-	// and refused when it lacks one of the people, before the first connection.
 	var tokens personTokens
 	if routesAny(func(rt route) bool { return rt.Identity == identityToken }, routes, baselineRoutes) {
 		if *tokensPath == "" {

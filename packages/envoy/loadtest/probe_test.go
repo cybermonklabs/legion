@@ -15,19 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
-// probeStandIn is a Dispatch for the probe: it answers the writes and reads loadgen sends and keeps
-// one spec, whose revision token its edits and uploads move as Dispatch's would. A kind it is told
-// to refuse is answered 409; a token it does not know is answered 401 on its reads. It records the
-// marker of each write it answered 2xx with the event type that write appends, which commits()
-// answers as public.loadtest_event_commits would, less the kinds told to leave no row.
 type probeStandIn struct {
 	refuse    string
 	noRow     string
 	tokens    personTokens
 	mu        sync.Mutex
 	rev       int
-	committed map[string]string // marker -> event type
-	kinds     map[string]string // marker -> kind
+	committed map[string]string
+	kinds     map[string]string
 }
 
 func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +95,6 @@ func (s *probeStandIn) knows(token string) bool {
 	return false
 }
 
-// commits answers the commit rows of the markers the stand-in committed, as readCommits does.
 func (s *probeStandIn) commits(_ context.Context, nonce int64, markers []int64) ([]commitRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,8 +107,6 @@ func (s *probeStandIn) commits(_ context.Context, nonce int64, markers []int64) 
 	return rows, nil
 }
 
-// probeWith runs the probe against a stand-in that refuses the kind refuse, leaves no commit row
-// for the kind noRow, and knows the tokens known, and answers the stand-in and what failed.
 func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeStandIn, []string) {
 	t.Helper()
 	tokens := personTokens{}

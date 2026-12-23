@@ -85,10 +85,6 @@ const (
 type positionField struct {
 	Field string
 	Type  positionType
-	// Moves marks a list whose rows change places between two reads, as a heartbeat moves a
-	// session in GET /api/v2/agents: the rows at an offset are then not those that followed the
-	// page read before, so the decoder refuses an offset above 0 naming after (queryField.decode)
-	// and the document states offset's maximum 0 (openAPIQueryFieldSchema).
 	Moves bool
 }
 

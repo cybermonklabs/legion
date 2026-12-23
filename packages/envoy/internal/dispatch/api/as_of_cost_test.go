@@ -100,16 +100,8 @@ func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {
 	return counts
 }
 
-// asOfCorpusDeriveRowName is the subtest name the kept-value equality tests share for the row
-// that derives a small corpus.events through testdata/asof_corpus_derive.test.sql.
 const asOfCorpusDeriveRowName = "the as-of corpus derivation (testdata/asof_corpus_derive.test.sql)"
 
-// deriveSmallAsOfCorpus opens a migrated database with an empty public.events, seeds a small
-// corpus.events holding a session's comment, an open ask, an anchored comment, a direct message
-// with a session's reply and an unanswered direct message, and runs deriveAsOfCorpus
-// (testdata/asof_corpus_derive.test.sql) on it. The equality tests for agent_activity,
-// user_agent_unread and comment_anchor_artifacts share it so the derivation, which turns user
-// triggers off while writing, is held to each kept value's live read.
 func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -213,8 +205,6 @@ func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
 	return database
 }
 
-// requireFillCursorEmpty fails t if table still holds a fill cursor row: a derivation that writes
-// every kept value itself owes no boot fill.
 func requireFillCursorEmpty(t *testing.T, database *store.Store, table string) {
 	t.Helper()
 	var rows int

@@ -272,8 +272,6 @@ func privateTrace(answer *httptest.ResponseRecorder, hidden, own string) string 
 	return strings.Join(traces, "; ")
 }
 
-// callerOf is the Dispatch-Caller value of caller's credential as GET /api/v2/me answers it
-// (callerHeaderValue of its body), or "" where GET /api/v2/me does not answer 200.
 func (rig *privateDocumentRig) callerOf(t *testing.T, caller documentCaller) string {
 	t.Helper()
 	answer := rig.answer(caller, http.MethodGet, "/api/v2/me", "", "")

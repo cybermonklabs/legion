@@ -14,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
-// probeRead is the path the probe reads once with each identity: the caller's own identity, which
-// every credential reads.
 const probeRead = "/api/v1/whoami"
 
-// commitReader reads the commit rows of the given markers of the run with this nonce:
-// readCommits on the stack's Postgres, a stand-in in a test.
 type commitReader func(ctx context.Context, nonce int64, markers []int64) ([]commitRow, error)
 
-// probeStep is what one probe of a step sends: one write of each kind of the step's write mix on
-// the issue it names, as the run's writer sends them, and one read with each identity a route can
-// have.
 type probeStep struct {
 	a       *api
 	sf      seedFile
@@ -34,20 +27,11 @@ type probeStep struct {
 	lg      *log.Logger
 }
 
-// probedWrite is a write of the probe that was answered 2xx: its marker and its kind. The probe
-// numbers its markers in the order of eventKinds, so a slice of them is in both orders.
 type probedWrite struct {
 	marker int64
 	kind   string
 }
 
-// run sends the probe's writes and reads and answers what failed, one line each, none when the
-// step can drive and time its workload: a write that was not answered 2xx, a write answered 2xx
-// whose marker has no row of its kind's primary event in public.loadtest_event_commits (so the
-// step's delivery join could not time it), and a read with an identity that was not answered 2xx.
-// The writes land on the first issue of seed.json as a session, each with a marker of the probe's
-// own nonce, and the issue's spec is put back to the revision token the seed left (r0) after
-// them, since a step's writer starts every spec at it.
 func (p probeStep) run(ctx context.Context, nonce int64) []string {
 	var failed []string
 	w := newWriter(p.a, p.sf, nil, nonce, p.lg)
@@ -112,9 +96,6 @@ func (p probeStep) run(ctx context.Context, nonce int64) []string {
 	return failed
 }
 
-// restoreRevision puts the probed issue's spec back to the revision token the seed left, r0, after
-// the probe's edit and upload moved it: the step's writer starts every spec at r0, and a spec at
-// another token would refuse its first edit there. It answers what failed, "" when nothing did.
 func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 	if p.mix.Weights[kindEdit] <= 0 && p.mix.Weights[kindUpload] <= 0 {
 		return ""
@@ -139,12 +120,6 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 	return ""
 }
 
-// runProbe is `loadgen probe`, which `run-step.sh --probe` runs between the step's reset and its
-// `loadgen run`, on the clone the step measures: one write of each kind of the step's write mix,
-// each with a marker, and one read with each identity (a person's header, the shared token, a
-// personal token). It exits 1, naming each failure, when any of them was not answered 2xx or a
-// marked write left no commit row, so a step that could not drive and time its workload ends
-// before it measures.
 func runProbe(args []string) error {
 	fs := flag.NewFlagSet("probe", flag.ExitOnError)
 	var ef endpointFlags
@@ -195,8 +170,6 @@ func runProbe(args []string) error {
 	return p.report(ctx, newMarkerNonce(), os.Stdout)
 }
 
-// report runs the probe and prints its verdict to out: PASS, or each failure and an error that
-// counts them, joined with the write's own error where out refused the lines.
 func (p probeStep) report(ctx context.Context, nonce int64, out io.Writer) error {
 	failed := p.run(ctx, nonce)
 	if len(failed) == 0 {

@@ -21,59 +21,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// comment_anchor_artifacts_test.go holds comment_anchor_artifacts, the kept table the /api/v2
-// artifact= comment page reads, to what it keeps: after each writer of a comment, and after the
-// boot's fill, the table holds one row for each comment on an issue whose anchor names a document,
-// with the comment's issue_key, its anchor->>'artifact_id' and its created_at, and no other row.
-//
-// Each writer is run the way it writes: through its route, or its Go function where no route
-// reaches it (docs.Service.BackfillAnchorBlocks), and again in the statement text the base build
-// (5273c550) sends, as a pod of the older build writes while a roll runs, frozen below; a writer
-// no Go code of this module is, the end-to-end harness's straight SQL, is run in its own text with
-// its literals bound. Every row first checks that its write wrote the comments it names, so a row
-// whose write silently did nothing fails as that rather than passing, and then compares every
-// comment of its database, not only the ones it wrote. Each row runs on a database of its own with
-// an issue, a project document and three comments of its own (newAnchorArtifactsRig), and the
-// listseed corpus's comments are compared on a clone of rosterTemplate.
-
-// The base build's statements of the writes of a comment's anchor (5273c550), word for word, each
-// literal of a composed text bound instead.
 const (
-	// frozenInsertComment is the comment create's insert (storeComment,
-	// internal/dispatch/api/comment_create.go).
 	frozenInsertComment = `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
 		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`
-	// frozenInsertDeliveryReply is a session's reply to a delivery attempt
-	// (internal/dispatch/api/comment_delivery.go), which writes no anchor. Its returning list is
-	// the base's commentColumns pasted as the base wrote it, not the live constant, which a later
-	// change to the comments select list would move under this frozen text.
 	frozenInsertDeliveryReply = `
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by
 		`
-	// frozenOrphanAnchor is recordOrphanedCommentAnchor's write (internal/dispatch/api/
-	// comment_actions.go): the anchor's mark is gone from the document.
 	frozenOrphanAnchor = `
 		update comments set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1
 	`
-	// frozenRedactComment is the delete's redaction of a comment whose quote is its body
-	// (internal/dispatch/api/post_history.go).
 	frozenRedactComment = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
 				deleted_at = $3, deleted_by = $2 where id = $1`
-	// frozenAnchorBlockID is the anchor block backfill's write of one comment
-	// (internal/dispatch/docs/anchor_blocks.go), its table named.
 	frozenAnchorBlockID = `
 		update comments
 		set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
 		where id = $1 and nullif(anchor->>'block_id', '') is null
 	`
-	// frozenAnchorRefresh is a document write's refresh of its comments' anchors
-	// (internal/dispatch/docs/anchor_refresh.go), its table named.
 	frozenAnchorRefresh = `
 				update comments as target
 				set anchor = jsonb_set(
@@ -82,15 +51,10 @@ const (
 				from unnest($1::uuid[], $2::text[], $3::boolean[]) as refreshed(id, quote, orphaned)
 				where target.id = refreshed.id
 			`
-	// frozenSeedComment is cmd/dispatch-seed's insert (writeComments, cmd/dispatch-seed/
-	// write_items.go) as it composes it for a database whose comments carry answers.
 	frozenSeedComment = "insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at, answers, node_kind, node_address) values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
 )
 
-// The end-to-end harness's writes of comments (packages/dispatch/e2e at 5273c550), none of which
-// writes an anchor, each literal it interpolates bound instead.
 const (
-	// frozenDecisionComment is decision-bodies.ts' seedComment.
 	frozenDecisionComment = `
     with seeded as (
       insert into comments (issue_key, author, body, ask_id, reply_to, turn)
@@ -100,7 +64,6 @@ const (
     )
     select id from seeded
   `
-	// frozenInboxThreads is inbox-threads.ts' seedDirectThreads: $4 roots and a reply to each.
 	frozenInboxThreads = `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
@@ -116,8 +79,6 @@ const (
            roots.created_at + interval '1 minute'
     from roots
   `
-	// frozenScaleSeedComments is scale-seed.ts' comment inserts: $5 roots and $6 replies to the
-	// first of them, each answering it.
 	frozenScaleSeedComments = `with roots as (
        insert into comments (issue_key, author, body, created_at)
        select $1, $2,
@@ -136,35 +97,25 @@ const (
        returning id, author, body, reply_to, answers, created_at
      )
      select count(*) from (select * from roots union all select * from replies) written`
-	// frozenDateCommentBack is going-operators.e2e.ts' dating of a comment ten days back.
 	frozenDateCommentBack = `update comments set created_at = now() - interval '10 days' where id = $1`
 )
 
-// The rig's documents: the issue's spec and the project document, each with the passages the
-// rows anchor in.
 const (
 	anchorArtifactsSpec  = "The quick brown fox jumps.\n\nA second paragraph names the lazy dog.\n"
 	anchorArtifactsNotes = "# Anchor notes\n\nThe notes hold a passage to anchor.\n"
 )
 
-// anchorArtifactsRig is one row's server and database: an issue (TEST-1, whose spec is spec) and a
-// project document of TEST, each holding one comment anchored in it, and a reply, which carries no
-// anchor, so every comparison reads comments the row's write must leave alone.
 type anchorArtifactsRig struct {
-	documents *docs.Service
-	handler   http.Handler
-	database  *store.Store
-	issue     string
-	spec      string
-	document  string
-	// issueComment is anchored in the spec, documentComment in the project document.
+	documents                            *docs.Service
+	handler                              http.Handler
+	database                             *store.Store
+	issue                                string
+	spec                                 string
+	document                             string
 	issueComment, documentComment, reply string
-	// extra is a comment a row's setup writes for its write to act on.
-	extra string
+	extra                                string
 }
 
-// newAnchorArtifactsRig builds one row's rig. Its document service settles no version by itself
-// (its Settle is an hour), and admits the browser peer a row writes the spec through.
 func newAnchorArtifactsRig(t *testing.T) *anchorArtifactsRig {
 	t.Helper()
 	documents, handler, database := browserDocumentService(t)
@@ -184,8 +135,6 @@ func newAnchorArtifactsRig(t *testing.T) *anchorArtifactsRig {
 	return rig
 }
 
-// documentAnchoredComment comments on the project document through its route, anchored on quote,
-// and answers the comment's id.
 func (rig *anchorArtifactsRig) documentAnchoredComment(t *testing.T, quote string) string {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", map[string]any{
@@ -194,7 +143,6 @@ func (rig *anchorArtifactsRig) documentAnchoredComment(t *testing.T, quote strin
 	return decodeBody[model.Comment](t, wantStatus(t, "comment on the project document", response, http.StatusCreated)).ID
 }
 
-// secondIssue creates another issue of TEST through its route and answers its key.
 func (rig *anchorArtifactsRig) secondIssue(t *testing.T) string {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -205,8 +153,6 @@ func (rig *anchorArtifactsRig) secondIssue(t *testing.T) string {
 	}](t, wantStatus(t, "create a second issue", response, http.StatusCreated)).Key
 }
 
-// storedAnchor is an anchor as a row of the base build stores it: the document, the quote, and a
-// version and mark id, with no block id where blockID is empty.
 func storedAnchor(t *testing.T, artifactID, quote, blockID string) []byte {
 	t.Helper()
 	anchor := map[string]any{"artifact_id": artifactID, "quote": quote, "mark_id": uuid.NewString(), "version": 1, "orphaned": false}
@@ -220,15 +166,11 @@ func storedAnchor(t *testing.T, artifactID, quote, blockID string) []byte {
 	return encoded
 }
 
-// insertCommentAsBase writes one comment on the rig's issue as the base build's comment create
-// does (frozenInsertComment), anchored as anchor says (nil for none), in runner, and answers its
-// id. It names no node, as a row of the release before the store's nodes does.
 func insertCommentAsBase(t *testing.T, runner frozenRunner, issue string, anchor []byte) string {
 	t.Helper()
 	return insertCommentAsBaseWithID(t, runner, uuid.NewString(), issue, anchor)
 }
 
-// insertCommentAsBaseWithID is insertCommentAsBase writing the comment under id.
 func insertCommentAsBaseWithID(t *testing.T, runner frozenRunner, id, issue string, anchor []byte) string {
 	t.Helper()
 	var stored any
@@ -242,8 +184,6 @@ func insertCommentAsBaseWithID(t *testing.T, runner frozenRunner, id, issue stri
 	return id
 }
 
-// commentKeys is, by id, every comment's columns a row of comment_anchor_artifacts is made from
-// and its deleted_at, as one text: its anchor, issue_key, created_at and deleted_at.
 func commentKeys(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -267,9 +207,6 @@ func commentKeys(t *testing.T, database *store.Store) map[string]string {
 	return keys
 }
 
-// requireCommentsWritten holds a row's write to what the row says it writes, on every comment's
-// keys (commentKeys) read before and after it: each comment of written is new after the write,
-// gone, or holds other keys, and where written names none, no comment is new, gone or changed.
 func requireCommentsWritten(t *testing.T, before, after map[string]string, written []string) {
 	t.Helper()
 	for _, id := range written {
@@ -292,10 +229,6 @@ func requireCommentsWritten(t *testing.T, before, after map[string]string, writt
 	}
 }
 
-// requireAnchorArtifactsKept fails t naming every comment whose row of comment_anchor_artifacts is
-// missing or not its issue_key, anchor->>'artifact_id' and created_at, every row of the table that
-// names no such comment, and every check that would pass with nothing to compare, where no comment
-// at all has an anchor naming a document: what names the row.
 func requireAnchorArtifactsKept(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	var comments, anchored, owedRows int
@@ -331,9 +264,6 @@ func requireAnchorArtifactsKept(t *testing.T, database *store.Store, what string
 		what, owedRows, comments, anchored)
 }
 
-// oweTheAnchorFill makes the rig's database what the table's migration finds on a database that
-// holds comments: the table holds no row, and the fill's cursor row stands where the migration
-// inserts it. It fails t unless the fill then owes a comment.
 func oweTheAnchorFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	execAll(t, database.Pool, "owe the fill every comment",
@@ -351,8 +281,6 @@ func oweTheAnchorFill(t *testing.T, database *store.Store) {
 	t.Logf("the fill owes %d comments", owed)
 }
 
-// fillAnchorArtifacts runs the boot's fill (store.FillCommentAnchorArtifacts) and fails t unless
-// it ended done, its cursor row deleted.
 func fillAnchorArtifacts(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.FillCommentAnchorArtifacts(context.Background()); err != nil {
@@ -367,8 +295,6 @@ func fillAnchorArtifacts(t *testing.T, database *store.Store) {
 	}
 }
 
-// rowVersions is every row's version (xmin) of table, by the text of its key column key, which a
-// write of the row moves.
 func rowVersions(t *testing.T, database *store.Store, table, key string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select `+key+`::text, xmin::text from `+table)
@@ -389,19 +315,12 @@ func rowVersions(t *testing.T, database *store.Store, table, key string) map[str
 	return byKey
 }
 
-// anchorArtifactsRow is one writer of a comment: its name, what the row's rig needs first, and its
-// write, which answers the comments it wrote (each new, gone or holding other keys after it), none
-// where it writes no comment's keys.
 type anchorArtifactsRow struct {
 	name  string
 	setup func(t *testing.T, rig *anchorArtifactsRig)
 	write func(t *testing.T, rig *anchorArtifactsRig) []string
 }
 
-// anchorWriterRows are the rows of each writer of a comment's anchor, through its route or Go
-// function and in the base build's statement text, and of each
-// other write of a column a row of comment_anchor_artifacts is made from: an update of issue_key
-// or created_at, a delete, and an update of deleted_at, which the lists show the comment through.
 func anchorWriterRows() []anchorArtifactsRow {
 	ctx := context.Background()
 	return []anchorArtifactsRow{
@@ -453,9 +372,6 @@ func anchorWriterRows() []anchorArtifactsRow {
 					"body": "Use red.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
 					"suggestion": map[string]string{"replace_with": "red"},
 				}, "alice")
-				// A browser edit takes the marked text out of the live document, so the delete finds
-				// the suggestion's mark gone and records it on the anchor (recordOrphanedCommentAnchor),
-				// as TestDeleteCommentWithAnOrphanedSuggestionStands does.
 				writeBrowserDocument(t, rig.documents, rig.spec, "The quick fox jumps.\n\nA second paragraph names the lazy dog.\n")
 				before := commentKeys(t, rig.database)
 				if deleted := deleteThreadComment(t, rig.handler, suggestion.ID, "alice"); deleted.Anchor == nil || !deleted.Anchor.Orphaned {
@@ -666,8 +582,6 @@ func anchorWriterRows() []anchorArtifactsRow {
 	}
 }
 
-// newComments is the ids after holds and before does not, failing t unless there are want of
-// them.
 func newComments(t *testing.T, before, after map[string]string, want int) []string {
 	t.Helper()
 	var added []string
@@ -683,7 +597,6 @@ func newComments(t *testing.T, before, after map[string]string, want int) []stri
 	return added
 }
 
-// execNamed runs statement with arguments in runner, failing t naming what.
 func execNamed(t *testing.T, runner frozenRunner, what, statement string, arguments ...any) {
 	t.Helper()
 	if _, err := runner.Exec(context.Background(), statement, arguments...); err != nil {
@@ -691,8 +604,6 @@ func execNamed(t *testing.T, runner frozenRunner, what, statement string, argume
 	}
 }
 
-// lastAnchoredComment is the id of the comment on an issue anchored in a document that the fill
-// reaches last, which a batch of the whole fill meets.
 func lastAnchoredComment(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var last string
@@ -704,9 +615,6 @@ func lastAnchoredComment(t *testing.T, database *store.Store) string {
 	return last
 }
 
-// raceTheFill holds statement, a write of comment by a pod of the older build, open while a batch
-// of the whole fill that read the comment from before it waits on the comment's row, commits the
-// write, and then lets the fill end (fillAnchorArtifacts).
 func raceTheFill(t *testing.T, rig *anchorArtifactsRig, what, statement string, arguments ...any) {
 	t.Helper()
 	holder := beginRowTx(t, rig.database)
@@ -722,15 +630,12 @@ func raceTheFill(t *testing.T, rig *anchorArtifactsRig, what, statement string, 
 	fillAnchorArtifacts(t, rig.database)
 }
 
-// anchorFillRows are the rows of the boot's fill: over comments stored before the table existed,
-// a rerun, and writes racing a batch.
 func anchorFillRows() []anchorArtifactsRow {
 	ctx := context.Background()
 	return []anchorArtifactsRow{
 		{
 			name: "the fill over comments stored before the table existed (store.FillCommentAnchorArtifacts)",
 			write: func(t *testing.T, rig *anchorArtifactsRig) []string {
-				// A row the base build wrote just before the migration, beside the rig's own.
 				legacy := insertCommentAsBase(t, rig.database.Pool, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
 				oweTheAnchorFill(t, rig.database)
 				fillAnchorArtifacts(t, rig.database)
@@ -741,8 +646,6 @@ func anchorFillRows() []anchorArtifactsRow {
 			name: "a rerun of the fill, which writes no row and no comment again (comment_anchor_artifacts_fill_batch)",
 			write: func(t *testing.T, rig *anchorArtifactsRig) []string {
 				oweTheAnchorFill(t, rig.database)
-				// A fill that ended after its first batch, as a pod that exited mid-fill leaves it,
-				// then the next boot's.
 				var taken int
 				if err := rig.database.Pool.QueryRow(ctx, `select comment_anchor_artifacts_fill_batch(1)`).Scan(&taken); err != nil || taken != 1 {
 					t.Fatalf("run the fill's first batch of one comment: %d, %v", taken, err)
@@ -750,7 +653,6 @@ func anchorFillRows() []anchorArtifactsRow {
 				comments := rowVersions(t, rig.database, "comments", "id")
 				fillAnchorArtifacts(t, rig.database)
 				filled := rowVersions(t, rig.database, "comment_anchor_artifacts", "comment_id")
-				// The cursor row back where the migration inserts it: a rerun from the first comment.
 				execAll(t, rig.database.Pool, "owe the fill again", `insert into comment_anchor_artifacts_fill default values`)
 				fillAnchorArtifacts(t, rig.database)
 				if rerun := rowVersions(t, rig.database, "comment_anchor_artifacts", "comment_id"); !maps.Equal(rerun, filled) {
@@ -889,8 +791,6 @@ func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T
 	requireAnchorArtifactsKept(t, rig.database, "the fill and the comment nodes' write")
 }
 
-// databaseDeadlocks is how many deadlocks Postgres has ended in the test's database
-// (pg_stat_database.deadlocks).
 func databaseDeadlocks(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var counted int64

@@ -16,20 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// The read limits of c-limits beyond the latency bounds server-latency holds a route to
-// (latencyP95LimitMs, latencyP99LimitMs and slowRequestMs): at most one 5xx answer in 1,000, and a
-// route that served fewer than 95% of the requests the generator offered it was not driven at its
-// rate.
 const (
 	limitFaultsPer    = 1000
 	limitServedShare  = 0.95
 	statusFaultLowest = 500
 )
 
-// accessLine is one request line of Dispatch's access log, in the text slog writes it in
-// (internal/dispatch/accesslog, recorder.write): the same text in a stack step's dispatch.log and
-// in production's textPayload. Every field the line can carry is read; a field the line leaves
-// out reads as its zero value.
 type accessLine struct {
 	At           time.Time
 	Method       string
@@ -50,13 +42,8 @@ type accessLine struct {
 	Aborted      bool
 }
 
-// routeKey is the line's route as the report keys it: its method and its route pattern.
 func (l accessLine) routeKey() string { return l.Method + " " + l.Route }
 
-// textFields splits one line of slog's text handler into its key=value pairs. A value is either
-// a run of characters up to the next space, or a Go-quoted string (strconv.Quote), which is how
-// the handler writes a value with a space, a quote or an equals sign in it
-// (log/slog's needsQuoting).
 func textFields(line string) (map[string]string, error) {
 	fields := map[string]string{}
 	rest := strings.TrimSpace(line)
@@ -88,14 +75,7 @@ func textFields(line string) (map[string]string, error) {
 	return fields, nil
 }
 
-// parseAccessLine reads one log line. ok is false for a line that is no request line: another
-// message of Dispatch's log, a JSON line (the rate reading's), or a line of another program. A
-// request line that lacks a field every request line carries, or whose number does not read, is
-// an error that names the field: a reader that skipped it would count fewer requests than the
-// route served.
 func parseAccessLine(line string) (accessLine, bool, error) {
-	// A line is matched on the whole message: the previous-shared-token warning's message starts
-	// with the same words.
 	if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
@@ -134,9 +114,6 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	return l, true, nil
 }
 
-// accessLineNumbers are the whole-number fields of a request line, in the order Dispatch's access
-// log writes them, each with where parseAccessLine stores it: one list for every line, read in
-// order, so a line with two fields that do not read is refused naming the first.
 var accessLineNumbers = []struct {
 	key string
 	at  func(*accessLine) *int64
@@ -149,13 +126,9 @@ var accessLineNumbers = []struct {
 	{"roster_wait_ms", func(l *accessLine) *int64 { return &l.RosterWaitMs }},
 }
 
-// readAccessLog reads every request line of r whose time is in [from, to]; a zero bound is no
-// bound. It refuses the log at the first request line it cannot read, naming the line's number.
 func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
 	var lines []accessLine
 	scanner := bufio.NewScanner(r)
-	// A request line is a few hundred bytes; other lines of Dispatch's log (a panic's stack, a
-	// long refusal) can be far longer, and must not end the read.
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for n := 1; scanner.Scan(); n++ {
 		l, ok, err := parseAccessLine(scanner.Text())
@@ -170,8 +143,6 @@ func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
 	return lines, scanner.Err()
 }
 
-// routeReport is one route's row of the report: what the generator offered it (-1 when no
-// summary.json says), what Dispatch served, and its verdict when the report judges.
 type routeReport struct {
 	Route     string   `json:"route"`
 	Offered   int      `json:"offered"`
@@ -186,7 +157,6 @@ type routeReport struct {
 	Failures  []string `json:"failures,omitempty"`
 }
 
-// reportRoute is the row of route from its lines, every one of which is the route's.
 func reportRoute(route string, lines []accessLine, offered int) routeReport {
 	r := routeReport{Route: route, Offered: offered, Completed: len(lines)}
 	elapsed := make([]int64, len(lines))
@@ -211,10 +181,6 @@ func reportRoute(route string, lines []accessLine, offered int) routeReport {
 	return r
 }
 
-// judge sets the route's failures against the read limits: its p95 and p99, its 5xx answers, a
-// route that served less than limitServedShare of what it was offered (an offer of -1 is not
-// known and not judged), a route that served nothing, and a route that refused requests (4xx),
-// which then measured a refusal rather than the read it was to serve.
 func (r *routeReport) judge() {
 	r.Failures = nil
 	if r.Completed == 0 {
@@ -238,13 +204,6 @@ func (r *routeReport) judge() {
 	}
 }
 
-// dispatchRoute is the route pattern among patterns that serves a request of the route-mix path
-// template: the pattern with as many segments as the template's path (its query left out), each of
-// its literal segments equal to the template's, and each wildcard ({name}) standing for whatever
-// the template has there, a placeholder of the mix or a literal key such as the list seed's issue.
-// Of several, the one with the most literal segments serves it, as Go's ServeMux takes the most
-// specific pattern. A template whose segment is a placeholder matches no literal segment: the
-// placeholder can be any value.
 func dispatchRoute(template string, patterns []string) (string, bool) {
 	path, _, _ := strings.Cut(template, "?")
 	segments := strings.Split(path, "/")
@@ -274,9 +233,6 @@ func dispatchRoute(template string, patterns []string) (string, bool) {
 	return best, bestLiterals >= 0
 }
 
-// summaryOffered reads what the generator sent on each route in the window from a step's
-// summary.json: requests.routes.<route name>.count, the route name being the route mix's
-// "<caller> GET <template>".
 func summaryOffered(path string) (map[string]int, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -299,10 +255,6 @@ func summaryOffered(path string) (map[string]int, error) {
 	return offered, nil
 }
 
-// accessReport is the report of a log: one row for each Dispatch route the mix names, in the
-// mix's order, each with the offers of every mix route it serves; without a mix, one row for every
-// route of the log, in name order, none of them offered. A mix route that no logged pattern serves
-// is a row of its own under its path, served nothing. offered is nil when no summary.json was read.
 func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []routeReport {
 	byRoute := map[string][]accessLine{}
 	for _, l := range lines {
@@ -343,8 +295,6 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 	return rows
 }
 
-// writeAccessReport prints the rows as a Markdown table, with each row's verdict when judged, in
-// one write, and answers that write's error.
 func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	head := "| route | offered | completed | p50 ms | p95 ms | p99 ms | ≥ 1 s | 5xx | 4xx | 499 |"
 	rule := "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
@@ -373,8 +323,6 @@ func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	return err
 }
 
-// runAccessLog is `loadgen accesslog`: the report of Dispatch's access log over a window, for
-// each route of a route mix (README.md, "The access-log report").
 func runAccessLog(args []string) error {
 	fs := flag.NewFlagSet("accesslog", flag.ExitOnError)
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's textPayload lines (required)")

@@ -1497,16 +1497,9 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 	return response, nil
 }
 
-// openAPICallerHeaderText is what the document says of Dispatch-Caller on each answer, short since
-// every answer of the document repeats it; the server guide identity.md ("The caller header",
-// docs/site/src/content/docs/dispatch/server/) says the rest.
 const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
 	"member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved."
 
-// openAPIAnswerHeaders are the headers every answer of every operation may carry: Dispatch-Caller,
-// which a request whose credential resolved gets on any route, whatever its declared auth, and so
-// is never required. Each answer declares it whole: the document's every reference is to a
-// schema of components.schemas, and a header is none.
 func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
 	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
 	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}

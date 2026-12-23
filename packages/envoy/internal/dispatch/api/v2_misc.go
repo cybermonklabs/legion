@@ -60,33 +60,17 @@ func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session 
 
 type agentsV2Query struct {
 	pageQuery
-	// After keeps the sessions that follow this position in the list's order, and Before the
-	// nearest ones that precede it: each `<RFC3339 time>,<session id>`, read by readAgentPosition
-	// rather than by the decoder, so one that is no position is the log's own refusal,
-	// POSITION_INVALID, naming the field.
 	After  *string `query:"after"`
 	Before *string `query:"before"`
 }
 
-// lastSeenPosition is GET /api/v2/agents' position: a session's last_seen, and its id to break a
-// tie between two sessions of one heartbeat, as agent_roster_last_seen_session orders them. A
-// heartbeat moves a session in the list, so its rows move, and the decoder refuses an offset above
-// 0 naming after: a read at one checks the heap for every session before its page
-// (agentsPageStatement).
 var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID, Moves: true}
 
-// agentPosition is one position of GET /api/v2/agents: a session's last_seen, in epoch
-// milliseconds as the listener answers it and agent_roster holds it, and its id.
 type agentPosition struct {
 	lastSeen  int64
 	sessionID string
 }
 
-// readAgentPosition reads the position the parameter name gives, raw, `<RFC3339 time>,<session
-// id>`, nil where the parameter gives none: the time a session's last_seen, read to the
-// millisecond, which is all last_seen holds, and the session id all that follows the first comma,
-// which no RFC3339 time holds. One that is not is 400 POSITION_INVALID naming the parameter and
-// the two fields (R5).
 func readAgentPosition(name string, raw *string) (*agentPosition, error) {
 	if raw == nil {
 		return nil, nil
@@ -100,40 +84,10 @@ func readAgentPosition(name string, raw *string) (*agentPosition, error) {
 	return &agentPosition{lastSeen: when.UnixMilli(), sessionID: id}, nil
 }
 
-// agentRosterNotStoredRefusal is GET /api/v2/agents' refusal of a page whose request accepted a
-// listener answer the database did not store (listAgentsV2): 503 DATABASE_UNAVAILABLE with a
-// Retry-After, never a page of an older roster.
 var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRosterNotStored, Code: apicode.DatabaseUnavailable}
 
-// agentRosterNotStoredRetryAfter is that refusal's Retry-After, in whole seconds: the age at which
-// the stored roster goes stale and the next read asks the listener and stores its answer again.
 const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 
-// agentsPageStatement is one page of GET /api/v2/agents in one statement, which answers one row
-// whatever the page holds: the sent_at of the roster agent_roster holds and the number of its
-// sessions (agent_roster_state, both null before any answer is kept), and each session of the
-// page, at most $1, in the agents list's order, the newest heartbeat first, then the session id
-// byte for byte, with its state and its kept counts (agent_activity, migration 20261223201201);
-// an empty page answers that one row with no session. One statement reads all of it in one
-// snapshot, so the total, the page and the sent_at they are checked against are of one stored
-// roster.
-//
-// The page's ids come from agent_roster_last_seen_session alone, read as ranges, each a
-// condition on r the index both starts its read from and ends it at, in order: the list's, or
-// its reverse for a page that ends at a before alone. Each range is an index-only read of at
-// most what the ranges ahead of it left of $1, materialized so its rows are counted without being
-// read again, so a range past a full page is not read at all. Only those ids' rows are read, each
-// by agent_roster's primary key, as is each one's agent_activity row. A store of the roster
-// updates last_seen, an indexed column, so no update is HOT and each clears the all-visible bit
-// of its row's page until a vacuum, and an index-only read checks the heap for each entry it
-// passes on such a page. So a page reads its own rows of either table and, of the index, its own
-// entries, wherever its position is and however many sessions share its position's last_seen; an
-// offset would pass, and check in the heap, every entry before the page. Each primary-key read
-// is a lateral subquery fenced with `offset 0`, so the planner probes the key for each id of the
-// page rather than reading either table whole to join it, on the plan made for the binds and on
-// the generic one. The total is read from agent_roster_state's one row, which agent_roster_keep
-// writes in the statement that writes the rows, where a count over agent_roster would read the
-// heap of every row.
 func agentsPageStatement(order string, ranges ...string) string {
 	reads := make([]string, len(ranges))
 	page := make([]string, len(ranges))
@@ -173,25 +127,11 @@ func agentsPageStatement(order string, ranges ...string) string {
 	order by listed.last_seen desc, listed.session_id collate "C"`
 }
 
-// The orders a page's ids are read in: the list's, and its reverse, which reads the nearest rows
-// before a before alone, ordered again as the list is once read.
 const (
 	agentsListOrder    = `r.last_seen desc, r.session_id collate "C"`
 	agentsReverseOrder = `r.last_seen, r.session_id collate "C" desc`
 )
 
-// The page statements of GET /api/v2/agents, one for each set of positions a request names: the
-// first page; after a position ($2 and $3); before one ($2 and $3); and between the two ($2 and $3
-// after, $4 and $5 before). The index holds last_seen descending and the session id ascending, so
-// no one comparison of the pair bounds a read of it, and a bound on last_seen alone leaves the
-// sessions of the position's last_seen on its near side to be read and dropped by a filter, which
-// is every session where they all share one. So a position's ranges are the sessions of its own
-// last_seen past its session id, then the last_seen values past its own. Between two positions,
-// which ranges hold rows depends on the binds alone: where both name one last_seen, its sessions
-// between the two ids; where the after position's is newer, its sessions past the after id, the
-// last_seen values between the two, and the before position's sessions short of its id. A
-// comparison of the binds in a range's condition names no column, so a plan checks it once, before
-// the range's read, and a range it does not hold is not read.
 var (
 	agentsFirstPage = agentsPageStatement(agentsListOrder, "")
 	agentsPageAfter = agentsPageStatement(agentsListOrder,
@@ -207,8 +147,6 @@ var (
 		`r.last_seen = $4::bigint and r.session_id collate "C" < $5::text and $2::bigint > $4::bigint`)
 )
 
-// pageOfAgents is the statement of a page of GET /api/v2/agents of at most limit sessions between
-// after and before, each nil where the request names none, and its binds.
 func pageOfAgents(limit int, after, before *agentPosition) (string, []any) {
 	switch {
 	case after != nil && before != nil:

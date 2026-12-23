@@ -40,12 +40,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		return append([]any{"alice", "alice", nil}, extra...)
 	}
 	for _, query := range []struct {
-		name  string
-		sql   string
-		args  []any
-		index string
-		// orIndex, where it is set, is a second index the read may answer through in place of
-		// index.
+		name     string
+		sql      string
+		args     []any
+		index    string
 		orIndex  string
 		relation string
 		noSortOn string

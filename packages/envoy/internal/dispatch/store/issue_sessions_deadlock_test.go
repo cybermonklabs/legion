@@ -171,16 +171,11 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 	})
 }
 
-// issueSessionsFirings are the two ways each concurrent case fires its transactions' deferred
-// triggers at each statement: the issue_sessions triggers the case names, or every deferred
-// trigger (`set constraints all immediate`), so each row's other triggers, the kept values' settle
-// among them, run beside those in the order a commit fires them.
 var issueSessionsFirings = []struct {
 	name string
 	all  bool
 }{{name: "named_triggers"}, {name: "in_commit_order", all: true}}
 
-// issueSessionsConstraints is the `set constraints … immediate` of one transaction of a case.
 func issueSessionsConstraints(all bool, named string) string {
 	if all {
 		return `set constraints all immediate`

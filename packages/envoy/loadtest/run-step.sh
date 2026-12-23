@@ -202,7 +202,6 @@ while [ $# -gt 0 ]; do
     shift
     continue
   fi
-  # A switch too: the probe runs between the reset and loadgen run, and is no flag of loadgen run.
   if [ "$flag" = --probe ]; then
     $replay && die "--probe is not a replay flag: a --replay step sends the bundle's logged writes"
     probe=true
@@ -329,7 +328,6 @@ if $replay; then
 else
   "$stack" reset "$out/dispatch.log"
   if $probe; then
-    # The probe writes the step's own write mix; with no --event-mix, loadgen run's default.
     probe_args=()
     [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
     "$stack" loadgen probe "${probe_args[@]}" ||

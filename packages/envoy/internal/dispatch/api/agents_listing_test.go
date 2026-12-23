@@ -32,7 +32,6 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 	first, second := agentsListActivity(everyCase, bulk)
 	listenerURL, _ := sessionsListener(t, listenerAnswer(t, everyCase))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	// pastTheRun, so each roster stored below serves every list of it however slow the machine is.
 	served.rosters.ttl = pastTheRun
 	list := func() *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -50,13 +49,9 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 
 	sent := fetched.sent
 	for _, row := range []struct {
-		what     string
-		sessions []envoy.Session
-		// holds is text each list of the roster must hold, so the roster still carries the cases
-		// it is named for. encoding/json writes U+FFFD for each byte that is not UTF-8, and
-		// escapes neither it nor DEL.
-		holds []string
-		// longerThan is the length in bytes each list of the roster must exceed.
+		what       string
+		sessions   []envoy.Session
+		holds      []string
 		longerThan int
 	}{
 		{
@@ -103,16 +98,8 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 	}
 }
 
-// agentsListTimes matches each time a list's body holds in a row's last_activity, and captures the
-// fraction of it: the digits after the "." RFC 3339 writes, with their trailing zeros trimmed,
-// none for a whole second.
 var agentsListTimes = regexp.MustCompile(`"last_activity":"[^".]*(?:\.([0-9]+))?Z"`)
 
-// agentsListBeforeTheListing is GET /api/v1/agents' answer as the list wrote it before its listing
-// (agentsListing), for the roster sessions and the counts kept holds: WriteJSON of the
-// []agentResponse it built from a copy of the sessions, sorted stably newest heartbeat first, then
-// by session id, each row agentAnswerRow of its session and the counts kept holds for it, none for
-// a session kept names not.
 func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]agentActivity) *httptest.ResponseRecorder {
 	sorted := slices.Clone(sessions)
 	sort.SliceStable(sorted, func(left, right int) bool {
@@ -130,8 +117,6 @@ func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]agentA
 	return answer
 }
 
-// requireAgentsListAnswered holds got, an answer of GET /api/v1/agents, to want's status, content
-// type and body, byte for byte, naming the first byte at which the two bodies differ.
 func requireAgentsListAnswered(t *testing.T, got, want *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
@@ -151,15 +136,12 @@ func requireAgentsListAnswered(t *testing.T, got, want *httptest.ResponseRecorde
 		what, len(answered), len(wrote), at, answered[from:min(at+80, len(answered))], wrote[from:min(at+80, len(wrote))])
 }
 
-// builtRouteRoster is the roster the server holds, the one its next read of a fresh stored answer
-// serves.
 func builtRouteRoster(served *server) routeRoster {
 	served.rosters.mu.Lock()
 	defer served.rosters.mu.Unlock()
 	return served.rosters.built
 }
 
-// holdAgentActivity makes agent_activity hold the counts kept names and no other row.
 func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]agentActivity) {
 	t.Helper()
 	ids := make([]string, 0, len(kept))
@@ -180,15 +162,6 @@ func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]agen
 	}
 }
 
-// agentsListActivity is two sets of kept counts for the sessions of rosters and for one session
-// none of them lists. Of the session ids in byte order, the first set holds no row for every third
-// one, a count with no activity for the next, and a count, zero for some, with a time for the one
-// after; the second set moves each id one step on. So each set holds every kind of row, each
-// session holds a row in one set at least, and a second list of a roster answers other counts
-// than its first. The times, in the order the ids hand them out, are each a second after the one
-// before, and a part of a second that cycles through every fraction length RFC 3339 trims to, a
-// whole second among them, so that each roster's two lists hold a time of each length
-// (TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster holds them to it).
 func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]agentActivity) {
 	ids := []string{"ses-listed-nowhere"}
 	for _, roster := range rosters {
@@ -198,8 +171,6 @@ func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]ag
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	// The times are written in a zone of their own and read back in UTC. Their fractions are
-	// 0, .1, .12, .123, .1234, .12345 and .123456 of a second, as microseconds.
 	zone := time.FixedZone("UTC+2", 2*60*60)
 	fractions := [...]time.Duration{0, 100_000, 120_000, 123_000, 123_400, 123_450, 123_456}
 	step := 0
@@ -224,12 +195,6 @@ func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]ag
 	return first, second
 }
 
-// agentsListEveryCase is a roster that holds each case a row's bytes turn on: HTML characters,
-// U+2028 and U+2029, bytes that are not UTF-8, quotes, backslashes and control characters in
-// string fields; a tmux place with its layout, one without, and none; nil and empty roles and
-// capabilities; an empty host, with and without a machine_id; one session listed three times, two
-// of them with one heartbeat; and heartbeats that tie, which the session id orders byte for byte
-// against the listener's order.
 func agentsListEveryCase() []envoy.Session {
 	place := &listenerwire.TmuxPlace{
 		Socket: "/tmp/tmux-1000/<default>", ServerPID: "4242", SessionName: `work "&" play`, WindowID: "@3",
@@ -288,11 +253,6 @@ func agentsListEveryCase() []envoy.Session {
 	}
 }
 
-// agentsListBulk is a roster of 1,500 sessions whose list is many times the 64 KiB the list
-// writes at a time, so its rows and counts fall across the writer's flushes: titles of every
-// length to 200 bytes holding characters JSON escapes, heartbeats that tie in 37 values, every
-// 50th session listed again under the id of the one before it, every third with a tmux place,
-// every fourth with nil roles and every fifth with no host.
 func agentsListBulk() []envoy.Session {
 	place := &listenerwire.TmuxPlace{
 		Socket: "/tmp/tmux-1000/default", ServerPID: "99", SessionName: "bulk", WindowID: "@1",

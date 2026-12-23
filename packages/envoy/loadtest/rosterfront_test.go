@@ -103,7 +103,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		}
 	}
 
-	// Every other request passes through, its body and bearer and the listener's answer with it.
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/interests/subscribe", strings.NewReader(`{"session_id":"ses-lg-0009"}`))
 	req.Header.Set("Authorization", "Bearer listener-token")
 	sub, err := srv.Client().Do(req)
@@ -120,7 +119,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		t.Fatalf("an unknown route answered %d through the front, want the listener's 404", resp.StatusCode)
 	}
 
-	// A refill passes through as the listener answered it, with no synthetic session.
 	refilling.Store(true)
 	resp, body = get("/v1/sessions?include=unresponsive")
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "3" || string(body) != `{"error":"refilling"}` {
@@ -128,7 +126,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 	}
 	refilling.Store(false)
 
-	// A pad no larger than the listener's own count adds nothing.
 	small, err := newRosterFront(upstream, 2, fixture, clocktest.New(now))
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +178,6 @@ func TestTheRosterFrontsSyntheticSessionsHeartbeatOnceEachCycle(t *testing.T) {
 		rows := requireRosterAnswer(t, rec.Body.Bytes(), fixture, pad)
 		return rows[len(fixture):]
 	}
-	// sinceBeat is how long before at the k'th synthetic session of an answer at at last
-	// heartbeat: its last_seen plus its row's lag behind the fixture's newest.
 	sinceBeat := func(at time.Time, k int, row listenerwire.SessionInfo) int64 {
 		return at.UnixMilli() - (row.LastSeen + newest - fixture[k%len(fixture)].LastSeen)
 	}
@@ -220,11 +215,6 @@ func TestTheRosterFrontsSyntheticSessionsHeartbeatOnceEachCycle(t *testing.T) {
 	}
 }
 
-// requireRosterAnswer decodes body, the front's answer of pad sessions, and fails t unless it is
-// the fixture's rows byte for byte as the listener wrote them, then synthetic ones named as the
-// list seed names its sessions (listseed.SessionID, from 0 onward), each a copy of fixture row k
-// mod its length under its own id: its directory, title, topics and tmux window renamed with it,
-// and its updated_at as far from its last_seen as the row's.
 func requireRosterAnswer(t *testing.T, body []byte, fixture []listenerwire.SessionInfo, pad int) []listenerwire.SessionInfo {
 	t.Helper()
 	var rows []listenerwire.SessionInfo

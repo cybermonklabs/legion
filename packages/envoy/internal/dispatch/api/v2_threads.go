@@ -524,21 +524,6 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
-// commentPageQuery is the one statement of a page of a /api/v2 comment list: $1 of the comments
-// ids lists, from $2, each row inboxsql.CommentColumns with the count of every comment ids lists
-// in one last column. ids is a select of the list's comment ids, oldest first and then by id, as /api/v1
-// lists them whole (readOwnerComments), naming the owner from $3. An empty page answers one row,
-// whose comment columns are null, with the count. One statement reads the page and its total in
-// one snapshot.
-//
-// The page's ids come from an index in the list's order (comments_issue_created, the migration
-// 20261223201212_comments_artifact_created, or comment_anchor_artifacts' index of migration
-// 20261223201213), with the page's limit and offset, and only those ids' rows are read, bound as
-// an array to comments_pkey (`= any(array(...))`), which keeps the planner off a join that reads
-// the table whole, on the plan made for the binds and on the generic one. The total counts the
-// same select over the same index, its order named so the planner reads the index rather than the
-// table. Every column ids filters and orders by is a key column of its index, so the ids and the
-// total read index entries and no comment's row, however deep the offset.
 func commentPageQuery(ids string) string {
 	return `
 	select ` + inboxsql.CommentColumns + `,
@@ -552,14 +537,6 @@ func commentPageQuery(ids string) string {
 	order by listed.created_at, listed.id`
 }
 
-// The statements of commentPageV2, one for each shape of list, so none holds an arm another
-// leaves out (`($n is null or ...)`), which would make the generic plan read every comment of the
-// owner: an issue's comments, an issue's comments anchored in one of its documents (artifact=),
-// and a project document's comments. The artifact= list keeps the comments whose
-// anchor->>'artifact_id' is the document's id, as /api/v1's does, through comment_anchor_artifacts,
-// the table triggers keep with one row for each anchored comment of an issue (migration
-// 20261223201213): an index over the expression would read each anchored comment's row (that
-// migration's comment).
 var (
 	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
 	anchorCommentPageQuery   = commentPageQuery(`select comment_id from comment_anchor_artifacts where issue_key = $3 and artifact_id = $4 order by created_at, comment_id`)
@@ -588,7 +565,6 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 	comments := make([]model.Comment, 0, query.Limit)
 	for rows.Next() {
 		if rows.RawValues()[0] == nil {
-			// The one row an empty page answers: no comment, and the total in its last column.
 			skipped := make([]any, len(rows.FieldDescriptions()))
 			skipped[len(skipped)-1] = &total
 			if err := rows.Scan(skipped...); err != nil {

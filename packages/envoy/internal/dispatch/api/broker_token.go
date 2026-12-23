@@ -34,7 +34,6 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		actor, human, err := s.brokerTokenActor(r)
 		timed.stop()
 		if err == nil {
-			// The answer names the caller decided here (holdCaller), as optionalActor's does.
 			holdCaller(r.Context(), actor, human)
 		}
 		decided := resolvedCaller{actor: actor, human: human, err: err}

@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closed_by_client_test.go holds the access-log line of GET /api/v1/agents to what ended the
-// request: a client that left while its read waited on the shared roster fetch is no fault of the
-// server's and is logged 499 (accesslog.StatusClientClosed), and a listener that does not answer
-// is still the 503 it always was. Production logged three such leavings as 503 on 2026-12-01
-// (readRouteRoster's ctx.Done() arm and writeEnvoyError), which counted a browser that navigated
-// away as a server fault beside the listener outage of the same day.
-
-// agentsListAnswer serves GET /api/v1/agents as alice on a goroutine of its own, on ctx, with
-// agent as its User-Agent, so the request's access-log line can be told from the others by it,
-// and answers the channel its response arrives on. The request is built here, on the test's
-// goroutine (newDispatchRequest).
 func agentsListAnswer(t *testing.T, handler http.Handler, ctx context.Context, agent string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/agents", nil, "alice").WithContext(ctx)
@@ -37,9 +26,6 @@ func agentsListAnswer(t *testing.T, handler http.Handler, ctx context.Context, a
 	return answer
 }
 
-// agentsListLine is the one access-log line of GET /api/v1/agents that logged holds for the
-// request whose User-Agent is agent, failing the test when there is not exactly one, and the status
-// that line names.
 func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line string, status int) {
 	t.Helper()
 	var named []string
@@ -118,8 +104,6 @@ func TestAnAgentsListWhoseListenerTimedOutIsStillLogged503(t *testing.T) {
 	const stayed = "client-that-stayed"
 	answer := agentsListAnswer(t, handler, t.Context(), stayed)
 	fake.AwaitArmedAt(t, "the roster fetch's bound", bound)
-	// The bound is armed before the call leaves, so the clock moves only once the call has reached
-	// the listener: moved sooner, it would end the fetch before the call was made.
 	awaitCalls(t, calls, 1)
 	fake.Set(bound)
 	response := testwait.Receive(t, "the answer to a live client once the roster fetch's bound ran out", answer)

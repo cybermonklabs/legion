@@ -51,19 +51,9 @@ const tables = [
   "events",
   "session_titles",
   "issue_sessions",
-  // The agents lists' kept tables (migrations 20261223201201 and 20261223201205): each session's
-  // open-ask count and newest activity, which triggers on events and asks write, and the stored
-  // roster's sessions with the sent_at of the roster they are, which a trigger on route_roster
-  // writes. No foreign key reaches them, so the closure below does not find them: a row a scenario
-  // left would count an earlier scenario's asks and events for a session of the same id, and list
-  // an earlier scenario's sessions until the next store of the roster.
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
-  // Each person's kept count of each session's unread direct replies (migration 20261223201206),
-  // which triggers on messages, user_agent_read, user_agent_state and user_agent_reply_read keep.
-  // No foreign key reaches it, so the closure below does not find it: a row left behind would
-  // count an earlier scenario's unread replies for a person and session of the same names.
   "user_agent_unread",
   "issue_facts",
   "issue_facts_cursor",
