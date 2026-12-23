@@ -47,6 +47,8 @@ type PG struct {
 	pool      *pg.Pool
 	lease     time.Duration
 	operators []string
+	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
+	sweepPage int
 }
 
 var _ Log = (*PG)(nil)

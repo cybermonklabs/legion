@@ -200,6 +200,49 @@ func (l *PG) Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to 
 	return out, nil
 }
 
+// Head reads session sid's row alone: no checkpoint and no event.
+func (l *PG) Head(ctx context.Context, sid uuid.UUID) (Head, error) {
+	var h Head
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		h, err = readHead(ctx, tx, sid)
+		return err
+	})
+	if err != nil {
+		return Head{}, fmt.Errorf("sessionlog: head of %s: %w", sid, err)
+	}
+	return h, nil
+}
+
+// TurnAt is the turn that ran when seq committed, 0 for none: turns do not overlap, so the newest
+// turn_started or turn_ended before seq tells it. One indexed read, however long the log.
+func (l *PG) TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
+	var turn int
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var kind string
+		var started *int
+		err := tx.QueryRow(ctx, pg.Read(`select kind, (body ->> 'turn')::integer from events
+			where session_id = $1 and seq < $2 and kind in ('turn_started', 'turn_ended')
+			order by seq desc limit 1`, sid, seq)).Scan(&kind, &started)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			turn = 0
+			return nil
+		case err != nil:
+			return err
+		case kind == string(event.KindTurnStarted) && started != nil:
+			turn = *started
+		default:
+			turn = 0
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("sessionlog: the turn of %s at seq %d: %w", sid, seq, err)
+	}
+	return turn, nil
+}
+
 // readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (

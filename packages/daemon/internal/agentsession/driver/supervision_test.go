@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,4 +311,94 @@ func TestNewRefusesAStopPastTheLease(t *testing.T) {
 	if _, err := unitDriver(Config{Log: renewLog{lease: 30 * time.Second}, Stop: 29 * time.Second}); err != nil {
 		t.Errorf("New with Stop 29 s and a 30 s lease: %v", err)
 	}
+}
+
+// readLog records each Range a driver makes, and fails every Load while failLoad is set.
+type readLog struct {
+	sessionlog.Log
+	failLoad atomic.Bool
+	loads    atomic.Int32
+	mu       sync.Mutex
+	ranges   [][2]int64 // from, and the newest seq read (from-1 when none)
+}
+
+func (l *readLog) Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error) {
+	l.loads.Add(1)
+	if l.failLoad.Load() {
+		return sessionlog.Snapshot{}, errors.New("the database is out of reach")
+	}
+	return l.Log.Load(ctx, sid)
+}
+
+func (l *readLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	evs, err := l.Log.Range(ctx, sid, from, to)
+	newest := from - 1
+	if len(evs) > 0 {
+		newest = evs[len(evs)-1].Seq
+	}
+	l.mu.Lock()
+	l.ranges = append(l.ranges, [2]int64{from, newest})
+	l.mu.Unlock()
+	return evs, err
+}
+
+func (l *readLog) reads() [][2]int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.ranges)
+}
+
+// A session whose resume failed before this lease wrote anything owes the live sink nothing, so
+// the driver reads no log to flush. Control: a driver that flushes after every loop reads the
+// session's whole log from seq 1.
+func TestAFailedResumeReadsNoLogToFlush(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	log := &readLog{Log: r.log}
+	log.failLoad.Store(true)
+	d, _ := r.start("driver", func(c *Config) { c.Log = log })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "hello")
+	testwait.Eventually(t, "the resume to fail and the loop to end", func() bool { return log.loads.Load() > 0 && d.Held() == 0 })
+	if reads := log.reads(); len(reads) != 0 {
+		t.Fatalf("the driver read %v after a resume that wrote nothing failed, want no read", reads)
+	}
+}
+
+// While a model call runs, each catch-up reads only the events after those an earlier one read,
+// so a call that inputs keep arriving during reads each of them once. Control: a driver that reads
+// from its last fed seq on every kick reads the first input again with each later one.
+func TestAModelCallReadsEachArrivingEventOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	calling, release := make(chan struct{}), make(chan struct{})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "hold" {
+			close(calling)
+			<-release
+		}
+		return say("done"), nil
+	}
+	log := &readLog{Log: r.log}
+	r.start("driver", func(c *Config) { c.Log = log })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "hold", "hold")
+	testwait.Receive(t, "the model call", calling)
+	before := len(log.reads())
+	for i := range 3 {
+		seq := r.send(sid, fmt.Sprintf("more-%d", i), "more")
+		testwait.Eventually(t, "the driver to read the new input", func() bool {
+			return slices.ContainsFunc(log.reads()[before:], func(rd [2]int64) bool { return rd[1] >= seq })
+		})
+	}
+	during := log.reads()[before:]
+	close(release)
+	for i := 1; i < len(during); i++ {
+		if during[i][0] <= during[i-1][1] {
+			t.Fatalf("while the model call ran the driver read %v: a read began at or before seq %d, which an earlier one read", during, during[i-1][1])
+		}
+	}
+	r.await(sid, "the turn to end", turnEnded(1))
 }

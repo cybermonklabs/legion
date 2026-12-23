@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,6 +80,11 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
+	// the next such read starts after it.
+	scanned int64
+	// wrote is set once this lease committed an event, which flushLive may owe the live sink.
+	wrote atomic.Bool
 }
 
 type snap struct {
@@ -568,6 +574,9 @@ func (s *session) liveOwn(ev event.Event) bool {
 // it; no later lease hands it over, since each hands over only its own. A read that fails here is
 // logged: the client then finds the event in the log when it reads the session again.
 func (s *session) flushLive(ctx context.Context) {
+	if !s.wrote.Load() {
+		return
+	}
 	evs, err := s.log().Range(ctx, s.id, s.fed+1, math.MaxInt64)
 	if err != nil {
 		s.d.cfg.Logger.Warn("driver: the live sink may lack events this lease wrote", "session", s.id, "after_seq", s.fed, "error", err)
@@ -639,12 +648,17 @@ func (s *session) forget(coversTo int64) {
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
 // runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
-	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+	from := s.fed
+	if s.model != nil {
+		from = max(from, s.scanned)
+	}
+	evs, err := s.log().Range(s.ctx(), s.id, from+1, math.MaxInt64)
 	if err != nil {
-		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+		return fmt.Errorf("read the log after seq %d: %w", from, err)
 	}
 	if s.model != nil {
 		for _, ev := range evs {
+			s.scanned = ev.Seq
 			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
 				s.model.stop()
 			}

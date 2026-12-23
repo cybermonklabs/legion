@@ -42,6 +42,8 @@ type Log interface {
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
+	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
+	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)

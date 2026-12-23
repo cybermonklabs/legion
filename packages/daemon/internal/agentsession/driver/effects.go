@@ -90,6 +90,7 @@ func (s *session) commit(ev event.Event) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
+	s.wrote.Store(true)
 	if ev.Kind == event.KindModelReply {
 		ev.Session, ev.Seq, ev.Epoch = s.id, seqs[0], s.lease.epoch
 		s.d.live.Committed(ev)
@@ -297,6 +298,7 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
 		return err
 	}
+	s.wrote.Store(true)
 	if err := s.catchUp(); err != nil {
 		return err
 	}

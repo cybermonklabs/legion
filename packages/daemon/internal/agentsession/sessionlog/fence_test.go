@@ -241,3 +241,63 @@ func rowWaiters(t *testing.T, l *PG, sid uuid.UUID, pids ...int32) ([]int32, boo
 	}
 	return waiting, live
 }
+
+// A sweep reads the sessions it yields a page at a time and still yields every one: five sessions
+// with a waiting wake input and no lease, read two at a time. Control: a sweep that stops after its
+// first page yields two of them.
+func TestASweepYieldsEverySessionAPageAtATime(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	l.sweepPage = 2
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	want := map[uuid.UUID]bool{}
+	for range 5 {
+		sid := newSession(t, l)
+		mustAppend(t, l, sid, input(t, uuid.NewString(), true, "hi"), AppendOpts{})
+		want[sid] = true
+	}
+	woken, err := l.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]bool{}
+	for len(got) < len(want) {
+		select {
+		case n := <-woken:
+			if want[n.Session] {
+				got[n.Session] = true
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the sweep yielded %d of the %d sessions with work", len(got), len(want))
+		}
+	}
+}
+
+// TurnAt names the turn that ran when a seq committed by one indexed read: none before the first
+// turn_started, the started turn until its turn_ended, and none after it. Head reads the row alone.
+// Control: a TurnAt that answers the head's open turn names turn 1 for the input after its end.
+func TestTurnAtNamesTheTurnRunningAtASeq(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	before, _ := mustAppend(t, l, sid, input(t, "d1", false, "before"), AppendOpts{})
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{}}))
+	during, _ := mustAppend(t, l, sid, input(t, "d2", false, "during"), AppendOpts{})
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+		event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{}}))
+	after, _ := mustAppend(t, l, sid, input(t, "d3", false, "after"), AppendOpts{})
+	for _, tc := range []struct {
+		seq  int64
+		want int
+	}{{before, 0}, {during, 1}, {after, 0}} {
+		if got, err := l.TurnAt(ctx, sid, tc.seq); err != nil || got != tc.want {
+			t.Errorf("TurnAt(seq %d) = %d, %v; want %d", tc.seq, got, err, tc.want)
+		}
+	}
+	if h, err := l.Head(ctx, sid); err != nil || h.HeadSeq != after || h.OpenTurn != 0 {
+		t.Errorf("Head = seq %d, open turn %d, %v; want seq %d and no open turn", h.HeadSeq, h.OpenTurn, err, after)
+	}
+}
