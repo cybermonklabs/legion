@@ -93,6 +93,7 @@ import {
   TranscriptRowMissingError,
 } from "./claude-transcript"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
+import type { InboxTakenReport } from "./inbox-taken-report"
 import { attemptOfInboxRow } from "./inbox-uuid"
 import {
   type InboxDrop,
@@ -102,7 +103,6 @@ import {
   type InboxNotifier,
   InboxNotTakenError,
   InboxRowUnsavedError,
-  type InboxTakenReport,
   InboxUnansweredError,
   inboxLineUUID,
 } from "./legion-inbox"
@@ -1835,8 +1835,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
     }
     for (const [member, cause] of [...ended]) {
-      // A Stop's unknown mark keeps its cause, whose reply waits for the Send's bound.
-      if (state.kind === "record" && owedUnknownMark(state.record(member.key))) {
+      // A Stop's unknown mark keeps its cause, whose reply waits for the Send's bound, and a Send
+      // its host took keeps its taken status.
+      const ending = state.kind === "record" ? state.record(member.key) : undefined
+      if (owedUnknownMark(ending) || ending?.taken !== undefined) {
         ended.delete(member)
         forgetRow(member)
         continue
@@ -2544,13 +2546,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  hold of the Send an earlier frame of the attempt handed it, the row it still waits for
      *  (`expectRow`). Where one stands, it starts the handoff, with no second write, and answers
      *  "written" for a Send whose write receipt is still to be posted once the attempt is free
-     *  again, and "taken" for the rest. Undefined where none stands. */
+     *  again, and "taken" for the rest, posting first the taken status a host's take still owes
+     *  (`postTakenStatus`). Undefined where none stands. */
     const settleSavedByRecords = async (
       records: RecordTurnState,
     ): Promise<"written" | "taken" | undefined> => {
-      const frame = decisionOf(records, key).frame
+      const decision = decisionOf(records, key)
+      const { frame } = decision
       if (frame !== "take" && frame !== "taken") return undefined
       await savePromptTaken(records, key)
+      if (decision.pass === "taken-status") {
+        await postTakenStatus(records, delivery, decision.taken)
+      }
       startHandoff()
       return frame === "take" ? "written" : "taken"
     }
@@ -3112,10 +3119,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // row, or at the settled line the bridge sends of the take, which the inbox watches for.
         // Where only its words tie a row to the Send (`paneWordsTake`), the answer ends the write
         // as the mod's answer "prompt" does: the Send takes a row of its words held for it or
-        // still to come, and the row it takes is what the sync of its write waits for.
+        // still to come, and the row it takes is what the sync of its write waits for. While it
+        // waits it shows the taken status, saved with its record before the frame's
+        // acknowledgement so that a restart shows it so too.
         if (receiptBridge) await bridgeTake(state, key, bridgeWritten)
         else {
+          const records = paneWordsTake && state.kind === "record" ? state : undefined
+          const taking = records?.takenByHost(key, { reason: "row_unsaved" })
           endWrite(started.expected)
+          if (records !== undefined) {
+            await taking
+            void writes.track(
+              actOnAttempt(key, async () => {
+                const decision = decisionOf(records, key)
+                if (decision.pass === "taken-status") {
+                  await postTakenStatus(records, delivery, decision.taken)
+                }
+              }).catch((error: unknown) => warn(replyWarning(delivery.id, error))),
+            )
+          }
           await bridgeWritten?.()
         }
       }
@@ -3612,6 +3634,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
+  /** Posts the taken status a host's take owes the attempt `delivery` names (`AttemptRecord.taken`),
+   *  carrying that take's `report`, and saves it posted. Dispatch shows it over a cannot-tell
+   *  reply, and a written receipt of the Send's row replaces it. */
+  const postTakenStatus = async (
+    records: RecordTurnState,
+    delivery: Pick<DispatchDelivery, "id" | "attempt">,
+    report: InboxTakenReport,
+  ): Promise<void> => {
+    await syncedWrite({ report, delivery })
+    await records.takenStatusPosted(handledAttemptKey(delivery.id, delivery.attempt))
+  }
+
   /** Settles the write of the attempt `delivery` names on its record's row: its receipt posts once
    *  the sync finds the row durable. A sync that finds the row missing from the transcript, as a
    *  machine crash before the transcript's fsync leaves it, gives the cannot-tell reply. */
@@ -3639,7 +3673,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  - `cannot-tell` posts that reply once its answer is saved owed for the decision's cause
    *    (`answerCannotTell`);
    *  - `wait` rejects unresolved, for a later frame or pass;
-   *  - `refuse` hands nothing over, and a refusal or a give-up posts the reply it owes.
+   *  - `refuse` hands nothing over, and a refusal or a give-up posts the reply it owes;
+   *  - a taken status a host's take owes posts once, for a frame and a pass alike
+   *    (`postTakenStatus`).
    *  Nothing is handed over here. Undefined where the caller does nothing. */
   const answerByRecord = async (
     records: RecordTurnState,
@@ -3656,6 +3692,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     ) {
       await answerCannotTell(records, delivery, decision.cannotTell)
       return "cannot-tell"
+    }
+    if (decision.pass === "taken-status") {
+      await savePromptTaken(records, key)
+      await postTakenStatus(records, delivery, decision.taken)
+      return "taken"
     }
     switch (caller === "frame" ? decision.frame : decision.pass) {
       case "hand-over":
