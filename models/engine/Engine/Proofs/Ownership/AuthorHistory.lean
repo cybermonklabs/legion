@@ -55,9 +55,11 @@ private theorem worldAuthorOrigin {s t : World} {p e} (edge : Move s p e t) : Au
     cases family <;> try exact Or.inl wrote
     by_cases pos : i = id
     · subst i
-      have exactRow : r = record := Option.some.inj (by simpa [Family.read, put] using wrote)
+      have exactRow : r = record := Option.some.inj (by simpa [Family.read, Family.Payload, put] using wrote)
       subst record
-      exact Or.inr ⟨⟨_, rfl, rfl⟩, fun _ => fresh, fun bad => by cases bad, fun _ => ⟨x, current⟩⟩
+      refine Or.inr ⟨⟨_, rfl, rfl⟩, fun _ => fresh, ?_, fun _ => ⟨x, current⟩⟩
+      intro impossible
+      cases impossible
     · exact Or.inl (by simpa [Family.read, put, pos] using wrote)
   case decideWork =>
     expose_names
@@ -65,9 +67,11 @@ private theorem worldAuthorOrigin {s t : World} {p e} (edge : Move s p e t) : Au
     cases family <;> try exact Or.inl wrote
     by_cases pos : i = id
     · subst i
-      have exactRow : d = record := Option.some.inj (by simpa [Family.read, put] using wrote)
+      have exactRow : d = record := Option.some.inj (by simpa [Family.read, Family.Payload, put] using wrote)
       subst record
-      exact Or.inr ⟨⟨_, rfl, rfl⟩, fun _ => fresh, fun bad => by cases bad, fun _ => ⟨x, current⟩⟩
+      refine Or.inr ⟨⟨_, rfl, rfl⟩, fun _ => fresh, ?_, fun _ => ⟨x, current⟩⟩
+      intro impossible
+      cases impossible
     · exact Or.inl (by simpa [Family.read, put, pos] using wrote)
   case authorAsk =>
     expose_names
@@ -75,9 +79,11 @@ private theorem worldAuthorOrigin {s t : World} {p e} (edge : Move s p e t) : Au
     cases family <;> try exact Or.inl wrote
     by_cases pos : i = id
     · subst i
-      have exactRow : ask = record := Option.some.inj (by simpa [Family.read, put] using wrote)
+      have exactRow : ask = record := Option.some.inj (by simpa [Family.read, Family.Payload, put] using wrote)
       subst record
-      exact Or.inr ⟨⟨_, ⟨attempt, rfl⟩, rfl⟩, fun _ => fresh, fun bad => by cases bad, fun _ => ⟨x, found⟩⟩
+      refine Or.inr ⟨⟨_, ⟨attempt, rfl⟩, rfl⟩, fun _ => fresh, ?_, fun _ => ⟨x, found⟩⟩
+      intro impossible
+      cases impossible
     · exact Or.inl (by simpa [Family.read, put, pos] using wrote)
   case declareWait =>
     expose_names
@@ -85,19 +91,23 @@ private theorem worldAuthorOrigin {s t : World} {p e} (edge : Move s p e t) : Au
     cases family <;> try exact Or.inl wrote
     by_cases pos : i = w.key.issue
     · subst i
-      have exactRow : w = record := Option.some.inj (by simpa [Family.read, put] using wrote)
+      have exactRow : w = record := Option.some.inj (by simpa [Family.read, Family.Payload, put] using wrote)
       subst record
       obtain ⟨a, known, key, _⟩ := running
       exact Or.inr ⟨⟨_, rfl, rfl⟩, fun impossible => (impossible rfl).elim,
         fun _ => ⟨a, w.attempt, known, key⟩, fun impossible => (impossible rfl).elim⟩
     · exact Or.inl (by simpa [Family.read, put, pos] using wrote)
 
+  case declarePersonWait =>
+    intro family id record wrote
+    cases family <;> exact Or.inl wrote
+
 private theorem transportAuthorOrigin {s t : World} {p q : Engine.V6.Event → Prop}
-    (h : AuthorOrigin s t p) (route : ∀ e, p e → q e) : AuthorOrigin s t q := by
+    (h : AuthorOrigin s t p) (route : ∀ family id e, family.authors id e → p e → q e) : AuthorOrigin s t q := by
   intro family id row known
   rcases h family id row known with same | ⟨⟨e, writer, describes⟩, rest⟩
   · exact Or.inl same
-  · exact Or.inr ⟨⟨e, writer, route e describes⟩, rest⟩
+  · exact Or.inr ⟨⟨e, writer, route family id e writer describes⟩, rest⟩
 
 private theorem fleetAuthorOrigin {s t : Fleet.State} {p a} (step : Fleet.Step s p a t) :
     AuthorOrigin s.engine.world t.engine.world (fun e => a = .engine (.engine e)) := by
@@ -105,7 +115,7 @@ private theorem fleetAuthorOrigin {s t : Fleet.State} {p a} (step : Fleet.Step s
   case engine =>
     cases ‹V7.Step _ _ _ _› <;> try exact authorsUnchanged rfl
     exact transportAuthorOrigin (worldAuthorOrigin (by assumption))
-      (fun _ same => congrArg (fun e => Fleet.Action.engine (V7.Action.engine e)) same.symm)
+      (fun _ _ _ _ same => congrArg (fun e => Fleet.Action.engine (V7.Action.engine e)) same.symm)
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact authorsUnchanged rfl
     case answer =>
@@ -133,8 +143,13 @@ private theorem fleetAuthorOrigin {s t : Fleet.State} {p a} (step : Fleet.Step s
 private theorem timedAuthorOrigin {s t : TimedFleet.State} {p event} (step : TimedFleet.Step s p event t) :
     AuthorOrigin (NativeDrain.world s) (NativeDrain.world t) (fun e => event = .base (.engine (.engine e))) := by
   have origin := fleetAuthorOrigin (TimedFleet.projectsFleet step)
-  cases event <;> try exact transportAuthorOrigin origin (fun _ label => by cases label)
-  exact transportAuthorOrigin origin (fun _ label => congrArg TimedFleet.Event.base label)
+  cases event
+  case base => exact transportAuthorOrigin origin (fun _ _ _ _ label => congrArg TimedFleet.Event.base label)
+  all_goals
+    apply transportAuthorOrigin origin
+    intro family id label author projected
+    cases projected
+    cases family <;> simp [Family.authors] at author
 
 private theorem trainAuthorsUnchanged {flag s t f next p e label}
     (step : NativeFinalization.StepWith flag s f p e t next) :
@@ -151,7 +166,10 @@ private theorem observationAuthorsUnchanged {s t : TimedFleet.State} {e label}
 private theorem clockNoAuthors {s t : TimedFleet.State} {id} {label}
     (step : TimedFleet.Step s .daemon (.base (.engine (.engine (.attemptEnded id)))) t) :
     AuthorOrigin (NativeDrain.world s) (NativeDrain.world t) label :=
-  transportAuthorOrigin (timedAuthorOrigin step) (by intro _ impossible; cases impossible)
+  transportAuthorOrigin (timedAuthorOrigin step) (by
+    intro family i author kind impossible
+    cases impossible
+    cases family <;> simp [Family.authors] at kind)
 
 private theorem readyAuthorsUnchanged {s : TimedFleet.State} {id : SessionId} {ticket : StartClock} {w : World} {label}
     (ready : Move s.fleet.engine.world .daemon (.receiveRunning id) w) :
@@ -165,27 +183,27 @@ private theorem nativeAuthorOrigin {s t : RuleRunner.State} {p e}
     AuthorOrigin (world s) (world t) (fun author => e.capturedFleet = some (.base (.engine (.engine author)))) := by
   cases move <;> try exact authorsUnchanged rfl
   case fleet =>
-    exact transportAuthorOrigin (timedAuthorOrigin (Audit.originalStep (by assumption))) (fun _ label => congrArg some label)
+    exact transportAuthorOrigin (timedAuthorOrigin (Audit.originalStep (by assumption))) (fun _ _ _ _ label => congrArg some label)
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _›
-    · exact transportAuthorOrigin (timedAuthorOrigin (by assumption)) (fun _ label => congrArg some label)
+    · exact transportAuthorOrigin (timedAuthorOrigin (by assumption)) (fun _ _ _ _ label => congrArg some label)
     · exact observationAuthorsUnchanged (by assumption)
     all_goals contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try exact authorsUnchanged rfl
-    · exact transportAuthorOrigin (timedAuthorOrigin (by assumption)) (fun _ label => congrArg some label)
+    · exact transportAuthorOrigin (timedAuthorOrigin (by assumption)) (fun _ _ _ _ label => congrArg some label)
     · exact clockNoAuthors (by assumption)
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
-    · exact transportAuthorOrigin (timedAuthorOrigin actual) (fun _ label => congrArg some label)
+    · exact transportAuthorOrigin (timedAuthorOrigin actual) (fun _ _ _ _ label => congrArg some label)
     · exact observationAuthorsUnchanged observed
   case acceptReady => exact readyAuthorsUnchanged (by assumption)
   case recoverReady => exact readyAuthorsUnchanged (by assumption)
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact authorsUnchanged rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact authorsUnchanged rfl
   case drain =>
-    have scoped := ‹NativeDrain.Event.cutoverIssue _ = _›
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact authorsUnchanged rfl | cases scoped
+    have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact authorsUnchanged rfl | cases addressed
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact authorsUnchanged rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
@@ -208,7 +226,7 @@ private theorem nativeAuthorOrigin {s t : RuleRunner.State} {p e}
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact transportAuthorOrigin (timedAuthorOrigin (Audit.originalStep publish)) (fun _ label => congrArg some label)
+    · exact transportAuthorOrigin (timedAuthorOrigin (Audit.originalStep publish)) (fun _ _ _ _ label => congrArg some label)
     · exact authorsUnchanged rfl
 
 private theorem authorAt (r : Runner Original) (n : Nat) :

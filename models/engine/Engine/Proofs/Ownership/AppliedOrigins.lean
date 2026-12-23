@@ -22,13 +22,16 @@ private theorem stableWait {s t : World} {issue wait}
   wrote.1 ((congrFun stable issue).symm.trans wrote.2)
 
 private theorem worldReportEvent {s t : World} {p e id report}
-    (move : Move s p e t) (wrote : ReportWrite s t id report) : e = .reportRecorded id := by
+    (move : Move s p e t) (wrote : ReportWrite s t id report) :
+    e = .reportRecorded id ∧ s.agents.reports id = some report := by
   cases move <;> try exact (stableReport rfl wrote).elim
   case recordReport =>
     expose_names
     by_cases same : id = id_1
     · subst id
-      rfl
+      have sameReport : r = report := Option.some.inj (by simpa [put] using wrote.2)
+      subst report
+      exact ⟨rfl, authored⟩
     · have bad := wrote.2
       simp [put, same, wrote.1] at bad
 
@@ -52,7 +55,7 @@ private theorem worldWaitEvent {s t : World} {p e issue wait}
 private theorem engineReportEvent {s t : V7.State} {p a id report}
     (move : V7.Step s p a t) (wrote : ReportWrite s.world t.world id report) : a = .engine (.reportRecorded id) := by
   cases move <;> try exact (stableReport rfl wrote).elim
-  case engine => exact congrArg V7.Action.engine (worldReportEvent (by assumption) wrote)
+  case engine => exact congrArg V7.Action.engine (worldReportEvent (by assumption) wrote).1
 
 private theorem engineWaitEvent {s t : V7.State} {p a issue wait}
     (move : V7.Step s p a t) (wrote : WaitWrite s.world t.world issue wait) :
@@ -76,7 +79,8 @@ private theorem admissionDoesNotRecord {s t : Admission.State} {p e}
 
 private theorem fleetReportEvent {s t : Fleet.State} {p e id report}
     (move : Fleet.Step s p e t) (wrote : ReportWrite s.engine.world t.engine.world id report) :
-    ∃ transport, e = .work (.answer transport) ∧ s.workRequests transport = some (.deliver id) := by
+    ∃ transport, e = .work (.answer transport) ∧ s.workRequests transport = some (.deliver id) ∧
+      s.engine.world.agents.reports id = some report := by
   cases move <;> try exact (stableReport rfl wrote).elim
   case engine =>
     expose_names
@@ -89,10 +93,10 @@ private theorem fleetReportEvent {s t : Fleet.State} {p e id report}
     cases ‹WorkStep _ _ _ _› <;> try exact (stableReport rfl wrote).elim <;> try contradiction
     case execute =>
       expose_names
-      have label := worldReportEvent commit wrote
+      obtain ⟨label, authored⟩ := worldReportEvent commit wrote
       cases duty <;> simp [DispatchDuty.effect, EngineDuty.action] at label
       subst_vars
-      exact ⟨_, rfl, sent⟩
+      exact ⟨_, rfl, sent, authored⟩
     all_goals expose_names; exact (show False from allowed).elim
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> try exact (stableReport rfl wrote).elim <;> try contradiction
@@ -140,9 +144,10 @@ private theorem fleetGrantEvent {s t : Fleet.State} {p e id grant}
 
 private theorem timedReportEvent {s t : TimedFleet.State} {p e id report}
     (step : TimedFleet.Step s p e t) (wrote : ReportWrite (NativeDrain.world s) (NativeDrain.world t) id report) :
-    ∃ transport, e = .base (.work (.answer transport)) ∧ s.fleet.workRequests transport = some (.deliver id) := by
-  obtain ⟨transport, label, request⟩ := fleetReportEvent (TimedFleet.projectsFleet step) wrote
-  cases e <;> first | exact ⟨transport, congrArg TimedFleet.Event.base label, request⟩ | cases label
+    ∃ transport, e = .base (.work (.answer transport)) ∧ s.fleet.workRequests transport = some (.deliver id) ∧
+      (NativeDrain.world s).agents.reports id = some report := by
+  obtain ⟨transport, label, request, authored⟩ := fleetReportEvent (TimedFleet.projectsFleet step) wrote
+  cases e <;> first | exact ⟨transport, congrArg TimedFleet.Event.base label, request, authored⟩ | cases label
 
 private theorem timedWaitEvent {s t : TimedFleet.State} {p e issue wait}
     (step : TimedFleet.Step s p e t) (wrote : WaitWrite (NativeDrain.world s) (NativeDrain.world t) issue wait) :
@@ -158,7 +163,8 @@ private theorem timedGrantEvent {s t : TimedFleet.State} {p e id grant}
 
 private structure Origin (s t : TimedFleet.State) (label : Option TimedFleet.Event) : Prop where
   report : ∀ id result, ReportWrite (NativeDrain.world s) (NativeDrain.world t) id result →
-    ∃ transport, label = some (.base (.work (.answer transport))) ∧ s.fleet.workRequests transport = some (.deliver id)
+    ∃ transport, label = some (.base (.work (.answer transport))) ∧ s.fleet.workRequests transport = some (.deliver id) ∧
+      (NativeDrain.world s).agents.reports id = some result
   wait : ∀ issue declaration, WaitWrite (NativeDrain.world s) (NativeDrain.world t) issue declaration →
     label = some (.base (.engine (.engine (.waitAccepted issue)))) ∧ declaration.key.issue = issue
   grant : ∀ id g, s.fleet.grantReplies id = none → t.fleet.grantReplies id = some (.committed g) →
@@ -177,8 +183,8 @@ private theorem timedOrigin {s t : TimedFleet.State} {p e} (step : TimedFleet.St
     Origin s t (some e) := by
   refine ⟨?_, ?_, ?_⟩
   · intro id report wrote
-    obtain ⟨transport, event, request⟩ := timedReportEvent step wrote
-    exact ⟨transport, congrArg some event, request⟩
+    obtain ⟨transport, event, request, authored⟩ := timedReportEvent step wrote
+    exact ⟨transport, congrArg some event, request, authored⟩
   · intro _ _ wrote
     obtain ⟨label, scope⟩ := timedWaitEvent step wrote
     exact ⟨congrArg some label, scope⟩
@@ -275,6 +281,17 @@ private theorem originAt (r : Runner Original) (n : Nat) :
     have valid := r.valid n
     rw [tag] at valid
     exact nativeOrigin (by simpa only [Runner.policy, ite_self] using valid.1)
+theorem appliedReportHasAuthor (r : Runner Original) (n issue id : Nat)
+    (applied : AppliedFleetEffect r n issue id .reportAcceptance) :
+    ∃ report, (world (r.state n)).agents.reports id = some report ∧ report.key.issue = issue := by
+  have h := applied
+  simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
+  obtain ⟨report, missing, wrote, scope⟩ := h
+  exact ⟨report, ((originAt r n).report id report ⟨missing, wrote⟩).elim
+    (fun _ found => found.2.2), scope⟩
+
+#print axioms appliedReportHasAuthor
+
 
 theorem reportAppliedHasCapture (r : Runner Original) (n issue id : Nat)
     (applied : AppliedFleetEffect r n issue id .reportAcceptance) :
@@ -283,7 +300,7 @@ theorem reportAppliedHasCapture (r : Runner Original) (n issue id : Nat)
   have h := applied
   simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
   obtain ⟨report, missing, wrote, exactIssue⟩ := h
-  obtain ⟨transport, label, request⟩ := (originAt r n).report id report ⟨missing, wrote⟩
+  obtain ⟨transport, label, request, _⟩ := (originAt r n).report id report ⟨missing, wrote⟩
   exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, request, missing, wrote, exactIssue]⟩
 
 theorem waitAppliedHasCapture (r : Runner Original) (n issue id deadline : Nat)

@@ -68,8 +68,9 @@ theorem readyHasAuthorMode (r : Runner Original) (input : InputTrace) (boot : Bo
   let grant : OpaqueModeDrain.Effect := { intent with kind := .executionGrant }
   have saved := Proofs.R9.queuedEffectPersists r (send+1) ticket.key.issue (.executionGrant, id) grant
     copied n (by omega)
-  have scoped : NativeDrain.address grant = (.executionGrant, id) := by simp [NativeDrain.address, grant, sameId]
-  have captured := readyConsumesExecutionStamp r input n ticket.key.issue id grant scoped (configured n)
+  have addressMatches : NativeDrain.address grant = (.executionGrant, id) := by
+    simp [NativeDrain.address, grant, sameId]
+  have captured := readyConsumesExecutionStamp r input n ticket.key.issue id grant addressMatches (configured n)
     seen ⟨_, found, rfl⟩ saved
   have selects : ∀ event, (r.event n).capturedFleet = some event → event = .send id ∨ event = .connected id :=
     fun _ selected => Or.inr (Option.some.inj (selected.symm.trans (observedReadyCaptured r n id seen)))
@@ -121,7 +122,7 @@ theorem cancelledStartHasExactDisposition (r : Runner Original) (input : InputTr
     rfl
   obtain ⟨old, existsOld, _⟩ :=
     writtenStartHasStamp r m id ticket (stamped_cfg m) wrote (Proofs.R9A.startWrittenHasLabel r m id ticket wrote)
-  have had : (world (r.state m)).dispatch.issues issue = some old := by simpa only [exactOwner] using existsOld
+  have had : (world (r.state m)).dispatch.issues issue = some old := by simpa only [inIssue] using existsOld
   obtain ⟨x, existsRow, _⟩ := Proofs.R9.issueModeEpochNeverBackwards r limits configured m issue old had n
     (Nat.le_of_lt earlier)
   exact ⟨x, effect, existsRow,
