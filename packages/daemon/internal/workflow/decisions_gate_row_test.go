@@ -76,8 +76,6 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 	if err := json.Unmarshal(payload, &published); err != nil {
 		t.Fatalf("decode the design-gates publication of %s: %v", gatedRoot, err)
 	}
-	// The deployment gates both steps (twoSteps), so the steps the tree is gated on are that list
-	// (record.TreeSteps) and each pair is published holding the tree.
 	want := []record.DesignGateDocument{{Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Holds: new(true)},
 		{Step: record.DesignStepSpec, ArtifactID: gateDoc, Holds: new(true)}}
 	if !reflect.DeepEqual(published.Gates, want) {

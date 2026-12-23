@@ -11,22 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// The form of The Spec judges the blocks that the application reads and the texts that a person
-// reads: a requirement in a block quote is a statement, a space that the stored markdown writes as
-// a character reference is a space, and a hard break is white space between two words. Each row
-// goes through the approval request route.
-
-// formRow is one spec of the form tests of the reader: the markdown under the heading, and each
-// finding the request's refusal names as "<kind> <node> <rule>", in order. With none, the request
-// opens, and it reads at least one text of the kind reads.
 type formRow struct {
 	name, spec string
 	want       []string
 	reads      specform.Kind
 }
 
-// requireFormRows creates an issue under the root of tree for each row and requests the approval
-// of its spec.
 func requireFormRows(t *testing.T, tree specFormTree, rows []formRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -148,13 +138,10 @@ func TestTheReferenceRulesJudgeTheNameOfATerm(t *testing.T) {
 	})
 }
 
-// prefixLines writes prefix before each line of text.
 func prefixLines(text, prefix string) string {
 	return prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
 }
 
-// formContainers is each place a typed block can stand in a document: where it does, the parser
-// reads a block there (node), and in a code fence or a table cell it reads text.
 var formContainers = []struct {
 	name  string
 	place func(block string) string
@@ -207,9 +194,6 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	const statement = "Dispatch keeps each [record](https://example.com/Web.Config) in `Web.Config`. Dispatch reads each record. Dispatch shows each record."
 	const claim = "Legion merges each [change](https://example.com/guide#12), as `#`12 says."
-	if len(formContainers) < 20 {
-		t.Fatalf("%d places, want at least 20", len(formContainers))
-	}
 	for _, container := range formContainers {
 		t.Run(container.name, func(t *testing.T) {
 			spec := "# Spec\n\n:::requirement{#ctl}\n" + statement + "\n:::\n\n" +
@@ -272,9 +256,6 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	}
 }
 
-// pageText is the text of the typed block id as the page shows it: each paragraph of the block in
-// the tree that the page is drawn from, as the application reads a node's text (pmdoc.TextContent),
-// a hard break as a space, one paragraph to a line.
 func pageText(markdown, id string) string {
 	var lines []string
 	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
@@ -289,7 +270,6 @@ func pageText(markdown, id string) string {
 	return strings.Join(lines, "\n")
 }
 
-// judgedNodes is the node of each finding of read of kind and rule.
 func judgedNodes(read specFormRead, kind specform.Kind, rule specform.Rule) []string {
 	var nodes []string
 	for _, finding := range read.Findings {

@@ -4,8 +4,6 @@ import (
 	"testing"
 )
 
-// repositoryCorrectionKeys is the four keys repositoryCorrectionContract added to each issue, as
-// the wire names them.
 var repositoryCorrectionKeys = []string{"repoBefore", "repoCorrectedAt", "repoChangePending", "repoChangeReason"}
 
 // What the record holds about a correction of an issue's repository reaches an architect through
@@ -26,7 +24,6 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	issues := issueViews(t, body)
 
-	// LEGION-210 works zeta/tools because Dispatch corrected it off acme/widgets.
 	corrected, shown := issues["LEGION-210"]
 	if !shown {
 		t.Fatalf("the state %s carries no issue LEGION-210", body)
@@ -46,17 +43,12 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 		}
 	}
 
-	// The pull request LEGION-210 opened before the correction is open on acme/widgets still. It is
-	// in neither the issue's set nor its merge (record's pullRequestRow.ofSet and ownPullRequest), so
-	// the state carries neither pullRequest nor pullRequests for it.
 	for _, field := range []string{"pullRequest", "pullRequests"} {
 		if value, carried := corrected[field]; carried {
 			t.Errorf("LEGION-210 carries %s = %v, want none: its pull request open on acme/widgets, the repository it left, is in no view", field, value)
 		}
 	}
 
-	// LEGION-212 still works the repository its record names: Dispatch named another one and the
-	// daemon has not applied it.
 	waiting, shown := issues["LEGION-212"]
 	if !shown {
 		t.Fatalf("the state %s carries no issue LEGION-212", body)
@@ -76,7 +68,6 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 		}
 	}
 
-	// LEGION-211 is an issue no correction and no waiting change has reached.
 	for _, field := range repositoryCorrectionKeys {
 		if value, carried := issues["LEGION-211"][field]; carried {
 			t.Errorf("LEGION-211, whose repository nothing changed, carries %s = %v", field, value)

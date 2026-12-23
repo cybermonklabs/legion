@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// lowestServed is the `lowestPluginContract` of a state body, and whether the body carries the
-// key at all: the two are read apart because no number is reported where no claim holds a
-// process, and an absent key is the report.
 func lowestServed(t *testing.T, body []byte) (lowest int, carried bool) {
 	t.Helper()
 	var state struct {
@@ -26,9 +23,6 @@ func lowestServed(t *testing.T, body []byte) (lowest int, carried bool) {
 	return *state.LowestPluginContract, true
 }
 
-// claimWithoutLocator is a claim in the state the supervisor stores it in, holding no process:
-// suspending, failing or retiring a claim ends what the machine had with its process and the
-// claim gives up its locator with it (supervise's letGo), so none of these records a pod.
 func claimWithoutLocator(token claim.Token, state supervise.ClaimState, contract int) supervise.Claim {
 	return supervise.Claim{Token: token, State: state, PluginContract: contract}
 }
@@ -52,13 +46,8 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 	claims := []supervise.Claim{
 		claimInPod("legion-legion-legion-208-planner", statePodUID, 52),
 		claimInPod("legion-legion-legion-208-implementer", statePodUID, DaemonAPIVersion()),
-		// The lowest of the fleet, and in another pod than the caller's: the number is the
-		// project's, not one pod's.
 		claimInPod("legion-legion-legion-210-planner", otherPod, lowest),
-		// Records no contract, so it moves nothing.
 		claimInPod("legion-legion-legion-210-tester", otherPod, 0),
-		// Running and placed in no pod — a claim of the tmux runtime — so it names no pod and is
-		// in no reckoning here.
 		{Token: "legion-legion-legion-211-architect", State: supervise.StateReady, PluginContract: 46, Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeTmux, Claim: "legion-legion-legion-211-architect", Incarnation: "31881:9442101",
 			Tmux: &runtime.TmuxLocator{Window: "@4", Pane: "%12"},

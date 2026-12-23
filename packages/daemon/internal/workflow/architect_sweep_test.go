@@ -41,21 +41,15 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	resume := record.PhaseEntry{Entry: 3, Resumed: true}
 	derived := record.PhaseEntry{Entry: 3}
 	for _, tc := range []struct {
-		name string
-		// issue is the record the reach is asked about.
-		issue record.Issue
-		// gateOpen registers an approved design gate of the issue, which the reach never reads.
-		gateOpen bool
-		// handedOver records the issue as a root a hand-over created at that generation, zero
-		// for none.
+		name       string
+		issue      record.Issue
+		gateOpen   bool
 		handedOver uint64
-		// entry is what the architect's phases row names, and claimed gives the architect a claim
-		// given the entry given; without it the tree's architect claim does not exist.
-		entry   record.PhaseEntry
-		claimed bool
-		given   int64
-		reaches bool
-		why     string
+		entry      record.PhaseEntry
+		claimed    bool
+		given      int64
+		reaches    bool
+		why        string
 	}{
 		{
 			name: "a root at admitted whose gate has never opened", issue: root("LEGION-801", phase.Admitted, 1), reaches: true,
@@ -171,9 +165,8 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 		run     record.RoleRun
 		entry   int64
 		pending bool
-		// reason is the reason a case that names one must be held back for, which is owed's.
-		reason string
-		why    string
+		reason  string
+		why     string
 	}{
 		{
 			name: "no claim and no queued start", run: record.RoleRun{}, entry: rowEntry,
@@ -295,16 +288,10 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 	const resumed = "A person answered your ask ask-q on LEGION-208, or replied in its thread; read it. Continue."
 	answered := &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	for _, tc := range []struct {
-		name   string
-		stored string
-		// awaiting is the wait the row keeps, set where a resume raised the entry.
-		awaiting *record.Awaiting
-		// tail is whether the stored text ends in the closing sentence of the shape the derivation
-		// writes for this root (freshClosing), which the cases cover both ways for each kind of
-		// entry, so the send is shown to read the row's wait alone.
-		tail bool
-		// nextChange is whether the root's next change has raised its own generation past its
-		// tree's run, which the tree's architect still runs on.
+		name       string
+		stored     string
+		awaiting   *record.Awaiting
+		tail       bool
 		nextChange bool
 	}{
 		{name: "an entry the derivation raised", stored: seededArchitectTask + freshClosing, tail: true},

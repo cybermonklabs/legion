@@ -16,19 +16,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// countedClaim is the implementer's own claim of key, the issue these tests count. Its stored run
-// names that claim, which is live in the state they project, so the state shows its worker's view.
 func countedClaim(t *testing.T, key string) claim.Token {
 	t.Helper()
 	return wakeTokenOf(t, key, claim.RoleImplementer)
 }
 
-// countedReturns is what three reviews that requested changes and two failed tests count: five
-// passes, and each move under its own pair.
 var countedReturns = record.ReturnCounts{Pass: 5,
 	BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 
-// testsFail sends the work of key, in implementing, to its tester and back failed, times times.
 func testsFail(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, times int) {
 	t.Helper()
 	for range times {
@@ -37,8 +32,6 @@ func testsFail(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, tim
 	}
 }
 
-// reviewsReject sends the work of key, in implementing, past its tester to its reviewer and back
-// with changes requested, times times.
 func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, times int) {
 	t.Helper()
 	for range times {
@@ -48,15 +41,12 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// implementerCounts is the counts of returns key's implementer's phases row now holds (rowNowOf,
-// record.RoleRowNowRun: the row of the step whose run raised the implementer's highest entry).
 func implementerCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
 	row := rowNowOf(t, pool, key, claim.RoleImplementer)
 	return record.ReturnCounts{Pass: row.Pass, BackwardMoves: row.BackwardMoves}
 }
 
-// sameReturnCounts compares two counts of returns, an empty map of moves equal to none.
 func sameReturnCounts(got, want record.ReturnCounts) bool {
 	if len(got.BackwardMoves) == 0 && len(want.BackwardMoves) == 0 {
 		got.BackwardMoves, want.BackwardMoves = nil, nil
@@ -64,7 +54,6 @@ func sameReturnCounts(got, want record.ReturnCounts) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// implementerView is the implementer's view of key in the served state, its claim live.
 func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView {
 	t.Helper()
 	var state api.State

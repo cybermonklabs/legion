@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffLineExtract is the copy of task's Handoff: sentence that the skill-scenario rig and the
-// plan-pointer drive write their task lines from.
 const handoffLineExtract = "handoff_line_extract.txt"
 
 // The report of the step before stands apart from the daemon's own lines of the task: an agent
@@ -39,8 +37,6 @@ func TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor(t *testing.
 	}
 }
 
-// handoffSentence is the lines handoff_line_extract.txt holds, its placeholders unfilled: every
-// line after the blank line that ends the copy's `#` header, each ended by its line feed.
 func handoffSentence(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(handoffLineExtract)
@@ -54,8 +50,6 @@ func handoffSentence(t *testing.T) string {
 	return sentence
 }
 
-// assertNamesTheHandoff fails the test unless task names the handoff record of word at version
-// the way an agent reads it: the command that reads that version.
 func assertNamesTheHandoff(t *testing.T, task, issue, word string, version int) {
 	t.Helper()
 	if pinned := fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", issue, word, version); !strings.Contains(task, pinned) {

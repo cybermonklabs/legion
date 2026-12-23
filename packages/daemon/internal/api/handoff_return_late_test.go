@@ -48,11 +48,6 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	}
 }
 
-// lateFailOffItsLine stands LEGION-208 in implementing at step 1 of task a, whose steps are now
-// `implementer reviewer`, with its architect live and its tester's run of step 3 under version 2 of
-// the plan, which stores the tester as its role, ended when version 3 took that step off the line.
-// It answers the harness and the tester's live claim, whose late fail is of that run
-// (record.Store.RunOfClaim).
 func lateFailOffItsLine(t *testing.T) (*harness, liveClaim) {
 	t.Helper()
 	const root = "LEGION-208"
@@ -81,8 +76,6 @@ func lateFailOffItsLine(t *testing.T) (*harness, liveClaim) {
 	}); err != nil {
 		t.Fatalf("seed the place of task a of %s: %v", root, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
-	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 3})

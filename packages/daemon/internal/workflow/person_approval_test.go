@@ -12,15 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// personApprovalAt is a person's approval of head - an account with write access to the
-// repository, delivered by its webhook, with no Legion footer - submitted at submitted.
 func personApprovalAt(head string, submitted time.Time) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: head,
 		Author: "a-writer", AuthorCanWrite: true, Body: "Approved by an agent on its owner's account.", SubmittedAt: submitted}
 }
 
-// reviewerCompletesAt is the reviewer's completion of its round, naming commit as the head it
-// read ("" for none).
 func reviewerCompletesAt(commit string) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", Commit: commit, HandoffRecord: "review-1", HandoffVersion: 1}
@@ -39,8 +35,7 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name string
-		// waiting is what comes after the approval and leaves the round waiting.
+		name    string
 		waiting []intake.Fact
 		then    intake.Fact
 		want    phase.Phase

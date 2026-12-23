@@ -74,7 +74,13 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
   ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
+  [
+    "PUT",
+    "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+    ["attester_block_id", "task_block_id"],
+  ],
   ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
+  ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],

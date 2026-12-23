@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// askCountFill fills every ask's stored count, as a process's kept count worker does. It is set by
-// ask_kept_count_test.go's init, so this file alone, copied onto a build that has no kept count,
-// still compiles and shows that build's read computing the count.
 var askCountFill func(t *testing.T, database *store.Store)
 
-// askCountCapture keeps the ask read's count statement as the read sends it: the batch statement
-// that follows the read's plan setting (attachAskReadFields' queueLocalSetting), with its arguments.
 type askCountCapture struct {
 	mu     sync.Mutex
 	armed  bool
@@ -55,8 +50,6 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// relationRows adds up, for each relation a plan's nodes scan, schema-qualified, the rows those
-// scans read: the rows each returned and those its filter and recheck removed, times its loops.
 func relationRows(node map[string]any, into map[string]float64) {
 	if relation, ok := node["Relation Name"].(string); ok {
 		number := func(key string) float64 { value, _ := node[key].(float64); return value }

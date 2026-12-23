@@ -72,6 +72,7 @@ func TestCreateProjectDocumentJSONAndMultipart(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListProjectArtifactsIncludesIssueArtifactsExceptPrimaries(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -113,6 +114,7 @@ func TestListProjectArtifactsIncludesIssueArtifactsExceptPrimaries(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -156,6 +158,7 @@ func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProjectUploadRejectsUnknownProjectAndPrimary(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

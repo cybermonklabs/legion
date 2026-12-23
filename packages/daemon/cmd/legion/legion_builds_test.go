@@ -20,18 +20,12 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// leakguardtestPath is the import path of leakguardtest, whose NoNetworkLinked a test's build of
-// legion links. testcheckoutPath is the import path of testcheckout, whose Dir and Find resolve
-// the running package's own checkout directory under Bazel. testgoPath is the import path of
-// testgo, whose Output runs the command it is given and leaves its Dir as it is.
 const (
 	leakguardtestPath = "github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	testcheckoutPath  = "github.com/sjawhar/envoy/testcheckout"
 	testgoPath        = "github.com/sjawhar/envoy/testgo"
 )
 
-// These predicates keep the verb and package comparisons in separate declarations, so the walk
-// does not mistake its own matching logic for a build.
 func legionBuildVerb(s string) bool { return s == "build" }
 
 func legionBuildPackage(s string) bool {
@@ -39,21 +33,9 @@ func legionBuildPackage(s string) bool {
 }
 
 func legionBuildCandidate(src []byte) bool {
-	// An escape can spell the verb without its bytes appearing in the source.
 	return bytes.Contains(src, []byte("build")) || bytes.ContainsRune(src, '\\')
 }
 
-// legionBuildsReachingNoGuardRead are the places a test of this module builds `legion` from
-// ./cmd/legion that link no leakguardtest.NoNetworkLinked in the declaration that makes the build,
-// each with why the legion it builds needs no such link there. Three commands build a leak
-// guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
-// `legion leak-check` (runLeakCheckPrePush) and `legion git-credential` (readForkUpstream). The
-// daemon builds two more. One only resolves the shared check (internal/runtime/tmux's
-// resolveLeakCheck) and reads nothing over the network. The other is the GhCall guard of each call
-// of its answer loop's gh tool (internal/ghtool's Answer.leakGuard), which reads GitHub. This census
-// does not cover that guard: it holds the `legion` binaries that tests build, and that guard runs in
-// the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
-// it. The shim only reads the check's install (internal/shim, leakguard.Installed).
 var legionBuildsReachingNoGuardRead = map[string]string{
 	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
 		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
@@ -466,19 +448,11 @@ func malformed() { exec.Command("go", "bu\ild", "./cmd/legion") }`},
 	}
 }
 
-// legionBuildSite is a declaration of a test file that builds legion from ./cmd/legion: at is the
-// file's path from the module root, "#", and the declaration's name (a method's as
-// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked.
 type legionBuildSite struct {
 	at    string
 	links bool
 }
 
-// legionBuildSites are the declarations that build legion in every test file under root, the
-// module's root, in the order of the walk and of each file. Every directory is read but testdata,
-// whose sources are a test's material and no package, a vendored tree, which holds other modules',
-// and the ones the go command itself leaves out of a build, those whose name begins with "." or
-// "_". A file's build constraint is not read: a build of the e2e build is a build too.
 func legionBuildSites(root string) ([]legionBuildSite, error) {
 	fset := token.NewFileSet()
 	var sites []legionBuildSite
@@ -517,17 +491,6 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 	return sites, err
 }
 
-// legionObjects resolves each identifier of file to the object it denotes, by a go/types check of
-// file alone in which each import is a package that declares nothing (legionNoImports), since the
-// walk runs no go command and builds nothing a file imports. So a name that another file of the
-// package or an import declares resolves to no object. The check takes an error handler that drops
-// each error, because without one it stops at its first, and each such name is one. It evaluates
-// no expression past one it gives up on, such as a map literal's value after a key it cannot
-// resolve, so a function literal there gets no scope: legionSkippedNames resolves the names such a
-// literal declares within the literal. Any other name the check did not reach is looked up in the
-// scope it stands in where it is a use. Where it declares something, as a definition, a spec, a
-// parameter, a field or a label does, or is a selector's name, it resolves to nothing: the object
-// it would denote is unknown.
 func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.Object {
 	info := &types.Info{
 		Defs:   map[*ast.Ident]types.Object{},
@@ -589,14 +552,6 @@ func legionObjects(fset *token.FileSet, file *ast.File) func(*ast.Ident) types.O
 	}
 }
 
-// legionSkippedNames resolves the names that each function literal the check never reached, one
-// with no scope in scopes, declares for itself: its parameters and results, and each name a
-// statement of its body declares. Each such declaration is an object of its own in the block that
-// holds it, from the end of its declaration on, as Go scopes it, so within the literal it shadows
-// the enclosing function's name, and a := of a name its block already declares assigns that one.
-// The result maps each identifier that names one of these declarations, the declaring one
-// included; a name the literal does not declare is the enclosing scope's to resolve. notUses are
-// the identifiers that name no declaration in scope, such as a selector's name or a label.
 func legionSkippedNames(file *ast.File, scopes map[ast.Node]*types.Scope, pkg *types.Package, notUses map[*ast.Ident]bool) map[*ast.Ident]types.Object {
 	type declared struct {
 		block ast.Node
@@ -695,8 +650,6 @@ func legionSkippedNames(file *ast.File, scopes map[ast.Node]*types.Scope, pkg *t
 	return names
 }
 
-// legionNoImports imports each path as a complete package that declares nothing, named for the
-// path's last element.
 type legionNoImports struct{}
 
 func (legionNoImports) Import(importPath string) (*types.Package, error) {
@@ -705,14 +658,6 @@ func (legionNoImports) Import(importPath string) (*types.Package, error) {
 	return imported, nil
 }
 
-// legionBuildsIn are the declarations of file, at rel from the module root, that hold the string
-// "build" and the package, as ./cmd/legion or an import path ending in /daemon/cmd/legion, or, in
-// cmd/legion itself, as "." unless every "." builds another directory (legionDotBuildsAreForeign).
-// It reads literals and scoped const references wherever they stand, since arguments can be
-// gathered before the call (standins). The package's own checkout is a call of testcheckout's Dir
-// or Find, or a variable of the file that such a call binds, by an assignment or a var
-// declaration, in a function or at the file's top. A name is the object objectOf resolves it to
-// (legionObjects).
 func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel string) []legionBuildSite {
 	ofLegion := path.Dir(rel) == "cmd/legion"
 	leakguardtest := importName(file, leakguardtestPath)
@@ -807,27 +752,11 @@ func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel 
 	return sites
 }
 
-// legionReceiver is what a declaration does with one identifier: how often it is assigned and how
-// often its Dir is, whether that Dir names the package's own checkout, whether its value is bound
-// to another name, and whether an assignment of it or of its Dir sits in a branch.
 type legionReceiver struct {
 	assigned, dirs          int
 	ownDir, aliased, branch bool
 }
 
-// legionDotBuildsAreForeign reports whether every "." of decl builds another directory. Such a "."
-// is a direct argument of an exec.Command, or of an exec.CommandContext after its context, whose
-// other arguments name the build verb; one identifier receives the call's command by a plain
-// assignment or declaration, and is assigned nothing else; and that identifier's Dir, assigned
-// once, names a directory other than the package's own checkout (ownCheckout). The identifier is
-// the object objectOf resolves it to, so a shadowed receiver is another one. Any other "." keeps
-// the declaration, and so does one with no such call: a gathered argument list, a helper's
-// command, a selector receiver, an alias, a reassigned receiver or a command or Dir that a branch
-// assigns leaves the build's directory unknown. An alias is a receiver bound to another name, put
-// in a composite literal, taken by &, passed to a call or returned, since the code it reaches can
-// set its Dir; the command argument of testgo.Output (testgoOutput) is none, since testgo.Output
-// leaves its Dir as it is. A branch is the body of an if, else, for, range, switch or select; a
-// call of the command in an if's condition is none.
 func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Object, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
 	candidate := func(expr ast.Expr) (*ast.CallExpr, bool) {
 		for paren, ok := expr.(*ast.ParenExpr); ok; paren, ok = expr.(*ast.ParenExpr) {
@@ -876,8 +805,6 @@ func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Ob
 			}
 		}
 	}
-	// testgoOutput reports whether call is testgo.Output, its package resolved by import path
-	// (testgoPath), so a local Output or another package named testgo is not it.
 	testgoOutput := func(call *ast.CallExpr) bool {
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok || sel.Sel.Name != "Output" {
@@ -1033,10 +960,6 @@ func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Ob
 	return foreign
 }
 
-// legionConstStrings resolves a string literal, or a file or local const reference, to its string,
-// following each name to the object objectOf resolves it to. An omitted const initializer repeats
-// the preceding expression list, not just its first value. Cycles in syntactically valid but
-// ill-typed fixture code resolve to no string.
 func legionConstStrings(file *ast.File, objectOf func(*ast.Ident) types.Object) func(ast.Expr) (string, bool) {
 	initializers := map[types.Object]ast.Expr{}
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -1083,8 +1006,6 @@ func legionConstStrings(file *ast.File, objectOf func(*ast.Ident) types.Object) 
 	return resolve
 }
 
-// importName is the name file imports importPath under: its own name where it renames it, the
-// path's last element otherwise, and "" where it does not import it at all.
 func importName(file *ast.File, importPath string) string {
 	for _, spec := range file.Imports {
 		if p, err := strconv.Unquote(spec.Path.Value); err != nil || p != importPath {

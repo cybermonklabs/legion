@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldReviewerSteps is heldTasks of a plan whose tasks are a and b, `implementer reviewer` each,
-// both at their reviewer's step, a's run by the reviewer's own claim and b's by reviewer-2's
-// (record.StepRunClaim), and c, which needs both, waiting. A failed claim held b at its
-// reviewer's step; where aHeld, one held a there too, so the issue stands held from reviewing, and
-// otherwise a runs, so the issue stands in reviewing. The retry reaches retried, the agent of one
-// of the two reviewer claims.
 func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness, *factRecorder, claim.Token) {
 	t.Helper()
 	seed := heldTaskSeed{
