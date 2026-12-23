@@ -60,53 +60,61 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 			e.mu.Unlock()
 		}()
 		if err := e.followCall(sid, call, exited); err != nil && e.ctx.Err() == nil {
-			e.cfg.Logf("executor: follow %s/%s: %v", sid, call, err)
+			e.cfg.Logf("executor: stopped following %s/%s: %v", sid, call, err)
 		}
 	}()
 }
 
+// followCall follows the call until its result is in the log, the executor closes, or the log
+// refuses the call's events for good. A record or output it cannot read, or a record it cannot
+// write, is tried again after a backoff, as append's, each failure logged. Once such failures have
+// lasted FollowGiveUp the follower gives up: on the record, the executor is lost, as for a missing
+// record, so its restart registers a new incarnation and the driver reconciles the call; on the
+// output, it reads no more of it, and the call's result says so.
 func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}) error {
-	path := recordPath(e.cfg.Dir, sid, call)
 	out := &output{e: e, sid: sid, call: call}
 	defer out.close()
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
+	var failing time.Time
+	wait := retryFirst
 	for {
-		rec, err := toolwrap.ReadRecord(path)
-		if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
+		next, err := e.look(out, sid, call)
+		var record *recordError
+		switch {
+		case err == nil:
+			failing, wait = time.Time{}, retryFirst
+		case e.ctx.Err() != nil:
+			return nil
+		case errors.Is(err, ErrRecordDirLost), errors.Is(err, sessionlog.ErrNoSession), errors.Is(err, sessionlog.ErrNotPlanned),
+			errors.Is(err, sessionlog.ErrWriter):
 			return err
-		}
-		if rec == nil {
-			e.mu.Lock()
-			removed := e.watching[callKey{sid, call}]
-			e.mu.Unlock()
-			if removed {
+		default:
+			if failing.IsZero() {
+				failing = time.Now()
+			}
+			if time.Since(failing) >= e.cfg.FollowGiveUp {
+				if errors.As(err, &record) {
+					return e.lose(fmt.Sprintf("the record of call %s/%s failed for %s: %v", sid, call, e.cfg.FollowGiveUp, record.err))
+				}
+				e.cfg.Logf("executor: gave up reading the output of %s/%s after %s; its result says so: %v", sid, call, e.cfg.FollowGiveUp, err)
+				out.unreadable = err
+				failing, wait = time.Time{}, retryFirst
+				continue
+			}
+			e.cfg.Logf("executor: follow %s/%s, again in %s: %v", sid, call, wait, err)
+			select {
+			case <-e.ctx.Done():
 				return nil
+			case <-time.After(wait):
 			}
-			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
-		}
-		out.path = rec.Output
-		out.epoch = rec.Epoch
-		if rec.State == toolwrap.StateExited {
-			return out.finish(rec)
-		}
-		if err := out.pump(false); err != nil {
-			return err
-		}
-		supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
-		if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
-			s := e.session(sid)
-			err := e.markLost(sid, call)
-			s.mu.Unlock()
-			if err != nil {
-				return err
-			}
+			wait = min(2*wait, retryLast)
 			continue
 		}
-		if !supervised && rec.State == toolwrap.StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
-			if err := e.endPastDeadline(sid, call); err != nil {
-				return err
-			}
+		switch next {
+		case lookDone:
+			return nil
+		case lookAgain:
 			continue
 		}
 		select {
@@ -117,6 +125,67 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		case <-tick.C:
 		}
 	}
+}
+
+// lookNext is what a follower does after one look at its call.
+type lookNext int
+
+const (
+	// lookWait looks again at the next poll.
+	lookWait lookNext = iota
+	// lookAgain looks again at once: the look changed the record.
+	lookAgain
+	// lookDone ends the follower: the result is in the log, or the record was removed.
+	lookDone
+)
+
+// recordError is a failure to read or write the record of a call, as against its output.
+type recordError struct{ err error }
+
+func (r *recordError) Error() string { return "the call's record: " + r.err.Error() }
+func (r *recordError) Unwrap() error { return r.err }
+
+// look reads the call's record once and acts on it: it appends the output that grew, the result
+// of a call that ended, or the end of a call whose toolwrap is gone.
+func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, error) {
+	rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, sid, call))
+	if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
+		return lookWait, &recordError{err}
+	}
+	if rec == nil {
+		e.mu.Lock()
+		removed := e.watching[callKey{sid, call}]
+		e.mu.Unlock()
+		if removed {
+			return lookDone, nil
+		}
+		return lookDone, e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
+	}
+	out.path = rec.Output
+	out.epoch = rec.Epoch
+	if rec.State == toolwrap.StateExited {
+		return lookDone, out.finish(rec)
+	}
+	if err := out.pump(false); err != nil {
+		return lookWait, err
+	}
+	supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
+	if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
+		s := e.session(sid)
+		err := e.markLost(sid, call)
+		s.mu.Unlock()
+		if err != nil {
+			return lookWait, &recordError{err}
+		}
+		return lookAgain, nil
+	}
+	if !supervised && rec.State == toolwrap.StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
+		if err := e.endPastDeadline(sid, call); err != nil {
+			return lookWait, &recordError{err}
+		}
+		return lookAgain, nil
+	}
+	return lookWait, nil
 }
 
 // endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
@@ -136,17 +205,19 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	return toolwrap.WriteRecord(path, rec)
 }
 
-// output is a follower's read of one call's output file.
+// output is a follower's read of one call's output file. unreadable is why the follower gave up
+// reading it: no more of it is appended, and the call's result says so.
 type output struct {
-	e     *Executor
-	sid   uuid.UUID
-	call  string
-	epoch int64
-	path  string
-	file  *os.File
-	off   int64
-	sent  int
-	bufs  [chunkBatch][]byte
+	e          *Executor
+	sid        uuid.UUID
+	call       string
+	epoch      int64
+	path       string
+	file       *os.File
+	off        int64
+	sent       int
+	bufs       [chunkBatch][]byte
+	unreadable error
 }
 
 func (o *output) close() {
@@ -175,6 +246,9 @@ func (o *output) open() (bool, error) {
 // chunk as well. A follower that starts again sends from chunk 0: the log keeps the first copy of
 // each chunk number.
 func (o *output) pump(final bool) error {
+	if o.unreadable != nil {
+		return nil
+	}
 	if ok, err := o.open(); !ok || err != nil {
 		return err
 	}
@@ -260,6 +334,14 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
 	}
+	if o.unreadable != nil {
+		lost := "none of it is in the log"
+		if o.sent > 0 {
+			lost = fmt.Sprintf("output chunks 0 to %d hold what it read before", o.sent-1)
+		}
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
+			Text: fmt.Sprintf("the executor could not read the rest of the output (%v); %s", o.unreadable, lost)})
+	}
 	if o.sent > 0 {
 		result.OutputRef = &event.OutputRef{From: 0, To: o.sent}
 	}
@@ -286,7 +368,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 // out. The result's event holds it to the text rule (event.New).
 func (o *output) text() (string, error) {
 	total := o.off
-	if total == 0 {
+	if total == 0 || o.unreadable != nil {
 		return "", nil
 	}
 	if total <= 2*HeadTail {

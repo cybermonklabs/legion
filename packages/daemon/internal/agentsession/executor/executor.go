@@ -102,6 +102,9 @@ type Config struct {
 	// procgroup.StopGrace. Poll is how often a running call's output file is read; 0 is 100 ms.
 	Grace time.Duration
 	Poll  time.Duration
+	// FollowGiveUp is how long a call's follower tries again a record or output it cannot read
+	// before it gives up (followCall); 0 is DefaultFollowGiveUp.
+	FollowGiveUp time.Duration
 	// Logf reports what the executor could not do in the background; nil is log.Printf.
 	Logf func(format string, args ...any)
 	// Activity receives balanced changes for local commands and call followers.
@@ -152,8 +155,9 @@ var (
 	ErrHasRecord = errors.New("executor: the call already has a record")
 	// ErrDirHeld means another executor holds the record or output directory.
 	ErrDirHeld = errors.New("executor: another executor holds the directory")
-	// ErrRecordDirLost means the records were removed or replaced; the executor must restart.
-	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
+	// ErrRecordDirLost means the records were removed, replaced or could not be read; the executor
+	// must restart.
+	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
 )
@@ -162,6 +166,10 @@ const (
 	defaultPoll = 100 * time.Millisecond
 	// readyBound is how long toolwrap has to hold its tool at the gate and answer.
 	readyBound = 30 * time.Second
+	// DefaultFollowGiveUp outlasts a passing failure to read a file, such as a process out of
+	// file descriptors or a disk being cleared, and ends a broken one well before a tool's
+	// default deadline of 300 s would have.
+	DefaultFollowGiveUp = 2 * time.Minute
 )
 
 // ToolwrapName is the supervisor binary's name, cmd/legion-toolwrap: a program of its own rather
@@ -224,6 +232,9 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	}
 	if cfg.Poll == 0 {
 		cfg.Poll = defaultPoll
+	}
+	if cfg.FollowGiveUp == 0 {
+		cfg.FollowGiveUp = DefaultFollowGiveUp
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
