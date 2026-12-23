@@ -62,9 +62,10 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot',
-			hold_released_at = case when lease_until > now() then hold_released_at
-				else greatest(hold_released_at,
-					coalesce((select slots.admitted_at from slots where slots.issue = outbox.issue), now())) end
+			hold_released_at = greatest(hold_released_at,
+				coalesce(case when lease_until > now() then lease_slot_admitted_at end,
+					(select slots.admitted_at from slots where slots.issue = outbox.issue),
+					case when lease_until is null or lease_until <= now() then now() end))
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
