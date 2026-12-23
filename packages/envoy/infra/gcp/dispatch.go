@@ -129,25 +129,26 @@ type DispatchArgs struct {
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 
-	SignInClientId           string             `pulumi:"signInClientId,optional"`
-	SignInClientSecret       pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
-	SignInDomain             string             `pulumi:"signInDomain,optional"`
-	SignInWorkspaceDomains   []string           `pulumi:"signInWorkspaceDomains,optional"`
-	OutsideOrigin            *string            `pulumi:"outsideOrigin,optional"`
-	SignInOutside            *bool              `pulumi:"signInOutside,optional"`
-	SignInPasskey            *bool              `pulumi:"signInPasskey,optional"`
-	MigrateStep              bool               `pulumi:"migrateStep,optional"`
-	ParentStatusRuleProjects []string           `pulumi:"parentStatusRuleProjects,optional"`
-	IssueCreateScope         bool               `pulumi:"issueCreateScope,optional"`
-	NativeRemovalStep        bool               `pulumi:"nativeRemovalStep,optional"`
-	PublicOrigin             string             `pulumi:"publicOrigin,optional"`
-	ServedOrigins            []string           `pulumi:"servedOrigins,optional"`
-	FormerOrigins            []string           `pulumi:"formerOrigins,optional"`
-	ConversationFrameOrigins []string           `pulumi:"conversationFrameOrigins,optional"`
-	TrustedProxyRanges       []string           `pulumi:"trustedProxyRanges,optional"`
-	IapAudience              pulumi.StringInput `pulumi:"iapAudience,optional"`
-	LoadBalancerSourceRanges []string           `pulumi:"loadBalancerSourceRanges,optional"`
-	NetworkEndpointGroupName string             `pulumi:"networkEndpointGroupName,optional"`
+	SignInClientId            string             `pulumi:"signInClientId,optional"`
+	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInDomain              string             `pulumi:"signInDomain,optional"`
+	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
+	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
+	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
+	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
+	MigrateStep               bool               `pulumi:"migrateStep,optional"`
+	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
+	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
+	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
+	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
+	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
+	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
+	ConversationFrameOrigins  []string           `pulumi:"conversationFrameOrigins,optional"`
+	TrustedProxyRanges        []string           `pulumi:"trustedProxyRanges,optional"`
+	IapAudience               pulumi.StringInput `pulumi:"iapAudience,optional"`
+	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
+	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
@@ -296,7 +297,7 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 	bindings := make([]statetoken.Binding, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
-			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
+			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
 		}
 		if slices.Contains(keys, token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
@@ -315,6 +316,18 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+func dispatchOutageIssueProjects(projects []string) ([]string, error) {
+	for i, project := range projects {
+		if !dispatchProjectKey.MatchString(project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: %s", i, project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects names %s twice", project)
+		}
+	}
+	return slices.Clone(projects), nil
+}
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, value := range []struct {
@@ -479,6 +492,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	for i, project := range args.IssueCreateOutageProjects {
+		if bus.HoldsSeed(project) {
+			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
+		}
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -541,6 +559,7 @@ type dispatchSettings struct {
 	migrateJobConnections                       int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
@@ -740,6 +759,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -1655,6 +1675,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

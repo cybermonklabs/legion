@@ -247,7 +247,6 @@
 # expect: //packages/envoy/internal/dispatch/agentstream:agentstream_test
 # expect: //packages/envoy/internal/dispatch/api/apicode:apicode_test
 # expect: //packages/envoy/internal/dispatch/api:api_alone_test
-# expect: //packages/envoy/internal/dispatch/api:api_claim_model_test
 # expect: //packages/envoy/internal/dispatch/api:api_group1_test
 # expect: //packages/envoy/internal/dispatch/api:api_group2_test
 # expect: //packages/envoy/internal/dispatch/api:api_norace_test
@@ -1026,7 +1025,6 @@
 //packages/envoy/internal/dispatch/api/apitest:apitest
 //packages/envoy/internal/dispatch/api:api
 //packages/envoy/internal/dispatch/api:api_alone_test
-//packages/envoy/internal/dispatch/api:api_claim_model_test
 //packages/envoy/internal/dispatch/api:api_group1_test
 //packages/envoy/internal/dispatch/api:api_group2_test
 //packages/envoy/internal/dispatch/api:api_norace_test

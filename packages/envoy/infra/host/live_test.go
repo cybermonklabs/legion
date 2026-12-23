@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
@@ -285,12 +286,10 @@ const pulumiSDK = "github.com/pulumi/pulumi/sdk/v3"
 
 func goOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	var stderr strings.Builder
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, "go %s in %s:\n%s", strings.Join(args, " "), dir, stderr.String())
+	out, err := testgo.Output(cmd)
+	require.NoError(t, err, "go %s in %s", strings.Join(args, " "), dir)
 	return string(out)
 }
 
@@ -394,6 +393,6 @@ func main() {
 		pulumiSDK, resolved, pulumiSDK, pinned)
 	build := exec.Command("go", "build", "./...")
 	build.Dir = dir
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "go build ./... of the SDK consumer:\n%s", out)
+	_, err := testgo.Output(build)
+	require.NoError(t, err, "go build ./... of the SDK consumer")
 }

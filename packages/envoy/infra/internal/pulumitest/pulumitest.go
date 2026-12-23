@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const localRun = "From the repository root, build the listener image, then the held-port image the " +
@@ -192,8 +193,8 @@ func buildPlugin() (string, error) {
 	}
 	build := exec.Command("go", "build", "-ldflags", "-X main.version=0.0.1", "-o", filepath.Join(dir, PluginName),
 		"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra")
-	if out, err := build.CombinedOutput(); err != nil {
-		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return dir, fmt.Errorf("build the plugin: %v", err)
 	}
 	return dir, nil
 }

@@ -210,6 +210,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -263,6 +264,7 @@ nats_reloader(
 )
 
 _ROUTE_CHECK = "TestRouteCheckRefusesARouteThatIsNotTheHubs"
+
 _ROUTE_CHECK_PEERS = anchored([_ROUTE_CHECK]) + "/" + anchored([
     "the_hub's_servers_alone",
     "an_impostor_named_as_a_hub_server",
@@ -287,7 +289,10 @@ go_tagged_test(
     name = "gcp_natslive_test",
     size = "small",
     of = "gcp_test",
-    args = ["-test.skip", anchored(_NATSLIVE_PARTS.values())],
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PARTS.values()),
+    ],
     data = glob(["testdata/**"]) + [
         ":nats_reloader",
         ":prometheus_nats_exporter",
@@ -318,7 +323,10 @@ go_tagged_test(
     go_test_part(
         name = name,
         of = "gcp_natslive_test",
-        args = ["-test.run", anchored([test])],
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
         tools = ["helm"],
     )
     for name, test in _NATSLIVE_PARTS.items()
@@ -329,7 +337,10 @@ go_tagged_test(
 go_test_part(
     name = "gcp_natslive_routecheck_test",
     of = "gcp_natslive_test",
-    args = ["-test.run", _ROUTE_CHECK_PEERS],
+    args = [
+        "-test.run",
+        _ROUTE_CHECK_PEERS,
+    ],
     shared_inner = True,
     tools = ["helm"],
 )
@@ -339,8 +350,10 @@ go_test_part(
     name = "gcp_natslive_routecheck_log_test",
     of = "gcp_natslive_routecheck_test",
     args = [
-        "-test.run", anchored([_ROUTE_CHECK]),
-        "-test.skip", _ROUTE_CHECK_PEERS,
+        "-test.run",
+        anchored([_ROUTE_CHECK]),
+        "-test.skip",
+        _ROUTE_CHECK_PEERS,
     ],
     shared = True,
     tools = ["helm"],

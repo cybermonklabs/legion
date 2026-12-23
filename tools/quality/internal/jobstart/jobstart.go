@@ -43,7 +43,6 @@ func FromEnv(getenv func(string) string) (Query, bool) {
 	return q, ok
 }
 
-// maxPages bounds the pages of jobs Read reads: a run of ci.yaml has fewer than 300 jobs.
 const maxPages = 10
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
@@ -96,8 +95,6 @@ func Read(ctx context.Context, client *http.Client, q Query) (time.Time, error) 
 	return time.Time{}, fmt.Errorf("no job of run %s attempt %s ran on runner %q", q.RunID, q.Attempt, q.Runner)
 }
 
-// clockTicks is USER_HZ, the clock ticks of a second that /proc/<pid>/stat counts a start in: 100
-// on every Linux architecture GitHub's runners use.
 const clockTicks = 100
 
 // WorkerStart is when this job started: the start of the Runner.Worker process among the parents
@@ -136,7 +133,6 @@ func WorkerStart(proc string, pid int) (time.Time, error) {
 	return time.Time{}, errors.New("no Runner.Worker process is among this process's parents")
 }
 
-// bootTime is the btime line of /proc/stat: the boot's Unix time.
 func bootTime(proc string) (int64, error) {
 	data, err := os.ReadFile(filepath.Join(proc, "stat"))
 	if err != nil {

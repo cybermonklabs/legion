@@ -122,6 +122,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
+		{"issueCreateOutageProjects", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{"LEGION"} }},
 		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},

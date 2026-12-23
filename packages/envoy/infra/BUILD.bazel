@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_vet_darwin")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+# gazelle:exclude frontdoor-tailscale/servetest
+
 all_files()
 
 # keep
