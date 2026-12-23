@@ -1,0 +1,233 @@
+import Engine.Proofs.R12b.ReplayLaunch
+import Engine.Proofs.R12b.ReplayCut
+
+noncomputable section
+
+namespace Engine.V7.Proofs.R12b.ReplayTrace
+
+open Engine.V6 Contracts TimedFleet
+
+private def active : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def awakeAttempt : Attempt := ⟨key, .architect, .running⟩
+private def launchTicket : StartClock := ⟨key, .architect, 1⟩
+private def stop : TerminalRequest := .stop key (.person 0) 0 3
+private def receipt : StopReceipt := ⟨key, .person 0, 1⟩
+private def parked := active.withStop key (.person 0)
+private def submitLabel : TimedFleet.Event := .base (.terminal (.submit 4))
+private def stopLabel : TimedFleet.Event := .base (.terminal (.answer 4))
+private def resumeLabel : TimedFleet.Event := .base (.engine (.engine (.resumed 0)))
+
+private def buffered (merge : OpaqueMerge.State) : RuleRunner.State := {
+  (sent merge) with
+  native := (sent merge).native.ingest (sent merge).fleet.now (.ready 3) }
+
+private def awakeWorld (merge : OpaqueMerge.State) : World := {
+  (world (buffered merge)) with daemon := { (world (buffered merge)).daemon with
+    attempts := put (world (buffered merge)).daemon.attempts 3 (some awakeAttempt) } }
+private def awakeFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  NativeTiming.acceptReady (buffered merge).fleet 3 launchTicket (awakeWorld merge)
+private def awake (merge : OpaqueMerge.State) : RuleRunner.State := {
+  (buffered merge) with
+  fleet := awakeFleet merge
+  native := { (buffered merge).native.captureFleet (buffered merge).fleet (.connected 3) (awakeFleet merge) with
+    pendingInput := none } }
+
+private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (buffered merge) .daemon (.acceptReady 3) (awake merge) := by
+  let s := buffered merge
+  have ready : (gapRules v).authorizesReady s launchTicket :=
+    ⟨Or.inl ⟨active, rfl, rfl, Or.inl rfl⟩, Or.inr ((gapRules v).permitsEpochZero _ _ rfl)⟩
+  have fired : Move (world s) .daemon (.receiveRunning 3) (awakeWorld merge) :=
+    .receiveRunning _ _ ⟨key, .architect, .pending⟩ active rfl rfl rfl rfl rfl
+  have drain : (gapRules v).permitsDrainFleet s (.connected 3) (awakeFleet merge) := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect captured
+      cases kind <;> cases captured
+    · rintro i ⟨kind, id⟩ committed
+      cases kind <;> try cases committed
+      by_cases exactId : id = 3
+      · subst id
+        have exactIssue : i = 0 := by
+          change decide (0 = i ∧ some awakeAttempt = some awakeAttempt) = true at committed
+          simpa [eq_comm] using committed
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro effect found
+        have same : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at committed
+  exact .acceptReady s 3 launchTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl ready (by decide) fired
+    (by intro _ bound; cases bound) drain
+
+private def offline (merge : OpaqueMerge.State) :=
+  { caughtUp merge with connected := false }
+private def detached (merge : OpaqueMerge.State) := track (awake merge) (offline merge)
+
+private theorem disconnect (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (awake merge) .daemon (.gap .disconnect) (detached merge) := by
+  let s := awake merge
+  let gap := (caughtUp merge).withFleet s.fleet
+  have offlineStep : GapControls.Step v gap .daemon .disconnect { gap with connected := false } :=
+    .disconnect _ rfl
+  exact .gap s rfl offlineStep (by intro _ bound; cases bound) trivial trivial trivial
+
+private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State)
+    (cursor : GapControls.Cursor) (p : Part) : RuleRunner.State :=
+  { s with
+    fleet := t
+    native := s.native.captureFleet s.fleet e t
+    gap := some ((cursor.withFleet s.fleet).afterFleet p t).cursor }
+
+private theorem offLineFleet {s : RuleRunner.State} {t : TimedFleet.State} {cursor p e}
+    (v : GapControls.Variant) (owner : p ≠ .daemon) (known : s.gap = some cursor)
+    (configured : s.native.limits.isSome = true) (unattached : s.modeIssue = none)
+    (actual : TimedFleet.Step s.fleet p e t) (guard : (cursor.withFleet s.fleet).actGuard e)
+    (native : (gapRules v).permitsNativeFleet s e t) (drain : (gapRules v).permitsDrainFleet s e t) :
+    RuleRunner.Step (gapRules v) s p (.gap (.fleet e)) (captured s e t cursor p) := by
+  have step : GapControls.Step v (cursor.withFleet s.fleet) p (.fleet e)
+      ((cursor.withFleet s.fleet).afterFleet p t) := .native _ actual (Or.inl owner) (Or.inl guard)
+  have mode : s.keepsMode t := by
+    intro _ h
+    rw [unattached] at h
+    cases h
+  cases hasLimits : s.native.limits with
+  | none => simp [hasLimits] at configured
+  | some limits =>
+    have raw := RuleRunner.Step.gap (rules := gapRules v) s known step mode (Or.inl rfl)
+      (by simpa only [RuleRunner.Rules.permitsNativeGap, hasLimits] using native)
+      (by simpa only [RuleRunner.Rules.permitsDrainGap, hasLimits] using drain)
+    simpa only [captured, RuleRunner.NativeState.captureGap, hasLimits] using raw
+
+private def submittedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
+  (detached merge).fleet with fleet := { (fleet (detached merge)) with
+    finalRequests := put (fleet (detached merge)).finalRequests 4 (some stop) } }
+private def submitted (merge : OpaqueMerge.State) :=
+  captured (detached merge) submitLabel (submittedFleet merge) (offline merge) .agent
+
+private theorem submitWhileOffline (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (detached merge) .agent (.gap (.fleet submitLabel)) (submitted merge) := by
+  let s := detached merge
+  let f := submittedFleet merge
+  have authorized : stop.submittable (world s) := ⟨active, rfl, rfl, rfl, rfl, by intro _ h; cases h⟩
+  have submit : TimedFleet.Step s.fleet .agent submitLabel f :=
+    .base s.fleet .agent (.terminal (.submit 4)) _
+      (.terminal s.fleet.fleet .agent (.submit 4) _
+        (.submit s.fleet.fleet.terminal 4 stop rfl authorized) trivial) trivial trivial
+  have drain : (gapRules v).permitsDrainFleet s submitLabel f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect captured
+      cases kind <;> try cases captured
+      by_cases exactId : id = 4
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have same : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+          subst effect
+          exact ⟨rfl, rfl, active, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+        · change (if decide (0 = i) then _ else none) = some effect at captured
+          simp [Ne.symm exactIssue] at captured
+      · change (if decide (4 = id ∧ _) && _ then _ else none) = some effect at captured
+        simp [Ne.symm exactId] at captured
+    · rintro i ⟨kind, id⟩ committed
+      cases kind <;> cases committed
+  exact offLineFleet v (by decide) rfl rfl rfl submit trivial ⟨trivial, trivial⟩ drain
+
+private def stoppedWorld (merge : OpaqueMerge.State) := (world (submitted merge)).stopFamily key active (.person 0)
+private def stoppedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
+  (submitted merge).fleet with fleet := { (fleet (submitted merge)) with
+    engine := { (fleet (submitted merge)).engine with world := stoppedWorld merge }
+    finalReplies := put (fleet (submitted merge)).finalReplies 4 (some .committed) } }
+private def stopped (merge : OpaqueMerge.State) :=
+  captured (submitted merge) stopLabel (stoppedFleet merge) (offline merge) .dispatch
+
+private theorem stoppedRows (merge : OpaqueMerge.State) (i : IssueId) (x : Issue)
+    (found : (world (submitted merge)).dispatch.issues i = some x) :
+    ∃ row, (stoppedWorld merge).dispatch.issues i = some row ∧ row.modeEpoch = x.modeEpoch ∧ row.stepless = x.stepless := by
+  by_cases same : i = 0
+  · subst i
+    have equal : active = x := Option.some.inj found
+    subst x
+    exact ⟨parked, rfl, rfl, rfl⟩
+  · change put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active) i = some x at found
+    simp [put, same] at found
+
+private theorem stopWhileOffline (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (submitted merge) .dispatch (.gap (.fleet stopLabel)) (stopped merge) := by
+  let s := submitted merge
+  let f := stoppedFleet merge
+  have accepted : TerminalCommit stop (world s) (stoppedWorld merge) :=
+    .stop _ key (.person 0) 0 3 active rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
+  have dispatch : TimedFleet.Step s.fleet .dispatch stopLabel f :=
+    .base s.fleet .dispatch (.terminal (.answer 4)) _
+      (.terminal s.fleet.fleet .dispatch (.answer 4) _
+        (.accept s.fleet.fleet.terminal 4 stop _ rfl rfl accepted) trivial) trivial trivial
+  have drain : (gapRules v).permitsDrainFleet s stopLabel f := by
+    refine ⟨stoppedRows merge, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect captured
+      cases kind <;> cases captured
+    · rintro i ⟨kind, id⟩ committed
+      cases kind <;> try cases committed
+      by_cases exactId : id = 4
+      · subst id
+        have exactIssue : i = 0 := by
+          change decide (0 = i) = true at committed
+          simpa [eq_comm] using committed
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro effect found
+        have same : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+      · simp [NativeDrain.captureCommit, stopLabel, Ne.symm exactId] at committed
+  exact offLineFleet v (by decide) rfl rfl rfl dispatch trivial ⟨trivial, trivial⟩ drain
+
+private def resumedWorld (merge : OpaqueMerge.State) := (stoppedWorld merge).resume 0 parked
+private def resumedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
+  (stopped merge).fleet with fleet := { (fleet (stopped merge)) with
+    engine := { (fleet (stopped merge)).engine with world := resumedWorld merge } } }
+private def resumeCursor (merge : OpaqueMerge.State) := { offline merge with published := 4 }
+def resumed (merge : OpaqueMerge.State) :=
+  captured (stopped merge) resumeLabel (resumedFleet merge) (resumeCursor merge) .dispatch
+
+private theorem resumeWhileOffline (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (stopped merge) .dispatch (.gap (.fleet resumeLabel)) (resumed merge) := by
+  let s := stopped merge
+  let f := resumedFleet merge
+  have actual : TimedFleet.Step s.fleet .dispatch resumeLabel f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.resume _ 0 parked (.person 0) rfl rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  have drain : (gapRules v).permitsDrainFleet s resumeLabel f := by
+    refine ⟨?_, ?_, ?_⟩
+    · intro i row found
+      by_cases same : i = 0
+      · subst i
+        have equal : parked = row := Option.some.inj found
+        subst row
+        exact ⟨_, rfl, rfl, rfl⟩
+      · refine ⟨row, ?_, rfl, rfl⟩
+        change put (stoppedWorld merge).dispatch.issues 0 (some _) i = some row
+        simpa only [put, ite_eq_right same] using found
+    · rintro i ⟨kind, id⟩ effect captured
+      cases kind <;> cases captured
+    · rintro i ⟨kind, id⟩ committed
+      cases kind <;> cases committed
+  exact offLineFleet v (by decide) rfl rfl rfl actual trivial ⟨trivial, trivial⟩ drain
+
+/-- Same real start, disconnect, authorized stop and resume under both
+policies. The old architect is still marked running when the link returns. -/
+theorem trackedStopResumePrefix (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Path (gapRules v) (boot merge) (resumed merge) ∧
+    (world (resumed merge)).daemon.attempts 3 = some awakeAttempt ∧
+    (world (resumed merge)).dispatch.issues 0 = some { parked with row := parked.row.edit .todo false } ∧
+    (resumed merge).gap = some { resumeCursor merge with published := 5 } ∧
+    (resumeCursor merge).observed.issues 0 = some (.in_progress, 0) := by
+  have takesReady : RuleRunner.Step (gapRules v) (sent merge) .daemon (.ingress (.ready 3)) (buffered merge) :=
+    .ingress _ _ rfl
+  exact ⟨.next (.next (.next (.next (.next (.next (trackedLaunchSends merge v) takesReady)
+    (readyConsumes merge v)) (disconnect merge v)) (submitWhileOffline merge v)) (stopWhileOffline merge v))
+    (resumeWhileOffline merge v), rfl, rfl, rfl, rfl⟩
+
+#print axioms trackedStopResumePrefix
+
+end Engine.V7.Proofs.R12b.ReplayTrace
