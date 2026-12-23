@@ -263,16 +263,18 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
-	want := stuckMergeStateReason(behind, classify.MergeWaitsTold)
+	// notice is the notice of the approved head reported in state, with the one check run GitHub
+	// reported there.
+	notice := func(state record.MergeState) string {
+		return "the reviewer approved head " + headOne + " on pull request sjawhar/legion#42, and GitHub reports that head " + string(state) +
+			" rather than one it would merge. GitHub reported on head " + headOne + `: "unit tests" succeeded. ` +
+			"The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, " +
+			"no check or status of it running, every check run it reported there concluded and no review request open"
+	}
+	want := notice(record.MergeStateBehind)
 	told := reviewStuckNotices(t, pool)
 	if len(told) != 1 || told[0].Reason != want {
 		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
-	}
-	for _, phrase := range []string{"GitHub reports that head behind", `"unit tests" succeeded`,
-		"until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
-		if !strings.Contains(told[0].Reason, phrase) {
-			t.Fatalf("the notice reads %q, want it to name %q", told[0].Reason, phrase)
-		}
 	}
 	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
@@ -291,9 +293,7 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	// GitHub answering the same head `draft` is a different finding, and is told once in its turn.
 	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	draft := behind
-	draft.MergeState = record.MergeStateDraft
-	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != stuckMergeStateReason(draft, classify.MergeWaitsTold) {
+	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != notice(record.MergeStateDraft) {
 		t.Fatalf("review-stuck notices %+v, want a second naming draft", again)
 	}
 }
