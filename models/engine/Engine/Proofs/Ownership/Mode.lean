@@ -1,4 +1,5 @@
 import Engine.Contracts
+import Engine.Proofs.Ownership.Release
 
 namespace Engine.V7.Contracts.Ownership
 
@@ -99,7 +100,7 @@ theorem capturedModeFence (r : Runner Original) (input : InputTrace) (n issue : 
   rw [originalPolicy] at valid
   have permits := (valid.captureEdge configured edge).1
   obtain ⟨x, found, active, _, _, _⟩ := (permits.2.2 issue (NativeDrain.address effect) captured).1 effect queued
-  have read := active.resolve_right (by intro impossible; cases impossible)
+  have read := active.resolve_right (by intro impossible; cases impossible.1)
   have still : (r.state (n+1)).native.limits.isSome = true := by rw [valid.keepsLimits]; exact configured
   refine ⟨x, found, ?_, read.2.2.2.1.symm, ?_, ?_⟩
   · simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger, NativeDrain.address] using queued
@@ -123,6 +124,92 @@ private theorem capturedFromQueue (r : Runner Original) (input : InputTrace) (n 
     simp [NativeDrain.State.afterFleet, commit, queued]
   have out : CapturedModeCommit r n issue effect := ⟨⟨e, label, commit⟩, queued, fresh, receipt⟩
   simpa [project, configured] using out
+
+private def AttemptEdge : TimedFleet.Event → Prop
+  | .start .. | .worker .. | .send _ | .connected _ => True
+  | _ => False
+
+private theorem attemptLabel {e : RuleRunner.Event} {event : TimedFleet.Event}
+    (seen : timedEvent e = some event) (kind : AttemptEdge event) :
+    e.capturedFleet = some event := by
+  cases e <;> try exact seen
+  case duties move =>
+    cases move <;> simp [timedEvent, NativeDuties.Event.timedEvent] at seen
+    · cases ‹NativeDuties.Duty› <;> simp at seen
+      subst event; exact False.elim kind
+    all_goals subst event; exact False.elim kind
+  case dutyInput duty attempt =>
+    cases duty <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+    subst event
+    exact False.elim kind
+
+private theorem startQueue {s : NativeDrain.State} {f t : TimedFleet.State}
+    (id : SessionId) (ticket : StartClock) {row : Issue}
+    (known : (NativeDrain.world f).dispatch.issues ticket.key.issue = some row)
+    (fresh : f.starts id = none) (written : t.starts id = some ticket)
+    (author : TimedFleet.Event) (label : author = .start ticket.key id ∨ author = .worker ticket.key id) :
+    NativeDrain.captureQueue s f t author ticket.key.issue (.start, id) =
+      some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
+  rcases label with rfl | rfl <;>
+    change (if decide (id = id ∧ ticket.key.issue = ticket.key.issue ∧ f.starts id = none) &&
+      (t.starts id).any (fun t => decide (t.key = ticket.key)) then
+      ((NativeDrain.world f).dispatch.issues ticket.key.issue).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = _
+  all_goals simp [known, fresh, written]
+
+theorem writtenStartHasStamp (r : Runner Original) (n : Nat) (id : SessionId) (ticket : StartClock)
+    (configured : (r.state n).native.limits.isSome = true)
+    (written : StartWritten r n id ticket)
+    (selected : Seen r n (.start ticket.key id) ∨ Seen r n (.worker ticket.key id)) :
+    ∃ row, (world (r.state n)).dispatch.issues ticket.key.issue = some row ∧
+      ((r.state (n+1)).native.drain.rows ticket.key.issue).effects (.start, id) =
+        some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
+  obtain ⟨row, known, _, _⟩ := startIntentCurrent r n id ticket.key selected
+  obtain ⟨event, label, source⟩ :
+      ∃ e, (r.event n).capturedFleet = some e ∧ (e = .start ticket.key id ∨ e = .worker ticket.key id) := by
+    rcases selected with start | worker
+    · exact ⟨_, attemptLabel start trivial, Or.inl rfl⟩
+    · exact ⟨_, attemptLabel worker trivial, Or.inr rfl⟩
+  have edge := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
+  have moved := (edge.captureEdge configured label).2.1
+  have queue := startQueue id ticket known written.1 written.2.1 event source
+  refine ⟨row, known, ?_⟩
+  rw [moved]
+  simp [NativeDrain.State.afterFleet, queue]
+
+theorem projectedAuthorStamp (r : Runner Original) (input : InputTrace) (n : Nat)
+    (id : SessionId) (ticket : StartClock) (row : Issue)
+    (written : StartWritten r n id ticket) (known : (world (r.state n)).dispatch.issues ticket.key.issue = some row)
+    (unique : ∀ m other, StartWritten r m id other → m = n) :
+    (project r input).attemptMode id = row.modeEpoch := by
+  classical
+  let seeded : Nat → Prop := fun stamp => ∃ m clock x, StartWritten r m id clock ∧
+    (world (r.state m)).dispatch.issues clock.key.issue = some x ∧ x.modeEpoch = stamp
+  have existsStamp : ∃ stamp, seeded stamp := ⟨row.modeEpoch, n, ticket, row, written, known, rfl⟩
+  change (if h : ∃ stamp, seeded stamp then some (Classical.choose h) else none).getD 0 = row.modeEpoch
+  rw [dif_pos existsStamp]
+  obtain ⟨m, other, x, authored, atRow, stamp⟩ := Classical.choose_spec existsStamp
+  have same := unique m other authored
+  subst m
+  have sameTicket := Option.some.inj (authored.2.1.symm.trans written.2.1)
+  subst other
+  have sameRow := Option.some.inj (known.symm.trans atRow)
+  subst x
+  exact stamp.symm
+
+theorem typedCapturedEffect (r : Runner Original) (input : InputTrace) (n issue id : Nat)
+    (kind : OpaqueModeDrain.Kind) (typed : kind = .workDecision ∨ kind = .terminalRequest ∨ kind = .personAsk)
+    (configured : (r.state n).native.limits.isSome = true) (applied : AppliedFleetEffect r n issue id kind)
+    (effect : OpaqueModeDrain.Effect) (address : NativeDrain.address effect = (kind, id))
+    (queued : ((r.state n).native.drain.rows issue).effects (kind, id) = some effect) :
+    (project r input).effectAt n issue effect := by
+  obtain ⟨event, label, consumed⟩ := appliedTypedReceiptHasCapture r n issue id kind typed applied
+  exact capturedFromQueue r input n issue event effect configured label
+    (address.symm ▸ consumed) (address.symm ▸ queued)
+
+#print axioms writtenStartHasStamp
+#print axioms projectedAuthorStamp
+#print axioms typedCapturedEffect
 
 theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue epoch : Nat)
     (mode : OpaqueModeDrain.Mode) (configured : (r.state n).native.limits.isSome = true)
@@ -276,7 +363,7 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     subst issue; subst addr; subst d
     let obligation : OwedRecord := ⟨x.key i, f.now, due⟩
     exact ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, rfl,
-      id, obligation, rfl, fresh, by simp [NativeDrain.writeObligation, NativeDrain.world, put], rfl, deadline⟩
+      id, obligation, rfl, fresh, by simp [NativeDrain.writeObligation, NativeDrain.world, put, obligation], rfl, deadline⟩
 
 theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n issue : Nat)
     (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition)
