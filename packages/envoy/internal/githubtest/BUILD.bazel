@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "githubtest",
@@ -52,5 +52,6 @@ go_library(
 go_test(
     name = "githubtest_test",
     srcs = ["recorder_test.go"],
+    data = glob(["testdata/**"]),
     embed = [":githubtest"],
 )
