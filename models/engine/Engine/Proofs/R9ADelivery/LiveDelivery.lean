@@ -118,6 +118,25 @@ theorem workDutyClockPersists (r : Runner Original) (n m : Nat) (key : Escalatio
 
 #print axioms workDutyClockPersists
 
+/-- A permitted wait retains the work clock. A matching answer uses
+the wake certificate, and recurring opportunities use the exact reader's
+delivery service, not an assumed response from the architect. -/
+theorem workWaitDeliveryDebt (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    (n : Nat) (key : EscalationKey) (id : Nat) (opened : DutyOpen (r.state n) key (.work id)) :
+    WaitDeliveryDebt r (project r input) n key (.work id) := by
+  refine ⟨fun m later _ => workDutyClockPersists r n m key id opened later, ?_, ?_⟩
+  · intro m _ ask _ waiting answered
+    rcases wake m key ask waiting answered with ended | service
+    · exact Or.inl ended
+    · exact Or.inr fun available => by
+        obtain ⟨when, later, exactWake, _⟩ := service available
+        exact ⟨when, later, exactWake⟩
+  · intro m _ attempt recurring
+    exact R9A.recurringDeliveryOpportunitySettles r input boot daemon m key (.work id) attempt recurring
+
+#print axioms workWaitDeliveryDebt
+
 private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : Boots r) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) {h m : Nat} (later : h ≤ m)
     {key : EscalationKey} {duty : DutyId} {attempt : SessionId}
