@@ -4958,10 +4958,37 @@ private theorem paddedTicketStaysOwed (merge : OpaqueMerge.State) (n : Nat) (lat
       · exact (neverChoseSendOrCancel merge (releaseSampleIndex k)).2 i cancelled
       · cases cancelled
 
+private theorem paddedSendAvailability (merge : OpaqueMerge.State) :
+    let r := mutantRepeatedRun merge
+    JointLaunchAvailability r (project r (repeatedInputs false)) (.send 3 ticket) := by
+  dsimp only
+  intro first recurrent k later
+  have beyond : first ≤ max k 13 := Nat.le_trans later (Nat.le_max_left ..)
+  obtain ⟨m, after, offered⟩ := recurrent (max k 13) beyond
+  have past := Nat.le_trans (Nat.le_max_right k 13) after
+  let j := m - 13
+  have index : m = 13 + j := by dsimp [j]; omega
+  have atTail := mutantPaddedState merge j
+  let sample := releaseSampleIndex j
+  let s := (repeatedRun merge).state sample
+  refine ⟨m, Nat.le_trans (Nat.le_max_left ..) after, offered, ?_, ?_⟩
+  · intro cursor tracked
+    rw [index, atTail] at tracked
+    have missing : s.gap = none := congrArg (fun x => x.2.1) (roundTransport merge sample)
+    rw [missing] at tracked
+    cases tracked
+  · rw [index, atTail]
+    have empty : s.native.drain.control key.issue = none :=
+      congrArg (fun control => control key.issue) (recurringDrainControl merge sample)
+    change (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed
+    unfold NativeDrain.State.ledger
+    rw [empty]
+    cases (NativeDrain.world s.fleet).dispatch.issues key.issue <;> (intro impossible; cases impossible)
+
 private theorem mutantRepeatedRefutes (merge : OpaqueMerge.State) :
     ¬ ReleaseProgress (mutantRepeatedRun merge) (project (mutantRepeatedRun merge) (repeatedInputs false)) :=
   undrainedTicketBreaksReleaseProgress (n := 11) (episode := 1) (id := 3) (ticket := ticket)
-    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (paddedTicketStaysOwed merge 12 (by decide)).2
+    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (paddedTicketStaysOwed merge 12 (by decide)).2 (paddedSendAvailability merge)
     ⟨13, by decide, (by intro impossible; cases impossible), fun n after _ =>
       paddedTicketStaysOwed merge n (by omega)⟩
 
