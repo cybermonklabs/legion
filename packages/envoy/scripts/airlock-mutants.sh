@@ -123,8 +123,9 @@ POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
 # The packages, each a directory of packages/envoy, whose testdata/mutants hold the nats-*.patch
-# mutants. airlock-mutants-apply.test.sh holds the same list, and its Bazel data holds the all_files
-# of each package that holds a patch or a file one changes.
+# mutants. airlock-mutants-apply.test.sh holds this list without infra/routes, where only
+# airlock-mutants.test.sh's fixture tree holds patches, and its Bazel data holds the all_files of
+# each package that holds a patch or a file one changes.
 NATS_MUTANT_PACKAGES=(
 	natsgrant
 	natslayout

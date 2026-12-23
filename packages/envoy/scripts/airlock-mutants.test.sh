@@ -62,7 +62,8 @@
 #     the run exits 1;
 #   - a header with no `# package:` line, a package that names no test, a line of another form (a
 #     misspelt `# must fail:`, or a first line that names another patch) or two patches of one name
-#     is refused before anything runs, and the run exits 2, as for an invalid baseline deadline;
+#     is refused before anything runs, and the run exits 2, as for an invalid baseline deadline; the
+#     refusal of a line of another form names the patch and that line;
 #   - a run while another process holds $TMPDIR/airlock-mutants.lock exits 2 naming that lock,
 #     before it builds or runs anything, and leaves the trees under $TMPDIR/airlock-mutants as they
 #     were; a run with no flock on PATH exits 2 naming flock;
@@ -476,6 +477,25 @@ check_log() { # <label> <log file> <want log>
 check_runs() { # <label> <want run log>
 	check_log "$1" "$FIXTURE_RUNS" "$2"
 }
+# refused passes when the run exits <want exit> and one line of the script's own, the lines that
+# begin `airlock-mutants: `, names each identifier: a shell's own `flock: command not found` names
+# flock too.
+refused() { # <label> <want exit> <run's output> <run's exit> <identifier>...
+	local line id named=false
+	while [[ "$named" == false ]] && IFS= read -r line; do
+		[[ "$line" == "airlock-mutants: "* ]] || continue
+		named=true
+		for id in "${@:5}"; do
+			[[ "$line" == *"$id"* ]] || named=false
+		done
+	done <<<"$3"
+	if [[ "$4" == "$2" && "$named" == true ]]; then
+		printf 'PASS: %s\n' "$1"
+	else
+		printf 'FAIL: %s — exit %s (want %s, and a line airlock-mutants: naming %s); output:\n%s\n' "$1" "$4" "$2" "${*:5}" "$3"
+		failures=$((failures + 1))
+	fi
+}
 run() { # <database url, or "" for none> <args...>
 	local url="$1"
 	shift
@@ -608,12 +628,12 @@ out="$(AIRLOCK_MUTANT_BASELINE_TIMEOUT=soon run "" nats-fixture-caught)"
 check "an invalid baseline deadline exits 2" 2 "invalid AIRLOCK_MUTANT_BASELINE_TIMEOUT soon" "$out" $?
 
 out="$(run "" nats-fixture-misspelt-line)"
-check "a nats-* mutant whose header holds a line of another form is refused" 2 \
-	"airlock-mutants: nats-fixture-misspelt-line: invalid header line '# must-fail: TestNatsHole'" "$out" $?
+refused "a nats-* mutant whose header holds a line of another form is refused, naming the patch and that line" 2 \
+	"$out" $? nats-fixture-misspelt-line '# must-fail: TestNatsHole'
 
 out="$(run "" nats-fixture-other-title)"
-check "a nats-* mutant whose first line names another patch is refused" 2 \
-	"airlock-mutants: nats-fixture-other-title: invalid header line '# nats-fixture-caught: the title of another patch.'" "$out" $?
+refused "a nats-* mutant whose first line names another patch is refused, naming the patch and that line" 2 \
+	"$out" $? nats-fixture-other-title '# nats-fixture-caught: the title of another patch.'
 
 : >"$FIXTURE_BUILDS"
 : >"$FIXTURE_NATS_RUNS"
@@ -624,8 +644,8 @@ flock -n "$held"
 out="$(run "" nats-fixture-caught)"
 status=$?
 exec {held}>&-
-check "a nats-* run while another holds the lock exits 2, naming the lock" 2 \
-	"airlock-mutants: another run holds $work/airlock-mutants.lock" "$out" $status
+refused "a nats-* run while another holds the lock exits 2, naming the lock" 2 "$out" $status \
+	"$work/airlock-mutants.lock"
 check_log "a nats-* run while another holds the lock builds nothing" "$FIXTURE_BUILDS" ""
 check_log "a nats-* run while another holds the lock runs no test" "$FIXTURE_NATS_RUNS" ""
 kept=0
@@ -641,7 +661,7 @@ for tool in dirname timeout diff patch git; do
 	fi
 done
 out="$(env -u BROKER_TEST_DATABASE_URL PATH="$work/bin:$work/no-flock" TMPDIR="$work" "$BASH" "$envoy/scripts/airlock-mutants.sh" nats-fixture-caught 2>&1)"
-check "a nats-* run with no flock on PATH exits 2, naming flock" 2 "airlock-mutants: flock is not on PATH" "$out" $?
+refused "a nats-* run with no flock on PATH exits 2, naming flock" 2 "$out" $? flock
 
 : >"$FIXTURE_BUILDS"
 out="$(run "" nats-fixture-two-packages)"

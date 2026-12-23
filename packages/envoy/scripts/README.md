@@ -1427,7 +1427,8 @@ runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch
 this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
-those four directories and of the `NATS_MUTANT_PACKAGES` packages still applies to the tree
+those four directories and of the packages of `NATS_MUTANT_PACKAGES` without `infra/routes`,
+where only `airlock-mutants.test.sh`'s fixture tree holds patches, still applies to the tree
 (`git apply --check -p1`, which writes nothing), so a change to the code a patch mutates cannot
 leave the patch stale unseen. In a `NATS_MUTANT_PACKAGES` package's `testdata/mutants`, every
 file but `.keep` must be a `nats-*.patch`, since the runner finds no other there. It holds its
@@ -1435,8 +1436,10 @@ check to a fixture tree first. It needs
 no database, model or Lean, and the `test-x86_64` legs run it as `airlock_mutants_apply_test`,
 whose data holds the `all_files` of each package that holds a patch, or a file a patch changes or
 adds (a `+++ b/` path of a patch): `git apply --check` reads each file a patch changes, and
-refuses a file it adds that is already there. It exits 0 when every patch applies, 1 naming each
-one that does not or is refused, and 3 when it found no patch.
+refuses a file it adds that is already there. Each of those `testdata/mutants` directories must be
+in the tree, and it exits 1 naming each that is not: under Bazel, a package whose `all_files` the
+data leaves out. It exits 0 when every patch applies, 1 naming each one that does not or is
+refused, and 3 when it found no patch.
 
 ## listener-deploy-probe.sh
 
