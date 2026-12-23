@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7401
 package api
 
 import (
@@ -20,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
-// `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
-// reads them), and each pull request of that repository whose head the commit is or was
-// (pullRequests). The settler chooses the checks: a check whose `ci_repo` names another repository
-// is no check of this subject's CI (R3).
 type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
@@ -34,11 +30,6 @@ type checkStateHead struct {
 	resultStore  *store.Pool
 }
 
-// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
-// current head's applicability branch, even for a former head. Its rowRepo is where
-// the pull request is stored: the parent's repository for a pull request learned
-// through its fork, otherwise the subject's repository. isFormer is per pull request
-// because a commit can be the former head of one and the current head of another.
 type checkStatePullRequest struct {
 	number   int
 	branch   string
@@ -46,17 +37,11 @@ type checkStatePullRequest struct {
 	rowRepo  string
 }
 
-// checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
-// results route writes one (ciAnswerOf, ciUnconcluded), and result, the result its run derived,
-// nil unless the run passed or failed there. The derived result counts at the subject's commit as
-// the results route's does (deriveCIResults), and its role is ciResultRole, so a pass is a yes of
-// the role `ci`.
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult
 }
 
-// ciExpiry keeps a deadline for each stored row, even when two rows share one CI record.
 type ciExpiry struct {
 	byPR map[checkStatePRRow]prExpiry
 }
@@ -66,10 +51,6 @@ type checkStatePRRow struct {
 	number int
 }
 
-// prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
-// when the first of its keys does, and latest, when the last does, both zero where the bucket has
-// no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey says whether it holds more than one key; isFormer is specific to the stored row.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
@@ -221,7 +202,6 @@ type listenerCIJob struct {
 	problem string
 }
 
-// The bucket collapses App identities by job name, so a foreign or unknown App cannot prove absence.
 func (b headCIRecords) job(name string, ignoreRun bool) listenerCIJob {
 	if b.problem != "" {
 		return listenerCIJob{problem: b.problem}
@@ -278,8 +258,6 @@ func (b headCIRecords) job(name string, ignoreRun bool) listenerCIJob {
 	return result
 }
 
-// The window may remember a later neutral run that does not appear in the bucket. Only
-// a skipped observation of the same Actions run in the verified bucket explains its pass.
 func (b headCIRecords) verifiesSkip(name string, id uint64) bool {
 	if id == 0 || !b.settled || b.problem != "" {
 		return false
@@ -330,26 +308,17 @@ func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.Newest
 func settledCIAnswer(check displaymodel.CheckBlock, name string, at delivery.NewestHead, run *ciRun, words lineWords) checkStateCI {
 	ci, result := ciAnswerOf(check, name, at, run, false, words)
 	if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-		// The event has a closed set of cases. Every unlisted failure still fails.
 		ci.Case = ciCaseFailure
 	}
 	return checkStateCI{ci: ci, result: result}
 }
 
-// ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,
-// one cicase.Ended does not take: GitHub's own failure.
 const ciCaseFailure = string(cievidence.ConclusionFailure)
 
-// ciReadSettles reports whether a settle whose read of CI answered err (checkStatesCIAt) settles
-// the marks it read: where the read answered, and where a record overflowed, which no read mends
-// (cistore.ErrRecordOverflowed). Any other failure is a read a later settle may mend, so the
-// settle marks the issue again for a retry.
 func ciReadSettles(err error) bool {
 	return err == nil || errors.Is(err, cistore.ErrRecordOverflowed)
 }
 
-// recordedStart is a run's start as the CI record holds it: started, its StartedAt, where that
-// reads, and else observed, the time the record observed the run, which is never before its start.
 func recordedStart(started string, observed time.Time) time.Time {
 	if at, err := time.Parse(time.RFC3339, started); err == nil {
 		return at

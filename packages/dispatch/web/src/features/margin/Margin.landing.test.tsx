@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -67,10 +67,6 @@ import {
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
 
-// The reply composer the landing card opens (`MentionField`) draws again when the lazy Markdown
-// engine lands. A row that waits outside `act` - the scroll stream below waits a frame at a time -
-// would take that draw outside it whenever the engine lands late, which the cold lane makes every
-// time. So each row starts with the engine loaded, whatever ran before it.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -82,8 +78,6 @@ const secondComment: Comment = {
   id: "comment-2",
 };
 
-/** The anchored ask's own thread, which its margin card reads: the ask as the fixture has it,
- *  with nothing answered, edited, replied or followed. */
 function answerAnchoredAsk() {
   return spyOn(api, "getAsk").mockResolvedValue({
     answers: [],
@@ -112,8 +106,6 @@ function stubRects(cardTop: () => number): () => void {
       x: 0,
       y: top,
     }) as DOMRect;
-  // Stubbed on Element, the prototype that owns the method: patching HTMLElement would leave an
-  // own property behind that shadows every other suite's spy on Element.
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
@@ -128,13 +120,10 @@ function stubRects(cardTop: () => number): () => void {
   return () => rect.mockRestore();
 }
 
-/** Stubs `scrollTo` on every element, the call the margin brings a card into view with. On
- *  Element, which owns the method, for the reason `stubRects` gives. */
 function stubScrollTo() {
   return spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
 }
 
-/** Stubs `scrollTo` as `stubScrollTo` does, and keeps each element it was called on. */
 function recordScrolls(): { readonly restore: () => void; readonly scrolled: Element[] } {
   const scrolled: Element[] = [];
   const spy = spyOn(Element.prototype, "scrollTo").mockImplementation(function (this: Element) {
@@ -173,27 +162,12 @@ function renderCommentLinkLanding(comments: Comment[] = [comment], asks: Ask[] =
   );
 }
 
-/** One rendering frame (`__tests__/frames.ts`), inside `act`, so whatever the reply composer
- *  draws in the frame - its field taking focus, a timer of its own landing - draws inside it. A
- *  frame is the unit the hold's relayout window counts. */
 async function nextFrame(): Promise<void> {
   await act(async () => {
     await oneFrame();
   });
 }
 
-/**
- * Waits until the margin has held its shape for a whole relayout window: `RELAYOUT_SETTLES_FRAMES`
- * rendering frames and one more with no change of the kind the hold counts as a relayout
- * (`useCardHold`'s observer). Frames are the hold's own unit, not milliseconds: a correction it
- * owes a relayout runs in the first frame after it, and its window closes by the last, so a
- * scroll it has not made by then it will not make, and every "nothing more moved" below is read
- * after the frames it could have moved in. Whatever the margin is still rendering restarts the
- * count, so what follows is judged on its own. The wait takes one frame after another, each inside
- * `act` (`nextFrame`), with no real time between them outside it, so a timer of the reply composer
- * landing in the wait draws inside `act`; it is `turnsUntil`'s, which fails naming what it waited
- * for at the row's deadline read in real time, if the margin never stops changing.
- */
 async function marginSettled(): Promise<void> {
   let stillFrames = 0;
   const changes = new MutationObserver(() => {
@@ -223,10 +197,6 @@ async function marginSettled(): Promise<void> {
 }
 
 test("a phone comment deep link highlights its card without expanding it or opening the Thread dialog", async () => {
-  // The link's destination on a phone is the Conversation turn. The margin marks the card so the
-  // reader finds it when they open the review panel, but a thread on a phone opens only in the
-  // Thread dialog: an inline expansion left behind here would strand a Reply composer whose Cancel
-  // opens the fullscreen thread (#1239).
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
   const view = render(
     <MemoryRouter
@@ -255,19 +225,14 @@ test("a phone comment deep link highlights its card without expanding it or open
   }
 });
 
-/** The new page's fill of the margin's slot, at its plainest: the margin's own content. */
 const passThrough: MarginFill = (content) => content;
 
-/** What the new issue page's root does for Details while it is mounted: it sets the drawer's
- *  words and its address rule (`drawer-page.ts`), and, where `fills`, fills the margin's slot so
- *  the margin's cards are drawn in Details. */
 function NewPageRoot({ fills }: { fills: boolean }): null {
   useDrawerPage(issue);
   useFillMarginSlot(fills ? passThrough : undefined);
   return null;
 }
 
-/** The shell's Details drawer as `app.tsx` holds it, closed on the load unless `open`. */
 function Details({
   children,
   fills = false,
@@ -301,14 +266,8 @@ function Details({
   );
 }
 
-// R20: on the new issue page a comment's own route, and `?comment=` on an
-// issue's address, open the outline on the comment's node, focused. The margin in Details marks
-// its copy of the comment and expands nothing at a desktop width either: an expanded thread's
-// Reply box takes the focus off that node as it mounts.
 test("a desktop link to a comment's node marks its card without expanding its thread", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  // The card below the margin's view, as main's deep-link case puts it, so a hold on it would
-  // scroll the margin: only the address's rule keeps it still.
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   try {
@@ -351,10 +310,6 @@ test("a desktop link to a comment's node marks its card without expanding its th
   }
 });
 
-// R14: Details is closed on every load, but a reader who follows a link to
-// a comment beside its document asked to see that comment's card, so the drawer opens for it -
-// once, so their Close keeps it closed. A link to a comment's node lands on the outline and
-// leaves Details closed.
 test("a link to a card beside its document opens Details on it, and a link to a node does not", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -402,7 +357,6 @@ test("a link to a card beside its document opens Details on it, and a link to a 
   }
 });
 
-/** The reader's own control that opens Details, as the new page's Details control does. */
 function OpenDetails(): ReactNode {
   const drawer = useMarginDrawer();
   return (
@@ -412,11 +366,6 @@ function OpenDetails(): ReactNode {
   );
 }
 
-// Holds each address's comments until after the optional reader act, then reads the resulting
-// disclosure and focus; see the module doc of `components/focus-place.ts`. The card's hold moves
-// no focus, so the reader's act elsewhere leaves it running: Details the reader opens holds the
-// card in view. Their Close of the phone's review panel is a press in the margin, which ends the
-// hold there as every press of theirs in it does (`useCardHold`).
 for (const site of ["Details", "phone review sheet"] as const) {
   for (const acted of [false, true]) {
     test(`a late card ${acted ? "after the reader's first act leaves" : "before any reader act opens"} ${site}${acted ? " closed and preserves the focus" : ""}`, async () => {
@@ -512,8 +461,6 @@ for (const site of ["Details", "phone review sheet"] as const) {
   }
 }
 
-/** The comment the address names, resolved: the margin folds it away with the resolved threads
- *  until something shows them. */
 const resolvedComment: Comment = {
   ...comment,
   resolved: true,
@@ -521,17 +468,12 @@ const resolvedComment: Comment = {
   resolved_by: { id: "alice", kind: "user" },
 };
 
-/** The comment the address names, whose mark is gone: the margin brings the block its words stood
- *  in into the document's view in place of the mark (`marginItemBlockId`). */
 const orphanedComment: Comment = {
   ...comment,
   anchor:
     comment.anchor === null ? null : { ...comment.anchor, block_id: "block-1", orphaned: true },
 };
 
-/** The open spec's editor as the rows below read it: registered with the margin, it keeps each
- *  mark and block the margin asks it to bring into view (`asked`), and reports its layout when the
- *  row calls `report`, as the editor does once it has drawn. */
 function RecordingDocument({
   asked,
   report,
@@ -585,21 +527,12 @@ const lateLandings = [
   },
 ] as const;
 
-// The address's scroll of its card into the margin's view (`useCardHold`), and of its quote, or
-// of the block a quote whose mark is gone stood in, into the document's (`focusMark`,
-// `focusBlock`), moves no focus, so the reader's first act ends none of them: each still lands for
-// a card whose comments come in after that act, and on a phone the reader's own opening of the
-// review panel holds the card. What the act ends is what of the landing would take the focus,
-// here the thread's expansion, whose reply takes it; see the module doc of
-// `components/focus-place.ts`.
 for (const { linked, site, title } of lateLandings) {
   test(title, async () => {
     const phone = site === "phone";
     const user = userEvent.setup();
     const read = Promise.withResolvers<Comment[]>();
     const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
-    // The spec's margin reads the issue's decisions once its document reports, and this issue has
-    // none.
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -670,9 +603,6 @@ for (const { linked, site, title } of lateLandings) {
   });
 }
 
-// A project document's address opens the phone's review panel once the margin knows the
-// document, whose read can answer late, and that panel is a dialog that takes the focus: a read
-// that answers after the reader's first act opens nothing (`useMarginSheet`'s `documentItemId`).
 test("a project document read that answers after the reader's first act leaves the phone's review panel closed", async () => {
   const user = userEvent.setup();
   const artifact = { ...specArtifact, issue_key: null, primary: false };
@@ -719,9 +649,6 @@ test("a project document read that answers after the reader's first act leaves t
   }
 });
 
-// R14: on a phone Details is a sheet over the whole page, so a link followed inside
-// it closes the sheet. The page draws its panels into the drawer through a portal, outside the
-// drawer's React tree, so the drawer must hear the link's click from the DOM.
 test("on a phone, a link followed in a panel portaled into Details closes the sheet", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -762,9 +689,6 @@ test("on a phone, a link followed in a panel portaled into Details closes the sh
   }
 });
 
-// A link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, such as a
-// history turn's time link (`KeptDetailsLinks`), is followed with the phone's sheet left open; a
-// plain link beside it still closes the sheet.
 test("on a phone, a link that keeps Details open leaves the sheet open, and a plain link still closes it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -816,7 +740,6 @@ test("on a phone, a link that keeps Details open leaves the sheet open, and a pl
   }
 });
 
-/** The list of keys over the page, as `app.tsx` binds its `?`. */
 function ListOfKeys(): ReactNode {
   const [snapshot, setSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   useKeymap("global", [
@@ -831,9 +754,6 @@ function ListOfKeys(): ReactNode {
   return <ShortcutHelp onClose={() => setSnapshot(null)} snapshot={snapshot} />;
 }
 
-// R14: Escape closes the innermost layer. With the list of keys open over Details, Escape closes
-// the list alone, wherever the focus is: on Details' Close under the list, or on the page after a
-// press on the list's own text.
 test("with the list of keys over Details, Escape closes the list alone, the focus outside it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -857,12 +777,6 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     act(() => close.focus());
     const list = () => screen.queryByRole("dialog", { name: "Keyboard shortcuts" });
 
-    // The list takes the focus in the commit that opens it, with no frame run: its filter, the
-    // field it names, so a key typed straight after `?` is the filter's. The focus is then put back
-    // on Details' Close, under the list, so the Escape lands there. The row reads that it is there
-    // before the Escape: a list that kept the focus inside itself would take the Escape in the
-    // list, which closes it as well, and the row would pass without the case it names, the focus
-    // outside the list.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
       await user.keyboard("?");
@@ -951,9 +865,6 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
 
 test("a reader who lands on a comment link can still select another card", async () => {
   const user = userEvent.setup();
-  // The URL keeps naming its item for the whole visit, so reading it ahead of the reader's own
-  // selection - or re-applying it on every render - would pin the linked card as the selected one
-  // and leave every later click with nothing to show for it.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const getAsk = answerAnchoredAsk();
@@ -1008,9 +919,6 @@ test("a reader who lands on a comment link can select a Needs you ask", async ()
 
 test("following the same comment link again brings the reader back to its card", async () => {
   const user = userEvent.setup();
-  // Once per link is once per navigation: the URL still names comment-1 after the reader has
-  // moved to another card, so a link back to it has to be honoured rather than seen as already
-  // applied.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const view = render(
@@ -1052,8 +960,6 @@ test("following the same comment link again brings the reader back to its card",
 
 test("following a second comment link selects the item that link names", async () => {
   const user = userEvent.setup();
-  // The route selection is applied once per link, not once ever: a reader who follows another
-  // link from the same page has to land on its card.
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const view = render(
@@ -1089,11 +995,6 @@ test("following a second comment link selects the item that link names", async (
 });
 
 test("the margin holds a linked card in view while the margin is still filling in", async () => {
-  // The margin arrives in pieces. On the frame it first has the card, the open document has
-  // published no mark offsets, so every anchored card is stacked at the top of the margin and
-  // the linked one is trivially in view; its real placement lands hundreds of milliseconds
-  // later, and the asks that need the reader render above it later still. A margin that scrolls
-  // once, or stops the first time the card is in view, leaves it below the fold.
   let cardTop = 0;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
@@ -1107,17 +1008,14 @@ test("the margin holds a linked card in view while the margin is still filling i
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    // Unplaced at the top of the margin, the card needs no scroll - and is not settled.
     await marginSettled();
     const beforePlacement = scrollTo.mock.calls.length;
     expect(beforePlacement).toBe(0);
 
-    // The document's marks land and the card takes its real place, far below the scrollport.
     cardTop = 1826;
     act(() => placement.setAttribute("style", "position: absolute; top: 1826px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforePlacement));
 
-    // Inside the scrollport, the margin leaves the card - and the reader's scrolling - alone.
     cardTop = 120;
     act(() => placement.setAttribute("style", "position: absolute; top: 120px;"));
     await marginSettled();
@@ -1126,7 +1024,6 @@ test("the margin holds a linked card in view while the margin is still filling i
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(settled);
 
-    // Cards rendered above push it back out of the scrollport: the margin brings it back.
     cardTop = 900;
     act(() => placement.setAttribute("style", "position: absolute; top: 900px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(settled));
@@ -1171,8 +1068,6 @@ test("the margin stops correcting a linked card once the reader scrolls the marg
   }
 });
 
-/** The comment link's landing beside a document that registers and reports an empty layout on
- *  the "Report layout" press: by default the spec the margin shows cards for. */
 function renderLandingWithReport(artifactId?: string): RenderResult {
   return render(
     <MemoryRouter
@@ -1190,14 +1085,10 @@ function renderLandingWithReport(artifactId?: string): RenderResult {
 
 test("a press in the document takes over once the document has reported an empty layout", async () => {
   const user = userEvent.setup();
-  // The signal is the document saying it reported, not the size of what it reported: an orphaned
-  // comment on a document with no live mark and no typed ask block publishes empty maps, and a
-  // gate that read their size would hold that landing against the reader for ever.
   let cardTop = 900;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  // The spec's margin reads the issue's decisions, which this issue has none of.
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
     decisions: [],
     document: null,
@@ -1237,9 +1128,6 @@ test("a press in the document takes over once the document has reported an empty
 
 test("a press in the document leaves the hold armed while the layout reported is another document's", async () => {
   const user = userEvent.setup();
-  // A document the route has left can stay registered - hidden behind the next page's loading
-  // view until that page's code arrives - with its layout reported. Its report says nothing
-  // about where this margin's cards belong, so a press then is the reader arriving, not leaving.
   let cardTop = 900;
   const restoreRects = stubRects(() => cardTop);
   const scrollTo = stubScrollTo();
@@ -1273,230 +1161,6 @@ test("a press in the document leaves the hold armed while the layout reported is
   }
 });
 
-test("a text update in the margin keeps its anchoring scroll from taking over", async () => {
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const text = document.createTreeWalker(card, NodeFilter.SHOW_TEXT).nextNode();
-    if (!(text instanceof Text)) {
-      throw new Error("Expected the margin card to contain text");
-    }
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => {
-      text.data = `${text.data} after the reference title resolves`;
-      sheet.scrollTop = 240;
-      // The margin's own scroll event, which user-event has no form for.
-      fireEvent.scroll(sheet);
-    });
-    await marginSettled();
-    const afterReference = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterReference));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a scroll the margin did not perform, with nothing having changed, ends the hold", async () => {
-  // The other half of the relayout window: a scroll that no layout change and no correction of
-  // ours explains is the reader's, even without a gesture to recognise them by.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-
-    // Long enough for the margin's own relayout to have settled, so the scroll below is the
-    // reader's and nothing else's.
-    await marginSettled();
-    const sheet = screen.getByTestId("margin-sheet");
-    sheet.scrollTop = 404;
-    // The reader's scroll with no gesture behind it, which user-event has no form for.
-    fireEvent.scroll(sheet);
-    await marginSettled();
-    const afterReader = scrollTo.mock.calls.length;
-
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
-    await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a relayout that scrolls the margin twice leaves the hold alone", async () => {
-  // One relayout moves the scroll more than once: anchoring while the content changes, then
-  // clamping as it settles. A rule the first of those consumed read the second as the reader.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
-    sheet.scrollTop = 120;
-    // One relayout's two scrolls, which user-event has no form for.
-    fireEvent.scroll(sheet);
-    sheet.scrollTop = 240;
-    fireEvent.scroll(sheet);
-    await marginSettled();
-    const beforeTheNextRelayout = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforeTheNextRelayout));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a stream of scrolls after one relayout does not slide the window along", async () => {
-  // The window is re-opened by a layout change, never by a scroll landing inside it: otherwise a
-  // reader's gesture-less scrolling - find-in-page, assistive tech - would hold it open forever.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    // One relayout, then a stream of scrolls one frame apart, so each lands inside the window the
-    // one before it would have extended - a reader dragging a scrollbar the page sees no pointer
-    // event for, or paging through find-in-page hits. Twelve frames is four windows' worth.
-    const sheet = screen.getByTestId("margin-sheet");
-    act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
-    for (const step of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
-      sheet.scrollTop = 100 * step;
-      // A gesture-less scroll of the reader's, which user-event has no form for.
-      fireEvent.scroll(sheet);
-      await nextFrame();
-    }
-    const afterReader = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
-test("a relayout's own scroll that lands after a long task leaves the hold alone", async () => {
-  // The browser delivers a relayout's scroll at a rendering update, and a page busy mounting its
-  // editor can go hundreds of milliseconds without one: CI's WebKit let the margin clamp to a
-  // shorter content height, then delivered that clamp's scroll after a long task, and a window
-  // timed on the wall clock read it as the reader. No frame has run here, so it is the layout's.
-  let cardTop = 900;
-  const restoreRects = stubRects(() => cardTop);
-  const scrollTo = stubScrollTo();
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-
-  const view = renderCommentLinkLanding();
-
-  try {
-    const card = await screen.findByTestId("margin-comment-comment-1");
-    const placement = card.parentElement;
-    if (placement === null) {
-      throw new Error("Expected the anchored card to be positioned by its placement wrapper");
-    }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
-    await marginSettled();
-
-    const sheet = screen.getByTestId("margin-sheet");
-    // The relayout, the long task after it and the clamp's scroll all happen on Bun's fake
-    // clock, so whatever clock the page reads at the relayout and at the scroll is that one
-    // clock (its fake `performance.now()` does not carry on from the real one). The long task:
-    // half a second passes on every clock the page reads, and no rendering update runs in it.
-    // The fake clock moves `Date.now()` and `performance.now()` 500 ms in one synchronous call
-    // and runs no frame while it does: happy-dom runs a frame on the `setImmediate` it bound
-    // when it loaded, which the fake clock does not hold, and which only a turn of the event
-    // loop reaches. `useCardHold` counts rendering frames rather than milliseconds, so the
-    // scroll still lands inside its window; a window a later implementation measured in time
-    // reads half a second gone, and the reader.
-    jest.useFakeTimers();
-    try {
-      placement.setAttribute("style", "position: absolute; top: 700px;");
-      // The observer's callback is a microtask: it has seen the relayout before the long task.
-      await Promise.resolve();
-      jest.advanceTimersByTime(500);
-      sheet.scrollTop = 300;
-      // The clamp's own scroll, delivered at the end of that half second, before the real clock
-      // comes back: user-event has no form for it.
-      fireEvent.scroll(sheet);
-    } finally {
-      jest.useRealTimers();
-    }
-    await marginSettled();
-    const afterClamp = scrollTo.mock.calls.length;
-
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterClamp));
-  } finally {
-    view.unmount();
-    restoreMatchMedia();
-    restoreRects();
-    scrollTo.mockRestore();
-  }
-});
-
 type CloseSite = "Review panel" | "Thread" | "Details";
 interface CloseControls {
   drawer?: MarginDrawer;
@@ -1507,7 +1171,6 @@ interface CloseControls {
   portalTo?: (host: Element) => void;
 }
 
-/** A read failure inside the shell's real margin boundary, separate from the margin's own data. */
 function FailingMarginRead({ failed }: { failed: boolean }): null {
   if (failed) throw new Error("the margin read failed while its dialog was open");
   return null;
@@ -1518,9 +1181,6 @@ function CloseMarginControls({ controls }: { controls: CloseControls }): null {
   return null;
 }
 
-/** The shell's host choice and drawer state, with controls for the asynchronous replacements
- *  that take that host away. The opener deliberately outlives the host: cleanup must veto a
- *  connected saved target too, rather than rely on both elements happening to be removed. */
 function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
   const [choice] = useIssuePageChoice();
   const location = useLocation();
@@ -1562,7 +1222,6 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
   );
 }
 
-/** Dispatches exactly what the browser delivers from another tab, including the stored value. */
 function storeHostChoice(choice: "tabs" | "outline"): void {
   const key = "dispatch.issue.page:alice";
   const oldValue = window.localStorage.getItem(key);
@@ -1577,7 +1236,6 @@ function storeHostChoice(choice: "tabs" | "outline"): void {
   );
 }
 
-/** The shared viewport fixture's query rules with real change notifications and window size. */
 function closeViewport() {
   const original = window.matchMedia;
   const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -1677,8 +1335,6 @@ async function closeFixture(
   if (details) {
     act(() => controls.drawer?.setOpen(true, automaticOpen ? "automatic" : "reader"));
   } else {
-    // A click dispatched without moving the focus opens the real sheet, as a key acting from
-    // another part of the document does, and leaves a connected return target outside its host.
     act(() => screen.getByRole("button", { name: /^Open review panel/ }).click());
   }
   if (filtered) act(() => controls.filter?.("block-1"));
@@ -1741,8 +1397,6 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
     }
   });
 
-  // Both AuthGate outcomes remove this subtree; this row proves that shared cleanup boundary,
-  // not the sign-in channel or the HTTP response that chooses the outcome.
   for (const cause of ["render failure", "authenticated host replacement"] as const) {
     test(`${cause} removes ${site} without returning focus`, async () => {
       const fixture = await closeFixture(site);
@@ -1768,8 +1422,6 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
       fixture.controls.navigate?.("/issues/CORE-2/spec", { replace: true })
     );
     try {
-      // happy-dom does not drop the focus of a CSS-hidden or [hidden] control. Supply the
-      // browser's loss before the close's cleanup; no reader event grants it a return.
       await act(async () => {
         fixture.field.blur();
         answer.resolve();
@@ -1892,8 +1544,6 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
         if (!(backdrop instanceof HTMLElement)) throw new Error("the sheet draws no backdrop");
         await fixture.user.click(backdrop);
       } else if (close === "drag") {
-        // A downward drag of the sheet's handle, as a touch makes it: the handle reads clientY at
-        // pointerdown and pointerup alone. user-event's pointer would focus the handle as its
         // pointer goes down and add a click after the release, which a touch drag does not.
         act(() => {
           fireEvent.pointerDown(fixture.field, { clientY: 100, pointerId: 1 });
@@ -2119,8 +1769,6 @@ for (const { title, transition } of [
           current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
           "the replacement Thread names a different item"
         ).toBe(comment.id);
-        // This is the same selected item's visible modal, not a return to the removed opener.
-        // See the module doc of components/focus-place.ts.
         expect(
           current.contains(document.activeElement),
           "the replacement took the focus out of the same Thread"

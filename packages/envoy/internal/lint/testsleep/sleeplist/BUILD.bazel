@@ -11,5 +11,5 @@ go_library(
 go_binary(
     name = "sleeplist",
     embed = [":sleeplist_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = ["//visibility:public"],
 )

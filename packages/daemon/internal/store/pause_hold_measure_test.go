@@ -45,8 +45,6 @@ type pauseMeasurement struct {
 	Millis  float64         `json:"milliseconds"`
 }
 
-// pauseHoldMeasurements names each statement form the pause-hold read sends,
-// so the growth check and the artifact reference them by name, not position.
 type pauseHoldMeasurements struct {
 	Sweep          pauseMeasurement `json:"sweep"`
 	Issue          pauseMeasurement `json:"issue"`
@@ -76,8 +74,6 @@ type pausePageEvidence struct {
 	DeepMeasurement pauseMeasurement    `json:"deep_measurement"`
 }
 
-// growthComparison records the derived allowance for one statement form across
-// two adjacent fixture sizes, so the assertion and the artifact use the same number.
 type growthComparison struct {
 	Name      string             `json:"name"`
 	Before    pauseMeasurement   `json:"before"`
@@ -107,8 +103,6 @@ func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasu
 	return pauseMeasurement{q.SQL, q.Args, raw, result[0].Plan.Hit + result[0].Plan.Read, result[0].Time}
 }
 
-// The measurement captures the statement the store actually sends, including its parameters.
-//
 //nolint:paralleltest // in deep mode it reads page identities from pg_buffercache, the server-wide buffer pool, which other tests' traffic can evict between the probe and the reading; the block totals and index levels it asserts are per connection and per database.
 func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	ctx := context.Background()
@@ -118,9 +112,6 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, claimseed.WithoutAutovacuum); err != nil {
 		t.Fatalf("disable autovacuum: %v", err)
 	}
-	// The measurement reads index levels (pageinspect) and, for the deep growth, page identities
-	// (pg_buffercache, pg_visibility). Without them it has not run: it fails, naming the
-	// extension, before any fixture or assertion, so a missing extension never reads as a pass.
 	requiredExtensions := []string{"pageinspect"}
 	if os.Getenv("LEGION_PAUSE_DEEP_GROWTH") == "1" {
 		requiredExtensions = append(requiredExtensions, "pg_buffercache", "pg_visibility")
@@ -149,8 +140,6 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 				base = *n
 			}
 		}
-		// Half the historical rows belong to the measured project; make that half at least
-		// as large as each recorded relation, not merely the two projects' combined total.
 		base *= 2
 	}
 	openRunningTree(t, st)
@@ -417,7 +406,6 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if !sameAnswers(beforeSweep, beforeFiltered, afterSweep, afterFiltered, beforeView, beforeHeld, afterView, afterHeld) {
 		t.Fatal("irrelevant history changed the hold or idle pause answers")
 	}
-	// Compare adjacent sizes through one struct, with the derived allowance stored once.
 	type compEntry struct {
 		name   string
 		before pauseMeasurement
@@ -501,7 +489,6 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, "show server_version").Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		// The comparison records are the same values used by the assertions.
 		data, err := json.MarshalIndent(map[string]any{
 			"before": before, "after": after, "comparisons": comparisons,
 			"before_counts": beforeCounts, "after_counts": afterCounts,

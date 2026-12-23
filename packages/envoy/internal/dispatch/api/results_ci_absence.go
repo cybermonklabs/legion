@@ -73,7 +73,6 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
 		return resolution, err
 	}
-	// A live older build would treat a fallback as an ordinary result and remove ci_check.
 	live, err := processes.Live(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return resolution, err
@@ -146,7 +145,6 @@ func supersessionOf(run *ciRun) ciSupersedingRun {
 	return ciSupersedingRun{id: run.id, outcome: ciSupersededOther}
 }
 
-// Match the predicate in markCISupersession so the reader and writer rank the same evidence.
 func supersessionAdvances(old, seen ciSupersedingRun) bool {
 	if old.id != seen.id {
 		return seen.id > old.id
@@ -160,7 +158,6 @@ const ciResultSuperseded = "the named CI job has authority at this repository an
 
 const legionSuiteJobAbsentText = "Dispatch treats runs of the whole-suite ci job in cybermonklabs/legion as absent for individual checks. "
 
-// Path selection can leave the whole-suite job green without testing a particular check.
 func isLegionSuiteJob(repo, name string) bool {
 	return name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion")
 }
@@ -209,8 +206,6 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 			return answer, nil
 		}
 	}
-	// The last run may have changed after the result rows were read, just before eviction.
-	// Re-read its outcome rather than treating a missing record as absence or an older verdict.
 	if (keepExpired && bucket.expired) || (marker.outcome == ciNeverSuperseded && decision.problem == "") {
 		var err error
 		marker.outcome, err = readCISupersession(ctx, pool, &check, repo, at.HeadSHA)

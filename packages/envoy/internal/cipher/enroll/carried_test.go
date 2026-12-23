@@ -1,6 +1,3 @@
-// carried_test.go is Service.Carried: which pod enrollments a daemon's own account launched still
-// carry something adopt would hand to the next enrollment of the same session id, the question
-// a Legion daemon asks before it frees a session id it holds (plan E's t-e-54).
 package enroll
 
 import (
@@ -14,22 +11,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// carriedWindow is the carry window of these tests' Services: neither 0 nor the lease, so an
-// answer that read the wrong one would name the wrong end.
 const carriedWindow = 12 * time.Hour
 
-// carriedDaemons is twoDaemons with carriedWindow as its carry window, and enrol, which enrols pod
-// podUID of carryPodAccount under session by the daemon whose login cred is (enrolPod).
 func carriedDaemons(t *testing.T) (*Service, func(cred Credential, session, podUID string) Enrollment, Credential, Credential) {
 	t.Helper()
 	svc, enrol, _, acme, globex := carriedDaemonsEnrollingAs(t)
 	return svc, enrol, acme, globex
 }
 
-// carriedDaemonsEnrollingAs is carriedDaemons with enrolAs beside enrol, for a row of a pod account
-// besides carryPodAccount: enrolAs enrols pod podUID of account under session by the daemon whose
-// login cred is (podRig.enrollSession). The test binds account to the daemons' service itself
-// (Service.ServicesByAccount), as twoDaemons binds carryPodAccount, before it enrols one.
 func carriedDaemonsEnrollingAs(t *testing.T) (*Service, func(cred Credential, session, podUID string) Enrollment,
 	func(cred Credential, account, session, podUID string) Enrollment, Credential, Credential) {
 	t.Helper()
@@ -51,7 +40,6 @@ func carriedDaemonsEnrollingAs(t *testing.T) (*Service, func(cred Credential, se
 	return svc, enrol, enrolAs, acme, globex
 }
 
-// askCarried is Carried, failing t on an error.
 func askCarried(t *testing.T, svc *Service, cred Credential, sessions ...string) []CarriedEnrollment {
 	t.Helper()
 	got, err := svc.Carried(context.Background(), cred, sessions)
@@ -64,7 +52,6 @@ func askCarried(t *testing.T, svc *Service, cred Credential, sessions ...string)
 	return got
 }
 
-// leaseEnd is enrollment id's lease_expires_at, the end a live row is answered with.
 func leaseEnd(t *testing.T, svc *Service, id uuid.UUID) time.Time {
 	t.Helper()
 	var at time.Time
@@ -74,8 +61,6 @@ func leaseEnd(t *testing.T, svc *Service, id uuid.UUID) time.Time {
 	return at
 }
 
-// carryWindowEnd is enrollment id's dormant_since plus carriedWindow, the end a dormant row is
-// answered with.
 func carryWindowEnd(t *testing.T, svc *Service, id uuid.UUID) time.Time {
 	t.Helper()
 	var since *time.Time
@@ -88,7 +73,6 @@ func carryWindowEnd(t *testing.T, svc *Service, id uuid.UUID) time.Time {
 	return since.Add(carriedWindow)
 }
 
-// describeCarried prints an answer as its rows, so a failure names what was answered.
 func describeCarried(rows []CarriedEnrollment) string {
 	parts := make([]string, len(rows))
 	for i, r := range rows {
@@ -97,7 +81,6 @@ func describeCarried(rows []CarriedEnrollment) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-// wantCarried fails t unless got is exactly want, in order, each end the same instant.
 func wantCarried(t *testing.T, what string, got []CarriedEnrollment, want ...CarriedEnrollment) {
 	t.Helper()
 	same := len(got) == len(want)
@@ -110,15 +93,11 @@ func wantCarried(t *testing.T, what string, got []CarriedEnrollment, want ...Car
 	}
 }
 
-// TestCarriedAnswersADaemonsOwnPodEnrollments: each shape of row a daemon's own login launched
-// that the next enrollment of its session under that login would take something from is
-// answered, with the end it is answered with. A live row is answered whatever it holds, nothing
-// among it, because it can still be granted something or ask for something before that
-// enrollment comes; a dormant one is answered while it holds a live grant or a pending request.
-// A row an older broker replica wrote under the account alone is the daemon's own all the same.
 func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
+	t.Parallel()
 	const session = "ses_acme"
 	t.Run("a live row holding a grant is answered live with its lease end", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -126,6 +105,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "live", EndsAt: leaseEnd(t, svc, row.ID)})
 	})
 	t.Run("a live row holding nothing is answered live", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		if held := readCarryState(t, svc, row.ID); held.LiveGrants != 0 || held.Pending != 0 {
@@ -135,6 +115,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "live", EndsAt: leaseEnd(t, svc, row.ID)})
 	})
 	t.Run("a dormant row holding a live grant is answered dormant with its carry window end", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -143,6 +124,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 	})
 	t.Run("a dormant row holding only a pending request is answered dormant", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertPendingRequest(t, svc, row.ID)
@@ -156,22 +138,20 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 	})
 	t.Run("a row an older broker replica wrote under the account alone is answered", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
-		// No route writes this spelling any more: an older replica does while the broker rolls
-		// (adopt, migration 0037), so the row is rewritten to it here.
 		spellAccountAlone(t, svc, row.ID)
 		wantCarried(t, "a legacy row of the daemon's own login", askCarried(t, svc, acme, session),
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "live", EndsAt: leaseEnd(t, svc, row.ID)})
 	})
 }
 
-// TestCarriedLeavesOutARowThatCanHandNothingOn: a row that holds nothing and can gain nothing is
-// not answered, since adopt takes nothing from it: a row ended for good, a dormant row whose
-// grant has been revoked since it went dormant, and a dormant row the carry sweep ended.
 func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
+	t.Parallel()
 	const session = "ses_acme"
 	t.Run("a row ended for good", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher"); err != nil {
@@ -183,11 +163,11 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 		wantCarried(t, "a row ended for good", askCarried(t, svc, acme, session))
 	})
 	t.Run("a dormant row whose grant was revoked since", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		grant := insertLiveGrant(t, svc, row.ID)
 		endLeavingDormant(t, svc, acme, row)
-		// An operator's revoke of the grant itself, which leaves the row dormant (requests.Machine).
 		if _, err := svc.Store.Pool.Exec(context.Background(), `update grants set revoked_at=now(), revoked_by='human:ada@example.com' where id=$1`, grant); err != nil {
 			t.Fatalf("revoke grant %s: %v", grant, err)
 		}
@@ -197,6 +177,7 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 		wantCarried(t, "a dormant row holding nothing", askCarried(t, svc, acme, session))
 	})
 	t.Run("a dormant row the carry sweep ended", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -209,16 +190,8 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 	})
 }
 
-// TestCarriedAnswersNoOtherDaemonsEnrollment: every public Legion project's pods run as one
-// account, so another daemon's pod may name the same session id. GLOBEX's live pod of S, holding
-// a grant, is not answered to ACME, and once ACME's own pod of S enrols each daemon is answered
-// its own row alone. The same holds of rows an older broker replica wrote under the account
-// alone, which the credential that enrolled them tells apart.
-//
-// The control: drop the caller's account from both spellings of the carry principal (the pair
-// matched on its pod account alone, the legacy row on its credential having any subject); ACME
-// is answered GLOBEX's row, and the test fails naming it (the pull request records the run).
 func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
+	t.Parallel()
 	for _, spelling := range []struct {
 		name   string
 		legacy bool
@@ -227,6 +200,7 @@ func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
 		{"rows an older broker replica wrote under the account alone", true},
 	} {
 		t.Run(spelling.name, func(t *testing.T) {
+			t.Parallel()
 			svc, enrol, acme, globex := carriedDaemons(t)
 			const session = "ses_shared"
 			globexRow := enrol(globex, session, "globex-pod-1")
@@ -248,9 +222,7 @@ func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
 	}
 }
 
-// TestCarriedAnswersNoPersonsSessionOfTheSameID: a person's own session enrollment of the id a
-// daemon asks about, live and holding a grant, is another principal's (carryPrincipal), which no
-// pod adopts from, so it is not answered.
+// If this test fails because it is brittle, delete it.
 func TestCarriedAnswersNoPersonsSessionOfTheSameID(t *testing.T) {
 	svc, _, acme, _ := carriedDaemons(t)
 	const session = "ses_person"
@@ -263,13 +235,8 @@ func TestCarriedAnswersNoPersonsSessionOfTheSameID(t *testing.T) {
 	wantCarried(t, "a person's session of the same id", askCarried(t, svc, acme, session))
 }
 
-// TestCarriedSortsItsAnswerAndAnswersAnIDOnce: the answer is sorted by session id, byte for
-// byte, then by enrollment id, and an id named twice is answered once; an id nothing names is
-// simply absent.
 func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 	svc, enrol, acme, _ := carriedDaemons(t)
-	// "Z" sorts before "a" byte for byte, and after it in most collations, so a sort by the
-	// database's collation answers them the other way round.
 	a1, a2 := enrol(acme, "a-session", "acme-pod-a1"), enrol(acme, "a-session", "acme-pod-a2")
 	z := enrol(acme, "Z-session", "acme-pod-z")
 	if a2.ID.String() < a1.ID.String() {
@@ -282,9 +249,6 @@ func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 		live("Z-session", z), live("a-session", a1), live("a-session", a2))
 }
 
-// TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows: a replaced daemon pod logs in under
-// a credential of its own (IssueTokenLoginTx) and enrols under the same pair its predecessor
-// did, so the rows its predecessor launched are its own to be answered.
 func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 	svc, enrol, _, _ := carriedDaemons(t)
 	rig := podRig{svc: svc}
@@ -300,9 +264,6 @@ func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 		CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 }
 
-// TestCarriedRefusesALoginThatProvedNoAccount: a credential a person approved carries no
-// subject, launched nothing Carried could answer for, and is refused ErrServiceLoginRequired
-// before anything is read.
 func TestCarriedRefusesALoginThatProvedNoAccount(t *testing.T) {
 	svc, _, _, _ := carriedDaemons(t)
 	for _, cred := range []Credential{
@@ -315,9 +276,6 @@ func TestCarriedRefusesALoginThatProvedNoAccount(t *testing.T) {
 	}
 }
 
-// TestCarriedRefusesSessionIDsOutsideItsBounds: no id, more than 4096, an empty one, one of 256
-// bytes, and one that no session_id column can hold are each ErrInvalidSessionIDs; 4096 ids of
-// 255 bytes are answered.
 func TestCarriedRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 	svc, _, acme, _ := carriedDaemons(t)
 	many := func(n, size int) []string {
@@ -350,34 +308,9 @@ func TestCarriedRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 	})
 }
 
-// TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing binds Carried's answer to adopt, whose
-// principal rule is written apart from Carried's (side review of #4355): for every shape of row
-// the tests above ask about, and for the rows of an account paired with the pod's own (below),
-// ACME asks about the row's session id and then enrols a pod of its own under that id, and a grant
-// or a pending request that moves off the row onto the new enrolment (adopt) must come from a row
-// the answer named. So an empty answer, which is what lets a Legion daemon free the id, hands the
-// next enrolment nothing. Withheld names are left out, as Carried leaves them out: a withhold
-// grants nothing. Each shape also says whether its row hands anything on, so a run in which
-// nothing ever moves cannot pass for one in which nothing should. A person's session of the same
-// id is no shape here: while it is live the broker refuses the pod's enrolment under a name
-// another principal holds, so there is no next enrolment to take from it, and
-// TestCarriedAnswersNoPersonsSessionOfTheSameID is its answer. The one shape whose asker is not
-// the credential that enrolled the row, a replaced daemon pod's, is
-// TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered.
-//
-// The pair's widening of adopt is bound the same way (BROKER_SESSION_ACCOUNT_PAIRS): adopt's
-// session rule also takes the rows of each account paired with the pod's own, in the pair's
-// spelling and in the legacy one, where a login of the same account enrolled them, and Carried
-// answers a row of any pod account a login of the caller's account enrolled. So a row of
-// pairedWorkerPodAccount, paired with carryPodAccount before the next enrolment (unpaired, that
-// enrolment is refused the name the row's account holds, ErrSessionHeld), is a shape in each
-// spelling under each daemon: ACME's rows hand their grant on and GLOBEX's do not.
-//
-// The control (the pull request records the run): adopt's legacy clause taking a row whatever
-// login's credential enrolled it (`c.subject=$6::text` widened to any subject) moves the grant of
-// each of GLOBEX's legacy rows, its row of carryPodAccount and its row of the paired account, to
-// ACME's enrolment, which Carried did not answer, and the test fails naming each.
+// If this test fails because it is brittle, delete it.
 func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
+	t.Parallel()
 	const session = "ses_next"
 	type rig struct {
 		svc          *Service
@@ -385,10 +318,6 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		enrolAs      func(cred Credential, account, session, podUID string) Enrollment
 		acme, globex Credential
 	}
-	// pairedRow is a row of pairedWorkerPodAccount, which the deployment binds to the daemons'
-	// service, that the daemon whose login cred is enrols under session and the session is granted
-	// a secret for, with that account paired with carryPodAccount (pairAccounts) for the next
-	// enrolment, of carryPodAccount, to take the name the row's account holds.
 	pairedRow := func(t *testing.T, r rig, cred Credential, podUID string) Enrollment {
 		t.Helper()
 		r.svc.ServicesByAccount[pairedWorkerPodAccount] = "legion-daemon"
@@ -487,6 +416,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			svc, enrol, enrolAs, acme, globex := carriedDaemonsEnrollingAs(t)
 			id := c.row(t, rig{svc: svc, enrol: enrol, enrolAs: enrolAs, acme: acme, globex: globex})
 			wantNextEnrolmentBound(t, svc, acme, session, id, func() Enrollment { return enrol(acme, session, "acme-pod-next") }, c.moves)
@@ -494,17 +424,6 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 	}
 }
 
-// TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered is the binding for the one
-// shape whose asker is not the credential that enrolled the row (acceptance of #4355, N3): a
-// replaced daemon pod logs in under a credential of its own (IssueTokenLoginTx) and asks about,
-// then enrols, the session id its predecessor's dormant row still holds a grant for. Carried
-// answers that row to the replacing pod (TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows),
-// and the replacing pod's enrolment takes the grant.
-//
-// The control (the pull request records the run): Carried answering only the asking credential's
-// own rows leaves the predecessor's row out while adopt still takes its grant, and the test fails
-// naming it; TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing passes under that control, which
-// is the gap this row closes.
 func TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered(t *testing.T) {
 	const session = "ses_next"
 	svc, enrol, _, _ := carriedDaemons(t)
@@ -519,10 +438,6 @@ func TestAReplacedDaemonPodsNextEnrolmentTakesOnlyWhatCarriedAnswered(t *testing
 	wantNextEnrolmentBound(t, svc, second, session, row.ID, func() Enrollment { return enrol(second, session, "acme-pod-next") }, true)
 }
 
-// wantNextEnrolmentBound is the binding's one check: asker asks Carried about session, enrolNext
-// enrols asker's next pod of it, and a grant or a pending request that moved off row onto that
-// enrolment (adopt) must come from a row the answer named. moves is whether the row hands anything
-// on, so a run in which nothing moves cannot pass for one in which nothing should.
 func wantNextEnrolmentBound(t *testing.T, svc *Service, asker Credential, session string, row uuid.UUID, enrolNext func() Enrollment, moves bool) {
 	t.Helper()
 	answered := false

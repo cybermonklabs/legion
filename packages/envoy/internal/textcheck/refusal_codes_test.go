@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// refusalCodes are the codes of the step write's and the plan write's refusals that no retry
-// changes. Each is stated once, in packages/contracts (the STEP_*_CODE and PLAN_*_CODE constants of
-// src/dispatch-tools-constants.ts), and generated into internal/contracts: Dispatch's routes answer
-// them from there, and the Legion daemon, a Go module of its own, reads them through
-// github.com/sjawhar/envoy/steprecord and ends an outbox row on them.
 var refusalCodes = []string{
 	contracts.StepInputCode,
 	contracts.StepWriterCode,
@@ -27,17 +22,10 @@ var refusalCodes = []string{
 	contracts.PlanOtherIssueCode,
 }
 
-// refusalCodeRoots are the Go modules that answer or read the codes, from this directory: the
-// envoy module, with packages/envoy/infra beneath it, and the Legion daemon's.
 var refusalCodeRoots = []string{"../..", "../../../daemon"}
 
-// generatedContracts is the one Go file that holds the codes as values, from this directory.
 const generatedContracts = "../contracts/generated.go"
 
-// No Go file of those modules holds one of the codes as a value but the generated one: a copy of
-// its own drifts from the code Dispatch answers, and the daemon then retries for ever a write that
-// Dispatch refuses for good, or a stand-in answers a code no Dispatch sends. Name the generated
-// constant instead (contracts.* in the envoy module, steprecord.* in the daemon's).
 func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -55,11 +43,6 @@ func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *
 	}
 }
 
-// refusalCodeCopies names, as file:line: code, every Go string literal under root that holds one
-// of codes as a value: the literal's whole text, or a JSON string ("CODE") inside it, and counts
-// the Go files it read. The file generated names is passed over, and so are node_modules, vendor
-// and hidden directories. Comments are not literals, so prose about a code is not read, and neither
-// is a literal that names a code in a sentence, as a failure message does.
 func refusalCodeCopies(t *testing.T, root, generated string, codes []string) (offences []string, read int) {
 	t.Helper()
 	skip, err := filepath.Abs(generated)
