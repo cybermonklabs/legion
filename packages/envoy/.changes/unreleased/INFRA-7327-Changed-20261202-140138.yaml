@@ -36,7 +36,7 @@ body: |-
   The checks run beside the viewer gate's read, so a check that refuses while that read waits
   refuses the upgrade with the refusal a request gets (`401 NO_IDENTITY`, `TOKEN_REVOKED`,
   `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no answer in time (within 3 s, or by a
-  broker check's deadline) with `500 INTERNAL_ERROR`. A joined identity read whose answer comes
+  broker check's deadline) with `500 INTERNAL`. A joined identity read whose answer comes
   5 s or more after the read began is read again rather than handed on, and the caller is refused
   when that second read answers as late too, a socket's check by a close for a reopen; an answer
   that refuses the credential is handed on whatever its age. A personal token whose time left, as
