@@ -1264,7 +1264,7 @@ private def releasePrefixSender (n : Nat) : SenderState :=
 private theorem localEdge {rules : Rules} {s t : RuleRunner.State} {p e mail}
     (step : RuleRunner.Step rules s p e t) (quiet : s.native.pendingInput = none) :
     ComposedStep rules s mail p e none t mail :=
-  ⟨step, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+  CloseMail.normalLocalStep step (by simp [Rules.allowsNormal, quiet])
 
 private theorem sharedReleasePrefix (merge : OpaqueMerge.State) (n : Nat) (early : n < 12) :
     ∀ rules, (rules = Original ∨ rules = skipsDrain) →

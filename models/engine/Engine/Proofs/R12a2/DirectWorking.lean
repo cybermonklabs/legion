@@ -517,16 +517,7 @@ private theorem sameDirectVerdict (merge : OpaqueMerge.State) :
 private theorem directEdge {rules : Rules} {s t : RuleRunner.State} {part label mail}
     (move : RuleRunner.Step rules s part label t) (quiet : s.native.pendingInput = none) :
     ComposedStep rules s mail part label none t mail :=
-  by
-    refine ⟨move, rfl, ?_⟩
-    have normal : rules.allowsNormal s.native := by simp [Rules.allowsNormal, quiet]
-    unfold NativeUrgency.permits
-    split
-    · cases label <;> try exact .inr (.inl normal)
-      case redeliverReady =>
-        cases move
-        simp_all
-    · exact .inr (.inl normal)
+  CloseMail.normalLocalStep move (by simp [Rules.allowsNormal, quiet])
 
 private noncomputable def turnState (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
   | 0 => grantLaunchState merge 0

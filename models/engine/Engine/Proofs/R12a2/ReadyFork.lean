@@ -145,7 +145,7 @@ private theorem expireReadyFirst (merge : OpaqueMerge.State) :
   have move : TimedFleet.Step (bumped merge).fleet .daemon (.timeout 3) (failedFleet merge) :=
     .timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (Nat.le_refl 1)
   exact .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨rfl, rfl⟩ (noQueueOrReceipt (.inr rfl) rfl)
+    ⟨rfl, rfl, State.noProtectedReady rfl⟩ (noQueueOrReceipt (.inr rfl) rfl)
 
 private def discarded (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := failed merge
@@ -153,11 +153,15 @@ private def discarded (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private theorem discardAfterTimeout (merge : OpaqueMerge.State) :
     RuleRunner.Step earlyTimeout (failed merge) .daemon (.discardReady 3) (discarded merge) := by
-  refine .discardReady _ _ rfl ?_
-  rintro ⟨_, _, pending, _⟩
-  have answered := pending.2.1
-  change some (StartResult.timedOut 1) = none at answered
-  cases answered
+  have invalid {clock : StartClock} (pending : (failed merge).fleet.pending 3 clock) : False := by
+    have answered := pending.2.1
+    change some (StartResult.timedOut 1) = none at answered
+    cases answered
+  refine .discardReady _ _ rfl ?_ ?_
+  · rintro ⟨_, _, pending, _⟩
+    exact invalid pending
+  · rintro ⟨frame, _, _, _, _, live, _⟩
+    exact invalid (clock := frame.ticket) live.1
 
 /-- The mutant clears the same ingress via a real discard, after storing the
 timeout. Neither arm starts its continuation with a fabricated empty buffer. -/
@@ -311,7 +315,7 @@ private theorem timeoutBootGrant (merge : OpaqueMerge.State) (n : Nat) (before :
 private theorem readyComposed {rules : Rules} {s t : RuleRunner.State} {p e mail}
     (step : RuleRunner.Step rules s p e t)
     (priority : rules.allowsNormal s.native) : ComposedStep rules s mail p e none t mail :=
-  ⟨step, rfl, .inr (.inl priority)⟩
+  CloseMail.normalLocalStep step priority
 
 private noncomputable def readyControlState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
   if n ≤ 5 then grantLaunchState merge n else

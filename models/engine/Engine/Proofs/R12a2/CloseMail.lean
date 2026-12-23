@@ -66,6 +66,18 @@ theorem exchange {rules : Rules} {s : RuleRunner.State} {before : SenderState} {
   exact ⟨⟨rfl, ⟨rfl, .offer _ _ nonWork recorded present fresh.1 fresh.2.1⟩, urgent _⟩,
     ⟨rfl, ⟨rfl, .arrive _ _ nonWork offered' fresh.2.2 fresh.1⟩, urgent _⟩,
     ⟨rfl, ⟨rfl, .receive _ _ _ nonWork recorded durable fresh.1 offered' arrived'⟩, urgent _⟩⟩
+theorem normalLocalStep {rules : Rules} {s t : RuleRunner.State} {p e mail}
+    (step : RuleRunner.Step rules s p e t) (normal : rules.allowsNormal s.native) :
+    ComposedStep rules s mail p e none t mail := by
+  refine ⟨step, rfl, ?_⟩
+  unfold NativeUrgency.permits
+  split
+  · cases e <;> try exact .inr (.inl normal)
+    case redeliverReady => cases step; assumption
+  · exact .inr (.inl normal)
+
+#print axioms normalLocalStep
+
 
 #print axioms offered
 #print axioms arrived
