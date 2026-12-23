@@ -261,8 +261,9 @@ func contextSource(placement Placement) []Crossing {
 //     back, and their acknowledgements, in both of nats-server's acknowledgement subject forms;
 //   - the stored-message reads of envoy_context_records' stream at its leader, by which the
 //     head-record adapter reads a context's authority parts and topic texts, the stream's
-//     information, and the conditional writes of its head keys, which fan-out makes for a
-//     registration's confirmation alone;
+//     information, the conditional writes of its head keys, h.<sid>.<ctx>, which fan-out makes for
+//     a registration's confirmation alone, and the put of the sync key, h.sync, by which a
+//     partition's owner waits for the bucket's source to land, and no other key of the bucket;
 //   - its reads of envoy_presence and envoy_session_positions (readerCrossings);
 //   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
 //     the stored-message reads its leader answers; the liveness bucket's writes, direct gets,
@@ -324,7 +325,8 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 		from(contextRecords, OneAnswer,
 			jetStreamAPI+"STREAM.MSG.GET."+contextRecords,
 			jetStreamAPI+"STREAM.INFO."+contextRecords,
-			"$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".>",
+			"$KV."+native.ContextRecordsBucket+"."+native.ContextHeadKeyToken+".*.*",
+			native.ContextSyncKeySubject,
 		),
 	)
 	for _, durable := range durables {
