@@ -3604,6 +3604,9 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	check = checkOf(t, readResults(t, handler, issue.Key), "c1")
 	assertCI(t, check, ciCheckRun, model.CIStateFail, "failure", ciVerdictLineOf("c1", ciCheckRun, "fail", headCommit))
 	assertDerived(t, check, 34, ciCheckRun, "failure", "fail", headCommit)
+	if want := ciRunURL(34); check.CI.URL != want {
+		t.Fatalf("the CI job page at pull request #7's head is %q, want %q", check.CI.URL, want)
+	}
 }
 
 // A ci_check name written with spaces around it is either refused at the write or answered by
