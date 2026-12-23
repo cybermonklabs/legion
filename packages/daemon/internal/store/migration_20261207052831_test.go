@@ -44,7 +44,23 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // 20261223023410_worker_events_fence, whose triggers call the fence's function. A test of main's
 // order migrates every other embedded migration first, then applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion,
+	flowRunsVersion, flowHoldsVersion, flowEntriesVersion}
+
+const (
+	flowRunsVersion           = 20261223063823
+	flowMemberRestartsVersion = 20261223181831
+	flowHoldsVersion          = 20261223185352
+	flowEntriesVersion        = 20261223192637
+)
+
+func rollBackFlowFences(t *testing.T, store *Store) {
+	t.Helper()
+	execAll(t, store,
+		wayBackOf(t, flowEntriesVersion, "flow decision history"),
+		wayBackOf(t, flowHoldsVersion, "the flow holds switch"),
+		wayBackOf(t, flowRunsVersion, "the flow run record"))
+}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
