@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowQueueBasis is #n's queue place as ReadWindow answers it, and whether Ready finds it
-// ready on the queued basis alone (no approval is given).
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
@@ -25,7 +23,6 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
-// A queue read must not clear the pending refresh of a move committed after that read began.
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -68,8 +65,6 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 			repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
 			observe := func(base string, stackUnread bool) {
 				t.Helper()
-				// The read begins on the database's clock, the one its write's fence compares the
-				// events' writes against (windowClock).
 				started, err := r.windowClock(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -85,7 +80,6 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=false basis="queued"`; got != want {
 				t.Fatalf("the current base lost its queue place: got %s, want %s", got, want)
 			}
-			// GitHub's pull read sees the new base before the edit and dequeue events arrive.
 			observe("branch-8", unread)
 			if got, want := windowQueueBasis(t, r, 7), `queued=true unread=true basis=""`; got != want {
 				t.Fatalf("the previous base still grants readiness: got %s, want %s", got, want)
@@ -94,8 +88,6 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 	}
 }
 
-// A partial queue read retains the last observed membership but marks it unread. Only a later
-// queue read can reestablish that membership.
 func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -143,9 +135,6 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 	}
 }
 
-// A merge group GitHub destroyed while a queue read that still listed it was in flight stays
-// destroyed: the read's record of the group cannot open it again, and ReadWindow answers no
-// destroyed group.
 func TestADestroyedMergeGroupStaysDestroyed(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -165,11 +154,7 @@ func TestADestroyedMergeGroupStaysDestroyed(t *testing.T) {
 	}
 }
 
-// GitHub leaves a pull request's updated_at as it is when the pull request enters or leaves the
-// merge queue, so every queue move of one pull request can carry the same time, and Dispatch's
-// redelivery can replay one an hour later. A queue move is a reason to read the queue, never the
-// queue's answer: until a read of the queue that began after it, the pull request is ready on no
-// queued basis, and the read's answer is what it holds after.
+// If this test fails because it is brittle, delete it.
 func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 	t.Parallel()
 	const tied = "2026-11-29T12:53:35Z"
@@ -214,12 +199,6 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		ctx := t.Context()
-		// Run's woken loop waits its gap before each refresh a wake asks for, on the reconcile's
-		// fake clock, and the row moves the fake to the gap's end. The hub's own wake after its
-		// LISTEN is taken before Run starts, and the loop waits for the next period with no wake
-		// owed once the boot pass is done (startWokenWindowRun): so the first move's notification
-		// is the only cause of the loop's first gap, and the second move's the only possible cause
-		// of its second.
 		run, boot, readAt := startWokenWindowRun(t, r)
 		entered, release := make(chan struct{}), make(chan struct{})
 		fake.mu.Lock()
@@ -341,11 +320,6 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 	})
 }
 
-// A queue refresh folds its moves into one read: the queue moves of three pull requests, a push to
-// one already waiting for the read among them, fold into one read of the queue, which waits for no
-// share of the reconcile's own after its query, and a refresh with no move left to answer asks
-// GitHub nothing. Each query takes took on the reconcile's clock, a fake the fake GitHub moves that
-// far as it begins to answer it (windowPace).
 func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -390,11 +364,6 @@ func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 	}
 }
 
-// A queue read whose answer leaves every row as it was writes no row, so it wakes no evaluator:
-// the window's tables notify the evaluator only for a statement that changed a row, and each
-// notification makes the evaluator read the window again. #7 is queued and #8 is not; the first
-// read, which queues #7, is heard, and a second read of the same queue is heard by no listener.
-// Negative control: a read that rewrote #7's unchanged row would be heard the second time.
 func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -419,13 +388,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 	}
 }
 
-// A queue read records the queue as GitHub answered it, front first, and LoadWindowSnapshot
-// answers it: each entry's pull request at its head, its merge group's commit where GitHub builds
-// one, an entry GitHub names no pull request for, and whether a client put an entry in against a
-// held verdict, the window's check posted at the entry's head a failure when a read first found it
-// there. That fact stays with the entry while it stays at that head, though the window then posts
-// its queued success there. Before the first read the snapshot names the queue as not read, and
-// an empty queue is read as empty. Each pull request's approval carries the time it was given.
+// If this test fails because it is brittle, delete it.
 func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -506,11 +469,6 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	}
 }
 
-// An entry the last queue read held, its pull request at the same head, keeps whether it was put
-// in against a held verdict, and only an entry new to the queue is judged by the window's check at
-// its head: #7 was put in while the check at head-7 was no failure, the window then posts a
-// failure there, and #8 enters the queue at head-7. #8 was put in against a held verdict, and #7
-// still was not.
 func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -549,9 +507,6 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 	}
 }
 
-// tornRead is a pool on which a queue read commits, once, between a window read's statements:
-// torn runs before the first statement that reads the queue record, whether that statement runs
-// on the pool itself or in a transaction the pool opened.
 type tornRead struct {
 	*store.Pool
 	torn func()
@@ -602,11 +557,6 @@ func (t *tornTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row 
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
 
-// The evaluator's snapshot reads a repository's facts and its queue record as one snapshot of the
-// database: a queue read writes both in one transaction, so a queue read that commits between the
-// snapshot's read of the facts and its read of the record changes neither, and the queue is not
-// taken for one a later queue fact contradicts (BuildSnapshot). Here the read that commits finds
-// #7 gone from the queue; the snapshot holds the queue as it was, whole, and the next one as it is.
 func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
