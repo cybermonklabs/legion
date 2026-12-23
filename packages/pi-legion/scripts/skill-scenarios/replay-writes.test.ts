@@ -231,14 +231,6 @@ test("a current parent approval leaves the human approval request awaiting and p
   expect(served(writes, "/api/v1/issues/DEMO-21").body).toMatchObject({ open_asks: [ask] });
 });
 
-// Catches: a read of what the run wrote answered as though a query its route reads were absent: a
-// version read with `?blocks=true` answered without its blocks (which the daemon stand-in's
-// register_plan answers 502 PLAN_UNREADABLE), or with a rendering, a sha256, a size or blocks
-// other than the case's parser program gives that version's text; a read the run's memory cannot
-// answer as Dispatch does (a download, a comment filter, a page of threads, an asks list's
-// threads) answered rather than falling to the capture, and to not captured; an asks list not
-// filtered by its `state`, or a `state` Dispatch's own parseAskListState refuses answered as not
-// captured, or as any list; or an events query Dispatch's route refuses answered as an empty page.
 test("a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
   // The intro holds characters of two and three bytes, so a range counted by character is off.

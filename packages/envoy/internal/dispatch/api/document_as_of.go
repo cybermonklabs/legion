@@ -14,34 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Documents at a cut. The document routes run their present statements under the cut, and the
-// shadows give each document, its versions and its approval as they stood then. A document
-// removed since has no row, so a read of it by id answers 404 ARTIFACT_NOT_FOUND and no list holds
-// it. The text and the blocks of a document come from its live room, which holds the present
-// only. So at a cut the text route and the block routes read no room: they read the document's
-// newest version at the cut (versionAtTheCut). Each answer leaves out what the records at the cut
-// do not give (leaveOut).
+// Live rooms hold only the present, so a cut reads stored versions instead.
 
-// versionAtTheCutStatement reads version $2 of document $1, or its newest at the cut when $2
-// is zero: its number, its text (versions.TextOf, the empty text for a file
-// version), the schema version it declares (versions.SchemaVersionOf, 0 for none), the document
-// token that its writer stored with it, null for a version stored with no token, and whether it is
-// a file version (versions.IsFile) whose row holds no content and no sha256. A document with no
-// version then reads no row.
 var versionAtTheCutStatement = `
 		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
 			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
-// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of the same
-// version selected by versionAtTheCutStatement, N: each block id with the
-// text of the latest row of document_block_texts at or before N, the text recorded at the version
-// in which the text of the block last changed at N. A version writes a row where it changes the
-// text of a block, and a row with no text where it deletes the block (refs.PlanBlocks): such a
-// block is not read. The statement reads the rows only where document_indexed_versions holds N: no
-// record holds the blocks of a version that no block-aware build indexed (migration 0121). The
-// read of the results at a cut takes no check's version or digest from it (checkBlocksAtTheCut).
+// An unindexed version has no block history of its own; older rows do not prove its blocks.
 const blockIndexAtTheCutStatement = `
 		select t.block_id, t.text
 		from (select max(v.number) as number from artifact_versions v
@@ -55,15 +36,6 @@ const blockIndexAtTheCutStatement = `
 		where t.text is not null
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 
-// versionAtTheCut reads the chosen version of artifactID, or the newest at the cut if zero:
-// its Markdown ("" for a document with no version then) with the schema version it declares, which admits it
-// before a parse of it, and the document token stored with it (nil for none). Where that version
-// is a file version whose row has null content and sha256, it holds no text, not even an empty
-// one, and the read answers as its error the refusal GET …/versions/{number} answers for that
-// version (bytelessVersionRefusal), which the routes that read a document at a cut publish as
-// asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
-// version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
-// sends the statements; each caller names the batch's error.
 func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks bool) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored

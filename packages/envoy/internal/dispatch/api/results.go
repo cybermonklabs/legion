@@ -67,7 +67,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // selected approval, even if this block fell back to the live index
+	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
 	approvedDocumentVersion int
 }
 
@@ -484,8 +484,7 @@ func (s *server) recordResultWithFreshWords(
 				resolved = true
 				return check.checkResolution, nil
 			}
-			// Approval may have moved or been withdrawn. Resolve the same block
-			// again and let the next locked attempt confirm both stamps.
+			// The check's approval can change even if its block did not.
 			basis, err := readCheckBasis(ctx, s.deps.Store.Pool, check.checkBlockRef, input.Check)
 			if err != nil {
 				return checkResolution{}, err
@@ -514,13 +513,6 @@ func (s *server) recordResultWithFreshWords(
 		refusal)
 }
 
-// recordResultUnderOwnerLocks is the locked half of that cycle - resolveThenLock's `write` - and
-// the only place this route opens a transaction: it takes both issues' owner locks, re-reads
-// the current check's version and digest under them, judges the result by the resolution those
-// confirm, writes the row and its event and commits.
-//
-// A resolution the locks contradict is errStaleResolution, with the transaction's deferred
-// rollback run before the error reaches resolveThenLock and nothing written.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
 	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
@@ -627,45 +619,6 @@ type issueCheckResults struct {
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
-// GET /api/v1/issues/{key}/results  (any authenticated caller)
-//
-// The checks of the issue's Verification document in document order, each with what its
-// results are compared with and whether a pass of it stands, and every result recorded
-// against it from any issue, newest first, each with where its commit stands and whether the
-// check's words moved since. Each check names the statements its block serves, as its `serves`
-// attribute writes them (docs.CheckBlockOf). An issue with no Verification document has no checks
-// and no error.
-//
-// A check CI proves carries `ci` too, read from GitHub at each open pull request head, or where
-// none is open at the final head of the merged one that merged last, and its results are the one
-// derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
-// recorded result is. A reader of one result of such a check finds the derived one by its id
-// (ci-run:<check run id>). Such a check that names the repository its CI runs in (`ci_repo`) is
-// read at the heads of the issue's pull requests in that repository alone, compared without case
-// (R3): its open ones there, or where none is open there the one that merged last there. Those
-// heads alone are its subjects, no check run of another repository is read for it, and where the
-// issue has no pull request there its `ci` is the case no_head and names that repository.
-//
-// ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
-// named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
-// Dispatch reads no check run at any head or at the named commit, and every check CI proves of
-// those rows answers unread for the case read_failed. The check's `ci` is the read at the first
-// head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
-// from every head of the check the commit is (namedCommitStands). Where the commit is none of the
-// check's heads, `ci` holds no result there for the case not_derived_at, which names each head the
-// check is derived at and no other (ciAt), and where the check's rows hold no open or merged pull
-// request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
-// no check run at that commit.
-//
-// At a cut the read uses the Verification version effective then, makes no GitHub read, writes
-// nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -901,8 +854,6 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
-// readCheckBasis finds the possible approved version and the live index stamp without
-// reading any document text. The selected version still has to be checked for the block.
 func readCheckBasis(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
 	var live indexedCheck
 	err := q.QueryRow(ctx, `
@@ -930,7 +881,6 @@ func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, name
 		return indexedCheck{}, err
 	}
 	if live.approvalCandidate != prior.approvalCandidate {
-		// Give back the locks and read the new version before retrying.
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
@@ -999,8 +949,6 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 		check.BlockID, check.Attributes.CICheck)
 }
 
-// addressChecks fills in each of checks, the check blocks of artifact, its issue and its
-// reference.
 func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	issueKey := ""
 	if artifact.IssueKey != nil {

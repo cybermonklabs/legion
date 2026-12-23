@@ -463,18 +463,7 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 
-// owedIssues is up to batch issues to settle: those that hold a due mark, the issue of the oldest
-// mark first, then those that hold a row of check_states or check_state_sets no event published
-// (event_seq 0), in key order. Such a row needs no mark: a release that withheld the event stored
-// it, and its settle may have deleted the mark that a process of this release was woken for while
-// the row's issue was under that settle's lease, so a pass after it finds the issue by its row. An
-// issue whose last settle Postgres refused for good (refusedIssues) is named by a due mark alone,
-// so it holds no place of the batch that another issue's unpublished row could take. The partial
-// indexes check_states_unpublished and check_state_sets_unpublished hold those rows alone.
-//
-// Separate partial indexes hold sets an older build wrote without a stamp, and issue serials
-// owed after an approval change or a legacy publication. Neither needs an ordinary mark.
-// The parent Verification repair has its own index and stamp, which earlier builds ignore.
+// Older builds can consume ordinary marks, so repair finds unstamped sets and per-issue stamps independently.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -543,18 +532,8 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 	return ran, failed, owed
 }
 
-// settleRound is one round of a settle: it reads the issue's due marks, computes the issue's
-// states, publishes each change in one transaction that deletes the marks it read, and answers
-// whether a due mark is left. A round with no due mark runs where the issue has unpublished
-// rows or owes a Verification repair (holdsCheckStatesToPublish), and does nothing otherwise.
-// A mark is drawn its id at its
-// insert and not at its commit, so a mark of a lower id can commit after the round read: the round
-// deletes the marks it read by id, never a range of ids, and a mark it did not read stays for the
-// next round. Where Postgres refuses a row the compute made for good (checkStateRefusal), the next
-// compute makes the same row and is refused again, so the round deletes the marks it read, logs the
-// refused row at ERROR, stores nothing, and holds the issue as refused (refusedIssues): no round
-// with no due mark computes it again, though it holds a state no event published, until a write
-// marks it anew or a mark left due later falls due.
+// A lower mark ID can commit after the read because IDs are assigned at insert.
+// Delete only the marks this round read, never an ID range.
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
@@ -712,8 +691,8 @@ type checkStateAt struct {
 // no write to mark it (recordCIExpiry), zero for none.
 type checkStatesComputed struct {
 	artifact          *string
-	basisOwed         *string // approval or project change's transaction read before compute
-	parentBasisOwed   *string // rollout or reparent stamp read before compute
+	basisOwed         *string
+	parentBasisOwed   *string
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
@@ -906,9 +885,7 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
-// beforeMergeChecks reads the effective Verification, then returns its before_merge
-// checks with their results and retractions. The applicability document includes
-// checks of every when because each can name a branch.
+// Include every check kind in the applicability document because any of them can name a branch.
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
 	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {

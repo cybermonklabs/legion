@@ -774,7 +774,6 @@ func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {
 	}
 }
 
-// resultRead is one result of one check as the read answered it.
 func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
 	t.Helper()
 	for _, result := range checkOf(t, read, blockID).Results {

@@ -107,13 +107,10 @@ type v2CreateCall struct {
 	id func(everyKindFixture) string
 	// daemon sends the request as the proven Legion daemon of the fixture's project
 	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes, rather than as alice.
-	daemon bool
-	// sendPrepared is for a call that must create its own target and credential.
+	daemon       bool
 	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-// sendAs sends the prepared request where supplied; otherwise it sends to the fixture's path
-// as its project's daemon, as postCall.send sends a POST, or as alice for a PATCH or PUT.
 func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
 	if c.sendPrepared != nil {
@@ -193,16 +190,9 @@ var v2CreateCalls = map[string]v2CreateCall{
 			return response
 		},
 	},
-	// A restore is one routeRow served at both versions with no /api/v1 routeDecl in postCalls; this
-	// Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, creating no row of
-	// a project-owned kind, so it gets the empty body as postCalls' non-creating writes do.
-	"POST /api/v2/artifacts/{id}/restores": {postCall: noObject},
-	// Stop can mark existing delivery attempts, but does not create a project-owned object.
+	"POST /api/v2/artifacts/{id}/restores":        {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
-	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
-	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
-	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
-	// the empty body, as every row that can create no such row is (noObject).
+	// An opened hit writes search history, not a project-owned graph node.
 	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
 	// A marked status write writes the status of the issue its path names, as the PATCH's status
 	// write does: it appends that issue's events, and a close or a reopen changes the state of the

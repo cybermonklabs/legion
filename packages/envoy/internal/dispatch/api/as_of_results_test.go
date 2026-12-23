@@ -530,7 +530,6 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	fail := record("fail", newHeadCommit)
 	secondApproval := settledResultsCut(t, database, served)
 
-	// Later reviews, results and project settings must not change what a cut answers.
 	publishGatedSteps(t, handler, project, []string{})
 	for _, stage := range []struct {
 		name      string
@@ -565,8 +564,6 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	}
 }
 
-// checkReadAtTheCut is one check of a read of the results at a cut: its place in the answer, its
-// members as the answer's JSON gives them, and the members of each of its results.
 type checkReadAtTheCut struct {
 	place   string
 	members map[string]any

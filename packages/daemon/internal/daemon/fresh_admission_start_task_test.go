@@ -68,8 +68,6 @@ func TestAFreshAdmissionGivesItsArchitectItsStartTask(t *testing.T) {
 	if len(prompts) != 1 || prompts[0].Message != pending.Task {
 		t.Fatalf("the architect was prompted %#v, want the one start task %q in its first turn", prompts, pending.Task)
 	}
-	// With the first task delivered, state is quiet and the pass queues no controller
-	// stall notice even with a controller registered.
 	registerProjectController(t, r.pool, mainPathProject)
 	r.admitPass()
 	if reasons := architectStalledWakes(t, r.pool, mainPathRoot); len(reasons) != 0 {

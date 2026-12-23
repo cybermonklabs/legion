@@ -1573,27 +1573,7 @@ type entryBehind struct {
 	arms []record.ArchitectStallArm
 }
 
-// entriesBehind is every worker of the state the plain line names, by issue key and then in task
-// id order: a tree's own root the state names an arm of the architect-stalled reading for
-// (api.Issue.ArchitectStalls), as its architect, and on an issue that is not its tree's root each
-// phase worker that has not been given the work its phase entry names. The daemon serves the
-// stall conditions, so this reads no condition of its own.
-//
-// A root is named for the arms alone, whatever role works the phase it stands in
-// (dispatch://INFRA-2614, R6): every root reads as behind for the moments between a transition
-// and its delivery, so the difference alone would name a healthy root at every read. A root is an
-// issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
-// past its architect's phases are its phase workers', which the line names for no root. The
-// numbers are named for each role a phase worker works on any other issue, which is
-// what the plain line is for; a role of the architect's, a child at admitted among them, whose
-// phase the architect works, is named for nothing. Each pair is read with the role the state
-// serves beside it, which the daemon read from the step whose run raised the entry, never from the
-// phase alone: the issue's own pair where it names a role (api.Issue.PhaseEntryRole: the architect
-// at admitted, and the one step of an issue with no plan rows), and each task's own
-// (api.TaskView.PhaseEntry), since several tasks of one issue stand at several steps. An issue
-// whose plan serves its tasks carries its own pair with no role, the first task's for a caller
-// before that contract, which this names for nothing. A worker whose phase no role works, a held
-// one among them, carries neither number and is never named for them.
+// Roots use stall state: a healthy root briefly looks behind between a transition and its delivery.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {

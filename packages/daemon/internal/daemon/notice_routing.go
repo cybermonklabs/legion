@@ -75,11 +75,9 @@ var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 // approval followed that a clear of its generation dropped (record.Store.DropOutboxRows).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
-// errDesignGateReminderObsolete means the root no longer owes this reminder.
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
-// designGateReminderLeftAdmitted identifies a reminder whose root is still in its run,
-// but has left admitted. Unlike other obsolete reminders, it can be owed again in this run.
+// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
 type designGateReminderLeftAdmitted struct{ generation uint64 }
 
 func (designGateReminderLeftAdmitted) Error() string {
@@ -101,11 +99,6 @@ func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRo
 		"row", row.ID, "issue", row.Issue, "generation", generation)
 }
 
-// changesSuperseded is a changes request the person's approval followed: the gates stillOwed read
-// record an approval of the document reviewed, at the version the request reviewed or a later
-// one, given after the review (workflow.NoticeSuperseded). approved is the version approved,
-// which the line that finishes the row names. Only an approval replaces a changes request, so
-// the predicate's answer for one always names it (workflow.Supersession.By).
 type changesSuperseded struct{ approved int }
 
 func (s changesSuperseded) Error() string {
@@ -215,40 +208,8 @@ type recomposedCatchUp struct {
 	withheld bool
 }
 
-// readNoticeTree reads row's tree in one repeatable-read transaction: whether the row's publish is
-// still owed (stillOwed: the row is still in the outbox under its lease, and a changes request is
-// still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
-// row deleted under its lease is errNoticeRowGone, a changes request the person's approval
-// followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
-// An obsolete design-gate reminder is errDesignGateReminderObsolete, or
-// designGateReminderLeftAdmitted if it can be owed in the same run after a resume.
-// For a close-wait notice (closeWaitHolds) it keeps whether the notice holds of row's issue as
-// this read holds it, with that issue's phase and status and the runner's clock just after that
-// read (treeSnapshot.phaseRead), which the delivery judges the notice on.
-// For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
-// row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
-// workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
-// under it, so a child's architect is never told the whole tree), and what the architect is told
-// is the record at this read, the one the owner walk and the fence see, rather than at the moment
-// the row was queued: a gate registered between the two reached the architect at its old version
-// (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
-// Decided stays empty. The reason it composes keeps the sentence of what the architect's last
-// process ended that the row was queued with (record.CatchUp.Relaunch,
-// workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does
-// not restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
-// gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
-// that stopped being the person's word while the row waited (workflow.SupersedingApproval) drops
-// from the text. It deletes nothing: the row's queueing claimed those decisions, and its settling
-// stays keyed to the whole of Kept, so the publish forgets a dropped decision with the rest, but
-// for one row. A kept approval that the told standing alone withholds from the text
-// (workflow.KeptApprovalWithheld) has a row that nothing has ended, and the settling keeps it
-// (settleTold). Whether Decided withheld it so is answered here, of the gates Decided is written
-// from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
-// marks it before that text is published (withheldKept, which says why the mark cannot wait for
-// the answer). A catch-up an earlier release queued with Decided and no Kept is told as its row
-// holds it. It is nil for every other notice, and for a row that kept its first publish
-// (record.OutboxRow.FirstPublish), which sends that again (firstPublish). The transaction stays
-// read-only.
+// Recompose catch-up in the routing snapshot so the first publish cannot use a gate
+// or approval that changed while the notice waited.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
@@ -276,8 +237,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 				return errDesignGateReminderObsolete
 			}
 		}
-		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
-		// it holds committed before this moment of the runner's clock.
+		// Sample the clock after the first statement so it cannot predate a write visible in the snapshot.
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}

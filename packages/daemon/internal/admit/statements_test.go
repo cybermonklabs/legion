@@ -126,7 +126,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		admission, reads := passCounted(t, 2*held+2)
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		if stalled {
-			// The reminder is owed even before a controller registers.
 			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
 				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
 			}

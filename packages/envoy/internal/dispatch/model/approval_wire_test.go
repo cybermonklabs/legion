@@ -128,8 +128,6 @@ func TestApprovalWireProjections(t *testing.T) {
 		}
 	})
 
-	// A document's own JSON carries its approval only where it has one: a file or an image
-	// writes no approval member at all.
 	file := Artifact{ID: "a5", Slug: "diagram-png", Name: "diagram.png", Kind: "image", CreatedBy: alice, CreatedAt: at, Versions: []Version{}}
 	if members := wireMembers(t, file); slices.Contains(members, "approval") {
 		t.Fatalf("an image writes %v, want no approval member", members)

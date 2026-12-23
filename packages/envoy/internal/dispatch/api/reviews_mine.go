@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// myReviewRead is a direct or parent review. It keeps the same review shape as the other
-// readers (artifactReviewRead), beside the reviewed document and its address.
 type myReviewRead struct {
 	artifactReviewRead
 	Document model.MyReviewDocument `json:"document"`
@@ -28,7 +26,6 @@ type myReviewsRead struct {
 	Offset int            `json:"offset"`
 }
 
-// listMyReviews lists direct reviews and parent reviews of work assigned to the caller.
 // Person reviews that answered an ask already appear in /me/answers.
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)

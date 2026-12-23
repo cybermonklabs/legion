@@ -8,10 +8,10 @@ import (
 type Act string
 
 const (
-	ActRequest        Act = "request"  // an agent's approval request
-	ActApproval       Act = "approval" // a person's approval
+	ActRequest        Act = "request"
+	ActApproval       Act = "approval"
 	ActParentApproval Act = "parent_approval"
-	ActRestore        Act = "restore" // a reopen or the repair pass, which leaves the request resolved
+	ActRestore        Act = "restore"
 )
 
 const listedFindings = 20

@@ -156,38 +156,7 @@ var approvedSpecTextsQuery = `
 		order by covered.issue_key, covered.id
 	`
 
-// approvedSpecTexts reads the latest approved version of each covered document under root: the
-// root's terms.md, and the spec and the Verification document of each issue whose nearest named
-// root is root (refs.IssueDescendants, less each named root below root and its own subtree). One
-// statement reads every such document with the markdown of that version, in the order of
-// docs.LatestApprovedReview, so the statements of a judgment do not grow with the documents under
-// its root. Only person approvals supply definitions to the root's list.
-//
-// The list holds one definition of each term (R50), by specform.TermKey. A term that one document
-// alone defines, or that the root's terms.md defines, has that definition. Of the definitions of a
-// term in several other documents, the list holds the one that joined it first, and it keeps
-// every other in join order (orderDefinitions): a judgment that names the document of the first
-// and drops the term there compares with the next one (governingUnder). Each definition has its
-// own date (definitionJoins): the later of the move that last brought its issue under the root
-// and the first approval of the earliest approved version of its document from which each later
-// approved version holds the term. So a term that a later version added joins at the approval of
-// that version, and a definition that a later version changed keeps its date. The move is read
-// from the events (readParentHistory, parentHistory.arrival), which every build of Dispatch writes
-// for every move, so the build that handled a move changes no order, and a rollback changes none.
-// So a definition that the list holds is never displaced by an arrival, and a change of a listed
-// definition waits for the person's approval. Two definitions that joined at one move come in the
-// order of their approvals, then in the order in which Dispatch created their documents. A
-// reparent into the root, or an approval from before the setting named the root, can put a second
-// definition under the root, and the read of its document names the definition that the list
-// holds as a finding. When the document that the list keeps a term from leaves the root, the list
-// holds the definition that joined next: the person approved each, and a move changes the tree and
-// no text. The setting decides which issues are roots at every event: an issue named today is a
-// root for the moves before it was named too. It reads the issues under root as everyReader: the
-// judgment is the same for each person whose request or approval it judges, and its findings are
-// kept as the reason of a request that others read, so an issue reserved for its author, and what
-// is below it, gives no text to it. A document an earlier build's delete marked defines nothing
-// while it stays marked: of the documents read, only the root's terms.md can carry such a mark,
-// since no build deletes a spec or a Verification document (artifactRowIsUntouched refuses both).
+// A parent approval covers the child's work, not shared definitions.
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	// Every reader's judgment is one judgment: the walk binds no viewer, so the terms of every
 	// issue under the root are read, named and refused by whoever asks, and the rule a request
@@ -410,14 +379,6 @@ type definitionOf struct {
 	key      string
 }
 
-// definitionJoinsQuery reads each person approval of each document that $1 names, newest first in the
-// order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
-// for an approval from before reviews kept their event, migration 0120) and its time. The newest
-// approval of each version other than the one $2 names for its document also carries that
-// version's text (versions.TextOf, the empty text for a file version), so one query reads every
-// older approved version, and every approval the schema version its version declares
-// (versions.SchemaVersionOf, 0 for none). The approvals are read from artifact_reviews alone,
-// under that name, since docs.ReviewOrder names its columns so.
 var definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,

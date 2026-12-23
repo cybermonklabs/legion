@@ -267,7 +267,6 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 			approval.State = "stale"
 		}
 	}
-	// A parent review remains on the document but does not answer the person's request.
 	if request, ok := facts.requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
 		author := request.author
 		askID := request.id
@@ -805,7 +804,6 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	applyApproval()
-	// A person must approve every named current version before there is no request to open.
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
 		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 	if err != nil {

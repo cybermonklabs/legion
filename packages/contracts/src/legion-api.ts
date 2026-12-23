@@ -1491,30 +1491,7 @@ const legionIssue = z.object({
    * both as optional. */
   entryQueuedAt: timestamp.optional(),
   entryConfirmedAt: timestamp.optional(),
-  /** For a tree's own root, every arm of the daemon's architect-stall reading that holds for its
-   * architect at this read, in this order (contract 146):
-   * `took-nothing`, the task of the entry its `phases` row names was first queued to its claim more
-   * than ten minutes ago and no turn confirmed it, counted from that first queueing however many
-   * times the daemon sent that entry's task again, where a task whose turn ended with the claim's
-   * process (a death, or a replacement the daemon made) counts only while the claim is ready,
-   * working or idle, and from the relaunched agent's ready where that is later, and where a task
-   * the root's own record has superseded — one that carries an entry, of a run before its
-   * generation or of an entry the row has moved past — raises the arm not at all, nor does a task
-   * of no entry, such as a wake's; `claim-unreachable`, the claim is failed or
-   * retired and no start of the root's run is the daemon's next move for it (a start the outbox is
-   * running is, and so is a start queued in the last ten minutes unless it has already run against
-   * the claim and left it failed or retired, after which the outbox only runs it again on its
-   * backoff), or no architect claim stands, no start of one was queued in the last ten minutes,
-   * and the work of its entry has waited the same ten minutes, which holds of a root waiting on a
-   * person as of any root, since the daemon queues the next start of such a root's architect only
-   * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
-   * step registered 90 minutes after the later of its admission and its architect's last raised
-   * entry. The daemon tells the controller of no arm, and sends the root's architect one
-   * `design-gate-overdue` notice per run for `slow-before-gate`; `legion state`'s plain line prints
-   * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
-   * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
-   * whose plugin declares a contract below 146 is served the state without it (the daemon's
-   * `withoutEntryTimes`), which is why a reader takes it as optional. */
+  // Older daemon builds and callers below contract 146 omit this field.
   architectStalls: z
     .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
     .optional(),

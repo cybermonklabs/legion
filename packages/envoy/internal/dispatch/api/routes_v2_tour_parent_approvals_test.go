@@ -26,7 +26,6 @@ func parentApprovalsTourSteps() []tourStep {
 	}
 }
 
-// A new spec with no requirements or term definitions needs no map to approved parent work.
 func parentApprovalCreateRequest(t *testing.T, handler http.Handler, parent string, brokerSays func(string, ciphertoken.Introspection)) (tourRequest, string) {
 	t.Helper()
 	project := legionProjectOf(parent)

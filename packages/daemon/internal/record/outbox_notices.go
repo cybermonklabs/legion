@@ -19,8 +19,7 @@ import (
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
-	// TreeGeneration ties a design-gate-overdue reminder to the tree run that queued it.
-	// The published notice keeps it so a re-held copy is checked against the same run.
+	// Persist the run through publication so a re-held copy cannot notify a later run.
 	TreeGeneration uint64 `json:"treeGeneration,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
 	Claim      claim.Token    `json:"claim,omitempty"`

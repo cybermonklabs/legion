@@ -186,9 +186,6 @@ func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 // took nothing (seedQuietArchitectStall).
 const quietStallProject = "ARCHSTALL"
 
-// seedQuietArchitectStall records the one root of quietStallProject and answers it: at admitted,
-// holding its slot, its architect's phases row at entry 2, and an architect claim given that
-// entry that holds its task, queued at queued and confirmed by no turn.
 func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) record.Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -283,7 +280,6 @@ func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 			"anybody was told of it", root.Key, arms, tookNothing)
 	}
 
-	// Registration must not change the state's reading or cause a stall notice.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)
@@ -355,7 +351,6 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				case "gate registered":
 					return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1})
 				case "root readmitted":
-					// Raise the tree run as readmission does, but leave the queued reminder in place.
 					_, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = generation + 1 where key = $1`, root.Key)
 					return err
 				case "root left admitted":
@@ -397,7 +392,6 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				return
 			}
 
-			// The answer returns the same run to admitted and raises a new architect entry.
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				resumed, err := recordtest.SeedAt(ctx, tx, records, root, phase.Admitted)
 				if err != nil {

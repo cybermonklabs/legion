@@ -60,38 +60,31 @@ function captured(name: string): Record<string, Json> {
   ) as Record<string, Json>;
 }
 
-/** The answer of `scenario` in the captured fixture `name`, failing where it holds none. */
 function answer(name: string, scenario: string): Json {
   const held = captured(name)[scenario];
   if (held === undefined) throw new Error(`${name} holds no ${scenario}`);
   return held;
 }
 
-/** The payload of the captured event `scenario`. */
 function payloadOf(scenario: string): Json {
   return answer("events.json", scenario).payload as Json;
 }
 
-/** The text of `file`, relative to `packages/`. */
 function source(file: string): string {
   return readFileSync(path.join(PACKAGES, file), "utf8");
 }
 
-/** What the tests read of an entry. */
 interface Reader {
   readonly id: string;
   readonly anchors: readonly (readonly [string, string])[];
 }
 
-/** What the tests read of the inventory. */
 const INVENTORY = JSON.parse(source("contracts/testdata/approval-readers.json")) as {
   readonly readers: readonly Reader[];
   readonly shape_parsers: readonly string[];
 };
 const READERS = INVENTORY.readers;
 
-/** A contract parser of an entry, replayed by name over a captured value: `at` is the path to the
- *  object a member no release names is added to, and `mode` what the parser does with it. */
 interface Replay {
   readonly schema: string;
   readonly value: () => unknown;
@@ -99,7 +92,6 @@ interface Replay {
   readonly mode: "strict" | "strip" | "passthrough";
 }
 
-/** Each contract parser's replays, under the id of the entry whose parser it is. */
 const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
   C1: [
     {
@@ -181,16 +173,6 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
   ],
 };
 
-/**
- * The five routes that answer the review a person or a plan review gives (G15), each with the API
- * version whose document declares it. The inventory reads them through the two documents the route
- * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and the `dispatch openapi --check` of
- * `//packages/envoy/cmd/dispatch:openapi_check` fail while a committed document is not what the
- * route table writes; and G15's own test fails while a committed document lacks one of these routes
- * or answers its 201 with anything but the review this build writes, or while G15's anchors are not
- * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
- */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
   ["v1", "/api/v1/artifacts/{id}/versions/{number}/reviews"],
@@ -198,11 +180,6 @@ const REVIEW_ROUTES = [
   ["v2", "/api/v2/artifacts/{id}/reviews"],
   ["v2", "/api/v2/artifacts/{id}/plan-reviews"],
 ] as const;
-/**
- * The Go route that declares each route of REVIEW_ROUTES, in its order, relative to `packages/`.
- * Each declares `Response: model.ArtifactReview{}`, which the holding arm of the code-rule
- * analyzer `approvalreaders` holds to an anchor, G15's.
- */
 const REVIEW_ROUTE_FILES = [
   "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
   "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
@@ -210,16 +187,13 @@ const REVIEW_ROUTE_FILES = [
   "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go",
   "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go",
 ] as const;
-/** Each version's generated document, relative to `packages/`. */
 const DOCUMENT_FILES = {
   v1: "contracts/schemas/dispatch-openapi.json",
   v2: "contracts/schemas/dispatch-openapi-v2.json",
 } as const;
 
-/** The member no release names that the parse-mode replays add. */
 const UNNAMED = "a_member_no_release_names";
 
-/** `value` with `member` set to `set` on the object at `at`. */
 function withMember(value: unknown, at: readonly string[], member: string, set: unknown): unknown {
   const copy = structuredClone(value) as Json;
   let object = copy;
@@ -228,7 +202,6 @@ function withMember(value: unknown, at: readonly string[], member: string, set: 
   return copy;
 }
 
-/** The value at `at` in `value`, or undefined. */
 function valueAt(value: unknown, at: readonly string[]): unknown {
   let held: unknown = value;
   for (const step of at) {
@@ -238,13 +211,10 @@ function valueAt(value: unknown, at: readonly string[]): unknown {
   return held;
 }
 
-/** Whether `value` is a zod schema. */
 function isSchema(value: unknown): value is z.ZodType {
   return value !== null && typeof value === "object" && "_zod" in value;
 }
 
-/** What `schema` does with a member it does not declare on the object at `at` of `value`, which
- *  it must read as it stands: refuse it (strict), drop it (strip) or keep it (passthrough). */
 function measuredMode(schema: z.ZodType, value: unknown, at: readonly string[]): string {
   const read = schema.safeParse(value);
   if (!read.success) return `refuses the captured value: ${read.error.message}`;
@@ -263,8 +233,6 @@ function measuredMode(schema: z.ZodType, value: unknown, at: readonly string[]):
   return holds ? "passthrough" : "strip";
 }
 
-/** The members `schema` refuses as undeclared on the object at `at` of `value`, or undefined
- *  where it reads `value`. */
 function refused(
   schema: z.ZodType,
   value: unknown,
@@ -295,7 +263,6 @@ describe("the approval reader inventory", () => {
   });
 });
 
-/** Whether `schema` is one of `targets` or holds one at any depth of its definition. */
 function reaches(schema: unknown, targets: ReadonlySet<unknown>, seen: Set<unknown>): boolean {
   if (targets.has(schema)) return true;
   if (!isSchema(schema) || seen.has(schema)) return false;
@@ -349,8 +316,6 @@ describe("the inventory is complete", () => {
   });
 });
 
-/** The members of a review every route and list answers, in both documents and the generated
- *  type. */
 const REVIEW_MEMBERS = [
   "id",
   "artifact_id",
@@ -367,25 +332,17 @@ const REVIEW_MEMBERS = [
   "content_sha256_source",
 ] as const satisfies readonly (keyof contract.ArtifactReview)[];
 
-/** The members of the review a review route answers: the review's own and, since a review is a
- *  write, who the write reached (`write_recipients`), which a read of the review leaves out. */
 const REVIEW_ANSWER_MEMBERS = [
   ...REVIEW_MEMBERS,
   "write_recipients",
 ] as const satisfies readonly (keyof contract.ArtifactReview)[];
 
-/** The 201 answer each review route declares: the review and nothing else. */
 const REVIEW_ANSWER = {
   "application/json": { schema: { $ref: "#/components/schemas/ArtifactReview" } },
 };
 
-/** How each document closes the review: the v1 document leaves it open, the v2 document closes
- *  it. */
 const REVIEW_CLOSED = { v1: undefined, v2: false } as const;
 
-/** Each way `documents` differs from what G15 holds: a review route that is gone or whose 201
- *  answer is not exactly the review, and a review whose members or closure are not what this
- *  build's routes answer. */
 function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unknown>): string[] {
   const problems: string[] = [];
   for (const [version, route] of REVIEW_ROUTES) {
@@ -445,8 +402,6 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     ]);
   });
 
-  // The negative control: copies of the committed documents, each with a change the route table
-  // could make, which the check must name. The committed documents are left as they are.
   test("a document whose review route answers another shape or none fails the route check", () => {
     const gone = structuredClone(V1) as unknown;
     const paths = valueAt(gone, ["paths"]) as Json;
@@ -490,10 +445,8 @@ describe("the review routes' answers, as the route table generates them (G15)", 
   });
 });
 
-/** The members a later Dispatch adds to an approval, which no schema here declares. */
 const ADDED_APPROVAL_MEMBERS = ["carried_from_version", "current_sha256", "digest_owed"] as const;
 
-/** The captured review events include direct parent approval and the earlier review kinds. */
 const REVIEW_EVENTS = [
   "own_approved",
   "carried_approved",
@@ -577,9 +530,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     });
   });
 
-  // C3: a version's `sha256` is the hash of its stored bytes and is declared; a `digest` is not,
-  // so the strict version refuses it, alone and nested in the version event, and the bus's
-  // reading of artifact.version keeps the version's number and summary alone.
   test("version digest is separate from byte sha256", () => {
     const schema = contract.VersionSchema;
     const versions = [
@@ -605,7 +555,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     });
   });
 
-  // A parent's direct review records its parent issue. Other review events do not have that key.
   test("written review payloads match the producer", () => {
     const schema = contract.WrittenArtifactReviewEventPayloadSchema;
     const declared = Object.keys(contract.artifactReviewEventPayloadFields).sort();
@@ -628,10 +577,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     }
   });
 
-  // C5: the bus's reading of a review payload declares every member optional and drops what it
-  // does not declare: the reviewer's kind and a carry's source version among them. It keeps the
-  // content hash and its source, which it declares, and reads frames an older Dispatch wrote, with
-  // no kind and no hash (the envelopes the daemon's intake tests replay, captured from one).
   test("tolerant review parsing keeps declared provenance and accepts old frames", () => {
     const schema = contract.ArtifactReviewEventPayloadSchema;
     for (const scenario of REVIEW_EVENTS) {
@@ -652,9 +597,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     }
   });
 
-  // C6: the general event reader keeps every member of an event's payload, so a review event with a
-  // member a later Dispatch adds reads whole, by the event schema and by the frame reader every
-  // renderer goes through, which also keeps the event as it arrived.
   test("baseline general event reader accepts added review members", () => {
     for (const [scenario, event] of Object.entries(captured("events.json"))) {
       const payload = { ...(event.payload as Json), carried_from_version: 1, digest_owed: false };
@@ -670,9 +612,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     }
   });
 
-  // C8 and C9: the /api/v1 document closes none of these objects and the /api/v2 document closes
-  // each, which is the one place a validator of an old document refuses a member Dispatch adds
-  // (envoy-client's approval-readers test replays it with a validator).
   test("the published documents close what each one closes", () => {
     for (const name of V1_SHAPES) {
       expect(V1.components.schemas[name]?.additionalProperties, name).toBeUndefined();

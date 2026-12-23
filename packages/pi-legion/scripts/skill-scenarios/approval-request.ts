@@ -20,9 +20,6 @@ function isPersonReview(approval: Json | undefined): approval is Json {
   return approval !== undefined && (approval.kind === "person" || approval.kind === undefined);
 }
 
-/** An approval ask's question as Dispatch words it (docs.ApprovalQuestion): each document it names
- *  with its version, the last two joined with "and", then the request's summary where it gives
- *  one. */
 function approvalQuestion(documents: readonly Json[], summary: string): string {
   const named = documents.map(
     (document) => `${String(document.name)} (version ${String(document.version)})`
@@ -50,23 +47,7 @@ function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
   );
 }
 
-/** An approval request of document `id`, answered as Dispatch's route answers it (api/reviews.go
- *  requestApproval), its body read first (`jsonBody`) and its refusals in Dispatch's order: a
- *  summary that is blank once trimmed 400 SUMMARY_INPUT; a document no read holds as not
- *  captured (loadArtifact); a file or an image 400 NOT_DOCUMENT; an issue no read holds as not
- *  captured (`known`), since whether it is closed decides the next; a closed issue 409
- *  ISSUE_CLOSED (requireOpenOwner); a plan 409 PLAN_APPROVED_BY_REVIEW; `include_verification`
- *  on a document that is not its issue's spec 409 NOT_SPEC_DOCUMENT (isSpecDocument); a document
- *  with no version 409 NO_VERSION (settledVersionNumber); with `include_verification`, an issue
- *  with no Verification document 409 NO_VERIFICATION_DOCUMENT, or one whose Verification
- *  document has no version 409 NO_VERSION (verificationDocumentFor); a request that names
- *  only versions a person has approved returns 200 with no ask. A renewal of an open request
- *  that brings a new summary or another document while it waits on the human gets
- *  APPROVAL_WAITS_ON_HUMAN (renewApprovalAsk). Three refusals of the route the stand-in does not
- *  make, each standing on what it cannot decide: an actor the request's credential does not
- *  prove (requireActor: no capture holds a credential); a summary longer than the bound the
- *  ask's question shares leaves room for (approvalQuestion), and The Spec's form (refuseSpecForm,
- *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. */
+/** Credential checks, Dispatch's summary length limit, and spec-form checks require the live server. */
 export function requestApproval(memory: RunMemory, id: string, input: Json, met: MetPaths): Answer {
   const summary = typeof input.summary === "string" ? goTrimSpace(input.summary) : "";
   if (typeof input.summary === "string" && summary === "")
@@ -105,7 +86,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   }));
   const actor = actorOf(input);
   const before = doc.approval;
-  // A parent's review stands, but only a person can satisfy this request.
   const settled = named.every(
     ({ doc: each, version }) =>
       isPersonReview(each.approval) &&
@@ -180,11 +160,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     open ??
     openedApprovalAsk({ actor, created: memory.now(), id: randomUUID(), key: doc.issueKey });
   if (!stood) {
-    // The request as Dispatch stores it (model.AskApproval): its documents, the first one's
-    // artifact, name and versions leading them, and, on a request it opens, the approval a
-    // person gave the first one before (openApprovalAsk, docs.LatestApprovedReview). The capture
-    // only holds the latest review, so it cannot recover an older person review that a parent
-    // approval, a request for changes, or an open request hides.
+    // The capture holds only the latest review, so it cannot recover an earlier person review that it hides.
     const [lead] = renewed;
     const approved =
       open !== undefined
@@ -210,7 +186,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
       ...(typeof issue.assignee === "string" ? { waiting_on_person: issue.assignee } : {}),
     };
     memory.storeAsk(doc.issueKey, ask);
-    // Keep the parent review's fields while showing the open request on each document it names.
     for (const document of renewed) {
       const each = memory.document(String(document.artifact_id));
       if (each !== undefined) awaitApproval(memory, each, actor, ask, renewed);
@@ -232,7 +207,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   });
 }
 
-/** Show the request unless the latest version stands approved by someone other than the parent. */
 function awaitApproval(
   memory: RunMemory,
   doc: HeldDocument,

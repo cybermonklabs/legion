@@ -166,8 +166,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	t.Helper()
 	ci := newCIRecordRigOf(t, options.ciVerify)
 	handler, database, _ := newTestServer(t, testServerOptions{deferBlockIndexBlocks: options.deferBlockIndexBlocks})
-	// The settler's reader of the record reads each head under every case spelling of its
-	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
+	// Match the production lookup so a differently cased repository name is not missed.
 	ci.reader = ci.settlerReader()
 	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",

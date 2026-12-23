@@ -1644,8 +1644,7 @@ type ArtifactReview struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
 	State      string `json:"state"`
-	// Kind identifies a person, a plan review, or the architect of the issue's parent.
-	Kind string `json:"kind"`
+	Kind       string `json:"kind"`
 	// CarriesVersion is the version of the person's approval that Dispatch carried to this one:
 	// the version the person approved, however many carries stand between, so a carry of a
 	// carried approval records the version first approved. Its carry alone sets it

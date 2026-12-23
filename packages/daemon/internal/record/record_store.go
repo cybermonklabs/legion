@@ -769,15 +769,8 @@ type Store interface {
 	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
 	// tree of its own.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-	// TellArchitectsStalled marks each stall by issue, tree, run and arm. The returned flag is
-	// true only where this call inserted the mark. Admission queues a reminder for each new
-	// slow-before-gate mark. The batch uses one statement, or none for an empty batch.
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-	// ArchitectStallsUntold checks whether any stall has no mark. The sweep uses it in its
-	// read-only gate (admit's OwesEntryWork). It uses one statement, or none for an empty batch.
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
-	// DropDesignGateReminder finishes the leased reminder. It clears the run's mark when no
-	// copy remains queued, so a later overdue period can queue a new reminder in that run.
 	DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
 	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still

@@ -20,18 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// resolveCheck finds the check a result names among the Verification documents of the recording
-// issue and of every issue above it. The value is a block id, or the canonical block reference
-// (`dispatch://KEY/artifact/verification-md#b-<id>`) that names one document when a block id is
-// not unique in that set: an id two documents share is 409 CHECK_AMBIGUOUS, and an id no
-// Verification document of the set holds — or one that is not a `check` block — is 400
-// UNKNOWN_CHECK.
-//
-// caller is the one project the request's credential names, empty for a credential that names
-// none. Such a caller does not see a check of an issue of a private project that the credential
-// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
-// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
-// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
+// Filter unseen checks before counting matches so a private check cannot change the caller's refusal.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
@@ -160,7 +149,6 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 // Every nonempty stored list gates a step, including the legacy list [decisions].
 const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
-// Children settle on an approved version even if their project has no design gate.
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
 
 var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
@@ -211,15 +199,11 @@ const approvedCheckHistorySQL = `
 const approvedCheckIndexSQL = approvedCheckHistorySQL + `
 	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`
 
-// unreadableCheckVersion distinguishes an unusable snapshot from a database read failure.
-// It preserves the document reader's error, such as DOC_NEWER_CONTENT.
 type unreadableCheckVersion struct{ cause error }
 
 func (e *unreadableCheckVersion) Error() string { return e.cause.Error() }
 func (e *unreadableCheckVersion) Unwrap() error { return e.cause }
 
-// storedCheckVersionTree reads an exact snapshot, never the live document. When
-// onlyUnindexed is set, an indexed version with missing history is not a fallback candidate.
 func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
 	var markdown *string
 	stored := versions.Stored{Number: version}
@@ -272,7 +256,6 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 		return []displaymodel.CheckBlock{}, nil
 	}
 	if !indexed {
-		// Reconciliation can index a newer draft without indexing this approved version.
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
 			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
@@ -293,7 +276,6 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 	return checks, nil
 }
 
-// stampChecksFromStoredVersion uses the same rendered block ranges as the index.
 func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) error {
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {

@@ -785,7 +785,6 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	if held := marksOf(t, rig.database, rig.issue); held == 0 {
 		t.Fatal("before emulating the old settler: want a project gate mark to drain")
 	}
-	// The old build would clear these marks and leave the live-draft rows as they were.
 	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
 	if held := marksOf(t, rig.database, rig.issue); held != 0 {
 		t.Fatalf("before the new settler's pass: %d marks remain, want none", held)
@@ -840,7 +839,6 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 	}
 	before := setWrite()
 	after := lastEventID(t, rig.database)
-	// The previous build can publish a state event without writing the set of checks.
 	rig.exec(t, `update check_state_serials set serial = serial + 1 where issue_key = $1`, rig.issue)
 	if held := marksOf(t, rig.database, rig.issue); held != 0 {
 		t.Fatalf("before repair: %d ordinary marks, want none", held)

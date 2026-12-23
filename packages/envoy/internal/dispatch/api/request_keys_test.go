@@ -1068,7 +1068,6 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
 			if union && name == member {
-				// A union keyed by a mark's kind reads the kind from the path where it holds one.
 				value = arm
 			}
 			target = strings.Replace(target, "{"+name+"}", value, 1)
@@ -1088,13 +1087,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	}
 }
 
-// unionProbe is a body the decoder of route's union reads, for a test that must reach what stands
-// behind the decoder: the arm of the first state or kind, in the order of the arms' names, that no
-// authority rule of the row gates - so a credential that holds no scope meets the route itself
-// rather than one arm's scope - written as that arm's type writes its zero value, so every member
-// the arm declares, its required ones among them, is there, with the discriminating member naming
-// the arm and extra's members over the rest. member is that discriminating member, state or kind,
-// and arm its value; union is false, and the rest empty, for a route whose body is no union.
+// Use an ungated union arm so the probe reaches the route rather than an arm-specific scope check.
 func unionProbe(route apiRoute, extra map[string]any) (body, member, arm string, union bool) {
 	switch route.Body.Kind {
 	case bodyStateUnion:

@@ -555,7 +555,6 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		}
 	})
 	t.Run("a different digest cannot borrow the stored words", func(t *testing.T) {
-		// Keep the version and block but give the result a stamp the stored bytes cannot prove.
 		rig.exec(t, `update check_results set check_sha256 = repeat('a', 64) where check_artifact_id = $1`, rig.verification)
 		defer func() {
 			rig.exec(t, `update check_results set check_sha256 = $2 where check_artifact_id = $1`, rig.verification, fallbackDigest)
@@ -581,12 +580,8 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 	})
 }
 
-// restoredCheckReads gates the marked request's first read of the Verification document on both
-// sides: before it reads, so the test can write the version whose words that read then takes,
-// and after it holds them, so the test can write the version that restores the words that
-// version replaced. Every later read of the marked request - the one a refused resolution needs
-// - goes straight through, as does every other caller's, which is what lets the test write
-// those versions.
+// Gate only the first marked read so the test can change the words before it,
+// restore them after it, and let the retry and fixture writes through.
 type restoredCheckReads struct {
 	docs.API
 	// artifactID is the Verification document; reads of anything else pass straight through.

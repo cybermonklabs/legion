@@ -869,12 +869,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
 	})
 
-	// The writes of the CI record, which has no table: the listener's settlement of a pull
-	// request's checks, through Dispatch's delivery intake, and a write that brings no settlement,
-	// through the record watch; and the CI reconcile's ways out of a head that write no record, and
-	// the verify pass's answers. Each runs in the settlement rig (newCISettlementRig), with #70
-	// attributed to ACME-1 and linked by a second issue that resolves to another repository, #99
-	// held by no issue and #71 closed, and the marks of the intake's start settled.
 	ciRecordWrites := func(t *testing.T, options checkStatesRigOptions) (rig *ciSettlementRig, linked string) {
 		t.Helper()
 		rig = newCISettlementRigWith(t, checkStatesWithCI, options)
@@ -1012,7 +1006,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	})
 }
 
-// seedStatement is one statement migratedOver seeds a database with, and its arguments.
 type seedStatement struct {
 	sql  string
 	args []any

@@ -467,7 +467,6 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   );
 }
 
-/** Record a review in the proven parent's session, not as the person assigned to the child. */
 export async function parentApproveCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const issue = context.issue();

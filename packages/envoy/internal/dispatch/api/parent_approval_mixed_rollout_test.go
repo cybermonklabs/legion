@@ -98,7 +98,6 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 		t.Fatal("the first repair left a Verification repair stamp")
 	}
 
-	// A later ordinary mark does not change the draft or recreate the parent repair stamp.
 	rig.exec(t, `select check_states_owe($1)`, rig.issue)
 	marks, _, err = dueMarksOf(ctx, rig.database.Pool, rig.issue)
 	if err != nil || len(marks) != 1 {
@@ -134,8 +133,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	}
 }
 
-// publishLegacyCheckChange replays the pre-Verification-basis writer's transaction for one
-// changed check at an already published head whose check set did not change.
+// The old writer can publish a changed result without replacing the check set.
 func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *checkStatesRig, marks []int64, draft checkStatesComputed) {
 	t.Helper()
 	if len(draft.heads) != 1 || len(draft.heads[0].states) != 1 || draft.retry || len(draft.expiries) != 0 {

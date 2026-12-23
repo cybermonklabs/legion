@@ -62,7 +62,6 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	f.requireReview(t, draft.Artifact.ID, 2)
 	f.requireNoAsk(t, child.Key)
 
-	// A checks reader must see the approved assertion, not the draft's weaker text.
 	read := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
 	requireTaken(t, "read the child's checks", read, http.StatusOK)
 	checks := decodeBody[issueCheckResults](t, read).Checks

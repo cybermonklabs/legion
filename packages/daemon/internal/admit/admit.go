@@ -5457,64 +5457,9 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
-// resumeSlottedWorkers sends every role owedEntryRoles names the work of the entry it stands on, a
-// phase worker's on its step's run and a root architect's on its phases row, in the way the
-// selection decided for it (entrySend). A phase worker is sent the task
-// that entry was raised with, at that entry, so no completion in flight is refused for an entry
-// the worker was never given, and the phase's resume task where the record holds no task of that
-// entry (workflow's SendOwedEntry). A root's own architect is sent its start instead, which
-// differs from a phase worker's in the two ways a root architect's start differs: the row waits
-// for no admission slot, because a root architect's start takes no slot, whether the root holds
-// its row, holds none in accepting, retro or merging (record.KeepsSlot) or gave it back for a wait
-// (releaseSlotsForWaits), and a task the derivation wrote is derived again from the record
-// rather than taken off the row, while an entry the resume of a person's answer raised is sent
-// the start that resume wrote, built from the wait the row keeps, which the send renders from the
-// record as it stands then (workflow's SendArchitectStart, over record.PhaseRow.EntryAwaiting).
-// Where the root's architect claim does not exist, that start is what creates it, exactly as
-// admission's queued-root branch does.
-//
-// An architect whose phases row names no entry at all is handed one here, rather than resumed:
-// the entry is raised with the task the derivation gives over the record as it stands, and the
-// start carries that entry (workflow.Engine.StartArchitect, the call admission's own promotion
-// makes). Two roots stand in that shape and no others. One is a root the daemon of the release
-// before this one admitted after this release's migration had run and before this daemon served:
-// that promotion wrote no entry, so its architect holds a claim with no row and the fill of the
-// migration never saw it. The other is a root whose architect claim exists while no transition of
-// this generation ever raised an entry for it. Raising here is safe because admission raises the
-// entry for every root it starts: an entry of 0 beside a live architect claim is a root no
-// transition of this release ever handed work to, so there is no work of an earlier entry that
-// this could write over. Both shapes hold an architect claim, and the selection weighs no root
-// without one (owedOf): a root with neither claim nor entry was started by nothing, and its
-// promotion is what hands its architect the tree. A rollback that takes the entry columns away
-// re-arms the migration's fill as well as the phase entry's own
-// (20261113182000_architect_entry_upgrade.up.sql), so the roots standing at a roll-forward are
-// filled again rather than raised here all at once. Every root of that selection is inside the
-// sweep's reach (workflow.ArchitectAtWork) with a row that names no entry, so no resume's entry
-// keeps it there, and such roots are the two the derivation writes a first task for, so every such
-// raise raises an entry and sends its work.
-//
-// Every other role is left as it was: a phase worker whose run raised no entry is owed none
-// (workflow.OwedEntry), because no transition of its issue has ever handed that role work.
-//
-// The difference it closes is the one the record carries on its own: the transition raises the
-// entry and writes its work in its own transaction, the outbox records the entry as given when
-// it queues the task, and between the two nothing else reads the two numbers. So this repairs
-// the slot whose worker has no task it was written for, and the worker of an issue past its
-// review that holds no slot at all — a start row finished without acting while the issue stayed
-// where it was, one the outbox fenced out, one finishFencedStarts ended earlier in this pass —
-// and, by the same rule and without asking why, every other role whose claim never got the work
-// its entry names, whatever state that claim is in. None of those sends marks its issue moved,
-// a root architect's start and the raise of its missing entry among them: each is the daemon
-// sending work the record already owes, a re-assertion (workflow's sendOwedEntry says why), so a
-// stopped tree's quiet time is not reset by this repair or by the entry sweep that runs it each
-// minute.
-//
-// It runs after the cap loop on every pass admission makes, and on the entry sweep's own fact
-// (convergeEntries). Running after the fence repair rather than before it is what repairs a slot
-// whose start row the fences rejected on the pass that rejected it, instead of a pass later.
-//
-// After sending owed work, it queues overdue design report reminders. The caller supplies the
-// floor from its pause read (readStallFloor).
+// An older daemon can admit a root during rollout without creating an architect entry.
+// Raising an entry only when it is missing cannot replace work this run issued.
+// Reissuing owed work does not reset the tree's quiet time.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {
@@ -5565,14 +5510,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 	return a.remindOverdueDesigns(ctx, tx, stalls)
 }
 
-// convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own
-// ticker applies): it reads the project's issues, its slots and its line facts as every pass
-// reads them (reread), sends each role behind the entry it stands on, a phase worker's on its
-// step's run and a root architect's on its phases row, that entry's work,
-// and reminds root architects about overdue design reports
-// (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
-// — so what the sweep adds is that convergence and those wakes, run when no fact of the project
-// arrives to run them.
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 	// A paused project sends no role its entry's work (decision 11 of dispatch://INFRA-3759), as
 	// its promotion sends none (promoteHolds). The read that says so gives the stall arms their

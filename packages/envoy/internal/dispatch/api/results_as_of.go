@@ -29,20 +29,7 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
 }
 
-// checkBlocksAtTheCut reads the checks of the approved Verification version then, or its newest
-// version at the cut if none is in force. The selected version is read back as
-// every read of a stored version that can refuse it reads one (docs.ReadStoredVersion: admitted
-// by the schema version it declares, then parsed as the present read parses the live text), with
-// its issue and its reference (addressChecks). A version a newer build wrote - it declares a
-// schema version this build does not read, or holds an element it does not know - is refused 409
-// DOC_NEWER_CONTENT, as every read of a document refuses it; any other refusal is the parser's
-// own error, which the route answers as it always has. The text of a check's tree is the text
-// that the index recorded, as the present read takes it from the live text. It reads and fills in
-// no check's version or digest (reason E). The block index of a version can be written after the
-// version is saved: a write defers it (docs' IndexDocumentReferences), and the reconciliation
-// re-indexes a version in place. No record gives the time of that write, so no record gives what
-// the index held at the cut, and the answer leaves both out (checksAtTheCut). One batch reads the
-// version and what the index recorded of its blocks, and nothing is read from the live document.
+// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {

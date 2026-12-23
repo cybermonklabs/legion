@@ -520,16 +520,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 	return body
 }
 
-// specFormOf judges the form of documents, each at the version it names, in q. A document in
-// scope is judged on every act; the read route's act (actRead) judges every document, in scope or
-// not. With no root named, the other acts read nothing at all. It reads each version's stored
-// markdown, the projects (a bare key of a project names a record), the emails of the people who
-// signed in (a piece of one is a name) and, under a root, the approved covered documents under it
-// (approvedSpecTexts): the names of their components and interfaces, which are nouns of the
-// system and no person, and their terms, which are the root's list of terms (R50). It reads every
-// document before it judges one, so that a line of the term-line form outside Terms is judged
-// against the definitions of every document of the call, whatever their order. A review judges
-// in the transaction that writes it and locks each root's list before reading it (lockSpecTerms).
+// Read every document first so term checks can use definitions anywhere in the request.
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.roots) == 0 && act != actRead {

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// architectStalledWakes reads the reasons of any legacy controller stall notices
-// for issue, in outbox order. The sweep must not write new rows of this kind.
 func architectStalledWakes(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
@@ -40,7 +38,6 @@ func architectStalledWakes(t *testing.T, pool *store.Pool, issue string) []strin
 	return reasons
 }
 
-// architectStallArmsOf is the read-only stall state for root.
 func architectStallArmsOf(t *testing.T, pool *store.Pool, admission *admit.Admission, root string) []record.ArchitectStallArm {
 	t.Helper()
 	var arms []record.ArchitectStallArm
@@ -197,7 +194,6 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 		t.Fatalf("%s holds %d architect start rows after its own was run, want none", mainPathRoot, held)
 	}
 
-	// Registration must not cause any of the four passes to send a stall notice.
 	registerProjectController(t, r.pool, mainPathProject)
 	for range 4 {
 		r.admitPass()

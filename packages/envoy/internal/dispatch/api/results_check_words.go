@@ -32,8 +32,6 @@ type checkWordsSnapshot struct {
 	version  int
 }
 
-// checkWordsMemo belongs to one results read or one settlement. A check's results can share
-// a recorded version, so compare their words once for that version.
 type checkWordsMemo struct {
 	checks    map[checkWordsKey]checkWordsHistory
 	snapshots map[checkWordsSnapshot]map[string]string
@@ -87,8 +85,7 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 	return moved, nil
 }
 
-// recordedCheckText uses stored Markdown only when the index skipped the exact
-// version. The recovered bytes must hash to the stamp the result was written with.
+// Recovered Markdown is evidence only if it matches the digest recorded with the result.
 func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, artifact, block string, version int, digest string) (string, error) {
 	text, err := refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
 	if err != nil || text != "" || version <= 0 {
