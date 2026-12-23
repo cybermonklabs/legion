@@ -742,9 +742,16 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// streamCarriedSubjects is every subject the stream itself carries: the notification subjects
-// and the listener's own lanes (listenerOwnStreamLanes).
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
+// readerOwnStreamLanes are the subjects the stream carries for a reader outside the listener: each
+// program's GitHub API use (contracts.GithubRateTopicPrefix), which ClickHouse's durable reads
+// (clickHouseFilters). No consumer filter the listener builds over the stream's subjects takes one
+// (consumerFilterSubjects, StreamSubjects), so the listener's fan-out reads none.
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+
+// streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
+// the listener's own lanes (listenerOwnStreamLanes) and the lanes of a reader outside it
+// (readerOwnStreamLanes).
+var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
@@ -902,8 +909,8 @@ func StreamSubjects() []string {
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
+// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
@@ -966,7 +973,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
 // copies and the byte limit it is only ever raised, so two builds that compile different caps
 // never lower each other's.
-const streamConfigGeneration = 7
+const streamConfigGeneration = 8
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -1197,12 +1204,14 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-// consumerFilterSubjects is subjects without the listener's own lanes
-// (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// consumerFilterSubjects is subjects without the listener's own lanes (listenerOwnStreamLanes)
+// and the lanes of a reader outside it (readerOwnStreamLanes), the list a consumer's filter may
+// carry: the stream's own list holds them all (streamCarriedSubjects) and no consumer filter ever
+// does.
 func consumerFilterSubjects(subjects []string) []string {
+	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
+		return slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})

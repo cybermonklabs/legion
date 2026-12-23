@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3849,9 +3851,10 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 
 // PublishReportingDuplicate publishes as Publish does and reports whether JetStream already held
 // the envelope's message id (StoredMsgID), within the stream's duplicate window. For a dedupe
-// key that names its upstream event, that means another envelope of the same event; for any
-// other key, it means this envelope's own event id. An envelope with neither id and a
-// core-transport topic, which has no acknowledgement, always report false.
+// key that names its upstream event, that means another envelope of the same event; for a Legion
+// daemon outbox key, another envelope of the same key and content (MsgIDKey); for any other key,
+// it means this envelope's own event id. An envelope with neither id and a core-transport topic,
+// which has no acknowledgement, always report false.
 //
 // True means "the stream already held this MsgId", not "this call published nothing new": a
 // publish whose answer the loss of its connection took is sent again under the same MsgId once
@@ -4009,9 +4012,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // PublishAckWithinKeptFor and their by-key forms), has decided the transport and refused a topic
 // this build stores that the deployed stream does not capture. Its Nats-Msg-Id is msgID, the
 // message id of the envelope's own dedupe key for a by-key publish (ForwardMsgID), or, where msgID
-// is empty, StoredMsgID's: the dedupe key and topic for a key naming its upstream event, or the
-// event id and topic for any other key, so each topic retains its own copy of an event published
-// on several topics. The publish is bounded by the earlier of ctx and publishBound.
+// is empty, StoredMsgID's: the key MsgIDKey gives and the topic for a key that names the message
+// (a key naming its upstream event, or a Legion daemon outbox key with a hash of its content), or
+// the event id and topic for any other key, so each topic retains its own copy of an event
+// published on several topics. The publish is bounded by the earlier of ctx and publishBound.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
 // js.Publish is held by nats.go's connection lock (sendStored).
@@ -4512,13 +4516,61 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope sent to subject under key: the key, a colon,
-// and the subject. key is the dedupe key when it names the upstream event, and the envelope's
-// own event id otherwise (StoredMsgID). A publish and a window's PublishAsync use it so each
-// topic keeps its own copy. A forward passes it to StartRequestStoredWithin: a repeat on the same
+// and the subject. The caller supplies the key: an explicit caller key, the key MsgIDKey gives for
+// a dedupe key that names the message (KeyNamesTheMessage), or the envelope's own event id
+// otherwise (StoredMsgID). A publish and a window's PublishAsync use it so each topic keeps its own
+// copy. A forward passes it to StartRequestStoredWithin: a repeat on the same
 // subject is stored once within the stream's duplicate window, while another subject retains
 // another copy.
 func ForwardMsgID(key, subject string) string {
 	return key + ":" + subject
+}
+
+// MsgKey is the key a Nats-Msg-Id of an envelope is made from where the id is made from its key
+// (MsgIDKey), and the key the listener's delivery caches and the publish route's record hold the
+// envelope's delivery entries under. Its field is unexported, so MsgIDKey is the only thing that
+// builds a key with a value (any package can still write the zero MsgKey{}): such an entry cannot
+// be handed an envelope's raw dedupe key, which for a Legion daemon outbox key would put two
+// distinct messages under one key, or one message under two. The route's record of a forward is
+// keyed by a string of its own (forwardRequest in cmd/listener).
+type MsgKey struct{ key string }
+
+// String is the key's text, as a Nats-Msg-Id is made from it (ForwardMsgID, KeptMsgID).
+func (k MsgKey) String() string { return k.key }
+
+// MsgIDKey is the key a Nats-Msg-Id of item is made from where the id is made from item's key, not
+// its event id (ForwardMsgID, KeptMsgID), except a takeover's kept copy of a role forward and the
+// withdrawal mark of a late forward, whose id is made from the forward's dedupe key without its
+// forward mark and the forward's stream sequence (takenFrameMsgID in cmd/listener); and it is the
+// key the listener's records of what a session took hold item under: item's dedupe key, and for a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and the hex SHA-256 of the
+// content its sender chose, its payload_summary and payload.
+//
+// The entire outbox key is retained, whether it is a legacy row id or also carries the row's
+// creation time. A new store can reuse a legacy row id, and any caller of the publish route can
+// choose an outbox key, so the id also includes the content. A retry under the same key and with
+// the same row bytes gets the same id. The summary's byte length goes first, so splitting the
+// same bytes differently between the summary and the payload gives a different digest.
+func MsgIDKey(item contracts.Envelope) MsgKey {
+	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+		return MsgKey{key: item.DedupeKey}
+	}
+	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+	content = append(content, ':')
+	content = append(content, item.PayloadSummary...)
+	content = append(content, item.Payload...)
+	sum := sha256.Sum256(content)
+	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+}
+
+// KeyNamesTheMessage is whether a Nats-Msg-Id of item is made from its key (MsgIDKey) rather than
+// its event id: its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent) or is a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey). Any other key is its sender's choice,
+// which two distinct messages can share. It is the one rule both a publish on its own topic
+// (StoredMsgID) and the listener's role forward (roleForward.msgID in cmd/listener) name their
+// stored copy by.
+func KeyNamesTheMessage(item contracts.Envelope) bool {
+	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:
@@ -4532,20 +4584,22 @@ func KeptMsgID(dedupeKey, role string) string {
 }
 
 // StoredMsgID is the message id an envelope is stored under on its own topic, for
-// publishJetStream and a window's PublishAsync. A key naming its upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent) deduplicates every envelope of that event, with the
-// topic, because one upstream event can be published on several topics under one key and each
-// copy must be retained. Any other key can name distinct events, so only this envelope's event id
-// and topic deduplicate its repeated sends. An envelope with no such id, and every delivery
-// exception, gets none and is sent once (sendStored): exceptions are distinct reports, not
-// deduplicated copies. Every size check of such a publish counts it, cmd/listener's send route's
-// check of a connected_only role send among them (TooLargeToStore).
+// publishJetStream and a window's PublishAsync. A key that names the message (KeyNamesTheMessage)
+// deduplicates every envelope of it, under the key MsgIDKey gives, with the topic: a key naming its
+// upstream event (contracts.DedupeKeyNamesTheUpstreamEvent), every envelope of that event, because
+// one upstream event can be published on several topics under one key and each copy must be
+// retained; a Legion daemon outbox key, every envelope of the same key and content. Any other key
+// can name distinct events, so only this envelope's event id and topic deduplicate its repeated
+// sends. An envelope with no such id, and every delivery exception, gets none and is sent once
+// (sendStored): exceptions are distinct reports, not deduplicated copies. Every size check of such
+// a publish counts it, cmd/listener's send route's check of a connected_only role send among them
+// (TooLargeToStore).
 func StoredMsgID(item contracts.Envelope) string {
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
 		return ""
 	}
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return ForwardMsgID(item.DedupeKey, item.Topic)
+	if KeyNamesTheMessage(item) {
+		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
