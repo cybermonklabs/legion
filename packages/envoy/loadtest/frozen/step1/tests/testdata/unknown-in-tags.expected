@@ -1,0 +1,2 @@
+gate-record.py: go_test at BUILD.bazel:4, its tags reads EXTRA_TAGS, which BUILD.bazel loads from //bazel/unknown:things.bzl, a value the record cannot evaluate
+exit 2

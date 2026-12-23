@@ -1,0 +1,6 @@
+GATE-RECORD target //packages/envoy/internal/dispatch/api:api_test
+GATE-RECORD tags ['resources:memory:9600']
+GATE-RECORD group route: keeps it (targets.left_out(tags, 'group'))
+GATE-RECORD filter: -test.skip does not name it
+GATE-RECORD PASS
+exit 0

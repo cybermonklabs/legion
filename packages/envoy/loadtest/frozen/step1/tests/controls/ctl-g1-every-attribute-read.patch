@@ -1,0 +1,11 @@
+--- a/gate-record.py
++++ b/gate-record.py
+@@ -99,6 +99,8 @@
+             unreadable(f"{self.where} takes **kwargs, whose attributes the record cannot read")
+         self.nodes = {keyword.arg: keyword.value for keyword in call.keywords}
+         self.read = {}
++        for attribute in self.nodes:
++            self.get(attribute)
+ 
+     def get(self, attribute, default=None):
+         if attribute not in self.nodes:
