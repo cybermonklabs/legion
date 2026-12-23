@@ -464,7 +464,7 @@ theorem parentStopSlotRelease (merge : OpaqueMerge.State) (bad : Bool) :
   refine ⟨StopContinuation.releaseStoppedReservation (profile bad) s parentReservation
     (by cases bad <;> exact List.mem_cons_self ..) ⟨_, stopped, by decide⟩
     (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
-    {} (by cases bad <;> rfl) (by cases bad <;> trivial), ?_⟩
+    {} (by cases bad <;> rfl) (by cases bad <;> trivial) (by cases bad <;> rfl), ?_⟩
   cases bad <;> rfl
 
 #print axioms parentStopSlotRelease

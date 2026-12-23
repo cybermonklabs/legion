@@ -43,7 +43,7 @@ private theorem skippedStart (merge : OpaqueMerge.State) :
       cases kind <;> cases absent
   exact .fleet s (.skipsArchitectRecovery _ _ _ _ rfl (actualStart merge)) (by intro _ mode; cases mode)
     rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl,
-      Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩⟩ permit
+      Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ permit
 
 private def rebootEvent : TimedFleet.Event := .base (.engine (.engine .reboot))
 private def rebooted (merge : OpaqueMerge.State) : RuleRunner.State :=

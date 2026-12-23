@@ -128,6 +128,9 @@ private theorem noObserved {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t
     subst label
     cases bad <;> rcases ParentCapacityControls.originalMoves (by assumption) with move | ⟨_, observed⟩
     all_goals first | exact noTimed move required | (cases observed <;> exact required)
+  case dropChildFailureDuty | gapDropChildFailureDuty =>
+    have disabled := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+    cases bad <;> cases disabled
   case acceptReady => subst label; exact required
   case recoverReady => subst label; exact required
   case dutyInput =>

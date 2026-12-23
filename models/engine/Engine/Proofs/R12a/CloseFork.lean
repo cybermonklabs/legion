@@ -425,14 +425,14 @@ def closeRelease (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def refusalRead (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := answered merge true
-  let after := { s.native.duties with reads := put s.native.duties.reads (.refusal 2, 3) (some root) }
-  { s with native := s.native.captureDutyInput after s.native.finalization (.refusal 2) 3 s.fleet.now }
+  let after := { s.native.duties with reads := put s.native.duties.reads (.refusal (.terminal 2), 3) (some root) }
+  { s with native := s.native.captureDutyInput after s.native.finalization (.refusal (.terminal 2)) 3 s.fleet.now }
 
 def closeAfterService (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   if bad then refusalRead merge else closeRelease merge
 
 def closeServiceEvent (bad : Bool) : RuleRunner.Event :=
-  if bad then .dutyInput (.refusal 2) 3 else .fleet (.base (.admission (.release 3)))
+  if bad then .dutyInput (.refusal (.terminal 2)) 3 else .fleet (.base (.admission (.release 3)))
 
 private theorem closeReleaseStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (answered merge false) .daemon (closeServiceEvent false) (closeRelease merge) := by
@@ -460,10 +460,10 @@ private theorem refusalReadStep (merge : OpaqueMerge.State) :
   have active : s.fleet.current root :=
     ⟨verifiedRow, rfl, rfl, Or.inl rfl⟩
   have live : (world s).currentArchitect root 3 := (architectReadyFromSent merge).2.2
-  have refusal : NativeDuties.Open s.fleet root (.refusal 2) := ⟨_, rfl, rfl, rfl⟩
-  have reader : s.nativeDutyReader root (.refusal 2) 3 :=
+  have refusal : NativeDuties.Open s.fleet root (.refusal (.terminal 2)) := ⟨_, rfl, rfl, rfl⟩
+  have reader : s.nativeDutyReader root (.refusal (.terminal 2)) 3 :=
     Or.inl ⟨⟨verifiedRow, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
-  exact .dutyInput s (.deliver (.delivery _ _ _ (.refusal 2) 3 root refusal active live ⟨rfl, trivial⟩))
+  exact .dutyInput s (.deliver (.delivery _ _ _ (.refusal (.terminal 2)) 3 root refusal active live ⟨rfl, trivial⟩))
     (by intro _ missing; cases missing) (s.intakeOfReader _ _ _ reader)
 
 theorem closeAfterServiceStep (merge : OpaqueMerge.State) (bad : Bool) :
@@ -477,7 +477,7 @@ theorem closeAfterServiceStep (merge : OpaqueMerge.State) (bad : Bool) :
 
 def closeServiceScript (n : Nat) : Option Input :=
   if n < 22 then
-    if n = 21 then some (.dutyTaken (.refusal 2) 3) else closeTapeInput n
+    if n = 21 then some (.dutyTaken (.refusal (.terminal 2)) 3) else closeTapeInput n
   else none
 
 def closeTakes (bad : Bool) (n : Nat) : Bool := if n = 21 then bad else true

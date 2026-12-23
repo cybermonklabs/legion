@@ -109,6 +109,9 @@ private theorem noObserved {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t
     cases ‹GapControls.Step _ _ _ _ _› <;> simp at seen
     subst label
     exact noTimed (by assumption) needed
+  case dropChildFailureDuty | gapDropChildFailureDuty =>
+    have disabled := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+    cases bad <;> cases disabled
   case acceptReady => subst label; exact needed
   case recoverReady => subst label; exact needed
   case dutyInput =>

@@ -64,7 +64,8 @@ private theorem authoredEdge (merge : OpaqueMerge.State) :
   have move : Move (world s) .agent (.authorAsk 3 3) (world t) :=
     .authorAsk _ 3 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)
   refine lift move rfl trivial trivial trivial trivial rfl rfl
-    ⟨trivial, ask, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, rfl, rfl⟩ ?_
+    ⟨trivial, ask, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, (architectReadyFromSent merge).2.2,
+      Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ ?_
   change s.native.drain.permitsFleet s.fleet (e (.authorAsk 3 3)) t.fleet .original
   refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
@@ -131,7 +132,8 @@ private theorem declaredEdge (merge : OpaqueMerge.State) :
   have move : Move (world (committed merge)) .agent (.declarePersonWait 0 3 3) (world (declared merge)) :=
     .declarePersonWait _ 3 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)
   exact lift move rfl trivial trivial trivial trivial rfl rfl
-    ⟨trivial, ask, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, rfl, rfl⟩
+    ⟨trivial, ask, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, (architectReadyFromSent merge).2.2,
+      Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
     (noCapture .declare _ rfl)
 
 private theorem registeredEdge (merge : OpaqueMerge.State) :
@@ -187,6 +189,10 @@ private theorem actualWake (merge : OpaqueMerge.State) :
   .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ 0 3 rfl rfl) rfl) trivial trivial)
     trivial ⟨3, ask, row, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩
 
+private theorem permitsAnsweredWake (rules : Rules) (merge : OpaqueMerge.State) :
+    rules.permitsWake (answered merge) 0 :=
+  ⟨3, ask, rfl, rfl, rfl, rfl, openSlot merge, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
+
 theorem nativeWakeFork (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (answered merge) .daemon (.fleet (e (.wakePersonWait 0))) (woke merge) ∧
     RuleRunner.Step { fleet := .dropsWake } (answered merge) .daemon (.fleet (e (.wakePersonWait 0))) (wakeStutter merge) ∧
@@ -196,9 +202,9 @@ theorem nativeWakeFork (merge : OpaqueMerge.State) :
   let s := answered merge
   refine ⟨?_, ?_, rfl, openSlot merge, rfl⟩
   · exact .fleet s (.native (actualWake merge)) (by intro _ missing; cases missing)
-      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (noCapture .wake _ rfl)
+      rfl trivial (Or.inl rfl) ⟨trivial, permitsAnsweredWake _ merge⟩ (noCapture .wake _ rfl)
   · exact .fleet s (.dropsWake _ _ 0 rfl (actualWake merge)) (by intro _ missing; cases missing)
-      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (noCapture .wake _ rfl)
+      rfl trivial (Or.inl rfl) ⟨trivial, permitsAnsweredWake _ merge⟩ (noCapture .wake _ rfl)
 
 private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
 
@@ -289,7 +295,8 @@ theorem registeredWaitReplaced (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ absent
       cases kind <;> cases absent
   exact ⟨.fleet s move (by intro _ missing; cases missing) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩ drain, rfl, rfl⟩
+    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩,
+      fun _ _ _ known => by cases known⟩ drain, rfl, rfl⟩
 
 #print axioms registeredWaitReplaced
 

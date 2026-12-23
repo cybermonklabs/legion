@@ -88,6 +88,8 @@ private theorem trackFleet (bad : Bool) {s t : RuleRunner.State} {p : Part} {e :
     · exact lift native (State.keepsModeAtOfKeepsMode (by assumption)) (Or.inl rfl)
         (by assumption) (by assumption)
     · cases observed <;> exact ordinaryEdge.elim
+  case dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private def baseSample (n : Nat) : Nat :=
   if n < 5 then n else if n ≤ 10 then n - 1 else n - 2

@@ -497,6 +497,7 @@ private theorem reportNativeGate {s : RuleRunner.State} {f : TimedFleet.State} {
     case base action =>
       cases action <;> try exact allowed.2
       case admission action => cases action <;> exact allowed.2
+      case work action => cases action <;> exact allowed.2
       case engine action =>
         cases action <;> try exact allowed.2
         case engine action => cases action <;> exact allowed.2
@@ -522,6 +523,8 @@ private theorem retagReportReplay {s t : RuleRunner.State} {p e}
     exact .parent _ (by assumption) (by assumption) (by assumption)
       (RuleRunner.originalPermitsFleetEvent rfl _ _)
       (reportNativeGate (empty.resolve_left (by rintro ⟨_, contra⟩; cases contra)) (by assumption)) (by assumption)
+  case dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case eligibility =>
     exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption))) (by assumption)
       (by assumption) (by assumption) (by assumption)

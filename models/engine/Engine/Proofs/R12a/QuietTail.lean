@@ -87,7 +87,7 @@ private theorem baseNeverDemanded {s : Frame} {p e next}
       cases ‹DispatchDuty›
       · obtain ⟨_, _, absent, _⟩ := ready
         cases absent
-      · obtain ⟨_, _, _, _, _, absent, _⟩ := ready
+      · obtain ⟨_, _, _, _, _, _, absent, _⟩ := ready
         cases absent
     all_goals contradiction
   case terminal =>
@@ -141,6 +141,9 @@ private theorem noTimedService {variant : Variant} {s : Frame} {p e t label}
     rcases ParentCapacityControls.originalMoves (by assumption) with native | ⟨_, observed⟩
     · exact timedNeverDemanded (s := s) native demand
     · cases observed <;> exact demand
+  case dropChildFailureDuty | gapDropChildFailureDuty =>
+    have disabled := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+    cases variant <;> cases disabled
   case acceptReady | recoverReady =>
     subst label
     exact demand

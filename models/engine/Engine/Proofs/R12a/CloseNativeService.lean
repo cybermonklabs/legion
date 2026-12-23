@@ -61,7 +61,7 @@ private theorem closeNoChoice {merge : OpaqueMerge.State} {bad : Bool} {clock : 
       · exact ready.1
     have same : key = root := closeSlotKey (merge := merge) (bad := true) (clock := 0) idle.2.1
     subst key
-    exact idle.2.2.2.2 (.refusal 2) ⟨_, rfl, rfl, rfl⟩
+    exact idle.2.2.2.2 (.refusal (.terminal 2)) ⟨_, rfl, rfl, rfl⟩
 
 def CloseNativeNeed : RuleRunner.Event → Prop
   | .gap (.endObsolete _) | .gap (.reconnect _)

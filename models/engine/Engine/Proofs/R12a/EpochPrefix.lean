@@ -22,6 +22,7 @@ private theorem relaxedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     case base action =>
       cases action <;> try exact allowed
       case admission action => cases action <;> exact allowed
+      case work action => cases action <;> exact allowed
       case engine action =>
         cases action <;> try exact allowed
         case engine action => cases action <;> exact allowed
@@ -43,6 +44,8 @@ private theorem sameStepsUnderEpochFault {s t : RuleRunner.State} {p e}
   case parent =>
     exact .parent _ (by assumption) (by assumption) (by assumption) (by assumption)
       (relaxedNative (by assumption)) (by assumption)
+  case dropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case ingress => exact .ingress _ _ (by assumption)
   case acceptReady id ticket next buffered pending sent current timely receives mode drain =>
     exact .acceptReady _ id ticket next buffered pending sent ⟨current.1, .inr (.inr rfl)⟩ timely receives mode drain

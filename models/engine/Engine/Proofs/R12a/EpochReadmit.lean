@@ -318,7 +318,9 @@ private theorem startCutPhase (merge : OpaqueMerge.State) (bad : Bool) :
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   have native : (policy bad).permitsNativeFleet s (.start nextKey 4) t.fleet := by
-    cases bad <;> exact ⟨trivial, trivial, epoch, Or.inl ⟨grantedRow, rowAt, rfl, rfl, rfl, rfl⟩⟩
+    cases bad <;>
+      exact ⟨trivial, trivial, epoch, Or.inl ⟨grantedRow, rowAt, rfl, rfl, rfl, rfl⟩,
+        fun _ _ _ known => by cases known⟩
   exact .fleet s (.native timing) (by intro _ missing; cases bad <;> cases missing) (by cases bad <;> rfl)
     trivial (Or.inl (by cases bad <;> rfl)) native captured
 

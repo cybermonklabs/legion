@@ -205,7 +205,7 @@ theorem releaseStoppedReservation (rules : Rules) (s : RuleRunner.State) (res : 
     (held : res ∈ (fleet s).occupied) (stopped : ∃ row, (world s).dispatch.issues res.key.issue = some row ∧
       row.key res.key.issue ≠ res.key) (unattached : s.modeIssue = none) (untracked : s.gap = none)
     (parent : rules.parent = .original) (limits : NativeTiming.Limits) (configured : s.native.limits = some limits)
-    (ordinary : rules.allowsNormal s.native) :
+    (ordinary : rules.allowsNormal s.native) (admission : rules.admission = .original) :
     RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) (releaseReservation s res) := by
   let label : TimedFleet.Event := .base (.admission (.release res.id))
   let t := releaseReservation s res
@@ -214,7 +214,7 @@ theorem releaseStoppedReservation (rules : Rules) (s : RuleRunner.State) (res : 
     .admission _ _ _ _ (.release _ res held (Or.inr ⟨row, found, Or.inl stale⟩)) trivial trivial
   have native : TimedFleet.Step s.fleet .daemon label t.fleet := .base _ _ _ _ edge trivial trivial
   have guard : rules.permitsNativeFleet s label t.fleet := by
-    simpa [label, RuleRunner.Rules.permitsNativeFleet, configured] using ordinary
+    simpa [label, RuleRunner.Rules.permitsNativeFleet, configured, admission] using ordinary
   have drain : rules.permitsDrainFleet s label t.fleet := by
     simp only [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
