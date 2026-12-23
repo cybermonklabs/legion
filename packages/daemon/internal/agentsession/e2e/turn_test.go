@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -166,8 +167,9 @@ func TestEveryTurnEndCode(t *testing.T) {
 }
 
 func testEveryTurnEndCode(t *testing.T, m mode) {
+	const modelStepLimit = 8
 	r := newRig(t, m)
-	r.driverArgs = []string{"--cost-limit", "0.01"}
+	r.driverArgs = []string{"--cost-limit", "0.01", "--max-model-steps", strconv.Itoa(modelStepLimit)}
 	r.file("models.yaml", fmt.Sprintf(`providers:
   mock:
     api: anthropic-messages
@@ -280,8 +282,8 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 					t.Fatalf("cut response was not retained as a partial reply: %+v", reply)
 				}
 			}
-			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != 128 {
-				t.Fatal("the harness did not stop the provider after its 128th model step")
+			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != modelStepLimit {
+				t.Fatalf("the harness did not stop the provider after %d model steps", modelStepLimit)
 			}
 			if code == "refused_loop" {
 				evs := r.events(sid)

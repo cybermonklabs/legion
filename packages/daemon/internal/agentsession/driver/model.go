@@ -38,17 +38,14 @@ type modelResult struct {
 	err  error
 }
 
-// maxModelSteps bounds a turn even when pricing is unavailable or its spend stays under budget.
-const maxModelSteps = 128
-
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
 // fenced, before the next route is tried; an attempt a cancel request stopped is not written.
 func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
 	}
-	if e.Step > maxModelSteps {
-		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", maxModelSteps))
+	if e.Step > int64(s.d.cfg.MaxModelSteps) {
+		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", s.d.cfg.MaxModelSteps))
 	}
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
@@ -206,9 +203,14 @@ func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) 
 }
 
 func (s *session) client() modelcall.Client {
-	return modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
-		Session:   modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent},
-		CostLimit: s.d.cfg.CostLimit, Spent: s.facts.turn.Usage.CostUSD}
+	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
+		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
+	// A pending cancellation runs ahead of queued work. After that stop is recorded, a
+	// compaction can still answer the session's request, outside the stopped turn's budget.
+	if s.state.Phase == core.Running && s.state.Cancel == core.CancelNone {
+		c.CostLimit, c.Spent = s.d.cfg.CostLimit, s.facts.turn.Usage.CostUSD
+	}
+	return c
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction

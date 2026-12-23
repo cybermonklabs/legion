@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1593,21 +1594,22 @@ func TestWorkspaceAttachKeepsTheToolsArrayAndChangesAvailability(t *testing.T) {
 }
 
 func TestTurnStopsAtTheModelStepLimitWithoutACharge(t *testing.T) {
+	const limit = 4
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
 	var calls atomic.Int32
 	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
-		if calls.Add(1) > 128 {
+		if calls.Add(1) > limit {
 			return say("the step limit did not stop me"), nil
 		}
 		return agentloop.CallResult{FinishRaw: "pause_turn"}, nil
 	}
-	r.start("driver", nil)
+	r.start("driver", func(cfg *Config) { cfg.MaxModelSteps = limit })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "step-limit", "continue as long as allowed")
 	end := decode[event.TurnEnded](t, r.await(sid, "the turn to hit its model-step limit", turnEnded(1)))
-	if end.Code != event.CodeStepLimit || end.Model != "m1" || calls.Load() != 128 {
-		t.Fatalf("end %+v after %d model calls; want step_limit after 128 calls", end, calls.Load())
+	if end.Code != event.CodeStepLimit || end.Model != "m1" || calls.Load() != limit {
+		t.Fatalf("end %+v after %d model calls; want step_limit after %d calls", end, calls.Load(), limit)
 	}
 }
 
@@ -2078,11 +2080,9 @@ func withWindows(big, small int) func(*Config) {
 	}
 }
 
-// A fallback route whose context window cannot hold the request is skipped, with no request sent
-// to it: big fails, small is too small for a 4000-character tool output, so the session compacts
-// and calls the step again, and small answers the compacted request. A request small can hold is
-// sent to it at once, with no compaction. Control: a driver that skips nothing sends small the
-// over-size request.
+// Both routes are too small for the large tool result, so the session compacts and retries.
+// When the smaller result fits a fallback, a provider error on the primary still lets the
+// fallback answer without compaction. A provider error is not itself a sizing signal.
 func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 	t.Parallel()
 	r := sizedRig(t)
@@ -2110,7 +2110,7 @@ func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 		res.Step.Usage = agentloop.Usage{Input: 50, Output: 20, Metered: true}
 		return res, nil
 	}
-	r.start("driver", withWindows(4000, 400))
+	r.start("driver", withWindows(800, 400))
 	for _, c := range []struct {
 		input     string
 		compacted bool
@@ -2241,7 +2241,7 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 		return failed("big is down"), nil
 	}
 	r.start("driver", withWindows(100000, 1000))
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	look := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "d2", Source: event.SourceACP, Wake: true,
@@ -2576,9 +2576,18 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		const prompt = "You code."
 		r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
 		inCall, release := make(chan struct{}), make(chan struct{})
-		var replies atomic.Int32
+		var replies, summaries atomic.Int32
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 		r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
 			if req.system != prompt {
+				summaries.Add(1)
+				evs, err := r.log.Range(ctx, sid, 1, math.MaxInt64)
+				if err != nil {
+					return agentloop.CallResult{}, err
+				}
+				if !slices.ContainsFunc(evs, kind(event.KindCancelApplied)) {
+					return agentloop.CallResult{}, errors.New("summary started before cancel_applied committed")
+				}
 				return say("SUMMARY"), nil
 			}
 			switch replies.Add(1) {
@@ -2601,7 +2610,6 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 			}
 		}
 		r.start("driver", func(c *Config) { c.CostLimit = limit })
-		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 		r.send(sid, "go", "go")
 		testwait.Receive(t, "the second model request", inCall)
 		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
@@ -2622,8 +2630,9 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 				}
 			}
 		}
-		if checkpoint == 0 {
-			t.Fatalf("no soft checkpoint answered the compact_requested; log %v", kinds(r.events(sid)))
+		if checkpoint == 0 || summaries.Load() != 1 {
+			t.Fatalf("want one summary and its checkpoint after cancel_applied, got %d summaries; log %v",
+				summaries.Load(), kinds(r.events(sid)))
 		}
 		if len(cancels) != 0 && checkpoint < cancels[0] {
 			t.Errorf("the soft checkpoint at seq %d committed before cancel_applied at seq %d", checkpoint, cancels[0])
@@ -2632,13 +2641,13 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 			t.Fatalf("the turn ended %s with cancellations at %v, want cost_limit and one cancellation", b.Code, cancels)
 		}
 	})
-	t.Run("fallback_answers", func(t *testing.T) {
+	t.Run("fallback_answers_below_limit", func(t *testing.T) {
 		r := newRig(t, rigOptions{lease: time.Minute})
 		r.agent("coder", "You code.", "fake/m1", "fake/m2")
 		r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 			if req.model == "m1" {
 				res := agentloop.CallResult{Fault: agentloop.FaultRefusal, FinishRaw: "refusal"}
-				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit, Metered: true}
+				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit - 1, Metered: true}
 				return res, nil
 			}
 			return say("answered by the fallback"), nil
@@ -2648,9 +2657,9 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		r.send(sid, "go", "go")
 		end := decode[event.TurnEnded](t, r.await(sid, "the fallback answer to end the turn", turnEnded(1)))
 		got := kinds(r.events(sid))
-		if end.Code != event.CodeDone || end.Model != "m2" || end.Usage.CostUSD != limit || slices.Contains(got, event.KindCancelApplied) {
+		if end.Code != event.CodeDone || end.Model != "m2" || end.Usage.CostUSD != limit-1 || slices.Contains(got, event.KindCancelApplied) {
 			t.Fatalf("the turn ended %s on %s at $%.2f; log %v; want done on m2 at $%d without cancel_applied",
-				end.Code, end.Model, end.Usage.CostUSD, got, limit)
+				end.Code, end.Model, end.Usage.CostUSD, got, limit-1)
 		}
 	})
 }
@@ -2888,17 +2897,21 @@ func TestInputUsedOnlyAfterCommit(t *testing.T) {
 		}
 		return true
 	})
-	child := onlyChild(t, r, parent)
+	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("a child became visible before the transaction with its first task committed: %v (%v)", children, err)
+	}
 	if childCalls.Load() != 0 || toolRuns.Load() != 0 {
 		t.Fatal("an input was used before its commit")
-	}
-	if evs := r.events(child); len(evs) != 0 {
-		t.Fatalf("the child log was not empty while its first commit was held: %v", kinds(evs))
 	}
 	var unlocked bool
 	if err := conn.QueryRow(ctx, "select pg_advisory_unlock(41903)").Scan(&unlocked); err != nil || !unlocked {
 		t.Fatalf("release the task input commit: unlocked=%t, err=%v", unlocked, err)
 	}
+	testwait.Eventually(t, "the child to be visible after the task input commits", func() bool {
+		children, err := r.log.Children(ctx, parent)
+		return err == nil && len(children) == 1
+	})
+	child := onlyChild(t, r, parent)
 	input := r.await(child, "the child's task input to commit", kind(event.KindInput))
 	start := decode[event.TurnStarted](t, r.await(child, "the child's turn to start", kind(event.KindTurnStarted)))
 	if !slices.Equal(start.InputSeqs, []int64{input.Seq}) {
@@ -3397,9 +3410,9 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 // The notes tool writes a doc_revision fenced by the lease, and a soft compaction asked for by a
 // client carries the latest revision and a summary into the next window: a driver that resumes the
 // session from that checkpoint opens its next request with them, and with none of the covered
-// exchange, and goes on with turn 2 from the checkpoint's core state. The session has no
-// workspace, so it is offered only the driver's tools. Control: a driver that offers every tool of
-// the session's authority without a workspace fails the test.
+// exchange, and goes on with turn 2 from the checkpoint's core state. Workspace tools stay in
+// the window's tool array, but the provider is told they are unavailable and the driver refuses
+// one the model tries before a workspace is attached.
 func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -3411,18 +3424,32 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		switch req.lastUser() {
 		case "plan":
 			if len(req.results()) == 0 {
-				return calls(toolCall{"n1", "notes", `{"text":"the plan: A then B"}`}), nil
+				return calls(toolCall{"before-attach", "bash", `{"command":"echo should-not-run"}`},
+					toolCall{"n1", "notes", `{"text":"the plan: A then B"}`}), nil
 			}
 			return say("noted"), nil
 		}
 		return say("continuing"), nil
 	}
-	_, stop := r.start("first", nil)
+	withToolChanges := func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ToolChanges: true}}
+		c.Deployment.Providers["fake"] = p
+	}
+	_, stop := r.start("first", withToolChanges)
 	sid := r.session(sessionlog.SessionSpec{Agent: "planner"})
 	r.send(sid, "d1", "plan")
 	ended := r.await(sid, "turn 1 to end", turnEnded(1))
-	if offered := r.model.seen()[0].tools; !slices.Equal(offered, []string{"task", "notes", "history"}) {
-		t.Fatalf("the session with no workspace was offered %v, want only the driver's task, notes and history", offered)
+	first := r.model.seen()
+	if len(first) != 2 || !slices.Contains(first[0].tools, "bash") || !slices.Equal(first[0].tools, first[1].tools) {
+		t.Fatalf("workspace-free requests must keep the same tool array including Bash: %+v", first)
+	}
+	if changes := first[0].toolChanges; len(changes) != 1 || !slices.Equal(changes[0].Allowed, []string{"task", "notes", "history"}) {
+		t.Fatalf("workspace-free request has tool changes %+v; want workspace tools withdrawn", changes)
+	}
+	if results := first[1].results(); len(results) != 2 || !results[0].isError ||
+		!strings.Contains(results[0].text, "No workspace is attached") {
+		t.Fatalf("workspace-free Bash call was not refused: %+v", results)
 	}
 	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
@@ -3451,11 +3478,18 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	if err != nil || state.Turn != 1 || state.Phase != core.Idle {
 		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1, idle", state, err)
 	}
-	r.start("second", nil)
+	r.start("second", withToolChanges)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindWorkspaceSet,
+		event.AuthorGateway, event.WorkspaceSet{DeliveryID: "attach-after-notes", Workspace: r.ws}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 	r.send(sid, "d2", "next")
 	r.await(sid, "turn 2 to end", turnEnded(2))
 	seen := r.model.seen()
 	last := seen[len(seen)-1]
+	if !slices.Equal(last.tools, first[0].tools) || !strings.Contains(last.userText(), "A workspace is attached") {
+		t.Fatalf("attachment changed the tool array or gave no notice: tools=%v, user=%q", last.tools, last.userText())
+	}
 	if text := last.userText(); !strings.Contains(text, "the plan: A then B") || !strings.Contains(text, "SUMMARY") || !strings.Contains(text, "next") {
 		t.Fatalf("turn 2's request holds the user text %q, want the summary, the notes and the new input", text)
 	}
