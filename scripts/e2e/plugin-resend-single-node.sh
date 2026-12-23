@@ -787,16 +787,29 @@ else
 fi
 # Case A: d's first answer from the daemon is D3 under the delivery id the seam lost (the stored
 # request, its attempt), d2's text reached the same session only by the plugin (no send of the
-# daemon's reached it), and no launch of d's claim came between.
+# daemon's reached it), and no launch of d's claim came between. The daemon re-sends the lost
+# request about every 30 s, and the seam loses each of them (stagefault's LostLine names every
+# send and its delivery id): the record holds every send of the daemon's lost and the one arrival
+# a custom message of the plugin's (legion-phase-reminder) at the answer's time, so the arrival is
+# the answer's, not a re-send getting through. captures/case-a-arrival.txt holds those lines.
 d_now=$(session_of "$d_claim")
 d_answer=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c and .rule!="D6")' "$evidence"/logs/daemon_b2.log | head -n1)
 d_rule=$(jq -r '.rule // ""' <<<"${d_answer:-null}") d_delivery=$(jq -r '.delivery // ""' <<<"${d_answer:-null}")
 d_launches=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("relaunch|resuming a recorded|launched";"i")))' "$evidence"/logs/daemon_b2.log | wc -l)
-if [ -n "$d_lost" ] && [ "$d_rule" = D3 ] && [ "$d_delivery" = "$d_lost" ] &&
+d_lost_sends=$(jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d)' "$evidence"/logs/daemon_b2.log | wc -l)
+d_arrival=$(grep -rh --include='*.jsonl' -F "$(marker d2)" "$omp_home/.omp/profiles" 2>/dev/null | grep -E '"role":"user"|"type":"custom_message"' |
+  jq -rc '[.timestamp, .type, (.customType // .message.role // "")] | @tsv' | sort | head -n1)
+{
+  printf 'lost delivery: %s\nlost sends of it (every daemon send): %s\n' "$d_lost" "$d_lost_sends"
+  jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d) | {time, delivery, send}' "$evidence"/logs/daemon_b2.log | head -n 3
+  printf 'first answer: %s\nfirst arrival of d2 in a session file (time, type, customType or role): %s\n' "${d_answer:-none}" "${d_arrival:-none}"
+  printf "daemon sends of d2 that reached a session (user messages): %s\nd's session: %s -> %s\n" "$(user_prompts_of d2)" "$d_session" "$d_now"
+} >"$evidence/captures/case-a-arrival.txt"
+if [ -n "$d_lost" ] && [ "$d_rule" = D3 ] && [ "$d_delivery" = "$d_lost" ] && [[ $d_arrival == *custom_message*legion-phase-reminder* ]] &&
   [ "$(prompts_of d2)" -ge 1 ] && [ "$(user_prompts_of d2)" -eq 0 ] && [ "$d_now" = "$d_session" ]; then
-  verdict case-A PASS "d's plugin asked; B2 answered $d_answer; d2's text reached session $d_session by the plugin alone ($(prompts_of d2) entries, 0 daemon sends); launch lines for the claim: $d_launches"
+  verdict case-A PASS "d's plugin asked; B2 answered $d_answer; d2 first reached session $d_session as $d_arrival, by the answer: all $d_lost_sends daemon sends of $d_lost were lost and none reached a session; launch lines for the claim: $d_launches"
 else
-  verdict case-A FAIL "lost $d_lost; first answer ${d_answer:-none}; d2 entries $(prompts_of d2) (daemon sends $(user_prompts_of d2)); session $d_session -> $d_now"
+  verdict case-A FAIL "lost $d_lost ($d_lost_sends lost sends); first answer ${d_answer:-none}; first arrival ${d_arrival:-none}; d2 daemon sends that reached $(user_prompts_of d2); session $d_session -> $d_now"
 fi
 n_lost=$(lost_delivery n2)
 [ -n "$n_lost" ] && [ "$(prompts_of n2)" -eq 0 ] &&
