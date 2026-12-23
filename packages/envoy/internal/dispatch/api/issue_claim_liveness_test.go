@@ -8,6 +8,7 @@ package api
 // from one roster.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -426,6 +427,48 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	}
 	if holder := currentHolder(t, handler, key); holder != "session-two" {
 		t.Fatalf("holder = %q, want session-two", holder)
+	}
+}
+
+func TestASuspendedSessionKeepsItsIssueClaimAfterPresenceExpires(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	testcleanup.Add(t, listener.Close)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	claim := func(key, sid string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody(sid, sid),
+		})
+	}
+	held := claimIssueKey(t, handler, "todo")
+	if response := claim(held, "session-one"); response.Code != http.StatusOK {
+		t.Fatalf("the holder's first claim: %d %s", response.Code, response.Body.String())
+	}
+	if response := claim(held, "session-two"); response.Code != http.StatusOK ||
+		currentHolder(t, handler, held) != "session-two" {
+		t.Fatalf("registration-only control did not take the gone holder's claim: %d %s", response.Code, response.Body.String())
+	}
+	standing := "2026-12-22T08:09:10.123456789Z"
+	served.deps.SessionSuspendedSince = func(_ context.Context, id string) (string, error) {
+		if id != "session-two" {
+			t.Errorf("looked up %q, want only the claim holder", id)
+		}
+		return standing, nil
+	}
+	if response := claim(held, "session-three"); response.Code != http.StatusConflict ||
+		!strings.Contains(response.Body.String(), "is suspended") || currentHolder(t, handler, held) != "session-two" {
+		t.Fatalf("a standing mark did not protect the claim: %d %s", response.Code, response.Body.String())
+	}
+	standing = ""
+	if response := claim(held, "session-three"); response.Code != http.StatusOK ||
+		currentHolder(t, handler, held) != "session-three" {
+		t.Fatalf("the ended mark still protects the old claim: %d %s", response.Code, response.Body.String())
 	}
 }
 
