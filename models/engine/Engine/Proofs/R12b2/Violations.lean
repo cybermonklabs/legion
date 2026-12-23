@@ -163,8 +163,8 @@ theorem unfinishedNativeAttachedDrainRefutesModeFence {rules : Rules} {r : Runne
     {n issue epoch target before after addr effect}
     (attached : (r.state n).modeIssue = some issue)
     (switches : r.event n = .mode (.finishSwitch epoch target))
-    (from : (world (r.state n)).dispatch.issues issue = some before)
-    (to : (world (r.state (n + 1))).dispatch.issues issue = some after)
+    (oldRow : (world (r.state n)).dispatch.issues issue = some before)
+    (newRow : (world (r.state (n + 1))).dispatch.issues issue = some after)
     (active : (b.modeLedger (n + 1) issue).phase = .active target)
     (queued : (b.modeLedger n issue).effects addr = some effect)
     (localEffect : effect.kind ≠ .mergeAuthorization)
@@ -172,7 +172,7 @@ theorem unfinishedNativeAttachedDrainRefutesModeFence {rules : Rules} {r : Runne
     (missing : (b.modeLedger (n + 1) issue).nativeDispositions addr = none) :
     ¬ ModeFence r b := by
   intro safe
-  have coverage := safe.2.2.2.2.2.2.1 n issue before after from to
+  have coverage := safe.2.2.2.2.2.2.1 n issue before after oldRow newRow
     (Or.inr (Or.inr ⟨attached, epoch, target, switches⟩))
     (fun _ _ h => by rw [active] at h; cases h) addr effect queued localEffect
   rcases coverage with ⟨_, _, recorded⟩ | ⟨old, _, addrEq, _⟩
