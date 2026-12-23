@@ -381,7 +381,9 @@ test("an agent sets and clears the issue assignee from the command", async ({
     expect(cleared.code, `${cleared.stdout}${cleared.stderr}`).toBe(0);
     await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} Unassigned`);
     await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
+      page
+        .locator('[data-issue-sidebar] [data-sidebar-row="Assignee"]')
+        .getByText("Unassigned", { exact: true })
     ).toBeVisible();
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
 

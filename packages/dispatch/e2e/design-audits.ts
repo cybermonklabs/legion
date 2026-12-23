@@ -362,6 +362,16 @@ export async function designFindings(
 
       if (audit === "overflow") {
         if (boxes.length === 0) return [`${nothing} no drawn box under ${roots}`];
+        // A design control's press square (`styles.css`, `.ds-control::after` and
+        // `.ds-press::after`): with a finger it is 44 px square, centred on a control that may be
+        // narrower, so it stands past the control's box by design (the 44 px press square,
+        // measured apart from the box) and counts in that box's `scrollWidth`. The reading is
+        // made with that one square switched off, so what is read is the box's own content and
+        // children; a label wider than its box is still read.
+        const pressSquareOff = document.createElement("style");
+        pressSquareOff.textContent =
+          ".ds-control:is(a, button, label, [role])::after, .ds-press::after { content: none !important; }";
+        document.head.append(pressSquareOff);
         for (const element of boxes) {
           const over = element.scrollWidth - element.clientWidth;
           if (element.clientWidth === 0 || over <= 2) continue;
@@ -378,6 +388,7 @@ export async function designFindings(
             );
           }
         }
+        pressSquareOff.remove();
         const { clientWidth, scrollWidth } = document.documentElement;
         if (scrollWidth - clientWidth > 2) {
           report(

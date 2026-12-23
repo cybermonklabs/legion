@@ -25,6 +25,10 @@ export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
 /** styles.css's `narrow-or-short` variant, as a query: a phone, or any screen shorter than 500 px
  *  (a phone in landscape). The two say the same pixels, and must keep doing so. */
 export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-height: 500px)`;
+/** Tailwind's `xl`: from 1280 px the issue page draws its sidebar beside its body; from 761 to
+ *  1279 px the sidebar folds under the header, and at 760 px and below it stands after the body.
+ *  In `rem` for `READING_PANE_QUERY`'s reason. */
+export const SIDEBAR_BESIDE_BODY_QUERY = "(min-width: 80rem)";
 /** Tailwind's `md` itself: true exactly when the `md:` classes apply. A caller that pairs this
  *  query with `md:` classes on the same element must keep the two in step, since a predicate a
  *  pixel out leaves a fractional viewport width - zoom, a fractional device-pixel ratio - with
