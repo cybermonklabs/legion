@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
@@ -208,7 +209,7 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 			refusal: appIDRefusal("+123456")},
 		{name: "an App id above GraphQL's Int", repos: "acme/widgets", check: "dispatch-approval", app: "2147483648",
 			refusal: appIDRefusal("2147483648")},
-		{name: "the window's own check run", repos: "acme/widgets", check: mergewindow.CheckRunName, app: "123456",
+		{name: "the window's own check run", repos: "acme/widgets", check: checknames.MergeWindowCheck, app: "123456",
 			refusal: prefix + `the approval check "merge-window" is the merge window's own check run`},
 		{name: "a check and its App with the window off", check: "dispatch-approval", app: "123456",
 			refusal: prefix + "set while the merge window serves no repository"},

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -159,10 +160,14 @@ func crossProjectInput(project string) relatedInput {
 
 // crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
 // on a goroutine of its own, so the case can move the check's clock while it waits, and answers
-// the channel its answer comes on.
-func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *model.Suggestions {
-	answered := make(chan *model.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(ctx, crossProjectInput(project)) }()
+// the channel its answer comes on. The check runs past every route, so ctx is given the viewer each
+// of its transactions reads (snapshotViewerOf), held for no credential: everyProjectViewer, the
+// viewer crossProjectInput names.
+func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *displaymodel.Suggestions {
+	answered := make(chan *displaymodel.Suggestions, 1)
+	go func() {
+		answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), crossProjectInput(project))
+	}()
 	return answered
 }
 
@@ -171,7 +176,7 @@ func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string
 // no bound of the check ends on its own and the meaning stage's answer decides what the check
 // offers. It reads the answer through the shared wait: a check that never answers fails the case
 // by name short of the test binary's deadline (testwait.Receive).
-func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *model.Suggestions {
+func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related-item check of "+project+" to answer",
 		crossProjectCheckOnTheSide(context.Background(), directServer(deps), project))
@@ -182,7 +187,7 @@ func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *model.Sugge
 var checkStart = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
 // crossProjectItemIDs is the ask each offered cross-project item stands for, in order.
-func crossProjectItemIDs(items []model.WriteSuggestion) []string {
+func crossProjectItemIDs(items []displaymodel.WriteSuggestion) []string {
 	ids := make([]string, len(items))
 	for index, item := range items {
 		ids[index] = item.ID
@@ -191,7 +196,7 @@ func crossProjectItemIDs(items []model.WriteSuggestion) []string {
 }
 
 // relatedItemIDs is the item each same-project suggestion stands for, in order.
-func relatedItemIDs(items []model.WriteSuggestion) []string {
+func relatedItemIDs(items []displaymodel.WriteSuggestion) []string {
 	ids := make([]string, len(items))
 	for index, item := range items {
 		ids[index] = item.Kind + ":" + item.ID
@@ -200,14 +205,14 @@ func relatedItemIDs(items []model.WriteSuggestion) []string {
 }
 
 // crossAdvice reads a write response's advice.suggestions whole, cross-project items included.
-func crossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder) *model.Suggestions {
+func crossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
 	t.Helper()
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
 	var envelope struct {
 		Advice *struct {
-			Suggestions *model.Suggestions `json:"suggestions"`
+			Suggestions *displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
@@ -220,12 +225,12 @@ func crossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder)
 }
 
 // crossRouteSuggestions reads the no-write related route's answer whole.
-func crossRouteSuggestions(t *testing.T, what string, response *httptest.ResponseRecorder) *model.Suggestions {
+func crossRouteSuggestions(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return decodeBody[*model.Suggestions](t, response)
+	return decodeBody[*displaymodel.Suggestions](t, response)
 }
 
 // askStateAndAnswer is the row the cross-project statement judges an ask by: its kind, its state
@@ -723,12 +728,12 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	called, release := embedder.hold()
 	testcleanup.Add(t, release)
 	type checked struct {
-		suggestions *model.Suggestions
+		suggestions *displaymodel.Suggestions
 		record      relatedRecord
 	}
 	answered := make(chan checked, 1)
 	go func() {
-		suggestions, record := silent.runRelatedCheck(context.Background(), crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(withHeldViewer(context.Background(), everyProjectViewer), crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)

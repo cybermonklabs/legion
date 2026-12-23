@@ -62,7 +62,7 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 
 	// The fields NewWaitingLine reads, which SameLine compares, and the fields it does not read.
 	reads := map[string]bool{"Waiting": true, "Blocked": true}
-	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true}
+	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true, "Held": true}
 	fields := reflect.TypeFor[Admission]()
 	for index := range fields.NumField() {
 		name := fields.Field(index).Name

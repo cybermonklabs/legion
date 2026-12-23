@@ -169,6 +169,35 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		"DISPATCH_CLICKHOUSE_READ_USER": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(clickHouseSettings, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL",
+			validFileValue:          "file-clickhouse-reader",
+			validBareValue:          "bare-clickhouse-reader",
+			checkFileWins: func(t *testing.T, boot bootConfig) {
+				t.Helper()
+				if boot.ClickHouse.Read.User != "file-clickhouse-reader" {
+					t.Fatalf("ClickHouse.Read.User = %q, want file value to win over bare", boot.ClickHouse.Read.User)
+				}
+			},
+		},
+		"DISPATCH_CLICKHOUSE_READ_PASSWORD": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(withOverrides(clickHouseSettings, map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_read"}), o))
+			},
+			outOfMode:      signInEnvironment,
+			validFileValue: "file-clickhouse-read-password",
+			validBareValue: "bare-clickhouse-read-password",
+			checkFileWins: func(t *testing.T, boot bootConfig) {
+				t.Helper()
+				if boot.ClickHouse.Read.Password != "file-clickhouse-read-password" {
+					t.Fatalf("ClickHouse.Read.Password = %q, want file value to win over bare", boot.ClickHouse.Read.Password)
+				}
+			},
+		},
 	}
 
 	// Inventory over the settings table: every File: true or *_FILE row must have a case, and

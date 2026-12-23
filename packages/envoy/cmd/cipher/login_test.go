@@ -81,6 +81,9 @@ func newLoginBroker(t *testing.T, script ...loginTrade) *loginBroker {
 	b := &loginBroker{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != brokerUserAgent {
+			t.Errorf("token exchange User-Agent = %q, want %q", got, brokerUserAgent)
+		}
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("the trade's body did not parse: %v", err)
 		}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -97,4 +99,13 @@ func TestReadServerLineRefusesALineItCannotReadWhole(t *testing.T) {
 			t.Errorf("%s: read %s=%q, which comes after the fault or in a line refused whole", row.what, row.unread, got)
 		}
 	}
+}
+
+func readTestdata(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

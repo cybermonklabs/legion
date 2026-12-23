@@ -12,6 +12,8 @@
     "parent_kind": "pr",
     "path": "packages/envoy/internal/contracts/normalize.go",
     "repo": "example-org/example-repo",
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "title": "Add local acceptance driver",
     "url": "https://example.invalid/example-org/example-repo/pull/42#discussion_r1234567890"
   }

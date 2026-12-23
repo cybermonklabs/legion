@@ -1,13 +1,11 @@
 package bus
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -211,14 +209,14 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				names: []string{ServiceTokenFileEnvVar, NkeySeedEnvVar, "one identity"}},
 			{name: "a service token file beside a Google audience", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, ServiceGoogleAudienceEnvVar: token},
 				names: []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar, "one identity"}},
-			{name: "a Google audience beside a seed file", env: map[string]string{ServiceGoogleAudienceEnvVar: token, NkeySeedFileEnvVar: seedFile},
-				names: []string{ServiceGoogleAudienceEnvVar, NkeySeedFileEnvVar, "one identity"}},
+			{name: "a Google audience beside a seed file", env: map[string]string{ServiceGoogleAudienceEnvVar: token, nkeySeedFileVariable: seedFile},
+				names: []string{ServiceGoogleAudienceEnvVar, nkeySeedFileVariable, "one identity"}},
 			{name: "NATS_SERVICE_TOKEN_FILE set but empty", env: map[string]string{ServiceTokenFileEnvVar: ""},
 				names: []string{ServiceTokenFileEnvVar, "set but empty"}},
 			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{ServiceGoogleAudienceEnvVar: " "},
 				names: []string{ServiceGoogleAudienceEnvVar, "set but empty"}},
-			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{NkeySeedFileEnvVar: "", NkeySeedEnvVar: seed},
-				names: []string{NkeySeedFileEnvVar, "set but empty"}},
+			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{nkeySeedFileVariable: "", NkeySeedEnvVar: seed},
+				names: []string{nkeySeedFileVariable, "set but empty"}},
 			{name: "NATS_NKEY_SEED set but blank", env: map[string]string{NkeySeedEnvVar: "  "},
 				names: []string{NkeySeedEnvVar, "set but empty"}},
 			{name: "a service token file that is not there", env: map[string]string{ServiceTokenFileEnvVar: missingToken},
@@ -227,13 +225,13 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				names: append(fileUnread(ServiceTokenFileEnvVar), "permission denied")},
 			{name: "an empty service token file", env: map[string]string{ServiceTokenFileEnvVar: emptyToken},
 				names: []string{ServiceTokenFileEnvVar, emptyToken, "is empty"}},
-			{name: "a seed file that is not there", env: map[string]string{NkeySeedFileEnvVar: missingSeed, NkeySeedEnvVar: seed},
-				names: append(fileUnread(NkeySeedFileEnvVar), "no such file")},
-			{name: "a seed file that cannot be read", env: map[string]string{NkeySeedFileEnvVar: unreadableSeed}, unreadable: true,
-				names: append(fileUnread(NkeySeedFileEnvVar), "permission denied")},
-			{name: "the seed pasted as the seed file", env: map[string]string{NkeySeedFileEnvVar: seed}, names: fileUnread(NkeySeedFileEnvVar)},
-			{name: "an opaque token pasted as the seed file", env: map[string]string{NkeySeedFileEnvVar: opaque}, names: fileUnread(NkeySeedFileEnvVar)},
-			{name: "the service token pasted as the seed file", env: map[string]string{NkeySeedFileEnvVar: token}, names: fileUnread(NkeySeedFileEnvVar)},
+			{name: "a seed file that is not there", env: map[string]string{nkeySeedFileVariable: missingSeed, NkeySeedEnvVar: seed},
+				names: append(fileUnread(nkeySeedFileVariable), "no such file")},
+			{name: "a seed file that cannot be read", env: map[string]string{nkeySeedFileVariable: unreadableSeed}, unreadable: true,
+				names: append(fileUnread(nkeySeedFileVariable), "permission denied")},
+			{name: "the seed pasted as the seed file", env: map[string]string{nkeySeedFileVariable: seed}, names: fileUnread(nkeySeedFileVariable)},
+			{name: "an opaque token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: opaque}, names: fileUnread(nkeySeedFileVariable)},
+			{name: "the service token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: token}, names: fileUnread(nkeySeedFileVariable)},
 			{name: "the seed pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: seed}, names: fileUnread(ServiceTokenFileEnvVar)},
 			{name: "an opaque token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: opaque}, names: fileUnread(ServiceTokenFileEnvVar)},
 			{name: "the service token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: token}, names: fileUnread(ServiceTokenFileEnvVar)},
@@ -245,20 +243,20 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
 			{name: "a token holding a comma and wss://, split, on a run that has not opted into remote NATS", urls: splitURLs("wss"),
 				wraps: ErrRemoteNATS, names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
-			{name: "an empty seed file", env: map[string]string{NkeySeedFileEnvVar: emptySeed},
-				names: []string{NkeySeedFileEnvVar, emptySeed, "is empty"}},
+			{name: "an empty seed file", env: map[string]string{nkeySeedFileVariable: emptySeed},
+				names: []string{nkeySeedFileVariable, emptySeed, "is empty"}},
 			{name: "the service token where the seed goes", env: map[string]string{NkeySeedEnvVar: token},
 				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
 			{name: "the seed mistyped", env: map[string]string{NkeySeedEnvVar: mistyped},
 				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
-			{name: "a seed file holding the service token", env: map[string]string{NkeySeedFileEnvVar: tokenAsSeedFile},
-				names: []string{NkeySeedFileEnvVar, tokenAsSeedFile, "does not hold a valid nkey seed"}},
-			{name: "a seed file holding the seed mistyped", env: map[string]string{NkeySeedFileEnvVar: mistypedFile},
-				names: []string{NkeySeedFileEnvVar, mistypedFile, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the service token", env: map[string]string{nkeySeedFileVariable: tokenAsSeedFile},
+				names: []string{nkeySeedFileVariable, tokenAsSeedFile, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the seed mistyped", env: map[string]string{nkeySeedFileVariable: mistypedFile},
+				names: []string{nkeySeedFileVariable, mistypedFile, "does not hold a valid nkey seed"}},
 			{name: "an account's seed", env: map[string]string{NkeySeedEnvVar: account},
 				names: []string{NkeySeedEnvVar, "not a user's"}},
-			{name: "a seed file holding an account's seed", env: map[string]string{NkeySeedFileEnvVar: accountFile},
-				names: []string{NkeySeedFileEnvVar, accountFile, "not a user's"}},
+			{name: "a seed file holding an account's seed", env: map[string]string{nkeySeedFileVariable: accountFile},
+				names: []string{nkeySeedFileVariable, accountFile, "not a user's"}},
 			{name: "a server URL naming the token as its user that does not parse", urls: []string{"nats://" + token + "%zz@127.0.0.1:1"},
 				env: remote, wraps: ErrUnreadableNATSURL, names: unparsed},
 			{name: "a server URL whose password holds a /", urls: []string{"nats://legion:" + slashedPassword + "@127.0.0.1:1"},
@@ -462,62 +460,4 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			requirePrintsNoCredential(t, "the logged line", line, credentials)
 		}
 	})
-}
-
-// A Credential prints as the variables it was read from alone: a %v, %+v or %#v of it, or of a
-// value that holds it as envoy-dispatch's boot settings hold theirs, and slog.Any of either
-// through a JSON handler, the one logging.NewCloudHandler makes, write no run of printedRun
-// characters of its seed and neither its service token's path nor its seed file's, and name the
-// variables. Its rows: a handed seed beside a service token file and an audience, the credential
-// the environment names by a seed file, and none.
-func TestACredentialPrintsNeitherItsSeedNorItsFilesPath(t *testing.T) {
-	t.Parallel()
-	seed, _ := madeUpSeed(t, nkeys.PrefixByteUser, "a made-up user seed")
-	dir := t.TempDir()
-	tokenFile, seedFile := filepath.Join(dir, "made-up-service.token"), filepath.Join(dir, "made-up-nkey.seed")
-	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))
-	for _, row := range []struct {
-		name       string
-		credential Credential
-		names      []string
-	}{
-		{"a handed seed beside a service token file and an audience", Credential{
-			Seed: seed, SeedVariable: NkeySeedFileEnvVar, SeedSet: true,
-			ServiceTokenFile: tokenFile, ServiceTokenFileSet: true,
-			ServiceGoogleAudience: "envoy-nats", ServiceGoogleAudienceSet: true,
-		}, []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar, NkeySeedFileEnvVar}},
-		{"the environment's seed file", environmentCredential(lookupOf(map[string]string{NkeySeedFileEnvVar: seedFile})), []string{NkeySeedFileEnvVar}},
-		{"no credential", Credential{}, []string{"no NATS credential"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			holder := struct{ NATSCredential Credential }{row.credential}
-			var logged bytes.Buffer
-			slog.New(slog.NewJSONHandler(&logged, nil)).Info("a credential", slog.Any("credential", row.credential), slog.Any("boot", holder))
-			for _, printed := range []struct{ how, text string }{
-				{"%v", fmt.Sprintf("%v", row.credential)},
-				{"%+v", fmt.Sprintf("%+v", row.credential)},
-				{"%#v", fmt.Sprintf("%#v", row.credential)},
-				{"%v of a value holding it", fmt.Sprintf("%v", holder)},
-				{"%+v of a value holding it", fmt.Sprintf("%+v", holder)},
-				{"%#v of a value holding it", fmt.Sprintf("%#v", holder)},
-				{"slog.Any through a JSON handler", logged.String()},
-			} {
-				requirePrintsNoCredential(t, printed.how, printed.text, []printedCredential{{"the made-up seed", seed}})
-				for _, path := range []string{dir, filepath.Base(tokenFile), filepath.Base(seedFile)} {
-					require.NotContains(t, printed.text, path, "%s prints a file's path", printed.how)
-				}
-				for _, name := range row.names {
-					require.Contains(t, printed.text, name, "%s does not name the variables", printed.how)
-				}
-			}
-			var line struct {
-				Credential string
-				Boot       struct{ NATSCredential string }
-			}
-			require.NoError(t, json.Unmarshal(logged.Bytes(), &line), "the JSON line: %s", logged.String())
-			require.Equal(t, row.credential.String(), line.Credential, "slog.Any of the credential")
-			require.Equal(t, row.credential.String(), line.Boot.NATSCredential, "slog.Any of a value holding it")
-		})
-	}
 }

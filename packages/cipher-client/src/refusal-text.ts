@@ -381,6 +381,20 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The person pods' cluster could not be asked whom this pod acts for; try again\\.",
   "The pod's roster is unavailable; try again\\.",
   "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again\\.",
+  // A person's trade through a machine that holds the session name, whose own authorization the
+  // broker could not decide (`oauth/exchange.go`, `machineUndecided`).
+  "Whether the machine this sign-in acts through may write under the session name could not be decided; try again\\.",
+  // A session name another identity holds (`heldNameHint`): the configuration's entry; the
+  // trading person's own other identity, naming that person; and another person, a machine, a
+  // pod's account or a workflow, by kind alone.
+  `The session name '${SESSION_SLOT}' belongs to another identity: the one the broker's configuration fixes it for\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity of ${PERSON_SLOT}: (?:one of their Dispatch sign-ins, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it with that sign-in|their sign-in on a machine or their machine login, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that identity), or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  // The one held-name sentence of a broker from before `heldNameHint`, which names no holder, kept
+  // so a client prints it whole while brokers of both releases answer.
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
