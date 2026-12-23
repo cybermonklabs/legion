@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -45,6 +45,7 @@ var tradeKinds = map[string][]string{
 	oauthwire.SubjectTokenTypeGoogle:      {"google-identity-no-person", "google-identity-with-a-person"},
 	oauthwire.SubjectTokenTypePerson:      {"person-sign-in"},
 	oauthwire.SubjectTokenTypeAccessToken: {"machine-login"},
+	oauthwire.SubjectTokenTypePaneSession: {"pane-session"},
 }
 
 // narrowingRow is how the narrowing tests trade one kind of tradeKinds.
@@ -53,6 +54,9 @@ type narrowingRow struct {
 	// for no scope. Each call mints the trade's subject token and keys afresh, and makes whatever
 	// the trade needs first, so a test calls it once for each trade it sends.
 	trade func(t *testing.T, f *signInFixture) narrowingTrade
+	// answer is the key of the golden answer the row's read token is held to, where it is not the
+	// kind's own: a kind whose narrowed token reads exactly as another kind's shares that answer.
+	answer string
 }
 
 // narrowingTrade is one trade a narrowing test sends (exchangeFixture.send): its form, asking for
@@ -84,6 +88,7 @@ const (
 	narrowedPinnedSession = "pinned-narrowed"
 	narrowedBoxSession    = "ada-box-narrowed"
 	narrowedDevBoxSession = "ada-devbox-narrowed"
+	narrowedPaneSession   = "pane-narrowed"
 	narrowedGoldenCut     = "2026-11-18T09:30:00.123456Z"
 	narrowedGoldenCutKey  = "machine-login-with-a-cut"
 )
@@ -143,16 +148,29 @@ var narrowingRows = map[string]narrowingRow{
 		return narrowingTrade{form: exchangeForm(f.devBoxToken(t, machine, person), oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession),
 			key: machine, holder: newKey(t), session: narrowedDevBoxSession}
 	}},
+	// A pane's read token reads exactly as a pod entry's: the daemon's entry gives the pane its
+	// person and its project. Each call registers the pane's session again for the key the trade
+	// proves, at the same generation, which the registration takes.
+	"pane-session": {answer: "pod-entry", trade: func(t *testing.T, f *signInFixture) narrowingTrade {
+		pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
+		if _, err := f.provider.RegisterPaneSession(context.Background(), machine, narrowedPaneSession, thumbprint(t, pane), 1); err != nil {
+			t.Fatalf("register the pane's session %s: %v", narrowedPaneSession, err)
+		}
+		return narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, narrowedPaneSession), key: pane, session: narrowedPaneSession}
+	}},
 }
 
 // newNarrowingFixture is a sign-in fixture whose exchange lists every kind of trade tradeKinds
 // names: the exchange fixture's accounts, personlessAccount's entry, which names no person and no
 // project, the read entry and workflows, the sign-in fixture's fleet, whose entry names no person,
-// and pinnedMachine's fleet, whose entry names person and project. adjust is applied to the
-// configuration last.
+// and pinnedMachine's fleet, whose entry names person and project. BROKER_PANE_REGISTRARS lists
+// daemonAccount, so its panes register and trade. adjust is applied to the configuration last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, adjust, listingWithReads(
+	return newSignInFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PaneRegistrars = []identity.Account{{Kind: c.Exchange.Registry.Pods().Kind(), Address: daemonAccount}}
+		adjust(c)
+	}, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
@@ -318,44 +336,6 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 				t.Fatalf("registered-session trade asking for read = %d %s, want DELEGATION_REQUEST_INVALID and no token", refused.Status, refused.Body)
 			}
 		},
-		// A pane's trade is minted whole: the daemon registers the pane's session for the pane's
-		// key, the pane's trade of it is answered a token, and the same trade asking for read is
-		// refused invalid_request and answered none.
-		oauthwire.SubjectTokenTypePaneSession: func(t *testing.T) {
-			rig := ciphertest.NewRig(t)
-			key := ciphertest.NewSigningKey(t)
-			thumbprint, err := proof.Thumbprint(&key.PublicKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const session = "narrowing-pane-session"
-			status, body := rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pane-sessions", map[string]string{
-				"Authorization":        "Bearer " + rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "narrowing-daemon-pod"),
-				"X-Subject-Token-Type": oauthwire.SubjectTokenTypeKubernetes,
-			}, map[string]any{"session": session, "thumbprint": thumbprint, "generation": 1})
-			if status != http.StatusOK {
-				t.Fatalf("the daemon's pane registration = %d %s, want 200", status, body)
-			}
-			form := url.Values{
-				"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
-				"subject_token": {kubernetes.Principal(ciphertest.DaemonExchangeAccount)}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypePaneSession},
-				oauthwire.FormSession: {session},
-			}
-			if control := ciphertest.TokenForm(t, rig.URL, key, form); control.Status != http.StatusOK || control.AccessToken == "" {
-				t.Fatalf("pane-session control = %d %s, want a token", control.Status, control.Body)
-			}
-			form.Set("scope", oauthwire.ScopeRead)
-			refused := ciphertest.TokenForm(t, rig.URL, key, form)
-			var answer struct {
-				Error string `json:"error"`
-			}
-			if err := json.Unmarshal(refused.Body, &answer); err != nil {
-				t.Fatal(err)
-			}
-			if refused.Status != http.StatusBadRequest || answer.Error != "invalid_request" || refused.AccessToken != "" || refused.RefreshToken != "" {
-				t.Fatalf("pane-session trade asking for read = %d %s, want 400 invalid_request and no token", refused.Status, refused.Body)
-			}
-		},
 	}
 	for _, tokenType := range accepted {
 		if refuseRead, listed := nonNarrowing[tokenType]; listed {
@@ -413,14 +393,18 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
-	type kindCase struct{ answer, kind, cut string }
+	type kindCase struct{ name, answer, kind, cut string }
 	var cases []kindCase
 	for _, kind := range slices.Sorted(maps.Keys(narrowingRows)) {
-		cases = append(cases, kindCase{answer: kind, kind: kind})
+		answer := kind
+		if shared := narrowingRows[kind].answer; shared != "" {
+			answer = shared
+		}
+		cases = append(cases, kindCase{name: kind, answer: answer, kind: kind})
 	}
-	cases = append(cases, kindCase{answer: narrowedGoldenCutKey, kind: "machine-login", cut: narrowedGoldenCut})
+	cases = append(cases, kindCase{name: narrowedGoldenCutKey, answer: narrowedGoldenCutKey, kind: "machine-login", cut: narrowedGoldenCut})
 	for _, c := range cases {
-		t.Run(c.answer, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			row := narrowingRows[c.kind]
 			plainStatus, plainBody := f.send(t, row.trade(t, f), "", "")
 			plain := f.introspected(t, accessTokenOf(t, plainStatus, plainBody))
