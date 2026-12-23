@@ -1227,8 +1227,12 @@ func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 }
 
 // These commands must exercise their refusal even on a machine with no PostgreSQL.
+//
+//nolint:paralleltest // it sets a Bazel filter in the parent's environment.
 func TestClaimsRefusalCasesRunWithoutPostgres(t *testing.T) {
-	t.Parallel()
+	const filteredCase = "TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon/list/operator-token-file/empty"
+	const filter = "TESTBRIDGE_TEST_ONLY=-" + filteredCase
+	t.Setenv("TESTBRIDGE_TEST_ONLY", "-"+filteredCase)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -1239,8 +1243,12 @@ func TestClaimsRefusalCasesRunWithoutPostgres(t *testing.T) {
 	}
 	child := exec.CommandContext(testwait.Context(t), binary, "-test.v", "-test.run=^("+strings.Join(cases, "|")+")$")
 	// In CI, reaching a database fixture without a server fails rather than skipping the case.
-	// Run both cases irrespective of the parent shard and leave the parent's test report alone.
-	child.Env = append(os.Environ(), "LEGION_TEST_PG_DSN=", "GITHUB_ACTIONS=true", "TEST_TOTAL_SHARDS=0", "GO_TEST_WRAP=0")
+	// Run the whole child suite irrespective of the parent shard or filter, without
+	// writing to the parent's test report.
+	child.Env = append(os.Environ(), "LEGION_TEST_PG_DSN=", "GITHUB_ACTIONS=true", "TEST_TOTAL_SHARDS=0", "GO_TEST_WRAP=0", "TESTBRIDGE_TEST_ONLY=")
+	if slices.Contains(child.Environ(), filter) {
+		t.Fatal("the child inherited a Bazel filter that skips " + filteredCase)
+	}
 	out, err := child.CombinedOutput()
 	if err != nil {
 		t.Fatalf("claims refusals with PostgreSQL unavailable: %v\n%s", err, out)
@@ -1249,6 +1257,9 @@ func TestClaimsRefusalCasesRunWithoutPostgres(t *testing.T) {
 		if !bytes.Contains(out, []byte("--- PASS: "+name+" (")) {
 			t.Fatalf("claims refusals with PostgreSQL unavailable: %s did not pass\n%s", name, out)
 		}
+	}
+	if !bytes.Contains(out, []byte("--- PASS: "+filteredCase+" (")) {
+		t.Fatalf("the child did not run %s with the Bazel filter set in the parent\n%s", filteredCase, out)
 	}
 }
 
