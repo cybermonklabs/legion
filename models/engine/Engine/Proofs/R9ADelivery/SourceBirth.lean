@@ -2,6 +2,7 @@ import Engine.Contracts
 import Engine.Proofs.R9ADelivery.ParentClock
 import Engine.Proofs.R9ADelivery.RefusalClock
 import Engine.Proofs.R9A.DutyClockFrame
+import Engine.Proofs.R9.WakeLedgerFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -196,5 +197,47 @@ theorem dutySourceKeepsKeyAndClock (r : Runner Original) (boot : Boots r) (n m :
       rwa [before] at stored
 
 #print axioms dutySourceKeepsKeyAndClock
+
+/-- A source absent at its writer could not have existed at an earlier fence. -/
+theorem absentDutySourceWasAbsent (r : Runner Original) (boot : Boots r) {first last : Nat} (duty : DutyId)
+    (later : first ≤ last) (missing : NativeDutyDrain.source (timed (r.state last)) duty.native = none) :
+    NativeDutyDrain.source (timed (r.state first)) duty.native = none := by
+  cases saved : NativeDutyDrain.source (timed (r.state first)) duty.native with
+  | none => rfl
+  | some debt =>
+    obtain ⟨_, present, _⟩ := dutySourceKeepsKeyAndClock r boot first last duty debt saved later
+    rw [missing] at present
+    cases present
+
+#print axioms absentDutySourceWasAbsent
+
+/-- Once the source exists, a later open work duty proves that no
+earlier sample on that source had a durable decision. -/
+theorem workDutyOpenFromKnownSource (r : Runner Original) (boot : Boots r)
+    {n m id : Nat} {key : EscalationKey} {debt : NativeDutyDrain.Debt}
+    (later : n ≤ m)
+    (source : NativeDutyDrain.source (timed (r.state n)) (.work id) = some debt)
+    (openLater : DutyOpen (r.state m) key (.work id)) :
+    DutyOpen (r.state n) key (.work id) := by
+  obtain ⟨kept, survived, sameKey, _, _⟩ := dutySourceKeepsKeyAndClock r boot n m (.work id) debt source later
+  obtain ⟨atEnd, stored, expectedKey, noDecision⟩ := openLater
+  change ((world (r.state m)).dispatch.obligations id).map _ = some kept at survived
+  rw [stored] at survived
+  have keptKey := congrArg NativeDutyDrain.Debt.key (Option.some.inj survived)
+  have debtKey : debt.key = key := sameKey.symm.trans (keptKey.symm.trans expectedKey)
+  change ((world (r.state n)).dispatch.obligations id).map _ = some debt at source
+  cases h : (world (r.state n)).dispatch.obligations id with
+  | none => rw [h] at source; cases source
+  | some row =>
+    rw [h] at source
+    have keyEq := (congrArg NativeDutyDrain.Debt.key (Option.some.inj source)).trans debtKey
+    refine ⟨row, h, keyEq, ?_⟩
+    cases already : (world (r.state n)).dispatch.decided id with
+    | none => rfl
+    | some decision =>
+      have permanent := R9.recordedDecisionPersists r n m id later decision already
+      cases permanent.symm.trans noDecision
+
+#print axioms workDutyOpenFromKnownSource
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

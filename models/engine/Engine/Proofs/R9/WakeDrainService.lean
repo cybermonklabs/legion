@@ -94,9 +94,9 @@ theorem wakePendingStartOfAdmittedDrainService (r : Runner Original) (input : In
     · subst j
       have first := R9BSilent.typedSnapshotAtWorkFence r boot limits (fun j => (r.configurationIsImmutable j).trans config)
         fence key.issue epoch fenceRow fenceKnown fenceStamp fenced.1 fenced.2.1 (by
-          obtain ⟨_, _, target, event⟩ := fenced
+          obtain ⟨active, generation, target, event⟩ := fenced
           have notSame := actualFenceDifferent r ((r.configurationIsImmutable fence).trans config)
-            (show IssueFenceAt r key.issue epoch fence .a2 target from ⟨fenced.1, fenced.2.1, event⟩)
+            (show IssueFenceAt r key.issue epoch fence .a2 target from ⟨active, generation, event⟩)
           cases target
           · exact event
           · exact (notSame rfl).elim) (.work owed)
