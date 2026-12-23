@@ -2,7 +2,7 @@
 
 Each of the first four groups runs in a shared go_test_part (listener_group1_test to
 listener_group4_test) with a -test.run of its names. The package's go_test, listener_test, skips
-those groups, and the tests its BUILD file gives other targets (EVENT_STORE, WRITER_INVENTORY), and
+those groups and the tests its BUILD file gives the EVENT_STORE and WALK targets. It
 runs every other test in its sources: the last group and any test no group names. The two go list
 guard files compile in listener_source_guards_test.
 
