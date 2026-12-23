@@ -58,9 +58,10 @@ func privacyTestRefusal(t *testing.T, response *httptest.ResponseRecorder, statu
 func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	f := newAccessFixture(t, testServerOptions{
+	options := testServerOptions{
 		oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, privacyStores: privacyTestStores(),
-	})
+	}
+	f := newAccessFixture(t, options)
 	f.project(t, "PHASE")
 	f.project(t, "HIDDEN")
 	f.makePrivate(t, "HIDDEN")
@@ -114,6 +115,18 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	empty.project(t, "PHASE")
 	wantAccess(t, "a service token with no configured store", agentRequest(t, empty.handler, http.MethodGet,
 		"/api/v2/projects/PHASE/privacy-state", nil, listed), http.StatusUnauthorized, apicode.Unauthorized)
+
+	t.Run("the access account reads when listed as a store", func(t *testing.T) {
+		options.privacyStores = privacyTestStores()
+		options.privacyStores[ServiceSubject{Subject: serviceTokenSubject}] = "broker"
+		control := newAccessFixture(t, options)
+		control.project(t, "PHASE")
+		seedPrivacyPreparation(t, control, "PHASE", "preparing", 8)
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			response := agentRequest(t, control.handler, http.MethodGet, version+"/projects/PHASE/privacy-state", nil, broker)
+			privacyTestState(t, response, "PHASE", "preparing", 8)
+		}
+	})
 }
 
 func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) {

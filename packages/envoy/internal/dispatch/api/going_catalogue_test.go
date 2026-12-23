@@ -188,6 +188,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",
 	"PUT /api/v1/projects/{key}/legion/daemon",
+	// An agent cannot acknowledge a preparation on behalf of a listed privacy store.
+	"PUT /api/v1/projects/{key}/privacy-state/acks/{store}",
 	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
 	// The spec sources setting's other write, kept here for the reason its DELETE above is.
