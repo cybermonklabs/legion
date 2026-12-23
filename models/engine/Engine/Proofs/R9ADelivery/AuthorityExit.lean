@@ -167,7 +167,7 @@ private theorem stepReaderFrame {s t : RuleRunner.State} {p e} (step : RuleRunne
     case exhaust =>
       expose_names
       exact coreReaderFrame (Move.endAttempt _ id_1 ⟨key_1, .worker, .running⟩ running
-        (by decide)) key id reader
+        (by decide : AttemptPhase.running ≠ .ended)) key id reader
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl reader
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;>

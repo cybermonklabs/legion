@@ -321,4 +321,42 @@ theorem configuredParentMarksMatch (r : Runner Original) (boot : Boots r) {limit
 
 #print axioms configuredParentMarksMatch
 
+/-- A configured read passes the exact reader guard, including the
+parent receipt whose boundary observation is the separate timed marker. -/
+theorem configuredReadRequiresExactReader (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    {limits : Limits} (configuration : (r.state 0).native.limits = some limits)
+    (m : Nat) (duty : DutyId) (key : EscalationKey) (id : SessionId)
+    (read : ReadDuty r (project r input) m duty key id) :
+    (r.state m).nativeDutyReader key duty.native id := by
+  have receipt : NativeDuties.deliveryReceipt (r.state m).native.duties (r.state (m + 1)).native.duties duty.native id := by
+    cases duty with
+    | work work => exact read.2.2.2
+    | refusal req => exact read.2.2.2
+    | parent parent =>
+      obtain ⟨absent, present⟩ := read.2.2
+      have before := configuredParentMarksMatch r boot configuration m parent id
+      have after := configuredParentMarksMatch r boot configuration (m + 1) parent id
+      rw [absent] at before
+      rw [present] at after
+      refine ⟨?_, after⟩
+      cases stored : (r.state m).native.duties.reads (.parent parent, id) with
+      | none => rfl
+      | some value => rw [stored] at before; cases before
+  rcases readsAt r m duty.native id with same | ⟨event, _, exactRead⟩
+  · have introduced := receipt.2
+    rw [same, receipt.1] at introduced
+    cases introduced
+  · obtain ⟨_, _, actual, _, _, reader, _, updated, _, _⟩ := exactRead.deliveryExactly
+    have sameKey : actual = key := congrArg Attempt.key (Option.some.inj (reader.2.symm.trans read.1.2))
+    subst actual
+    have stored : (r.state (m + 1)).native.duties.reads (duty.native, id) = some key := by
+      rw [updated]
+      simp [put]
+    rcases actualIntakeGuard (r.nativeStepAt m _ event (by intro _ h; cases h)) with unconfigured | allowed
+    · rw [(r.configurationIsImmutable m).trans configuration] at unconfigured
+      cases unconfigured
+    · exact allowed key stored receipt.1
+
+#print axioms configuredReadRequiresExactReader
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

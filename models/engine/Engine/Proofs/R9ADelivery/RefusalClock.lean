@@ -42,12 +42,20 @@ private theorem fleetKeepsReply {f g : Fleet.State} {p e} (edge : Fleet.Step f p
   cases edge <;> try exact had
   case work =>
     cases a with
-    | work id => exact workKeepsReply (‹WorkStep _ _ _ _›) id had
+    | work id =>
+      expose_names
+      have before : (f.work.replies id).isSome = true := had
+      have frame := workKeepsReply move id before
+      exact frame
     | terminal => exact had
   case terminal =>
     cases a with
     | work => exact had
-    | terminal id => exact terminalKeepsReply (‹TerminalStep _ _ _ _›) id had
+    | terminal id =>
+      expose_names
+      have before : (f.terminal.replies id).isSome = true := had
+      have frame := terminalKeepsReply move id before
+      exact frame
 
 private theorem mappedRefusalAddress {α : Type} {x : Option α} {encode : α → EscalationKey}
     {expected actual : RefusalAddress} {key : EscalationKey}

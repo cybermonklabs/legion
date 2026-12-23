@@ -234,7 +234,7 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
     (later : n ≤ m)
     (reader : (world (r.state m)).currentArchitect key attempt)
     (gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt)
-    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
+    (accountable : ∀ h, n ≤ h → h ≤ m → ReadDuty r b h duty key attempt → ActiveDeliveryReader (r.state h) key attempt)
     (clock : DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty)
     (replacement : ArchitectOwed (r.state (m + 1)) key ∨
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
@@ -247,7 +247,7 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
     Classical.byContradiction fun closed => outcome (Or.inr ⟨h, after, Or.inr (Or.inr closed)⟩)
   refine Or.inr ⟨m, later, reader, gone, ?_, staysOpen (m + 1) (by omega), clock, replacement⟩
   intro h after before read
-  exact outcome (Or.inr ⟨h, after, Or.inl ⟨attempt, staysOpen h after, read, accountable h after before⟩⟩)
+  exact outcome (Or.inr ⟨h, after, Or.inl ⟨attempt, staysOpen h after, read, accountable h after before read⟩⟩)
 
 #print axioms accountableDepartureKeepsDebt
 
@@ -259,7 +259,8 @@ theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTra
     (opened : DutyOpen (r.state n) key duty)
     (reader : (world (r.state m)).currentArchitect key attempt)
     (ended : (world (r.state (m + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩)
-    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
+    (accountable : ∀ h, n ≤ h → h ≤ m → ReadDuty r (project r input) h duty key attempt →
+      ActiveDeliveryReader (r.state h) key attempt)
     (current : (timed (r.state (m + 1))).current key)
     (held : (fleet (r.state (m + 1))).hasAdmittedSlot key)
     (native : RuleRunner.nativeDeciderOwns (r.state (m + 1)).native.drain (timed (r.state (m + 1))) key) :
@@ -516,7 +517,7 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
     have ended := architectLossEndsExactAttempt r boot m key id prior gone
     have after := Nat.le_trans later (Nat.le_succ m)
     rcases ordinaryNativeDepartureKeepsDebt r input boot causal daemon later opened prior ended
-      (fun h lower upper => (accountable h lower upper).2) (keepsRun (m + 1) after)
+      (fun h lower upper _ => (accountable h lower upper).2) (keepsRun (m + 1) after)
       (slotThroughCurrentRun r boot n key keepsRun held (m + 1) after) owns with settled | departed
     · exact Or.inl settled
     · exact Or.inr (Or.inl departed)
