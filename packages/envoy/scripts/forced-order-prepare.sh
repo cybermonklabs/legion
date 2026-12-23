@@ -44,11 +44,6 @@ prepare_resolve() {
   command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
   [ -f go.mod ] || die "$module holds no go.mod"
 
-  # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
-  # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
-  # relative path would mean something else in the copy), is refused: either would build with other
-  # module versions than CI's build of the module. A replace with a module version (the root
-  # go.work's gorilla/websocket hold) names the same module wherever the copy is, so it is copied.
   workspace="$(go env GOWORK)"
   in_workspace=""
   if [ -n "$workspace" ] && [ "$workspace" != off ]; then

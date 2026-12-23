@@ -155,9 +155,6 @@ prepare_resolve "$work"
 [ -z "$preparing" ] || [ -n "$in_workspace" ] ||
   die "-prepare prints a workspace file, and $module builds with no workspace"
 
-# The points this version's hooks report: the "<area>.<event>" string each hook call passes, in
-# the lines the patch adds and in the version's own state writer. -drop takes these names alone,
-# and a name that is none is refused here, before anything is fetched, cut or built.
 points="$({
   sed -n 's/^+\([^+].*\)$/\1/p' "$patch_dir/server.patch"
   cat "$patch_dir/zz_measure_write.go"
@@ -170,8 +167,6 @@ done
 
 prepare_tree "$work"
 
-# -drop: the hook calls of the patched files that pass the point, exactly. nats-server's own lines
-# call no measure function, so no line of its own is ever cut.
 hooked_files=()
 while IFS= read -r file; do
   hooked_files+=("$copy/server/$file")
@@ -204,8 +199,6 @@ if [ -n "$output" ]; then
   exit
 fi
 
-# Every package named must declare a forced-order test: go test -list prints each matching name,
-# then the package's own `ok` line, or a `?` line for a package with no test files.
 "${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
 empty="$(awk '
@@ -216,8 +209,6 @@ empty="$(awk '
 ' "$work/list")"
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
-# Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
@@ -228,8 +219,6 @@ run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
-# Follow each package's events independently: another package's output may interrupt a line.
-# Merge stderr into the log outside the pipeline so it never enters the events file.
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
@@ -275,7 +264,6 @@ run_forced_order_tests() {
       )
     ' || {
     statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
     for status in "${statuses[@]}"; do
       if [ "$status" -ne 0 ]; then
         exit "$status"
