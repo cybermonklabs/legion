@@ -205,6 +205,10 @@ type hooks struct {
 	// ENVOY_NOTIFICATIONS it read after the read matches the one it read before, with that identity,
 	// before it applies what it read, so a test holds the read there while another read applies.
 	passChecked func(ctx context.Context, identity string)
+	// endpointsFlush answers the flush of the endpoints' subscriptions once every endpoint is added
+	// (serveEndpoints) in the place of the answering connection's flush, which flush makes, so a
+	// test fails a registration that has subscribed every endpoint.
+	endpointsFlush func(ctx context.Context, flush func(context.Context) error) error
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -393,4 +397,13 @@ func (h hooks) passExits(ctx context.Context) {
 	if h.passExited != nil {
 		h.passExited(ctx)
 	}
+}
+
+// flushEndpoints is flush of the endpoints' subscriptions, or endpointsFlush's answer in its place
+// where it is set.
+func (h hooks) flushEndpoints(ctx context.Context, flush func(context.Context) error) error {
+	if h.endpointsFlush != nil {
+		return h.endpointsFlush(ctx, flush)
+	}
+	return flush(ctx)
 }

@@ -288,7 +288,11 @@ func readinessWith(phase string) listenerwire.Health {
 // endpoint or $SRV. subscription, answers no ping, has published no write, is ready on /readyz,
 // and reports envoy_catchup_start_waiting 1. Row 6 starts a replica while neither fact holds and
 // sees the same process serve once both do; row 1 serves at once, with four partitions and with
-// the largest body fan-out allows, 256 partitions and the read-once router.
+// the largest body fan-out allows, 256 partitions and the read-once router. A serving replica keeps
+// serving when Dispatch stops answering, fan-out's readiness entry goes stale by its clock, and its
+// storage connection drops and connects again to the same cluster: it reads neither fact after its
+// start, so for three start-check periods after the reconnect member 0 still lists its endpoints,
+// and it then answers a ping and a registration with envoy_catchup_start_waiting 0.
 func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 	r := newStartRig(t)
 	for _, row := range []struct {
@@ -418,14 +422,57 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		r := r.on(t)
 		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(4, partitionSlots(4)...))
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
-		c.requireServing(t, r)
+		c.requireServesAtOnce(t, r)
 	})
 	t.Run("row01_partitions_256_read_once", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesAtOnce(t, r)
+	})
+	t.Run("keeps_serving_when_dispatch_and_fanout_go_silent", func(t *testing.T) {
+		r := r.on(t)
+		catchuptest.FanoutOwned(t, r.cluster)
+		dispatch := stepOn(t)
+		clock := &startClock{}
+		c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
+		c.requireServing(t, r)
+
+		dispatch.silence()
+		clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
+		store := catchup.StoreClientForTest(c.service)
+		dropped := store.Connection()
+		store.Sever()
+		testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
+			again := store.Connected() && store.Connection() != dropped
+			return again, again
+		})
+		held := time.Now().Add(3 * catchup.StartCheckEvery)
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for time.Now().Before(held) {
+			if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
+				t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+			}
+			<-ticker.C
+		}
 		c.requireServing(t, r)
 	})
+}
+
+// requireServesAtOnce fails the test unless a replica whose start check reads both facts holding
+// serves with no wait: it waits for member 0 to list a subscription of the replica's endpoints, or
+// for a start check to name a failing fact, fails the test at such a line, and then requires the
+// replica serving (requireServing).
+func (c *checkedReplica) requireServesAtOnce(t *testing.T, r *rig) {
+	t.Helper()
+	testwait.Until(t, "the replica to subscribe to its endpoints, or a start check to name a failing fact", func() (string, bool) {
+		return c.logs.String(), len(catchupSubscriptions(t, r.cluster, 0)) > 0 || c.logs.Lines(`"fact":"`) != ""
+	})
+	if waits := c.logs.Lines(`"fact":"`); waits != "" {
+		t.Fatalf("where Dispatch reports the step on and fan-out's entry shows its partitions owned, the replica waits at its start, logging:\n%s", waits)
+	}
+	c.requireServing(t, r)
 }
 
 // requireServing fails the test unless the replica serves: every member holds the interest of each
@@ -450,38 +497,4 @@ func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
 	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 0 {
 		t.Errorf("while the replica serves, %s is %d, want 0", catchup.StartWaitingSeries, got)
 	}
-}
-
-// A serving replica keeps serving when Dispatch stops answering, fan-out's readiness entry goes
-// stale by its clock, and its storage connection drops and connects again to the same cluster: it
-// reads neither fact after its start, so for three start-check periods after the reconnect member 0
-// still lists its endpoints, and it then answers a ping and a registration with
-// envoy_catchup_start_waiting 0.
-func TestAServingReplicaKeepsServingWhenDispatchAndFanOutGoSilent(t *testing.T) {
-	r := newStartRig(t)
-	catchuptest.FanoutOwned(t, r.cluster)
-	dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
-	clock := &startClock{}
-	c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
-	c.requireServing(t, r)
-
-	dispatch.silence()
-	clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
-	store := catchup.StoreClientForTest(c.service)
-	dropped := store.Connection()
-	store.Sever()
-	testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
-		again := store.Connected() && store.Connection() != dropped
-		return again, again
-	})
-	held := time.Now().Add(3 * catchup.StartCheckEvery)
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	for time.Now().Before(held) {
-		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
-			t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
-		}
-		<-ticker.C
-	}
-	c.requireServing(t, r)
 }

@@ -64,11 +64,12 @@ func (g *servingGate) allHold() bool {
 
 // setServing records whether cause holds, with reason naming why it does not. When the replica
 // served and cause turns false, it at once stops the NATS Services service on the answering
-// connection, so it holds no endpoint subscription and answers no $SRV.PING, runs each function
-// registered with onStopServing, and logs reason. When every cause holds again, it adds the service
-// and its endpoints again (serveEndpoints) and starts again the consumptions it stopped
-// (takeWork); a registration that fails reports the replica unhealthy, since nothing then serves
-// while every cause holds.
+// connection (stopEndpoints), so it holds no endpoint subscription and answers no $SRV.PING, runs
+// each function registered with onStopServing, and logs reason. When every cause holds again, it
+// adds the service and its endpoints again (serveEndpoints) and starts again the consumptions it
+// stopped (takeWork). A registration that fails stops what it added and reports the replica
+// unhealthy, and the replica serves nothing (serving) until a later registration succeeds, once a
+// cause has turned false and every cause holds again.
 func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
@@ -83,15 +84,7 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	switch {
 	case gate.registered && !gate.allHold():
 		gate.registered = false
-		s.mu.Lock()
-		service := s.service
-		s.service = nil
-		s.mu.Unlock()
-		if service != nil {
-			if err := service.Stop(); err != nil {
-				s.logger.Error("catch-up stop of its endpoints failed", "error", err)
-			}
-		}
+		s.stopEndpoints()
 		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
 		for _, stop := range gate.stops {
 			stop(ctx)
@@ -104,6 +97,7 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		answer := s.answer
 		s.mu.Unlock()
 		if err := s.serveEndpoints(ctx, answer); err != nil {
+			s.stopEndpoints()
 			if ctx.Err() == nil {
 				s.report(listenerwire.HealthUnhealthy, err.Error())
 				s.logger.Error("catch-up could not serve its endpoints", "error", err)
@@ -122,11 +116,26 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 	}
 }
 
-// serving reports whether every cause holds.
+// serving reports whether the replica serves: its endpoints are registered, which setServing keeps
+// only while every cause holds, so a replica whose registration failed serves nothing.
 func (s *Service) serving() bool {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
-	return s.gate.allHold()
+	return s.gate.registered
+}
+
+// stopEndpoints stops the NATS Services service on the answering connection, where one stands, so
+// the replica holds no endpoint subscription and answers no $SRV.PING.
+func (s *Service) stopEndpoints() {
+	s.mu.Lock()
+	service := s.service
+	s.service = nil
+	s.mu.Unlock()
+	if service != nil {
+		if err := service.Stop(); err != nil {
+			s.logger.Error("catch-up stop of its endpoints failed", "error", err)
+		}
+	}
 }
 
 // causeHolds reports whether cause holds.

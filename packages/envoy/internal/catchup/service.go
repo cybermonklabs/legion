@@ -818,7 +818,7 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error 
 	}
 	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	if err := answer.Flush(flushCtx); err != nil {
+	if err := s.hooks.flushEndpoints(flushCtx, answer.Flush); err != nil {
 		return fmt.Errorf("flush the endpoints' subscriptions: %w", err)
 	}
 	s.logger.Info("catch-up serves its endpoints", "service", ServiceName, "endpoints", len(served), "queue_group", queueGroup)

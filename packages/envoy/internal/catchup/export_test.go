@@ -132,6 +132,9 @@ type Hooks struct {
 	// PassChecked is called by a read of the pass records once the identity of ENVOY_NOTIFICATIONS
 	// it read after the read matches the one before, with that identity, before it applies.
 	PassChecked func(ctx context.Context, identity string)
+	// EndpointsFlush answers the flush of the endpoints' subscriptions, once every endpoint is
+	// added, in the place of the answering connection's flush, which flush makes.
+	EndpointsFlush func(ctx context.Context, flush func(context.Context) error) error
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -184,6 +187,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		passReading:         h.PassReading,
 		clientDialed:        h.ClientDialed,
 		passChecked:         h.PassChecked,
+		endpointsFlush:      h.EndpointsFlush,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 		answerURLs:          slices.Clone(h.AnswerURLs),
 		owedObserving:       new(atomic.Int64),
