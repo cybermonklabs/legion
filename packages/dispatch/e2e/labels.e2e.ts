@@ -45,7 +45,7 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
     console.log(`Label picker: ${paths.length} project reads, ${bytes} decoded body bytes`);
     expect(paths).toEqual(["/api/v2/projects/CORE/labels"]);
     expect(JSON.parse(body.toString())).toEqual({
-      labels: ["closed-only", "selected"],
+      labels: ["selected", "closed-only"],
     });
 
     const forty = "a".repeat(40);
@@ -160,7 +160,7 @@ test("the project label answer stays the same after 100 issues reuse its labels"
     }
   };
   const before = await readLabels();
-  expect(JSON.parse(before)).toEqual({ labels: ["api", "backend", "docs", "Frontend"] });
+  expect(JSON.parse(before)).toEqual({ labels: ["Frontend", "api", "docs", "backend"] });
   for (let start = 0; start < 100; start += 10) {
     await Promise.all(
       Array.from({ length: 10 }, (_, offset) =>

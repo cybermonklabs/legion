@@ -2,13 +2,8 @@ package api
 
 import (
 	"net/http"
-	"slices"
-	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -22,8 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,
-		Description: "List the distinct label names used by open or closed issues in one project. Different spellings " +
-			"of the same name keep issue-list order. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
+			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.listProjectLabels,
 		Resource: "labels", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
@@ -60,15 +55,5 @@ func (s *server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The picker keeps the first spelling after trimming and lowercasing. Sort the
-	// groups by name without changing the issue-list order inside each group.
-	lower := cases.Lower(language.Und)
-	group := make(map[string]string, len(labels))
-	for _, label := range labels {
-		group[label] = lower.String(strings.TrimFunc(label, func(r rune) bool {
-			return unicode.IsSpace(r) || r == '\ufeff'
-		}))
-	}
-	slices.SortStableFunc(labels, func(a, b string) int { return strings.Compare(group[a], group[b]) })
 	WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
 }

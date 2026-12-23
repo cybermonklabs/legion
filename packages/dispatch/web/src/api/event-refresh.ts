@@ -819,21 +819,25 @@ function issueWriteTargets(
     if (moved("labels")) {
       targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
     } else if (moved("status") || moved("rank")) {
-      const names = payloadStrings(event, "labels")?.map((label) => label.trim().toLowerCase());
+      const names = payloadStrings(event, "labels");
       targets.push({
         exact: true,
         queryKey: projectLabelsQuery(project).queryKey,
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
-          const seen = new Set<string>();
-          return data.some((label: unknown) => {
-            if (typeof label !== "string") return false;
-            const key = label.trim().toLowerCase();
-            if (names?.includes(key) === false) return false;
-            if (seen.has(key)) return true;
-            seen.add(key);
-            return false;
+          // A status or rank change matters only when two options tie in the picker.
+          return data.some((label: unknown, index) => {
+            if (typeof label !== "string" || names?.includes(label) === false) return false;
+            const spelling = label.trim();
+            const key = spelling.toLowerCase();
+            return data.some((other: unknown, otherIndex: number) => {
+              if (otherIndex === index || typeof other !== "string") return false;
+              const otherSpelling = other.trim();
+              return (
+                otherSpelling.toLowerCase() === key || spelling.localeCompare(otherSpelling) === 0
+              );
+            });
           });
         },
       });
