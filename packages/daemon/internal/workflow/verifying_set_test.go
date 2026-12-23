@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldInVerifying fails the test unless key, after after, waits in verifying with no done written
-// (closedDone), holds no slot, and its stored wait and close-wait.md name acme/deploy#6990, held
-// as hold, as the one pull request that holds its close, rather than saying that nothing holds it.
 func heldInVerifying(t *testing.T, pool *pgxpool.Pool, key string, hold record.PullRequestHold, after string) {
 	t.Helper()
 	closedDone(t, pool, key, after)
@@ -74,8 +71,6 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			release: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990", mergedDeployRead(key, ten, ten.Add(30*time.Minute))))
 				closedDone(t, pool, key, "the merge of "+linkedPR)
-				// readTheChecks names its fact by the issue alone, and the fact of the passing read
-				// above holds that name, so the read after this entry is applied under its own.
 				wait, err := storedWaitOf(storedIssue(t, pool, key))
 				if err != nil {
 					t.Fatal(err)
@@ -204,17 +199,6 @@ func TestTheCloseUsesTheNewestMergeWhenAnOlderMergeMovesItIntoVerifying(t *testi
 	}
 }
 
-// relinkedEarlierRunMerge runs a member of r's tree into a next change whose own pull
-// request merged in the run before: it starts its run with its own #43 open and links it, a person
-// sets it done, GitHub then merges #43 into main, and a person sets it back to todo. Its work
-// merged, so the todo starts one next change of it rather than a new run (nextChangeOf43),
-// whose clear deletes the merged row
-// (record.Store.ClearChangeGeneration), and the read of the link the clear queued records nothing
-// of it; the change starts its first phase, which begins its run. A person then removes the link
-// of #43 and adds it again, whose read records nothing of #43 either, since GitHub merged it
-// before the change's run began (decision
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). It answers when GitHub made
-// that merge, before that run began. The rig's clock stands at 4:30 past retroOpened.
 func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	t.Helper()
 	const child = "LEGION-209"
@@ -253,14 +237,6 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	return merge
 }
 
-// nextChangeOf43 fails the test unless the child, closed with its own sjawhar/legion#43 merged and
-// then set back to todo by a person, stands on the next change that todo started, as
-// StartNextChange writes it: generation 4, admitted with the status todo, its one change open, and
-// following #43's merge at merge-43 (record.Issue.NextChangeFollows). A request for new work on a
-// closed issue whose work merged starts one next change of that issue and never a new run of the
-// whole tree. The merge event gave #43's base, so the merge history
-// holds the base and the final head a change's branch starts from, and the request waits for no
-// merge read (RouteRequest).
 func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -272,10 +248,6 @@ func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// earlierRunToldNothing fails the test if LEGION-209's architect was told, by after, of #43's merge
-// as one of an earlier run (`pr-merged`, naming sjawhar/legion#43, that it merged before the run
-// began): no fact of a run records a merge GitHub made before it began, neither a read of a link
-// (earlierRunCause) nor a merge event delivered late (earlierRunChange), so none tells of one.
 func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string) {
 	t.Helper()
 	for _, notice := range noticesOf(t, pool, "LEGION-209", "pr-merged") {
@@ -285,11 +257,6 @@ func earlierRunToldNothing(t *testing.T, pool *pgxpool.Pool, after string) {
 	}
 }
 
-// lateMergeRecordedNothing fails the test unless what, the merge event of LEGION-209's own #43 just
-// applied, recorded nothing of #43, whose merge a leave places at merge, before the run began: the
-// record holds no row of #43 and marks no link, LEGION-209 stands where it stood (standing), and
-// its architect is told nothing of #43. It then opens LEGION-209's own #44 on legion/LEGION-209,
-// twenty minutes past the rig's clock, which the run goes on with.
 func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing phase.Phase, merge time.Time) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -357,13 +324,9 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	for _, tc := range []struct {
-		name string
-		// drive starts LEGION-209's next run with #43 of the run before as the row answers, and
-		// answers when GitHub merged #43, as a leave times that merge.
+		name  string
 		drive func(t *testing.T, r *retroRig) time.Time
-		// end, where set, follows drive in place of the run's way into merging that moves nothing
-		// into verifying, merge being what drive answered.
-		end func(t *testing.T, r *retroRig, merge time.Time)
+		end   func(t *testing.T, r *retroRig, merge time.Time)
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
 			merge := relinkedEarlierRunMerge(t, r)
@@ -563,10 +526,6 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	}
 }
 
-// releaseBeforeMergeInVerifying seeds LEGION-209 of r's tree with the record a release before this
-// one leaves of an own merge GitHub made before the start that release wrote of the run: its run
-// starts at 09:00, and its record then holds its own #43 merged at 08:00. The run reaches merging,
-// and the entry into merging moves LEGION-209 into verifying on #43's merge, as on main.
 func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	t.Helper()
 	const child = "LEGION-209"
@@ -587,8 +546,6 @@ func releaseBeforeMergeInVerifying(t *testing.T, r *retroRig) {
 	}
 }
 
-// checkOf43 fails the test unless LEGION-209's production check, after after, is the check of its
-// own sjawhar/legion#43 at merge-43.
 func checkOf43(t *testing.T, r *retroRig, after string) {
 	t.Helper()
 	if check := productionCheck(t, r.pool, "LEGION-209"); check == nil || check.Repo != "sjawhar/legion" || check.Number != 43 || check.MergeSHA != "merge-43" {

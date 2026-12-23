@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# The test `<name>_shards_test` of a go_test with shards (bazel/go/defs.bzl): it holds the inner
-# test binary's deal of its tests over the shards to "each test in exactly one shard".
-#
-#   shard-partition-check.sh <inner test binary> <shards>
-#
-# It lists the binary's tests with the binary's own -test.list, once with no shard (every test it
-# declares) and once as each shard, with TEST_TOTAL_SHARDS=<shards> and TEST_SHARD_INDEX=<index>
-# (and its own TEST_SHARD_STATUS_FILE), as wrapper.sh --shard runs each
-# shard. So the deal it checks is rules_go's own (testsInShard in its generated main). It lists
-# what a run without -test.bench runs, -test.list '^(Test|Fuzz|Example)': tests, fuzz targets
-# (whose seed corpus runs as a test) and examples. A benchmark runs only under -test.bench, so it
-# is not listed. It fails on what would make a shard run a test twice, or no shard run one:
-#   - a name a shard lists more than once, or that two shards list (an example or a fuzz target,
-#     which rules_go does not deal, lists in every shard);
-#   - a name a shard lists that the binary does not declare;
-#   - a declared name no shard lists;
-#   - a binary that ignores the shard (every shard lists every test), and an empty listing.
-# It prints the count of each shard and the total. GO_TEST_WRAP=0 keeps rules_go's wrapper off,
-# which would add -test.v and write the test's XML report over this test's own.
 set -euo pipefail
 
 say() { printf 'shard-partition-check: %s\n' "$*"; }
@@ -27,13 +8,10 @@ if ! [[ $shards =~ ^[1-9][0-9]*$ ]] || [ "$shards" -lt 2 ]; then
   say "$shards is no count of shards: give a whole number of 2 or more"
   exit 2
 fi
-# What a run without -test.bench runs (the header).
 runnable='^(Test|Fuzz|Example)'
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/shard-partition.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# list <file> [<index>]: the names -test.list gives for $runnable, into file, as shard <index>
-# where one is given.
 list() {
   local file=$1
   local listing_race_options="${GORACE:+$GORACE }atexit_sleep_ms=0"
@@ -86,7 +64,6 @@ for ((first = 0; first < shards; first += batch)); do
   done
 done
 
-# Every name every shard lists, as many times as they list it.
 LC_ALL=C sort "$work/dealt" > "$work/dealt.names"
 twice=$(LC_ALL=C uniq -d < "$work/dealt.names")
 if [ -n "$twice" ]; then

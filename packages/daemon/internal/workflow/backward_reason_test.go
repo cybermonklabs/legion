@@ -44,7 +44,6 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the plan names the wrong table"}
 			if role == claim.RoleArchitect {
-				// An architect's move names its owner and the run it read (api's phaseBackward).
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the plan names the wrong table")
 			}
 			applyRefusingNothing(t, pool, engine, move)

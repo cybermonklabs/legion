@@ -11,7 +11,7 @@ graph_cost_test.go 1 pending
 keyed_kill_multiprocess_test.go 2 pending
 main_test.go 3 pending
 memory_harness_test.go 1 pending
-multiprocess_test.go 36 pending
+multiprocess_test.go 35 pending
 nats_unreachable_test.go 3 pending
 one_answer_test.go 5 pending
 outbox_load_steps_test.go 1 pending

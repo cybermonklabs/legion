@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// seenClaim is one answer the list gives about architectClaim: its state, and whether the daemon
-// holds its suspension.
 type seenClaim struct {
 	state string
 	held  bool
@@ -61,17 +59,12 @@ func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-// heldSuspendDaemon answers the suspend of architectClaim 202 with the claim working and its
-// suspension held, and each later list with the next of answers, the last repeated.
 func heldSuspendDaemon(t *testing.T, answers ...seenClaim) (port string, lists func() int) {
 	t.Helper()
 	port, polls := heldSuspendServer(t, answers...)
 	return port, func() int { return len(polls()) }
 }
 
-// heldSuspendServer is heldSuspendDaemon answering polls with the token each list asked for: a
-// daemon before the list's `token=` parameter, which ignores it and answers the whole list, here
-// architectClaim beside a claim of another issue.
 func heldSuspendServer(t *testing.T, answers ...seenClaim) (port string, polls func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -115,8 +108,6 @@ func operatorTokenFile(t *testing.T) string {
 	return path
 }
 
-// suspendAgainst runs `legion claims suspend` of architectClaim against port, waiting up to wait,
-// with any extra flags.
 func suspendAgainst(t *testing.T, port, wait string, extra ...string) (int, string, string) {
 	t.Helper()
 	return claimsAgainst(t, port, "suspend", append([]string{"--claim", string(architectClaim), "--wait", wait}, extra...)...)
