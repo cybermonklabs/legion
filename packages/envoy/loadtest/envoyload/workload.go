@@ -185,6 +185,9 @@ type loadWorkload struct {
 	replayAnswerStatuses map[string]int
 	replayAnswerCount    int
 
+	// publishAcksMu guards publishAcks, which a margin ladder's publisher appends to beside the
+	// schedule's own publishes.
+	publishAcksMu  sync.Mutex
 	publishAcks    []time.Duration
 	fetchTimes     []time.Duration
 	lastEvent      *EventContext
@@ -3790,15 +3793,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			if err != nil {
 				return out, err
 			}
-			step := phase
-			if phase.Margin != nil {
-				step = phase.marginRung(stepIndex)
+			duration := phase.Duration
+			if phase.StepDuration > 0 {
+				duration = phase.StepDuration
 			}
-			duration := step.Duration
-			if step.StepDuration > 0 {
-				duration = step.StepDuration
-			}
-			duration += step.Ramp
+			duration += phase.Ramp
 			schedule, err := w.opts.Schedule(profile, w.oc.Run.Run.Seed, duration)
 			if err != nil {
 				return out, err
@@ -3809,11 +3808,8 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			}
 			out.LoadOffered = true
 			last := phaseIndex == len(w.oc.Run.Phases)-1 && stepIndex == len(phase.Profiles)-1
-			if err := w.runStep(workCtx, step, stepIndex, profile, schedule, last); err != nil {
+			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule, last); err != nil {
 				return out, err
-			}
-			if phase.Margin != nil && w.marginStopped(phase) {
-				break
 			}
 		}
 	}
@@ -4847,7 +4843,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
 		NATSController: w.opts.NATSController, BracketHooks: slices.Clone(w.opts.EventBracketHooks)}
 	if w.native != nil {
-		eventContext.Native = &nativeEventContext{work: w, sessions: sessions}
+		eventContext.Native = &nativeEventContext{work: w, sessions: sessions, stepCtx: ctx, endSchedule: func() {}}
 	}
 	// A run that names no probe leaves the interface nil, never a nil *workloadProbe in it.
 	if w.probeControl != nil {
@@ -5208,6 +5204,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			requests := w.native.trace.closeTally(apiTally)
 			apiRequests = &requests
 		}
+		if margin := w.marginOf(phase); margin != nil {
+			// A step that failed before its ladder stopped ends the climb first.
+			margin.stop()
+			<-margin.done
+			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), storedKindsReadBound)
+			stepErr = errors.Join(stepErr, w.finishMargin(finishCtx, margin, counts, accounting, frames, absent, index))
+			finishCancel()
+		}
 		phaseRecord := map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
@@ -5241,6 +5245,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
+		if w.native != nil {
+			eventContext.Native.rampEnd = rampEnd
+		}
 		if w.native != nil && w.native.trace != nil {
 			apiTally = w.native.trace.tally(rampEnd)
 		}
@@ -5256,12 +5263,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		// offsets after it; another fault answers no act.
 		options.Acts = fault.acts(phase.Ramp)
 	}
-	// A margin phase's rung adds its sources as acts of the schedule, in turn with its load.
-	acts, err := w.marginActs(phase, index, schedule.Duration)
-	if err != nil {
-		return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
-	}
-	options.Acts = append(options.Acts, acts...)
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
 			if client := w.clients[replica.InstanceID]; client != nil {
@@ -5396,6 +5397,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		scheduleCtx = WithDriveHooks(running, hooks)
 	}
+	// A margin step's schedule runs until its ladder stops, which ends it before its duration.
+	if phase.Margin != nil && eventContext.Native != nil {
+		var endLadder context.CancelFunc
+		scheduleCtx, endLadder = context.WithCancel(scheduleCtx)
+		defer endLadder()
+		eventContext.Native.endSchedule = endLadder
+	}
 	syncAssignments()
 	if _, err := sample(ctx, time.Time{}); err != nil {
 		return err
@@ -5447,6 +5455,20 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}()
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
+	if margin := w.marginOf(phase); margin != nil {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			margin.stop()
+		}
+		select {
+		case <-margin.done:
+		case <-ctx.Done():
+		}
+		// The ladder's stop cancels the schedule it outlasts; that is its end, not the step's failure.
+		if margin.ladder.record.Stop != nil && errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			err = nil
+		}
+		err = errors.Join(err, margin.err)
+	}
 	ended = time.Now().UTC()
 	if apiTally != nil {
 		// A take between ended and this cut can count a request read after ended: at most the
@@ -5486,21 +5508,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	// A margin step's rung is measured over its window once the publication log holds it, and the
-	// ladder's last rung settles as the full-store phase does, until its drain ends.
-	if ladder := w.marginOf(phase); ladder != nil {
-		more, err := ladder.end(ctx, index, rampEnd, ended)
+	// The ladder's last rung settles as the full-store phase does, until its drain ends.
+	if margin := w.marginOf(phase); margin != nil {
+		drain, err := margin.ladder.drain(ctx, workloadSleep)
 		if err != nil {
 			return err
 		}
-		if !more {
-			drain, err := ladder.drain(ctx, workloadSleep)
-			if err != nil {
-				return err
-			}
-			marginDrain = &drain
-			settleUntil = fullStoreSettleUntil(drain, ended, w.oc.Run.Settle)
-		}
+		marginDrain = &drain
+		settleUntil = fullStoreSettleUntil(drain, ended, w.oc.Run.Settle)
 	}
 	if err := w.settleDeliveries(ctx, sessions, firstSeq, settleUntil); err != nil {
 		return err

@@ -1,0 +1,23 @@
+Control margin-drained-start-per-rung of the unbroken climb: each rung counts as stored only the
+copies of the sources its own window offered, as if partition 0 had drained before the rung, so the
+backlog an earlier rung left is not counted in the rung whose window stores it.
+It must fail the backlog row of TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind$/^scan$/^a_backlog_left_at_a_rung_is_stored_in_the_window_of_the_next_rung$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -405,8 +405,12 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+ 		return false, fmt.Errorf("raise_partition: rung %d's stored copies: %w", k, err)
+ 	}
+ 	stored := map[uint32]copyTally{}
++	first := uint64(math.MaxUint64)
++	for _, m := range messages {
++		first = min(first, m.StreamSeq)
++	}
+ 	for _, c := range copies {
+-		if c.at.Before(to) {
++		if c.at.Before(to) && c.source >= first {
+ 			tally := stored[c.partition]
+ 			tally.copies, tally.bytes = tally.copies+1, tally.bytes+c.bytes
+ 			stored[c.partition] = tally

@@ -1564,10 +1564,15 @@ func (w *loadWorkload) killTarget(ctx context.Context, sessions *workloadSession
 	return kill, owners, err
 }
 
-// nativeEventContext is what a native run's makers read beyond EventContext's common fields.
+// nativeEventContext is what a native run's makers read beyond EventContext's common fields: the
+// step's own context, whose answers are the step's, when its ramp ends, once its schedule's clock
+// has started, and what ends its schedule before its duration, as a margin ladder's stop does.
 type nativeEventContext struct {
-	work     *loadWorkload
-	sessions *workloadSessions
+	work        *loadWorkload
+	sessions    *workloadSessions
+	stepCtx     context.Context
+	rampEnd     time.Time
+	endSchedule context.CancelFunc
 }
 
 // killDeliveringReplica is kill_delivering_replica on a native run, one of two named kills on the

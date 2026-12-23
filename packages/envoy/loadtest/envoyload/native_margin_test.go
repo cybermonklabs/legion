@@ -13,6 +13,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The margin ladder's added sources, over a draw of every source of a 10-minute step of the
@@ -102,65 +103,87 @@ func TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts(
 	}
 }
 
+// marginTestLedger gives a source on a subject of partition p's sessions, by the subject's name,
+// one context of that session: a fake publication log's eligibility.
+type marginTestLedger map[string]string
+
+func (l marginTestLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
+	result := EligibleResult{ByKind: map[string]int{RecipientSession: 0}}
+	if sid, ok := l[msg.Subject]; ok {
+		result.add(RecipientSession, sid+"/ctx")
+	}
+	return result
+}
+
 // A ladder over two partitions whose window offers 40 copies a second over both, 10 of them to
 // partition 0, each copy 500 bytes: rung 0 sets o to 20 copies and 10,000 bytes a second, and rung
-// k intends 20 × 1.25^k, its acts bringing partition 0's 10 to it on the subject that reaches it
-// alone, two copies each. A rung that stores partition 0 under 90% of what it offered stops the
+// k intends 20 × 1.25^k. A rung that stores partition 0 under 90% of what it offered stops the
 // ladder behind; one that offers under 95% of its intended rate and keeps up stops it
-// driver-limited; one past neither stops at the ceiling. Each record it writes is a margin record
-// of results-v1.schema.json.
+// driver-limited; one past neither stops at the ceiling. A ladder whose deliveries, counted once
+// after its drain, hold any lost, owed or twice-delivered one has failed. Each record it writes is
+// a margin record of results-v1.schema.json.
 func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.T) {
 	t.Parallel()
-	const secs = 2.0
+	sids := map[uint32]string{}
+	for i := 0; len(sids) < 2; i++ {
+		sid := fmt.Sprintf("ses_margin_%d", i)
+		if p := native.FanoutPartition(sid, 2); sids[p] == "" {
+			sids[p] = sid
+		}
+	}
+	ledger := marginTestLedger{"zero": sids[0], "one": sids[1]}
 	type rung struct{ offered, stored uint64 }
 	for _, row := range []struct {
 		name  string
 		rungs []rung
 		stop  string
+		owed  int
 	}{
-		{"behind at rung 2", []rung{{20, 20}, {50, 50}, {62, 50}}, marginStopBehind},
-		{"driver-limited at rung 1", []rung{{20, 20}, {40, 40}}, marginStopDriverLimited},
-		{"at its ceiling of rung 2", []rung{{20, 20}, {50, 50}, {62, 61}}, marginStopCeiling},
+		{"behind at rung 2", []rung{{20, 20}, {50, 50}, {62, 50}}, marginStopBehind, 3},
+		{"driver-limited at rung 1", []rung{{20, 20}, {40, 40}}, marginStopDriverLimited, 0},
+		{"at its ceiling of rung 2", []rung{{20, 20}, {50, 50}, {62, 61}}, marginStopCeiling, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			k := 0
-			var published []string
+			start := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+			window := func(k int) (time.Time, time.Time) {
+				from := start.Add(time.Duration(k)*3*time.Second + time.Second)
+				return from, from.Add(2 * time.Second)
+			}
 			l := newMarginLadder(marginLadderConfig{
-				sources: sourceMaker{
-					publish: func(_ context.Context, subject string) (uint64, error) {
-						published = append(published, subject)
-						return uint64(len(published)), nil
-					},
-					reach: func(subject string) map[uint32]int {
-						return map[string]map[uint32]int{"both": {0: 1, 1: 3}, "zero": {0: 2}}[subject]
-					},
-					subjects: []string{"both", "zero"},
+				log: func(_ context.Context, from, _ time.Time) ([]StoredMessage, error) {
+					var messages []StoredMessage
+					for i := range row.rungs[k].offered + 60 {
+						subject := "zero"
+						if i >= row.rungs[k].offered {
+							subject = "one"
+						}
+						messages = append(messages, StoredMessage{StreamSeq: uint64(k)*1000 + i + 1, Subject: subject, StoredAt: from})
+					}
+					return messages, nil
 				},
-				offered: func(time.Time, time.Time) map[uint32]uint64 {
-					return map[uint32]uint64{0: row.rungs[k].offered, 1: 60}
-				},
-				stored: func(context.Context, time.Time, time.Time) (map[uint32]copyTally, error) {
-					return map[uint32]copyTally{0: {row.rungs[k].stored, 500 * row.rungs[k].stored}, 1: {60, 500 * 60}}, nil
+				eligible: ledger,
+				copies: func(_ context.Context, from time.Time) ([]storedCopy, error) {
+					var copies []storedCopy
+					for i := range row.rungs[k].stored + 60 {
+						p := uint32(0)
+						if i >= row.rungs[k].stored {
+							p = 1
+						}
+						copies = append(copies, storedCopy{partition: p, source: uint64(k)*1000 + i + 1, at: from.Add(time.Second), bytes: 500})
+					}
+					return copies, nil
 				},
 				partitions: 2, rung: 3 * time.Second, window: 2 * time.Second, ceiling: 2, drainBound: time.Minute,
 			})
 			l.record.Phase = "margin"
-			from := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 			for ; k < len(row.rungs); k++ {
-				acts, err := l.acts(k, 3*time.Second)
-				if err != nil {
-					t.Fatal(err)
+				if k > 0 {
+					l.raise(k)
 				}
-				for _, act := range acts {
-					if err := act.Run(context.Background()); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if k == 1 && (len(acts) != 23 || acts[1].At != 133333333*time.Nanosecond) {
-					t.Errorf("rung 1 adds %d sources, the second at %s, want 23 at 15 copies a second, two copies each, the second at 133.3ms", len(acts), acts[1].At)
-				}
-				more, err := l.end(context.Background(), k, from, from.Add(secs*time.Second))
+				from, to := window(k)
+				more, err := l.end(context.Background(), k, from, to)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -177,10 +200,9 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 			if got := l.record.Rungs[1].IntendedCopiesPerS; got != 25 {
 				t.Errorf("rung 1 intends %g copies a second, want 25", got)
 			}
-			for _, subject := range published {
-				if subject != "zero" {
-					t.Errorf("the ladder added a source on %s, which reaches partition 1", subject)
-				}
+			l.judge(StorageToReceiptSummary{Owed: &row.owed})
+			if c := l.record.Correctness; c == nil || c.Owed != row.owed || c.Failed != (row.owed > 0) {
+				t.Errorf("the ladder's correctness is %+v after %d owed, want it failed only with some owed", c, row.owed)
 			}
 			schema := resultsSchema(t, "#/$defs/margin_record")
 			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(l.record)))
