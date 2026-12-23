@@ -4101,7 +4101,7 @@ private theorem pulseSeriesNext {s : RuleRunner.State} {ep id : Nat} (series : R
       exact ⟨Nat.le_refl _, rfl, rfl, fun no => (no rfl).elim⟩
     · have old : (world g).daemon.attempts j = some a := by simpa [put, fresh] using found
       obtain ⟨earlier, owner, role, ended⟩ := pulseGapHistory series old
-      exact ⟨by omega, owner, role, fun _ => ended⟩
+      exact ⟨Nat.le_trans earlier (Nat.le_succ id), owner, role, fun _ => ended⟩
   · intro j later
     have other : j ≠ id + 1 := by omega
     obtain ⟨noTicket, noResult, noStart, noGrant, noReceipt, noDisposition⟩ := pulseGapFresh series (j := j) (by omega)
@@ -4153,12 +4153,25 @@ private theorem bootCaptureNoOther (s : NativeState) (f t : TimedFleet.State) {e
   unfold startAddress NativeState.captureFleet
   split <;> simp [NativeDrain.State.afterFleet, start, grant, noReceipt]
 
+private theorem verdictKeepsOtherAddress (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
+    startAddress (grantLaunchState merge 2).native j = startAddress (grantLaunchState merge 1).native j := by
+  let origin := grantLaunchState merge 1
+  let endFleet := (grantLaunchState merge 2).fleet
+  have capture := bootCaptureNoOther origin.native origin.fleet endFleet (.eligible 0) other
+  exact capture
+
+private theorem readyKeepsOtherAddress (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
+    startAddress (connectedAtPause merge).native j = startAddress (readyAtPause merge).native j := by
+  let b := readyAtPause merge
+  let t := (connectedAtPause merge).fleet
+  have capture := bootCaptureNoOther b.native b.fleet t .ready other
+  exact capture
+
 private theorem launchAddressAfterIntent (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
     startAddress (starting merge).native j = (none, none, none, none) := by
   have opened : startAddress (grantLaunchState merge 1).native j = startAddress (grantLaunchState merge 0).native j :=
     bootCaptureNoOther _ _ _ (.created 0) other
-  have eligible : startAddress (grantLaunchState merge 2).native j = startAddress (grantLaunchState merge 1).native j :=
-    bootCaptureNoOther _ _ _ (.eligible 0) other
+  have eligible := verdictKeepsOtherAddress merge other
   have reserved : startAddress (grantLaunchState merge 3).native j = startAddress (grantLaunchState merge 2).native j :=
     bootCaptureNoOther _ _ _ (.reserved 3) other
   have admitted : startAddress (grantLaunchState merge 4).native j = startAddress (grantLaunchState merge 3).native j :=
@@ -4173,7 +4186,7 @@ private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : S
       d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none := by
   have frame : startAddress (readReleaseChoice merge 0).native j = (none, none, none, none) := calc
     _ = startAddress (connectedAtPause merge).native j := rfl
-    _ = startAddress (readyAtPause merge).native j := bootCaptureNoOther _ _ _ .ready other
+    _ = startAddress (readyAtPause merge).native j := readyKeepsOtherAddress merge other
     _ = startAddress (drainedPause merge).native j := rfl
     _ = startAddress (sent merge).native j := bootCaptureNoOther _ _ _ (.paused 2) other
     _ = startAddress (reopened merge).native j := bootCaptureNoOther _ _ _ .sent other
@@ -4538,7 +4551,10 @@ private theorem mutantFinishesRepeatedly (merge : OpaqueMerge.State) (k : Nat) :
   have seen := (repeatBootPrefix merge).joinEventAtTail (paddedRepeatedRun merge) rfl rfl rfl m
   change (mutantRepeatedRun merge).event (13 + m) = _ at seen
   change timedEvent ((mutantRepeatedRun merge).event (13 + m)) = _
-  rw [seen, (mutantSampling merge).event (5 * q + 3)]
+  rw [seen]
+  have sampled : (paddedRepeatedRun merge).event m = (repeatedRun merge).event (5 * q + 3) :=
+    (mutantSampling merge).event (5 * q + 3)
+  rw [sampled]
   change timedEvent (roundEvent ((5 * q + 3) / 5) ((5 * q + 3) % 5)) = _
   rw [dv, md] <;> rfl
 
@@ -4585,7 +4601,9 @@ private theorem originalRoundAttemptPhases (merge : OpaqueMerge.State) (n id : N
       have same : pending = a := Option.some.inj (by simpa [put] using found)
       subst a
       exact ⟨rfl, rfl, (by intro impossible; cases impossible), fun earlier => by omega⟩
-    · have old : (world g).daemon.attempts id = some a := by simpa [put, mostRecent] using found
+    · have old : (world g).daemon.attempts id = some a := by
+        rw [put, ite_eq_right mostRecent] at found
+        exact found
       obtain ⟨_, root, role, ended⟩ := pulseGapHistory series old
       exact ⟨root, role, (fun running => by cases ended.symm.trans running), fun _ => ended⟩
 

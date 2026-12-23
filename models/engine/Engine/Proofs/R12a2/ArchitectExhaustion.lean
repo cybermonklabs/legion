@@ -221,8 +221,6 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
       · exact Or.inl
     change { releaseDebt with issued := _ } = releaseDebt
     rw [issued]
-    cases releaseDebt
-    rfl
   unfold missed
   rw [native]
 
