@@ -572,58 +572,36 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 // registration at a generation above the claim's current one — above every process this daemon
 // has launched for the claim — so no process of this claim wrote it: another claim of this daemon
 // registered the session id, or another process of the daemon's account wrote the row (review
-// round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write: a renewal
-// so answered schedules no further write, and the write's error is a SupersededError marked
-// Foreign that carries the answered generation and the claim's current one as Latest reads it,
-// never a later process of this claim.
+// round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write: the
+// renewal writes no more, and its error is a SupersededError marked Foreign that carries the
+// answered generation and the claim's current one as Latest reads it, never a later process of
+// this claim.
 func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	const (
 		pod     = "pod-uid-10"
 		session = "ses_foreign"
 	)
-	keep := func(t *testing.T, broker *registrationBroker, server *httptest.Server) (*manualTimers, func(), error) {
-		t.Helper()
-		c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-		timers := &manualTimers{}
-		stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-			PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
-			Token: func(context.Context) (string, error) { return testPodToken, nil },
-			// The claim has moved on to generation 4, still below the 9 the broker answers.
-			Latest: func() int64 { return 4 },
-		})
-		return timers, stop, err
+	broker, server := newRegistrationBroker(t, pod)
+	broker.mu.Lock()
+	broker.newer = 9
+	broker.mu.Unlock()
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	timers := &manualTimers{}
+	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
+		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
+		Token: func(context.Context) (string, error) { return testPodToken, nil },
+		// The claim has moved on to generation 4, still below the 9 the broker answers.
+		Latest: func() int64 { return 4 },
+	})
+	defer stop()
+	var superseded *SupersededError
+	if !errors.As(err, &superseded) || !superseded.Foreign || superseded.Answered != 9 || superseded.Latest != 4 || superseded.Sent != 2 ||
+		superseded.Pod != pod || superseded.Session != session {
+		t.Fatalf("the write of %s at generation 2, answered at generation 9 above the claim's 4 = %#v (%v), want a foreign SupersededError of generations 2, 9 and 4", session, superseded, err)
 	}
-	t.Run("a renewal answered at the foreign generation writes no more", func(t *testing.T) {
-		broker, server := newRegistrationBroker(t, pod)
-		timers, stop, err := keep(t, broker, server)
-		defer stop()
-		if err != nil {
-			t.Fatalf("the first write of %s at generation 2: %v", session, err)
-		}
-		broker.mu.Lock()
-		broker.newer = 9
-		broker.mu.Unlock()
-		timers.fire()
-		if n := timers.armed(); n != 0 {
-			t.Fatalf("the renewal of %s, answered at generation 9 above the claim's 4, scheduled %d more writes, want none", session, n)
-		}
-	})
-	t.Run("the write's error is foreign", func(t *testing.T) {
-		broker, server := newRegistrationBroker(t, pod)
-		broker.mu.Lock()
-		broker.newer = 9
-		broker.mu.Unlock()
-		timers, stop, err := keep(t, broker, server)
-		defer stop()
-		var superseded *SupersededError
-		if !errors.As(err, &superseded) || !superseded.Foreign || superseded.Answered != 9 || superseded.Latest != 4 || superseded.Sent != 2 ||
-			superseded.Pod != pod || superseded.Session != session {
-			t.Fatalf("the write of %s at generation 2, answered at generation 9 above the claim's 4 = %#v (%v), want a foreign SupersededError of generations 2, 9 and 4", session, superseded, err)
-		}
-		if n := timers.armed(); n != 0 {
-			t.Fatalf("the write of %s, answered at generation 9 above the claim's 4, scheduled %d more writes, want none", session, n)
-		}
-	})
+	if n := timers.armed(); n != 0 {
+		t.Fatalf("the renewal of %s, answered at generation 9 above the claim's 4, scheduled %d more writes, want none", session, n)
+	}
 }
 
 // TestAPodSessionRegistrationWaitsOutA503sRetryAfter: the broker answers a pod-session

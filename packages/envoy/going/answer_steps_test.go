@@ -38,8 +38,9 @@ var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 // where the answerer has a quota, and no such field where it has none, which draws nothing; that
 // the run asked again; and that it answered, with no code.
 //
-//nolint:paralleltest // it swaps the default logger.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 	usage := func(prompt, completion int) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))

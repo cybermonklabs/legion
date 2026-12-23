@@ -524,18 +524,19 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 // A pod recorded below the floor this build ships (api.DaemonAPIFloor) gives the floor kind, and a
 // pod recorded at the floor or at the daemon's own contract gives none: only the floor carries a
 // pod an older daemon made, whose plugin this daemon refuses, to a new one. A pod with no record
-// counts as made at the first floor, so it, and a pod recorded at the first floor, give the floor
-// kind only while the shipped floor stands above the first floor.
+// reads as below every floor, and so does one recorded at the first floor while the floor stands
+// above it.
 func TestAPodRecordedBelowTheShippedFloorGivesTheFloorKind(t *testing.T) {
 	t.Parallel()
-	floor, first := api.DaemonAPIFloor(), api.DaemonAPIFirstFloor
-	rows := map[string]bool{strconv.Itoa(floor - 1): true, strconv.Itoa(floor): false, strconv.Itoa(api.DaemonAPIVersion()): false}
-	rows[""], rows[strconv.Itoa(first)] = first < floor, first < floor
+	floor := api.DaemonAPIFloor()
+	rows := map[string]bool{"": true, strconv.Itoa(floor - 1): true, strconv.Itoa(floor): false, strconv.Itoa(api.DaemonAPIVersion()): false}
+	if first := api.DaemonAPIFirstFloor; first < floor {
+		rows[strconv.Itoa(first)] = true
+	}
 	for contract, below := range rows {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
-		got := floorReasons(driftReasonsOf(t, g, r2, loc))
-		if below && len(got) != 1 || !below && len(got) != 0 {
-			t.Errorf("a pod recorded at %q under the shipped contracts (floor %d, first floor %d) gives %+v, want the floor kind: %v", contract, floor, first, got, below)
+		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
+			t.Errorf("a pod recorded at %q under the shipped contracts (floor %d) gives %+v, want the floor kind: %v", contract, floor, got, below)
 		}
 	}
 }
