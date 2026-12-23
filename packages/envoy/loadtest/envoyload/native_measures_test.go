@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -246,4 +247,36 @@ func TestAHotRecipientTieGoesToTheLowerSessionID(t *testing.T) {
 	if got := readHotRecipient(messages, hotTestLedger{}, 1, copyLags{}, nil, nil); got != nil {
 		t.Errorf("a window that offered no session a copy has the hot recipient %s, want none", workloadRaw(got))
 	}
+}
+
+// A native step records each family's copied body bytes a second: for each source stored in its
+// steady window, its data bytes times its eligible sessions, distinct sessions of the contexts the
+// ledger gives it, over the window's seconds. In a 10-second window team's 1,000-byte source
+// reaches two contexts of ses_a and one of ses_b, 2 sessions, and its 500-byte source ses_c, so
+// team copies 2,500 bytes, 250 a second; agent's 300-byte source reaches two contexts of ses_a,
+// one session, 30 a second; and other's source reaches no one, 0 a second.
+func TestANativeStepRecordsEachFamilysCopiedBodyBytes(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	messages := []StoredMessage{
+		{StreamSeq: 1, Subject: "notifications.team.load.a", Bytes: 1000, StoredAt: start},
+		{StreamSeq: 2, Subject: "notifications.team.load.b", Bytes: 500, StoredAt: start.Add(time.Second)},
+		{StreamSeq: 3, Subject: "notifications.agent.LOADR2.ses_a", Bytes: 300, StoredAt: start.Add(2 * time.Second)},
+		{StreamSeq: 4, Subject: "notifications.load.other.c", Bytes: 200, StoredAt: start.Add(3 * time.Second)},
+	}
+	ledger := hotTestLedger{1: {"ses_a/c0", "ses_a/c1", "ses_b/c0"}, 2: {"ses_c/c0"}, 3: {"ses_a/c0", "ses_a/c1"}}
+	var window windowEligible
+	for _, m := range messages {
+		window.add(m, ledger.EligibleRecipients(m))
+	}
+	w := &loadWorkload{native: &nativeWorkload{}}
+	record := w.nativeOffered(OfferedMeasures{StoredPerSByFamily: map[string]float64{}}, window, start, start.Add(10*time.Second))
+	got := record[axisCopiedBodyBytes]
+	if want := map[string]any{"team": 250.0, "agent": 30.0, "other": 0.0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the step's copied body bytes are %v, want %v", got, want)
+	}
+	if histograms, _ := record[axisRecipientsByFamily].(map[string]any); histograms["team"].(map[string]any)["mean"] != 2.0 {
+		t.Errorf("the step's recipient histograms are %v, want team's mean of 2 contexts", record[axisRecipientsByFamily])
+	}
+	validatesAs(t, "#/$defs/offered/properties/copied_body_bytes_per_s_by_family", got)
 }

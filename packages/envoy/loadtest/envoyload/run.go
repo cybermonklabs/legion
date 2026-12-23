@@ -384,10 +384,12 @@ type EffectiveRun struct {
 }
 
 // EffectiveNative is what a native run takes from its run file and its measured version.
+// BodyBytes is the body each native source of a family carries (nativeBodyBytes).
 type EffectiveNative struct {
 	Setup           NativeSetup
 	StoppedReplicas int
 	Settings        NativeSettings
+	BodyBytes       map[string]int
 	NATSVersion     string
 	Deciding        bool
 	GateOnly        bool

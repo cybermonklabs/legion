@@ -163,11 +163,17 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
 					c.add("phase %s: %w", phase.Name, err)
 					continue
 				}
+				bodies, err := nativeBodyBytes(c.measured.Versions[i])
+				if err != nil {
+					c.add("phase %s: %w", phase.Name, err)
+					continue
+				}
 				if settled != nil && *settled != settings {
 					c.add("phase %s: version %s's native_inputs differ from an earlier phase's: one run starts fan-out with one set of settings", phase.Name, profile.Version)
 					continue
 				}
 				settled = &settings
+				native.BodyBytes = bodies
 			}
 			if settled != nil {
 				if err := checkNativeProfile(profile, *settled); err != nil {

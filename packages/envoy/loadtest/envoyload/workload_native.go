@@ -43,7 +43,7 @@ import (
 // messages take turns on, so that one count's messages spread over that many sets of contexts.
 const nativeAudienceGroups = 8
 
-// nativeAbsentPrefix begins the id of each session that holds an absent context
+// nativeAbsentPrefix begins the id of each absent session, which reads nothing
 // (nativeAbsentSessionID).
 const nativeAbsentPrefix = "load-absent-"
 
@@ -126,7 +126,7 @@ type nativeWorkload struct {
 	fill *nativeFill
 	// margin is the run's raise_partition ladder from the margin phase's first step on.
 	margin *nativeMargin
-	// gauges are the 10-second samples of the absent contexts registered and of the contexts of
+	// gauges are the 10-second samples of the absent sessions registered and of the contexts of
 	// each live session.
 	gauges []nativeGauge
 	// traceOn is the decision trace a replica starts with, its phase's (switchDecisionTrace), and
@@ -173,7 +173,7 @@ func newNativeWorkload(eff *EffectiveRun) *nativeWorkload {
 	return n
 }
 
-// nativeMaxima are the most sessions, absent contexts and GitHub audiences of every phase's
+// nativeMaxima are the most sessions, absent sessions and GitHub audiences of every phase's
 // profiles: the users and repositories the cluster and the broker stand-in hold from the start, a
 // margin phase's audiences of partition 0 among them.
 func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int, repositories []string) {
@@ -183,7 +183,7 @@ func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int
 		margin = margin || phase.Margin != nil
 		for _, profile := range phase.Profiles {
 			sessions = max(sessions, int(math.Round(profile.Axes.LiveSessions.Value)))
-			if a := profile.Axes.AbsentContexts; a != nil {
+			if a := profile.Axes.AbsentSessions; a != nil {
 				absent = max(absent, int(math.Round(a.Value)))
 			}
 			if f := profile.Axes.RecipientsPerMessageByFamily; f != nil {
@@ -1013,7 +1013,7 @@ func nativeSchedule(schedule Schedule) Schedule {
 }
 
 // nativePlan is a native step's layout: each session's contexts and what each follows, the
-// sessions that hold the absent contexts, and the subject of each message of the schedule.
+// absent sessions, and the subject of each message of the schedule.
 type nativePlan struct {
 	contexts map[string][]SessionContext
 	absent   []string
@@ -1033,7 +1033,7 @@ type nativePlan struct {
 func (p *nativePlan) marginSubjects() []string { return p.raised }
 
 // planNative lays out schedule's step: the context universe is each session's contexts, context k
-// of the person scope of nativeContextProjects(k), then one context of each absent session. Each
+// of the person scope of nativeContextProjects(k), then each absent session's contexts alike. Each
 // message of family F with r recipients drawn goes, by F's class (profiles_native.go): for a topic
 // family, on an audience subject that exactly r contexts follow, one of nativeAudienceGroups
 // audiences of (F, r) in turn, each starting at its own place in the universe; for GitHub, on an
@@ -1064,13 +1064,15 @@ func planNative(schedule *Schedule, contextCap int, raise uint32) (*nativePlan, 
 		plan.contexts[sid] = contexts
 		byContexts[count] = append(byContexts[count], sid)
 	}
-	if schedule.AbsentContexts != nil {
-		for n := range *schedule.AbsentContexts {
-			sid := nativeAbsentSessionID(n + 1)
-			plan.absent = append(plan.absent, sid)
-			plan.contexts[sid] = []SessionContext{{Projects: nativeContextProjects(0, contextCap)}}
-			universe = append(universe, member{sid, 0})
+	for n, count := range schedule.AbsentSessions {
+		sid := nativeAbsentSessionID(n + 1)
+		plan.absent = append(plan.absent, sid)
+		contexts := make([]SessionContext, max(count, 1))
+		for k := range contexts {
+			contexts[k] = SessionContext{Projects: nativeContextProjects(k, contextCap)}
+			universe = append(universe, member{sid, k})
 		}
+		plan.contexts[sid] = contexts
 	}
 	follow := func(m member, subject string) {
 		c := &plan.contexts[m.sid][m.k]
@@ -1252,6 +1254,47 @@ func nativeSource(id, subject, summary string) listenerwire.Envelope {
 		Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: summary}
 }
 
+// nativeLoadSummary is the summary of each source a native step's schedule stores.
+const nativeLoadSummary = "Load workload"
+
+// source is nativeSource padded so that the data the stream stores, its JSON, is as long as its
+// family's body (EffectiveNative.BodyBytes); a family with no body stores it as it is. It refuses
+// a source already longer than its family's body.
+func (n *nativeWorkload) source(id, subject, summary string) (listenerwire.Envelope, error) {
+	envelope := nativeSource(id, subject, summary)
+	family := bus.SubjectFamily(subject)
+	body, sized := n.run.BodyBytes[family]
+	if !sized {
+		return envelope, nil
+	}
+	size := len(workloadRaw(envelope))
+	if size > body {
+		return listenerwire.Envelope{}, fmt.Errorf("native source %s on %s: its envelope is %d bytes before padding, above the %s body of %d bytes", id, subject, size, family, body)
+	}
+	// Each "." is one byte of the JSON, and fan-out routes by no summary.
+	envelope.PayloadSummary += strings.Repeat(".", body-size)
+	return envelope, nil
+}
+
+// nativeSmallestSource is the data bytes of the smallest source of family a native run stores,
+// before its padding: a step's first, of the shortest id and summary the run's sources take, on the
+// family's shortest subject, that of an audience or a session of no recipient.
+func nativeSmallestSource(family string) int {
+	var subject string
+	switch {
+	case family == nativeGitHubFamily:
+		owner, name, _ := strings.Cut(nativeGitHubRepository(0, 0), "/")
+		subject = contracts.GithubTopicPrefix + owner + "." + name + ".push"
+	case slices.Contains(nativeTopicFamilies, family):
+		subject = nativeTopicSubject(family, "load-r0-g0")
+	case slices.Contains(nativeSessionFamilies, family):
+		subject = nativeDirectSubject(family, 0, scheduleSessionID(0))
+	default:
+		subject = nativeUnroutedSubject(family, "load-1")
+	}
+	return len(workloadRaw(nativeSource("load-1", subject, nativeLoadSummary)))
+}
+
 // fnvString is the 32-bit FNV-1a of s.
 func fnvString(s string) uint32 {
 	h := fnv.New32a()
@@ -1259,16 +1302,48 @@ func fnvString(s string) uint32 {
 	return h.Sum32()
 }
 
+// windowEligible is what the ledger gave each message a step stored in its steady window, by
+// family: each message's eligible recipients, and the sum of each message's data bytes times its
+// eligible sessions, the distinct sessions of its recipient contexts.
+type windowEligible struct {
+	recipients map[string][]int
+	copied     map[string]int64
+	sessions   map[string]bool
+}
+
+// add records message, whose eligible recipients are result.
+func (e *windowEligible) add(message StoredMessage, result EligibleResult) {
+	if e.recipients == nil {
+		e.recipients, e.copied, e.sessions = map[string][]int{}, map[string]int64{}, map[string]bool{}
+	}
+	family := bus.SubjectFamily(message.Subject)
+	e.recipients[family] = append(e.recipients[family], len(result.Recipients))
+	clear(e.sessions)
+	for _, r := range result.Recipients {
+		if sid, ok := recipientSession(r); ok {
+			e.sessions[sid] = true
+		}
+	}
+	e.copied[family] += int64(message.Bytes) * int64(len(e.sessions))
+}
+
 // nativeOffered is offered, a native step's measures, with the native path's own axes and the
 // axes a native run does not offer named as such with their reasons, never as measured zeros:
 // recipients_per_message_by_family from the eligible contexts the ledger gave each message stored
-// in the window, by family, and absent_contexts and contexts_per_session from the step's
-// 10-second samples in the window.
-func (w *loadWorkload) nativeOffered(offered OfferedMeasures, eligible map[string][]int, start, end time.Time) map[string]any {
-	if len(eligible) > 0 {
+// in the window, by family, copied_body_bytes_per_s_by_family from each such message's data bytes
+// times its eligible sessions over the window's seconds, and absent_sessions and
+// contexts_per_session from the step's 10-second samples in the window.
+func (w *loadWorkload) nativeOffered(offered OfferedMeasures, window windowEligible, start, end time.Time) map[string]any {
+	if len(window.recipients) > 0 {
 		offered.RecipientsPerMessageByFamily = map[string]OfferedHistogram{}
-		for family, counts := range eligible {
+		for family, counts := range window.recipients {
 			offered.RecipientsPerMessageByFamily[family] = offeredHistogram(counts)
+		}
+	}
+	if seconds := end.Sub(start).Seconds(); len(window.copied) > 0 && seconds > 0 {
+		offered.CopiedBodyBytesPerSByFamily = map[string]float64{}
+		for family, copied := range window.copied {
+			offered.CopiedBodyBytesPerSByFamily[family] = float64(copied) / seconds
 		}
 	}
 	w.native.mu.Lock()
@@ -1281,7 +1356,7 @@ func (w *loadWorkload) nativeOffered(offered OfferedMeasures, eligible map[strin
 	}
 	w.native.mu.Unlock()
 	if samples > 0 {
-		offered.AbsentContexts, offered.ContextsPerSession = new(absent/float64(samples)), new(contexts/float64(samples))
+		offered.AbsentSessions, offered.ContextsPerSession = new(absent/float64(samples)), new(contexts/float64(samples))
 	}
 	var record map[string]any
 	_ = json.Unmarshal(workloadRaw(offered), &record)
@@ -1293,7 +1368,7 @@ func (w *loadWorkload) nativeOffered(offered OfferedMeasures, eligible map[strin
 	return record
 }
 
-// nativeGauge records a 10-second sample of the step's contexts: the absent contexts the plan
+// nativeGauge records a 10-second sample of the step's contexts: the absent sessions the plan
 // registered, and the mean contexts of the live sessions.
 func (w *loadWorkload) recordNativeGauge(sessions *workloadSessions) {
 	w.native.mu.Lock()
@@ -1320,7 +1395,7 @@ func (w *loadWorkload) recordNativeGauge(sessions *workloadSessions) {
 	w.native.mu.Unlock()
 }
 
-// startAbsent starts each session that holds an absent context of plan that does not run yet, and
+// startAbsent starts each absent session of plan that does not run yet, and
 // stops each running one plan no longer names: each reads nothing (AnswerPolicy.Absent), so each
 // copy to it is retained, never received.
 func (w *loadWorkload) startAbsent(ctx context.Context, sessions *workloadSessions, plan *nativePlan) error {
@@ -1381,12 +1456,12 @@ func sameSessionContext(a, b SessionContext) bool {
 
 // phaseOffered is a step's offered measures: the tracker's over [start, end), and on a native run
 // with its own axes and the axes it does not offer (nativeOffered).
-func (w *loadWorkload) phaseOffered(start, end time.Time, eligible map[string][]int) any {
+func (w *loadWorkload) phaseOffered(start, end time.Time, window windowEligible) any {
 	offered := w.tracker.MeasureSteadyWindow(start, end)
 	if w.native == nil {
 		return offered
 	}
-	return w.nativeOffered(offered, eligible, start, end)
+	return w.nativeOffered(offered, window, start, end)
 }
 
 // pauseFormerHolderOf is paused_former_holder's injector: fan-out's own former holder on a native

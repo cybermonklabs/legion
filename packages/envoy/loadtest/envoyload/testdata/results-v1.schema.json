@@ -1893,7 +1893,7 @@
       }
     },
     "offered": {
-      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric. On a native run an axis it does not offer is null, and not_offered names each such axis with its reason; the native path's own axes are recipients_per_message_by_family, absent_contexts and contexts_per_session.",
+      "$comment": "The measure of each profile axis over the phase's steady window, from the ramp's end to the phase's end, taken from the harness's own record and never from a program's metric. On a native run an axis it does not offer is null, and not_offered names each such axis with its reason; the native path's own axes are recipients_per_message_by_family, absent_sessions, contexts_per_session and copied_body_bytes_per_s_by_family, each family's data bytes times eligible sessions of the sources stored in the window over its seconds.",
       "type": "object",
       "required": [
         "live_sessions",
@@ -1950,8 +1950,9 @@
             }
           }
         },
-        "absent_contexts": { "type": "number" },
+        "absent_sessions": { "type": "number" },
         "contexts_per_session": { "type": "number" },
+        "copied_body_bytes_per_s_by_family": { "$ref": "#/$defs/rates_by_name" },
         "not_offered": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
       }
     },

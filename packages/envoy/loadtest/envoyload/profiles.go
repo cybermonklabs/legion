@@ -63,8 +63,8 @@ type ProfileVersion struct {
 	NativeInputs *NativeInputs `yaml:"native_inputs,omitempty" json:"native_inputs,omitempty"`
 }
 
-// ProfileAxes holds every axis. The last three are the native path's: a version that no native
-// run reads may leave them out, and a native run refuses a version that does (profiles_native.go).
+// ProfileAxes holds every axis. The last four are the native path's: a version that no native run
+// reads may leave them out, and a native run refuses a version that does (profiles_native.go).
 type ProfileAxes struct {
 	LiveSessions                 ScalarAxis            `yaml:"live_sessions" json:"live_sessions"`
 	SessionStartsAndEndsPerMin   ScalarAxis            `yaml:"session_starts_and_ends_per_min" json:"session_starts_and_ends_per_min"`
@@ -78,8 +78,13 @@ type ProfileAxes struct {
 	Burst                        ScalarAxis            `yaml:"burst" json:"burst"`
 	QuestionMapPerS              ScalarAxis            `yaml:"question_map_per_s" json:"question_map_per_s"`
 	RecipientsPerMessageByFamily *FamilyRecipientsAxis `yaml:"recipients_per_message_by_family,omitempty" json:"recipients_per_message_by_family,omitempty"`
-	AbsentContexts               *ScalarAxis           `yaml:"absent_contexts,omitempty" json:"absent_contexts,omitempty"`
-	ContextsPerSession           *ContextsAxis         `yaml:"contexts_per_session,omitempty" json:"contexts_per_session,omitempty"`
+	// AbsentSessions counts sessions: each absent session's contexts are drawn from
+	// contexts_per_session, as a live session's are.
+	AbsentSessions     *ScalarAxis   `yaml:"absent_sessions,omitempty" json:"absent_sessions,omitempty"`
+	ContextsPerSession *ContextsAxis `yaml:"contexts_per_session,omitempty" json:"contexts_per_session,omitempty"`
+	// CopiedBodyBytesPerSByFamily is each family's bytes a second copied to session recipients:
+	// the sum over its stored messages of each one's data bytes times its session recipients.
+	CopiedBodyBytesPerSByFamily *MapAxis `yaml:"copied_body_bytes_per_s_by_family,omitempty" json:"copied_body_bytes_per_s_by_family,omitempty"`
 }
 
 // Each axis holds its value and exactly one of source and assumed; capture, beside a source
@@ -170,13 +175,15 @@ type NativeInput struct {
 // The native path's axes, which only a native run requires.
 const (
 	axisRecipientsByFamily = "recipients_per_message_by_family"
-	axisAbsentContexts     = "absent_contexts"
+	axisAbsentSessions     = "absent_sessions"
 	axisContextsPerSession = "contexts_per_session"
+	axisCopiedBodyBytes    = "copied_body_bytes_per_s_by_family"
 )
 
 // profileAxisNames is each axis's name, in the order of ProfileAxes.fields, the native path's
 // last.
-var profileAxisNames = axisNames(&ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{}, AbsentContexts: &ScalarAxis{}, ContextsPerSession: &ContextsAxis{}})
+var profileAxisNames = axisNames(&ProfileAxes{RecipientsPerMessageByFamily: &FamilyRecipientsAxis{}, AbsentSessions: &ScalarAxis{},
+	ContextsPerSession: &ContextsAxis{}, CopiedBodyBytesPerSByFamily: &MapAxis{}})
 
 // listenerProfileAxisNames is the axes every profile version holds. A listener run offers none of
 // the native path's axes: only a native run's measured inputs hold them (RequireMeasuredNative).
@@ -192,8 +199,8 @@ func axisNames(a *ProfileAxes) []string {
 	return names
 }
 
-// profileAxisField gives validation and scaling one exhaustive view of the typed axes. A scalar
-// axis whose zero is a measured value (absent_contexts) sets zero.
+// profileAxisField gives validation and scaling one exhaustive view of the typed axes. An axis
+// whose zero is a measured value (absent_sessions, a family's copied bytes) sets zero.
 type profileAxisField struct {
 	name, source, assumed, capture string
 	value                          any
@@ -219,11 +226,14 @@ func (a *ProfileAxes) fields() []profileAxisField {
 	if f := a.RecipientsPerMessageByFamily; f != nil {
 		fields = append(fields, profileAxisField{axisRecipientsByFamily, f.Source, f.Assumed, f.Capture, familyRecipients(f.Value), false})
 	}
-	if c := a.AbsentContexts; c != nil {
-		fields = append(fields, profileAxisField{axisAbsentContexts, c.Source, c.Assumed, c.Capture, &c.Value, true})
+	if c := a.AbsentSessions; c != nil {
+		fields = append(fields, profileAxisField{axisAbsentSessions, c.Source, c.Assumed, c.Capture, &c.Value, true})
 	}
 	if c := a.ContextsPerSession; c != nil {
 		fields = append(fields, profileAxisField{axisContextsPerSession, c.Source, c.Assumed, c.Capture, c.Value, false})
+	}
+	if c := a.CopiedBodyBytesPerSByFamily; c != nil {
+		fields = append(fields, profileAxisField{axisCopiedBodyBytes, c.Source, c.Assumed, c.Capture, c.Value, true})
 	}
 	return fields
 }
@@ -299,12 +309,12 @@ func validateFamilyHistogram(buckets []RecipientBucket) error {
 	return nil
 }
 
-func validateProfileMap(values map[string]float64) error {
+func validateProfileMap(values map[string]float64, zero bool) error {
 	if len(values) == 0 {
 		return errors.New("value must hold a non-empty map")
 	}
 	for _, key := range slices.Sorted(maps.Keys(values)) {
-		if strings.TrimSpace(key) == "" || !positiveProfileNumber(values[key]) {
+		if strings.TrimSpace(key) == "" || !(positiveProfileNumber(values[key]) || zero && values[key] == 0) {
 			return fmt.Errorf("value[%q] must have a name and a finite positive value", key)
 		}
 	}
@@ -349,7 +359,7 @@ func (a *ProfileAxes) validate() error {
 				err = errors.New("a session holds at least 1 context")
 			}
 		case map[string]float64:
-			err = validateProfileMap(value)
+			err = validateProfileMap(value, field.zero)
 		case map[string][]RecipientBucket:
 			for _, kind := range profileRecipientKinds {
 				if len(value[kind]) == 0 {
@@ -376,7 +386,7 @@ func (a *ProfileAxes) validate() error {
 				if strings.TrimSpace(route) == "" {
 					err = errors.Join(err, errors.New("route name is empty"))
 				}
-				if e := validateProfileMap(value[route]); e != nil {
+				if e := validateProfileMap(value[route], false); e != nil {
 					err = errors.Join(err, fmt.Errorf("%s: %w", route, e))
 				}
 			}
@@ -589,14 +599,19 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 		}
 		a.RecipientsPerMessageByFamily = &copied
 	}
-	if c := version.Axes.AbsentContexts; c != nil {
+	if c := version.Axes.AbsentSessions; c != nil {
 		copied := *c
-		a.AbsentContexts = &copied
+		a.AbsentSessions = &copied
 	}
 	if c := version.Axes.ContextsPerSession; c != nil {
 		copied := *c
 		copied.Value = slices.Clone(c.Value)
 		a.ContextsPerSession = &copied
+	}
+	if c := version.Axes.CopiedBodyBytesPerSByFamily; c != nil {
+		copied := *c
+		copied.Value = maps.Clone(c.Value)
+		a.CopiedBodyBytesPerSByFamily = &copied
 	}
 	fields := a.fields()
 	for _, axis := range slices.Sorted(maps.Keys(axisMultipliers)) {
@@ -672,9 +687,12 @@ type Schedule struct {
 	RoleSends     []ProfileRoleSend
 	Webhooks      []ProfileWebhook
 	QuestionMaps  []time.Duration
-	// AbsentContexts is the registered contexts whose sessions read nothing, nil where the
-	// profile holds no absent_contexts.
-	AbsentContexts *int
+	// AbsentSessions is how many contexts each registered session that reads nothing holds, 0
+	// where the profile holds no contexts_per_session; nil where it holds no absent_sessions.
+	AbsentSessions []int
+	// CopyBytes is the data bytes of one copy of a source of each family with copies
+	// (familyCopyBytes), nil where the profile holds no copied_body_bytes_per_s_by_family.
+	CopyBytes map[string]float64
 }
 
 // ProfileSession is one session; Contexts, 0 where the profile holds no contexts_per_session, is
@@ -766,6 +784,48 @@ func profileBucketDraws(values, shares []float64, count int, rng *rand.Rand) []i
 	return draws
 }
 
+// familyCopyBytes is the data bytes of one copy of a source of each family with copies that a's
+// copied_body_bytes_per_s_by_family names: the family's copied bytes a second over κ_f, its copies
+// a second, which are its stored_per_s_by_family times the mean of its
+// recipients_per_message_by_family, in the contexts a schedule draws. It refuses a family that
+// copies bytes with no copies, and a family with copies the axis names no bytes of. It is nil where
+// a holds no copied_body_bytes_per_s_by_family.
+func familyCopyBytes(a *ProfileAxes) (map[string]float64, error) {
+	copied := a.CopiedBodyBytesPerSByFamily
+	if copied == nil {
+		return nil, nil
+	}
+	copies := map[string]float64{}
+	if f := a.RecipientsPerMessageByFamily; f != nil {
+		for family, buckets := range f.Value {
+			mean := 0.0
+			for _, bucket := range buckets {
+				mean += bucket.Recipients * bucket.Share
+			}
+			copies[family] = a.StoredPerSByFamily.Value[family] * mean
+		}
+	}
+	sizes := map[string]float64{}
+	var problems []error
+	for _, family := range slices.Sorted(maps.Keys(copies)) {
+		if copies[family] == 0 {
+			continue
+		}
+		rate, named := copied.Value[family]
+		if !named {
+			problems = append(problems, fmt.Errorf("%s[%s] is missing: the family's %g copies a second carry bytes", axisCopiedBodyBytes, family, copies[family]))
+			continue
+		}
+		sizes[family] = rate / copies[family]
+	}
+	for _, family := range slices.Sorted(maps.Keys(copied.Value)) {
+		if copied.Value[family] > 0 && copies[family] == 0 {
+			problems = append(problems, fmt.Errorf("%s[%s] is %g bytes a second, and the family has no copies", axisCopiedBodyBytes, family, copied.Value[family]))
+		}
+	}
+	return sizes, errors.Join(problems...)
+}
+
 // BuildSchedule redistributes stored messages between minutes to produce the
 // requested busiest minute without adding messages to the steady-window mean.
 // A duration shorter than a minute, or a peak below the required mean, cannot
@@ -781,7 +841,11 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	if err := a.validate(); err != nil {
 		return Schedule{}, err
 	}
-	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: duration}
+	copyBytes, err := familyCopyBytes(a)
+	if err != nil {
+		return Schedule{}, fmt.Errorf("profiles schedule: %w", err)
+	}
+	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: duration, CopyBytes: copyBytes}
 	n := int(math.Round(a.LiveSessions.Value))
 	roles := int(math.Round(a.RolesHeld.Value))
 	interval := registrationInterval(float64(n), a.RegistrationsPerS.Value)
@@ -802,8 +866,12 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 			s.Sessions[i].Contexts = count
 		}
 	}
-	if c := a.AbsentContexts; c != nil {
-		s.AbsentContexts = new(int(math.Round(c.Value)))
+	if c := a.AbsentSessions; c != nil {
+		s.AbsentSessions = make([]int, int(math.Round(c.Value)))
+		if contexts := a.ContextsPerSession; contexts != nil {
+			values, shares := contextShares(contexts.Value)
+			s.AbsentSessions = profileBucketDraws(values, shares, len(s.AbsentSessions), profileRNG(seed, "absent-contexts"))
+		}
 	}
 	// Role i is held by session i (modulo the sessions), so a session that a stepped run carries
 	// from step to step keeps its roles at every scale whose roles do not outnumber its sessions.
@@ -958,8 +1026,9 @@ type OfferedMeasures struct {
 	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
 	// The native path's axes, each absent where the profile holds none.
 	RecipientsPerMessageByFamily map[string]OfferedHistogram `json:"recipients_per_message_by_family,omitempty"`
-	AbsentContexts               *float64                    `json:"absent_contexts,omitempty"`
+	AbsentSessions               *float64                    `json:"absent_sessions,omitempty"`
 	ContextsPerSession           *float64                    `json:"contexts_per_session,omitempty"`
+	CopiedBodyBytesPerSByFamily  map[string]float64          `json:"copied_body_bytes_per_s_by_family,omitempty"`
 }
 
 // OfferedHistogram is the recipients a family's messages were offered to: each count's share of
@@ -1021,6 +1090,9 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 	minutes := make(map[time.Duration]int)
 	messages := 0.0
 	familyCounts := map[string][]int{}
+	if s.CopyBytes != nil {
+		m.CopiedBodyBytesPerSByFamily = map[string]float64{}
+	}
 	for _, message := range s.Messages {
 		if message.At < 0 || message.At >= s.Duration {
 			continue
@@ -1036,6 +1108,13 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 		if message.FamilyRecipients != nil {
 			familyCounts[message.Family] = append(familyCounts[message.Family], *message.FamilyRecipients)
 		}
+		if m.CopiedBodyBytesPerSByFamily != nil {
+			copies := 0
+			if message.FamilyRecipients != nil {
+				copies = *message.FamilyRecipients
+			}
+			m.CopiedBodyBytesPerSByFamily[message.Family] += s.CopyBytes[message.Family] * float64(copies)
+		}
 	}
 	if len(familyCounts) > 0 {
 		m.RecipientsPerMessageByFamily = map[string]OfferedHistogram{}
@@ -1043,8 +1122,8 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 			m.RecipientsPerMessageByFamily[family] = offeredHistogram(counts)
 		}
 	}
-	if s.AbsentContexts != nil {
-		m.AbsentContexts = new(float64(*s.AbsentContexts))
+	if s.AbsentSessions != nil {
+		m.AbsentSessions = new(float64(len(s.AbsentSessions)))
 	}
 	if contexts := 0; len(s.Sessions) > 0 && s.Sessions[0].Contexts > 0 {
 		for _, session := range s.Sessions {
@@ -1054,6 +1133,9 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 	}
 	for family := range m.StoredPerSByFamily {
 		m.StoredPerSByFamily[family] /= seconds
+	}
+	for family := range m.CopiedBodyBytesPerSByFamily {
+		m.CopiedBodyBytesPerSByFamily[family] /= seconds
 	}
 	for kind := range m.RecipientsPerMessageByKind {
 		m.RecipientsPerMessageByKind[kind] /= messages
@@ -1372,8 +1454,11 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 func RunProfilesCommand(args []string) error { return runProfilesCommand(args, os.Stdout) }
 
 func runProfilesCommand(args []string, output io.Writer) error {
+	if len(args) > 0 && args[0] == "from-queries" {
+		return runFromQueries(args[1:], output)
+	}
 	if len(args) == 0 || (args[0] != "show" && args[0] != "compare") {
-		return errors.New("usage: envoy-profiles show -version <v> [-scale <1|10|fanout|topics>] [-profiles <path>]; envoy-profiles compare -version <v> -traffic <file> [-profiles <path>]")
+		return errors.New("usage: envoy-profiles show -version <v> [-scale <1|10|fanout|topics>] [-profiles <path>]; envoy-profiles compare -version <v> -traffic <file> [-profiles <path>]; " + fromQueriesUsage)
 	}
 	flags := flag.NewFlagSet("envoy-profiles "+args[0], flag.ContinueOnError)
 	flags.SetOutput(output)

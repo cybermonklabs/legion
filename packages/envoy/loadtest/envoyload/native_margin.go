@@ -639,7 +639,11 @@ func (n *nativeEventContext) raisePartition(event ScheduledEvent) error {
 		sources: sourceMaker{
 			publish: func(ctx context.Context, subject string) (uint64, error) {
 				id := fmt.Sprintf("load-margin-%d", w.readID.Add(1))
-				return w.publishOfferedSeq(ctx, subject, nativeSource(id, subject, "margin rung"))
+				source, err := w.native.source(id, subject, "margin rung")
+				if err != nil {
+					return 0, err
+				}
+				return w.publishOfferedSeq(ctx, subject, source)
 			},
 			reach:    nativeReach(w.native.ledger, partitions),
 			subjects: plan.marginSubjects(),

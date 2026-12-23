@@ -671,7 +671,11 @@ func (n *nativeEventContext) fillMailboxes(ctx context.Context, e *EventContext,
 		sources: sourceMaker{
 			publish: func(ctx context.Context, subject string) (uint64, error) {
 				id := fmt.Sprintf("load-burst-%d", w.readID.Add(1))
-				return w.publishOfferedSeq(ctx, subject, nativeSource(id, subject, "full-store burst"))
+				source, err := w.native.source(id, subject, "full-store burst")
+				if err != nil {
+					return 0, err
+				}
+				return w.publishOfferedSeq(ctx, subject, source)
 			},
 			reach:    nativeReach(w.native.ledger, partitions),
 			subjects: plan.routed,

@@ -130,9 +130,14 @@ func syntheticEntry(value string) string {
 	return `{value: "` + value + `", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}`
 }
 
-// The render refuses a measured profiles file that lacks a native input or an axis, names a stream
-// the run does not write or a byte limit that is no whole number above 0, or still writes a soft
-// limit, a reserve or τ, naming it, and takes a measured zero as the value it is.
+// syntheticCopied is the synthetic profiles file's copied_body_bytes_per_s_by_family.
+const syntheticCopied = `copied_body_bytes_per_s_by_family: {value: {github: 7500, team: 8320, agent: 650, dispatch: 900, envoy_kept: 160, other: 0}, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}`
+
+// The render refuses a measured profiles file that lacks a native input or an axis, holds an axis
+// assumed or with no capture, names a stream the run does not write or a byte limit that is no
+// whole number above 0, still writes a soft limit, a reserve or τ, or names copied bytes of a family
+// with no copies or copies of a family with no copied bytes, naming it, and takes a measured zero
+// as the value it is.
 func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 	t.Parallel()
 	const limits = "native_inputs.stream_limits."
@@ -156,8 +161,8 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 		edits []edit
 		want  string
 	}{
-		{"no absent population", []edit{{"      absent_contexts: {value: 40, source: \"synthetic\", capture: \"testdata/profiles-native-synthetic.yaml\"}\n", ""}}, "absent_contexts is missing"},
-		{"an absent population of no value", []edit{{"absent_contexts: {value: 40,", "absent_contexts: {value: null,"}}, "absent_contexts"},
+		{"no absent population", []edit{{"      absent_sessions: {value: 40, source: \"synthetic\", capture: \"testdata/profiles-native-synthetic.yaml\"}\n", ""}}, "absent_sessions is missing"},
+		{"an absent population of no value", []edit{{"absent_sessions: {value: 40,", "absent_sessions: {value: null,"}}, "absent_sessions"},
 		{"no context cap", []edit{{"      context_cap: " + syntheticEntry("4") + "\n", ""}}, "native_inputs.context_cap is missing"},
 		{"no mailbox stream limit", []edit{{"        ENVOY_MAILBOXES: " + syntheticEntry("1000000000") + "\n", ""}}, limits + "ENVOY_MAILBOXES is missing"},
 		{"no control stream limit", []edit{{"        ENVOY_CONTROL: {", "        # ENVOY_CONTROL: {"}}, limits + "ENVOY_CONTROL is missing"},
@@ -171,6 +176,13 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 		{"an assumed live population", []edit{{"live_sessions: {value: 300, source: \"synthetic\", capture: \"testdata/profiles-native-synthetic.yaml\"}", "live_sessions: {value: 300, assumed: \"a guess\"}"}}, "live_sessions is assumed"},
 		{"a provisional version", []edit{{"provisional: false", "provisional: true"}}, "provisional"},
 		{"no family histogram", []edit{{"          team: [{recipients: 2, share: 0.6}, {recipients: 10, share: 0.4}]\n", ""}}, "recipients_per_message_by_family[team] is missing"},
+		{"no copied body bytes", []edit{{"      " + syntheticCopied + "\n", ""}}, "copied_body_bytes_per_s_by_family is missing"},
+		{"assumed copied body bytes", []edit{{syntheticCopied, strings.Replace(syntheticCopied, `source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"`, `assumed: "a guess"`, 1)}},
+			"copied_body_bytes_per_s_by_family is assumed"},
+		{"copied body bytes of no capture", []edit{{syntheticCopied, strings.Replace(syntheticCopied, `, capture: "testdata/profiles-native-synthetic.yaml"`, "", 1)}},
+			"copied_body_bytes_per_s_by_family names no capture"},
+		{"a family's copies with no copied bytes", []edit{{"team: 8320, ", ""}}, "copied_body_bytes_per_s_by_family[team] is missing"},
+		{"copied bytes of a family with no copies", []edit{{"other: 0}", "other: 5}"}}, "copied_body_bytes_per_s_by_family[other] is 5 bytes a second"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -179,7 +191,7 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 			}
 		})
 	}
-	if _, err := RenderJobManifest(edited(t, edit{"absent_contexts: {value: 40,", "absent_contexts: {value: 0,"})); err != nil {
+	if _, err := RenderJobManifest(edited(t, edit{"absent_sessions: {value: 40,", "absent_sessions: {value: 0,"})); err != nil {
 		t.Fatalf("a measured zero absent population is refused: %v", err)
 	}
 }

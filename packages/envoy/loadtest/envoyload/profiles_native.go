@@ -80,11 +80,14 @@ func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 	if a.RecipientsPerMessageByFamily == nil {
 		refuse("%s is missing: a native run reads the measured histogram of each subject family", axisRecipientsByFamily)
 	}
-	if a.AbsentContexts == nil {
-		refuse("%s is missing: a native run reads the measured absent population", axisAbsentContexts)
+	if a.AbsentSessions == nil {
+		refuse("%s is missing: a native run reads the measured absent population", axisAbsentSessions)
 	}
 	if a.ContextsPerSession == nil {
 		refuse("%s is missing: a native run reads the measured contexts of each session", axisContextsPerSession)
+	}
+	if a.CopiedBodyBytesPerSByFamily == nil {
+		refuse("%s is missing: a native run sizes each source's body from its family's measured copied bytes", axisCopiedBodyBytes)
 	}
 	if f := a.RecipientsPerMessageByFamily; f != nil {
 		families := bus.SubjectFamilies()
@@ -108,6 +111,28 @@ func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 		return NativeSettings{}, fmt.Errorf("profiles version %s: %w", version.Name, err)
 	}
 	return settings, nil
+}
+
+// nativeBodyBytes is the body each native source of a family carries: the data bytes of one copy
+// (familyCopyBytes) by version's own one-times values, to the nearest byte, so that a scale, which
+// changes the rate of sources and copies, never changes the size of a body. It refuses a family
+// whose body is below its smallest source (nativeSmallestSource), which no padding shrinks.
+func nativeBodyBytes(version ProfileVersion) (map[string]int, error) {
+	sizes, err := familyCopyBytes(&version.Axes)
+	if err != nil {
+		return nil, err
+	}
+	bodies := make(map[string]int, len(sizes))
+	var errs []error
+	for _, family := range slices.Sorted(maps.Keys(sizes)) {
+		body := int(math.Round(sizes[family]))
+		if smallest := nativeSmallestSource(family); body < smallest {
+			errs = append(errs, fmt.Errorf("%s[%s] sizes each source's body at %d bytes, below the family's smallest source, %d bytes: no padding shrinks an envelope", axisCopiedBodyBytes, family, body, smallest))
+			continue
+		}
+		bodies[family] = body
+	}
+	return bodies, errors.Join(errs...)
 }
 
 // readNativeInput is input's value, refusing by name an input that is missing or that names no

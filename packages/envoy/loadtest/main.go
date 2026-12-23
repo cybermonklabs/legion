@@ -103,7 +103,11 @@ commands:
                    for each identity of a run as the secrets broker answers it; prints the address
                    it serves on (envoyload/brokerstandin.go)
   envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
-                   -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
+                   -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles;
+                   or from-queries -day <YYYY-MM-DD> -query-commit <commit> -stored <file>
+                   -recipients <file> -fanout-bytes <file> -day-flags <file> [-absent <file>
+                   -absent-query <path>] -out <file>: write a measured version's axes from one
+                   day's query answers, refusing a day flagged native
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
                    -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, a
                    native run's one pod of every container among them, refusing an unset private

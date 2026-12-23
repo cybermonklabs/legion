@@ -763,7 +763,8 @@ A topic family's message goes on a subject that exactly that many contexts follo
 A GitHub event names its repository in its payload as the edge listener's does: the step's message and the full-store burst each store the edge listener's envelope of a push (`contracts.GithubEnvelope`), from the source `github`, on the event's subject, with a payload whose `repo` is the audience repository the subject names (`nativeSource`), since fan-out reads a GitHub event's repository from its payload alone (`githubevent.Repository`) and the ledger reads it from the subject.
 A family that fan-out copies nowhere is stored at its rate with no recipient, on a subject of that family that the run's ENVOY_NOTIFICATIONS stores: an exception on a team topic's exception lane, a resume or takeover record on its own lane, and the family no row of `bus.SubjectFamily` names (`other`) on the harness's own lane `notifications.load.>`, which the run's ENVOY_NOTIFICATIONS carries beside the provisioning table's row, as the listener run's stream does, and which fan-out classifies under no row.
 A draw that no context set can meet, or that is above the context cap, fails the step, naming it.
-The absent contexts are sessions of their own that read nothing, so each copy to them is retained, never received.
+Each source of a routed family, a step's, the full-store burst's and the margin ladder's alike, stores its family's body ("The profiles file"): the driver pads the envelope's summary so that the data the stream stores is that many bytes (`nativeWorkload.source`), and a source whose envelope is already longer fails, naming its family and its body; a family with no copies stores its source as it is.
+The absent sessions are sessions of their own that read nothing, each holding the contexts its draw from `contexts_per_session` gave it, so each copy to them is retained, never received.
 `nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.
 At a native step's end, after its settle, the lost-delivery guard reads each delivery the step's count finds lost from its recipient context's mailbox at ENVOY_MAILBOXES' leader, through the harness's operator connection, from the first message stored at or after the delivery's source (`countNativeDeliveries`): fan-out's copy of the source, which names the source by its `Envoy-Source-Stream-Id`, `Envoy-Source-Seq` and `Envoy-Origin-Subject`, and its `repository_withheld` marker of the source, whose `Nats-Msg-Id` carries the id `native.FanoutMarkerID` derives from the source's position and the mailbox.
 Each lost delivery's entry gives what the guard read (`lost_deliveries[].copy`): `stored`, with the copy's `mailbox_seq` and `stored_at`, `absent`, or `unreadable`, with the read's `error`, and the marker's `withheld_marker_seq` where the mailbox holds one; the phase counts the entries in each state (`lost_copies`).
@@ -1179,7 +1180,7 @@ Then, from the copy's `packages/envoy`, `go test -count=1 -run '^TestTheEvaluato
 `loadtest/envoyload/profiles.yaml` holds every version of the profile.
 A version that is not built from a 7-day reading of production is marked `provisional`; the first version, `provisional-measure-2026-12-01`, is built from the earlier measurement of production, and each axis names its section of that reading or `assumed` with its basis.
 A version built from a 7-day reading is not provisional, and its name holds the reading's first day (`r1-2026-12-14`).
-`TestEveryCommittedProfileVersionHoldsEveryAxis` loads every committed version and names each axis a version lacks, apart from the native path's three, which only a native run requires.
+`TestEveryCommittedProfileVersionHoldsEveryAxis` loads every committed version and names each axis a version lacks, apart from the native path's four, which only a native run requires.
 
 ```yaml
 schema: 1
@@ -1211,8 +1212,9 @@ versions:
       burst: {value: <n>, source: <section>}
       question_map_per_s: {value: 85, source: <section>}
       recipients_per_message_by_family: {value: {<family>: [{recipients: <n>, share: <fraction>}]}, source: <section>, capture: <capture>}
-      absent_contexts: {value: <n>, source: <section>, capture: <capture>}
+      absent_sessions: {value: <n>, source: <section>, capture: <capture>}
       contexts_per_session: {value: [{contexts: <n>, share: <fraction>}], source: <section>, capture: <capture>}
+      copied_body_bytes_per_s_by_family: {value: {<family>: <bytes a second>}, source: <section>, capture: <capture>}
     native_inputs:
       context_cap: {value: "<n>", source: <section>, capture: <capture>}
       replicas: {value: "<n>", source: <section>, capture: <capture>}
@@ -1223,11 +1225,19 @@ versions:
 ```
 
 Each axis holds `value` and exactly one of `source` and `assumed`, and may name its `capture`, the file or command its source was read from; a `capture` beside `assumed` is refused.
-A `null` value is a missing value, never a measured zero: `absent_contexts: {value: 0, …}` is a measured empty population.
+A `null` value is a missing value, never a measured zero: `absent_sessions: {value: 0, …}` is a measured empty population.
 
-The last three axes and `native_inputs` are the native path's.
+The last four axes and `native_inputs` are the native path's.
 A native run reads the one version of its measured profiles file, and `RequireMeasuredNative` (`profiles_native.go`) refuses, naming each: a provisional version; an axis the native run offers that is assumed or names no capture; each native axis the version lacks; a family histogram of a family `bus.SubjectFamily` does not name, a routed family stored with no histogram, or a family fan-out copies nowhere whose histogram names a recipient; and each `native_inputs` entry that is missing, has no source or capture, or is not a value the run can apply.
 No value stands in for a missing one.
+
+`absent_sessions` counts sessions, as production's absent population is read, never contexts: the schedule draws each absent session's contexts from `contexts_per_session`, as it draws a live session's.
+
+`copied_body_bytes_per_s_by_family`, β_f, is each family's data bytes a second copied to session recipients: the sum over the family's stored messages of each one's data bytes times its session recipients, over the window's seconds.
+It sizes each native source's body: a source of family f carries β_f ÷ κ_f data bytes, the bytes of one copy, where κ_f, the family's copies a second, is its `stored_per_s_by_family` times the mean of its `recipients_per_message_by_family`, in the contexts the plan draws (`nativeBodyBytes`).
+The render works each body out once, from the version's own one-times values, never from a scaled profile: a scale changes the rate of sources and copies, never the size of a body, so under the fanout stress each message's recipients double and each body keeps its size.
+It refuses, naming each, a family whose copies the axis names no bytes of, a family it names bytes of with no copies, and a family whose body is below its smallest source, the envelope of the step's first source on the family's shortest subject, which no padding shrinks (`nativeSmallestSource`), naming its body and that size.
+The resolver's own schedule carries the resolved profile's β_f ÷ κ_f, so that the axis scales alone ("The axes and their measures").
 
 `stream_limits` holds the byte limit of each stream fan-out writes, ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and ENVOY_CONTROL, which the setup applies as that stream's `MaxBytes`, with discard new: a full stream refuses a write, and fan-out's copy waits unsettled until room frees.
 The render refuses a missing limit, one that is not a whole number of bytes above 0, and a limit of a stream the run does not write.
@@ -1262,8 +1272,9 @@ The run measures each axis from the harness's own record over a phase's steady w
 | `burst` | stored messages in the busiest minute | the stored messages of the busiest minute |
 | `question_map_per_s` | requests a second | question-map requests a second |
 | `recipients_per_message_by_family` | a distribution of recipient contexts for each subject family | for each family, the histogram of the eligible contexts `nativeLedger` gave each message stored in the window |
-| `absent_contexts` | contexts | the mean of the 10-second counts of the absent contexts registered |
+| `absent_sessions` | sessions, each holding contexts drawn from `contexts_per_session` | the mean of the 10-second counts of the absent sessions registered |
 | `contexts_per_session` | a distribution | the mean of the 10-second means of the contexts of each live session |
+| `copied_body_bytes_per_s_by_family` | data bytes a second copied to session recipients, by subject family | for each family, the sum over the window's stored sources of each one's data bytes times its eligible sessions, the distinct sessions of the contexts `nativeLedger` gave it, over the window's seconds |
 
 `phases[].offered.keep_alives_per_s` is no axis: it is the sessions' own keep-alive registrations a second over the same window.
 `registrations_per_s` and `topics_per_session` leave them out, so they measure the profile's axes, and the two registration rates together count every answered registration of the run's sessions in the window.
@@ -1288,7 +1299,7 @@ go run ./loadtest envoy-profiles show -version <version> -scale 10
 
 `compare` reads a traffic reading's `quantities`, whose entries each carry `id`, `value`, `unit`, `window`, `source`, `command` and `object`, one entry for each quantity and statistic.
 For each axis it takes the entry this table names, and names each axis whose value differs from it by more than 20% (for the two distribution axes, by the statistics their entries give).
-It compares none of the native path's three axes, which come from readings of their own, not from the traffic table.
+It compares none of the native path's four axes, which come from readings of their own, not from the traffic table.
 `testdata/traffic-one-axis-25.json` is the form it reads.
 
 | Axis | Traffic entry |
@@ -1304,6 +1315,32 @@ It compares none of the native path's three axes, which come from readings of th
 | `webhook_deliveries_per_s` | T14, peak hour, by route and event |
 | `burst` | T1 and T14, busiest minute |
 | `question_map_per_s` | T21, peak hour |
+
+### A version's axes from a day's query answers
+
+```sh
+go run ./loadtest envoy-profiles from-queries -day <YYYY-MM-DD> -query-commit <commit> \
+  -stored <stored_messages answer> -recipients <recipients answer> -fanout-bytes <fanout_bytes answer> \
+  -day-flags <day flags> [-absent <absent sessions answer> -absent-query <repository path>] -out <axes.yaml>
+```
+
+`from-queries` reads the answers of the query files of `packages/envoy/docs/queries/` on `legion/INFRA-8286`, each run with `duckdb -jsonlines` over one measured UTC day, `-day`, at the commit `-query-commit` names, and writes to `-out` the axes they measure in the profiles file's form, as a measured version's `axes` hold them:
+
+- `stored_per_s_by_family`: each family's stored messages of `stored_messages.sql` over the day's 86,400 seconds;
+
+- `recipients_per_message_by_family`: each family's histogram of session recipients, `recipients.sql`'s `histogram` part, which counts no dead letter, each bucket's share its messages over the messages the histogram counts of the family; its `recipients` and `left_out` parts count every message and recipient kind, so no axis reads them;
+
+- `copied_body_bytes_per_s_by_family`: each family's `bytes_times_recipients` of `fanout_bytes.sql` over 86,400;
+
+- `absent_sessions`: the most absent sessions of any minute in `-absent`'s answer, one row of `minute` and `absent` for each minute of the day, from the query file whose repository path `-absent-query` names.
+
+Each axis names as its `source` the query file's path, the branch, the commit and the day, and as its `capture` the answer file and its SHA-256 (`<path> sha256:<hex>`); none is assumed.
+An answer with no `histogram` part leaves `recipients_per_message_by_family` out, and a run with no `-absent` leaves `absent_sessions` out; each prints one line naming the axis missing, and no other value stands in for it.
+The queries count session recipients, never contexts, and the plan draws each message's recipients as contexts (`planNative`), so where sessions hold more than one context a run's measured copied bytes, which count distinct sessions, fall below the version's.
+
+`-day-flags` is the measurement's flag of each day, one JSON object of `day` and `native` a line; a day whose readings saw the native path's bucket is flagged native.
+
+It refuses, writing nothing, naming the file, the family, the minute or the day and the value: a day the day flags name no row of or flag native; a family `bus.SubjectFamily` does not name; a family `stored_messages.sql` and `fanout_bytes.sql` do not both hold, or that the histogram holds and they do not; a family whose stored messages differ between those two, which one day's reading of one stream counts alike, or that the histogram counts more of than they store; a count below 0 or not a whole number; a family's row or a histogram bucket repeated; a line that is no JSON object; and an absent answer with a minute outside `-day`, a minute repeated, or not every one of the day's 1,440 minutes.
 
 ## Results
 

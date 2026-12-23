@@ -285,6 +285,48 @@ func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) 
 	}
 }
 
+// The absent population is sessions (absent_sessions): the schedule draws each absent session's
+// contexts from contexts_per_session, as it draws a live session's, and the plan registers that
+// many contexts of each. The synthetic version's 40 absent sessions are 24, 12 and 4 sessions of
+// 1, 2 and 3 contexts; doubling contexts_per_session doubles each one's contexts and keeps 40
+// sessions.
+func TestEachAbsentSessionHoldsContextsDrawnFromContextsPerSession(t *testing.T) {
+	t.Parallel()
+	pf := nativeTestProfiles(t)
+	for _, c := range []struct {
+		multiplier float64
+		want       map[int]int
+	}{{1, map[int]int{1: 24, 2: 12, 3: 4}}, {2, map[int]int{2: 24, 4: 12, 6: 4}}} {
+		resolved, err := ResolveProfile(pf, nativeTestVersion, "1", map[string]float64{axisContextsPerSession: c.multiplier})
+		if err != nil {
+			t.Fatal(err)
+		}
+		schedule, err := BuildSchedule(resolved, 731, 20*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[int]int{}
+		for _, n := range schedule.AbsentSessions {
+			counts[n]++
+		}
+		if !reflect.DeepEqual(counts, c.want) {
+			t.Errorf("at contexts_per_session × %g the absent sessions hold %v contexts, want %v", c.multiplier, counts, c.want)
+		}
+		plan, err := planNative(&schedule, 6, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.absent) != 40 {
+			t.Errorf("at contexts_per_session × %g the plan registers %d absent sessions, want 40", c.multiplier, len(plan.absent))
+		}
+		for i, n := range schedule.AbsentSessions {
+			if sid := nativeAbsentSessionID(i + 1); len(plan.contexts[sid]) != n {
+				t.Errorf("absent session %s holds %d contexts in the plan, want its %d", sid, len(plan.contexts[sid]), n)
+			}
+		}
+	}
+}
+
 // A native run stores each GitHub source as the edge listener stores a push
 // (contracts.GithubEnvelope): from the github source, on its subject, with a payload whose repo is
 // the audience repository its subject names, the repository fan-out reads as the event's own

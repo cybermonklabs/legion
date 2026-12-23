@@ -152,11 +152,14 @@ func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
 		}
 		stats[axisRecipientsByFamily] = families
 	}
-	if m.AbsentContexts != nil {
-		stats[axisAbsentContexts] = map[string]float64{"value": *m.AbsentContexts}
+	if m.AbsentSessions != nil {
+		stats[axisAbsentSessions] = map[string]float64{"value": *m.AbsentSessions}
 	}
 	if m.ContextsPerSession != nil {
 		stats[axisContextsPerSession] = map[string]float64{"mean": *m.ContextsPerSession}
+	}
+	if m.CopiedBodyBytesPerSByFamily != nil {
+		stats[axisCopiedBodyBytes] = m.CopiedBodyBytesPerSByFamily
 	}
 	return stats
 }
@@ -185,7 +188,7 @@ func nativeTestProfiles(t *testing.T) *ProfilesFile {
 	return pf
 }
 
-// Each axis of a version, the native path's three among them where the version holds them, has a
+// Each axis of a version, the native path's four among them where the version holds them, has a
 // row: doubling it alone doubles its own measure and leaves every other axis's as it was.
 func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	t.Parallel()

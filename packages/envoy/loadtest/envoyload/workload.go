@@ -653,7 +653,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	w.sessionIdentities.prefixes = reservations
 	if w.native != nil {
 		// A native run's sessions sign as session users of the session account, the absent
-		// contexts' sessions among them, numbered from 1 (nativeAbsentSessionID).
+		// sessions among them, numbered from 1 (nativeAbsentSessionID).
 		_, absent, _ := nativeMaxima(w.oc.Run.Phases, w.native.run.Settings.ContextCap)
 		for i := range absent {
 			sessionIDs = append(sessionIDs, nativeAbsentSessionID(i+1))
@@ -5063,7 +5063,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		frames := sessions.Transcripts()
 		comparisonCut := time.Now().UTC()
 		stored := []StoredMessage{}
-		eligibleByFamily := map[string][]int{}
+		var window windowEligible
 		var bytesRead uint64
 		for _, message := range w.tracker.StoredAfter(firstSeq) {
 			if message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
@@ -5073,7 +5073,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			bytesRead += uint64(message.Bytes)
 			result := w.eligibility().EligibleRecipients(message)
 			w.tracker.RecordEligibleRecipients(message.StreamSeq, result.ByKind)
-			eligibleByFamily[bus.SubjectFamily(message.Subject)] = append(eligibleByFamily[bus.SubjectFamily(message.Subject)], len(result.Recipients))
+			window.add(message, result)
 		}
 		absent := sessions.absentSessions()
 		accounting := DeliveryAccounting{Registrations: registrations}
@@ -5225,7 +5225,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
-			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
+			"offered":  w.phaseOffered(rampEnd, ended, window), "counts": counts,
 			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
@@ -5329,7 +5329,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
 		if w.native != nil {
 			id := fmt.Sprintf("load-%d", w.readID.Add(1))
-			return w.publishOffered(ctx, message.Subject, nativeSource(id, message.Subject, "Load workload"))
+			source, err := w.native.source(id, message.Subject, nativeLoadSummary)
+			if err != nil {
+				return err
+			}
+			return w.publishOffered(ctx, message.Subject, source)
 		}
 		client, err := firstClient()
 		if err != nil {

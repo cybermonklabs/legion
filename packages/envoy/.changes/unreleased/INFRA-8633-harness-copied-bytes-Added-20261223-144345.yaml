@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The Envoy delivery harness gains the native axis `copied_body_bytes_per_s_by_family`, each
+  family's data bytes a second copied to session recipients. A native run refuses a version without
+  it, and each native source of a family, a step's, the full-store burst's and the margin ladder's,
+  stores a body of the family's copied bytes over its copies a second, worked out once from the
+  version's one-times values and padded into the envelope's summary; the render refuses a body below
+  the family's smallest source. Each step's record measures the axis from each stored source's data
+  bytes times its eligible sessions. The native axis `absent_contexts` becomes `absent_sessions`: the
+  absent population counts sessions, and each absent session holds contexts drawn from
+  `contexts_per_session`. `loadgen envoy-profiles from-queries` turns one day's answers of the
+  `stored_messages.sql`, `recipients.sql` (its `histogram` part alone), `fanout_bytes.sql` and
+  per-minute absent-session query files into those axes, each with its query file, commit and day
+  as its source and its answer file's SHA-256 as its capture, refuses a day the measurement's day
+  flags (`-day-flags`) flag native or do not name, and refuses answers that are not one day's
+  reading of one stream.
+time: 2026-12-23T14:43:45Z
+custom:
+    Issue: INFRA-8633
