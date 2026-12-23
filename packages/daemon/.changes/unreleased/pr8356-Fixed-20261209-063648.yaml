@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  `TestAWorkflowStartStartsAStoppedWorkerAgain/the_promotion_of_a_re-admitted_root`
+  now delivers its re-admission event through the live daemon's NATS intake,
+  storing the event so the intake can read it back, so the live daemon's
+  admission alone re-admits the root; it no longer applies the fact through a
+  second, test-local `admit.New` handler on the same database.
+time: 2026-12-09T06:36:48Z
+custom:
+  Issue: pr8356
