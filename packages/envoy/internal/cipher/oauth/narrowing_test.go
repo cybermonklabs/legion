@@ -260,6 +260,18 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 	}
 }
 
+func (f *exchangeFixture) storedBindingStart(t *testing.T, session string) *time.Time {
+	t.Helper()
+	var start *time.Time
+	if err := f.pool.QueryRow(t.Context(), `select bound_at from oauth_session_bindings where session = $1`, session).Scan(&start); err != nil {
+		t.Fatalf("read session binding start for %q: %v", session, err)
+	}
+	if start == nil {
+		t.Fatalf("the binding for %q has no recorded start", session)
+	}
+	return new(start.UTC())
+}
+
 // TestEveryTradeKindNarrowsOnRequest holds narrowingRows to every kind of trade the exchange
 // mints a token for. The kinds are those of every subject token type the exchange client accepts,
 // read from the client's own registration (oauthstore, GetClient), with the read entry beside the
@@ -391,6 +403,13 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 			want := narrowedAnswer(t, c.answer, thumbprint(t, tr.readKey()), tr.session, answer.ExpiresAt)
 			withRecordedAccount(t, f, c.kind, answer, &want)
 			want.ValidFor = answer.ValidFor
+			provesBinding := c.kind == "machine-login" || c.kind == "person-sign-in"
+			if (want.SessionBoundAt != nil) != provesBinding {
+				t.Fatalf("golden answer %s: session_bound_at present = %t, want %t", c.answer, want.SessionBoundAt != nil, provesBinding)
+			}
+			if provesBinding {
+				want.SessionBoundAt = f.storedBindingStart(t, tr.session)
+			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want the golden answer %+v", answer, want)
 			}

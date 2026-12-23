@@ -25,7 +25,8 @@
  *
  *  The broker's introspection answer for each of the two machine login tokens must be the one
  *  packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json holds for that kind, and the
- *  cut token's GET /api/v1/whoami must name the cut.
+ *  first answer must name when the session was bound. The second must keep that exact timestamp,
+ *  and the cut token's GET /api/v1/whoami must name the cut.
  *
  *  Run it from packages/dispatch once two stacks are up on this machine:
  *
@@ -406,19 +407,53 @@ async function machineReadToken(
   }
 }
 
+/** The broker sends UTC with up to six fractional digits and no trailing fractional zeroes. */
+function bindingStartMillis(value: string): number | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{0,5}[1-9])?Z$/.test(value)) {
+    return undefined;
+  }
+  const millis = Date.parse(value);
+  // Date.parse can normalize an invalid calendar date. Compare whole seconds only.
+  if (
+    !Number.isFinite(millis) ||
+    new Date(millis).toISOString().slice(0, 19) !== value.slice(0, 19)
+  ) {
+    return undefined;
+  }
+  return millis;
+}
+
+function differingMembers(
+  answer: Readonly<Record<string, unknown>>,
+  want: Readonly<Record<string, unknown>>
+): string[] {
+  return [...new Set([...Object.keys(want), ...Object.keys(answer)])]
+    .filter(
+      (name) =>
+        Object.hasOwn(want, name) !== Object.hasOwn(answer, name) ||
+        JSON.stringify(want[name]) !== JSON.stringify(answer[name])
+    )
+    .sort();
+}
+
+type BindingStart =
+  | { readonly earliest: number; readonly latest: number }
+  | { readonly renewalOf: string | undefined };
+
 /** Introspects `token` at the broker as the caller "dispatch" does, and reports the answer against
- *  the golden answer `kind`, its placeholders filled in with the holder key's thumbprint, this
- *  run's session and the expiry the trade answered. Also reports `valid_for` against the earliest
- *  of eight seconds, the expiry less a second and any not-held deadline, rounded down on the
- *  script's clock. For a machine login, `credential_created_at` must be a whole number within a
- *  minute of now before it is put into the wanted answer. */
+ *  the golden answer for the binding variant, its placeholders filled in with the holder key's
+ *  thumbprint, this run's session and the expiry the trade answered. Also reports `valid_for`
+ *  against the earliest of eight seconds, the expiry less a second and any not-held deadline,
+ *  rounded down on the script's clock. For a machine login, `credential_created_at` must be a
+ *  whole number within a minute of now before it is put into the wanted answer. Returns the
+ *  validated binding start without rounding it to JavaScript's millisecond precision. */
 async function introspects(
   what: string,
   brokerUrl: string,
   brokerDir: string,
   traded: { readonly token: BrokerToken; readonly key: DpopKey },
-  kind: string
-): Promise<void> {
+  binding: BindingStart
+): Promise<string | undefined> {
   const accountToken = readFileSync(join(brokerDir, "account-token"), "utf8").trim();
   const sent = Date.now();
   const answer = await brokerJson(
@@ -451,8 +486,26 @@ async function introspects(
     `valid_for=${String(validFor)}`,
     `${validityAt(received)} to ${validityAt(sent)} whole seconds`
   );
+  const isRenewal = "renewalOf" in binding;
+  const kind = isRenewal ? "machine-login-with-a-cut" : "machine-login";
   const golden = asObject(asObject(jsonObject(readFileSync(goldenFile, "utf8"))?.answers)?.[kind]);
   if (golden === undefined) throw new Error(`${goldenFile} holds no answer ${kind}`);
+  const boundAt =
+    typeof answer.session_bound_at === "string" ? answer.session_bound_at : undefined;
+  const millis = boundAt === undefined ? undefined : bindingStartMillis(boundAt);
+  const bindingMatches =
+    millis !== undefined &&
+    (isRenewal
+      ? boundAt === binding.renewalOf
+      : millis >= binding.earliest && millis <= binding.latest);
+  report(
+    `POST /v1/oauth/introspect [${what}] binding start`,
+    bindingMatches,
+    `session_bound_at=${String(answer.session_bound_at)}`,
+    isRenewal
+      ? `the first trade's timestamp (${binding.renewalOf ?? "missing"})`
+      : "a UTC RFC 3339 timestamp within the first trade"
+  );
   const tradedExp = traded.token.expiresAt.getTime() / 1000;
   const values: Record<string, unknown> = {
     exp:
@@ -461,6 +514,7 @@ async function introspects(
         : Math.round(tradedExp),
     jkt: thumbprint(traded.key.publicJwk),
     session: machineSession,
+    session_bound_at: bindingMatches ? boundAt : undefined,
   };
   const want = Object.fromEntries(
     Object.entries(golden).map(([name, value]) => {
@@ -469,30 +523,42 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
-  if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
-    // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
-    const made = answer.credential_created_at;
-    const madeMatches =
-      typeof made === "number" &&
-      Number.isInteger(made) &&
-      Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
-    report(
-      `POST /v1/oauth/introspect [${what}] credential time`,
-      madeMatches,
-      `credential_created_at=${String(made)}`,
-      `an integer within ${credentialTimeSlackS} seconds of now`
+  // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
+  const made = answer.credential_created_at;
+  const madeMatches =
+    typeof made === "number" &&
+    Number.isInteger(made) &&
+    Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
+  report(
+    `POST /v1/oauth/introspect [${what}] credential time`,
+    madeMatches,
+    `credential_created_at=${String(made)}`,
+    `an integer within ${credentialTimeSlackS} seconds of now`
+  );
+  if (madeMatches) want.credential_created_at = made;
+  if (!isRenewal) {
+    // Use the same comparison on the live answer with only the binding timestamp omitted.
+    const omitted = Object.fromEntries(
+      Object.entries(answer).filter(([name]) => name !== "session_bound_at")
     );
-    if (madeMatches) want.credential_created_at = made;
+    const missing = differingMembers(omitted, want);
+    report(
+      `POST /v1/oauth/introspect [${what}] omission control`,
+      Object.hasOwn(answer, "session_bound_at") &&
+        missing.length === 1 &&
+        missing[0] === "session_bound_at",
+      `differences: ${missing.join(", ") || "none"}`,
+      "differences: session_bound_at"
+    );
   }
-  const differ = [...new Set([...Object.keys(want), ...Object.keys(answer)])]
-    .filter((name) => JSON.stringify(want[name]) !== JSON.stringify(answer[name]))
-    .sort();
+  const differ = differingMembers(answer, want);
   report(
     `POST /v1/oauth/introspect [${what}]`,
     differ.length === 0,
     differ.length === 0 ? `the answer ${kind}` : `an answer that differs at ${differ.join(", ")}`,
     kind
   );
+  return bindingMatches ? boundAt : undefined;
 }
 
 async function main(): Promise<void> {
@@ -566,9 +632,14 @@ async function main(): Promise<void> {
 
   // A machine login's read token, and its read token with a cut.
   const login = await machineLogin(brokerUrl, brokerDir);
+  const earliest = Date.now();
   const reader = await machineReadToken(brokerUrl, login);
+  const latest = Date.now();
   const readerWhat = "machine login's read token";
-  await introspects(readerWhat, brokerUrl, brokerDir, reader, "machine-login");
+  const firstBindingStart = await introspects(readerWhat, brokerUrl, brokerDir, reader, {
+    earliest,
+    latest,
+  });
   const readerPresents = heldToken(reader.token, reader.key);
   answered(`GET ${issuePath} [${readerWhat}]`, await present(readerPresents, "GET", issuePath), {
     status: 200,
@@ -579,9 +650,15 @@ async function main(): Promise<void> {
     readOnly
   );
 
+  // Mint in a later Unix second so substituting even a rounded mint time cannot pass.
+  const nextSecond = (Math.floor(latest / 1000) + 1) * 1000;
+  const untilNextSecond = nextSecond - Date.now();
+  if (untilNextSecond > 0) await Bun.sleep(untilNextSecond);
   const cut = await machineReadToken(brokerUrl, login, goldenCut);
   const cutWhat = "machine login's read token with a cut";
-  await introspects(cutWhat, brokerUrl, brokerDir, cut, "machine-login-with-a-cut");
+  await introspects(cutWhat, brokerUrl, brokerDir, cut, {
+    renewalOf: firstBindingStart,
+  });
   const cutPresents = heldToken(cut.token, cut.key);
   const whoami = await present(cutPresents, "GET", "/api/v1/whoami");
   const named = whoami.body.cut;

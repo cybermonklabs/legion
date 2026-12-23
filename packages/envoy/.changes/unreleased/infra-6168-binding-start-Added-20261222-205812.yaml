@@ -1,0 +1,5 @@
+kind: Added
+body: Broker token introspection reports the proved start of a person's session binding when known. Renewing a token keeps the same start. Dispatch reads the field without using it to grant access.
+time: 2026-12-22T20:58:12Z
+custom:
+    Issue: INFRA-6168

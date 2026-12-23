@@ -335,6 +335,9 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	if status != http.StatusOK || !answer.Active || answer.Held || answer.NotHeldUntil != deadline.Unix() {
 		t.Fatalf("the future deadline = %d %+v, want active, not held and not_held_until %d", status, answer, deadline.Unix())
 	}
+	if answer.SessionBoundAt == nil || answer.SessionBoundAt.IsZero() {
+		t.Fatal("the candidate's future-deadline answer does not carry the machine session's binding start")
+	}
 	results = client.verify(t, gated.base, apiToken, deadlineKey, deadlineToken)
 	requireBeforeDeadline(t, deadline, "released verifier's reading of the future deadline")
 	requireFutureDeadline(t, results[0], deadlinePerson, deadline)

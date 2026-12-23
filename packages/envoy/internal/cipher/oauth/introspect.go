@@ -181,6 +181,9 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		answer.SignIn, _ = session.Extra[oauthwire.ExtraCredentialID].(string)
 	}
 	if answer.Person != "" {
+		if answer.Session != "" && !session.SessionBoundAt.IsZero() {
+			answer.SessionBoundAt = new(session.SessionBoundAt.UTC())
+		}
 		issuer, _ := session.Extra[ClaimAccountIssuer].(string)
 		subject, _ := session.Extra[ClaimAccountSubject].(string)
 		if issuer != "" && subject != "" {

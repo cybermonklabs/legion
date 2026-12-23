@@ -172,6 +172,37 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	}
 }
 
+func TestVerifierDecodesOptionalSessionBindingStart(t *testing.T) {
+	t.Parallel()
+	rig := newRig(t)
+	caller := newSigner(t)
+	const session, person = "ses_a1b2c3", "sjawhar"
+	boundAt := time.Date(2025, time.January, 2, 3, 4, 5, 123456000, time.UTC)
+	legacy := fmt.Sprintf(`{"active":true,"session":%q,"person":"SJawhar","project_scope":"named","projects":["INFRA"],"scope":"dispatch.write","exp":%d,"client_id":%q,"jkt":%q}`,
+		session, time.Now().Add(time.Hour).Unix(), ciphertoken.ExchangeClientID, caller.jkt)
+	const knownToken, legacyToken, nullToken = "token-with-binding-start", "token-from-older-broker", "token-with-unknown-binding-start"
+	rig.broker.SaysRaw(knownToken, fmt.Sprintf(`{"session_bound_at":%q,%s`, boundAt.Format(time.RFC3339Nano), legacy[1:]))
+	rig.broker.SaysRaw(legacyToken, legacy)
+	rig.broker.SaysRaw(nullToken, `{"session_bound_at":null,`+legacy[1:])
+	for _, tc := range []struct {
+		token string
+		want  time.Time
+	}{
+		{knownToken, boundAt},
+		{legacyToken, time.Time{}},
+		{nullToken, time.Time{}},
+	} {
+		got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, tc.token))
+		if err != nil || got.Session != session || got.Person != person {
+			t.Fatalf("verify %s: session = %q, person = %q, error = %v; want %q, %q and no error",
+				tc.token, got.Session, got.Person, err, session, person)
+		}
+		if !got.SessionBoundAt.Equal(tc.want) {
+			t.Errorf("verify %s: session binding start = %v, want %v", tc.token, got.SessionBoundAt, tc.want)
+		}
+	}
+}
+
 // machineLoginToken is the answer a machine login's own access token gets: the credential the
 // agent-secrets helper holds to ask the broker for everything else. It is live and DPoP-bound
 // like any other, and no exchange decided a session, a person or a project scope for it, so
@@ -771,9 +802,13 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 			t.Fatalf("the golden answer %s carries the project scope %q, which is no narrowed word", kind, answer.ProjectScope)
 		}
 		narrowedWords[answer.ProjectScope] = true
+		var boundAt time.Time
+		if answer.SessionBoundAt != nil {
+			boundAt = *answer.SessionBoundAt
+		}
 		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: ciphertoken.Caller{
 			Session: session, Person: answer.Person, Service: answer.Service, Projects: answer.Projects,
-			ProjectScope: base, ReadOnly: true, Cut: cuts[kind],
+			ProjectScope: base, ReadOnly: true, Cut: cuts[kind], SessionBoundAt: boundAt,
 		}})
 	}
 	if len(narrowedWords) != len(bases) {

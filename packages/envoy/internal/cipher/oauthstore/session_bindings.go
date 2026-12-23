@@ -206,11 +206,14 @@ type SessionHandover struct {
 // a fixed claim or an account pair. Holder and Enrollment name the holder that keeps the name and
 // its enrollment whose key admitted the write (ExchangeClaim.Key); both are "" for every other
 // claim, and From is "" beside them, since nothing was taken.
+// BoundAt is the start of the claimant's own binding, or nil when unknown or when the
+// claimant was admitted under a name someone else keeps.
 type SessionTake struct {
 	From       string
 	HandedOver bool
 	Holder     string
 	Enrollment string
+	BoundAt    *time.Time
 }
 
 // BindExchangeSession makes BindSession's claim for a token exchange (ExchangeClaim). It changes
@@ -260,14 +263,15 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		// No row: this is the name's first claim, unless another claim inserted the row since
 		// the select read, in which case the insert writes nothing and the next pass locks and
 		// reads that claim's row.
-		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
-			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
-			on conflict (session) do nothing`, session, principal, until, fixed)
-		if err != nil {
-			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
+		var boundAt time.Time
+		err = db.QueryRow(ctx, `insert into oauth_session_bindings (session, principal, expires_at, bound_at)
+			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end, clock_timestamp())
+			on conflict (session) do nothing returning bound_at`, session, principal, until, fixed).Scan(&boundAt)
+		if err == nil {
+			return SessionTake{BoundAt: &boundAt}, nil
 		}
-		if inserted.RowsAffected() == 1 {
-			return SessionTake{}, nil
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
 	}
 	_, reserved := s.Reserved[session]
@@ -295,25 +299,28 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			}
 		}
 	}
-	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
-			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
+	var boundAt *time.Time
+	err := db.QueryRow(ctx, `update oauth_session_bindings set principal = $2,
+			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
+			bound_at = case when principal <> $2 or expires_at <= now() then clock_timestamp() else bound_at end
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), reserved, from)
-	if err != nil {
-		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
-	}
-	if updated.RowsAffected() == 0 {
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))
+		returning bound_at`,
+		session, principal, until, fixed, s.PairedWith(principal), reserved, from).Scan(&boundAt)
+	if errors.Is(err, pgx.ErrNoRows) {
 		refused := &SessionHeldError{Session: session, Holder: holder, Fixed: held || reserved}
 		if declared && holder != handover.From {
 			refused.DeclaredFrom = handover.From
 		}
 		return SessionTake{}, refused
 	}
-	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
+	if err != nil {
+		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
-	return SessionTake{}, nil
+	if live && holder != principal {
+		return SessionTake{From: holder, HandedOver: declared && holder == handover.From, BoundAt: boundAt}, nil
+	}
+	return SessionTake{BoundAt: boundAt}, nil
 }
 
 // AdmittingHolder is the principal under whose name a claim carrying it as its actor would be

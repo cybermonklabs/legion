@@ -548,6 +548,9 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
+			if kind == "machine-login" || kind == "person-sign-in" {
+				want.SessionBoundAt = f.storedBindingStart(t, tr.session)
+			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
 			}

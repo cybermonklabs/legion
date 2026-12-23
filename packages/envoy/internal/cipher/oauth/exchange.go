@@ -875,6 +875,16 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// An account or workflow can name a different person without changing the binding's
+	// principal. Only a binding whose principal names this person proves the person's start.
+	_, boundPerson := principalKind(session.Principal)
+	if resp != nil && taken.BoundAt != nil && boundPerson != "" && boundPerson == personOf(session) {
+		signature := p.strategy.AccessTokenSignature(txCtx, resp.GetAccessToken())
+		if err := p.store.RecordAccessTokenBinding(txCtx, signature, read, *taken.BoundAt); err != nil {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+	}
 	if err := p.store.Commit(txCtx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
@@ -1273,6 +1283,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	delete(session.Extra, ClaimAccountIssuer)
 	delete(session.Extra, ClaimAccountSubject)
 	delete(session.Extra, ClaimCredentialCreatedAt)
+	session.SessionBoundAt = time.Time{}
 	if err := writeProjectScope(request, session, claims, read); err != nil {
 		return "", err
 	}

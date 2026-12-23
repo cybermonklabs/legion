@@ -200,6 +200,13 @@ Neither a pair, a handover nor an admission takes or reaches a fixed or reserved
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).
 The answer carries `active` and, for a live token, those claims but `introspectors`, `exp`, `client_id` and `jkt` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
+For a token exchanged under its person's own proved binding, the answer also carries
+`session_bound_at`, the recorded start of that binding in UTC RFC 3339 format with up to six
+fractional digits, if known.
+Renewing a live binding keeps its start, even when unknown. When a person proves a new claim to a
+name whose binding has expired, the broker records a new start. If the same enrolled key instead
+revives its expired binding, the start is unknown. Admission under another principal's name also
+supplies no start. Dispatch reads the optional field but does not use it to decide access.
 A token whose entry `BROKER_EXCHANGE_INTROSPECTORS` binds (`<account>=<API account>[,<API account>…]`, each account written as `BROKER_API_ACCOUNTS` writes one) is live to the accounts it names alone: to every other listed caller the answer is `{"active":false}`, as for a token the broker never issued, and the broker logs `broker: introspection answered a token bound to other accounts as not live` at WARN, naming the caller's account, the accounts the token is bound to and its session, never the token.
 So two Dispatches that share one broker each read back their own deployment's tokens alone, which nothing else in a token decides: a token names no Dispatch, and its holder signs the URL its DPoP proof names.
 List each resource server that reads the entry's tokens, since a Dispatch and the Envoy listener its sessions call each introspect them.

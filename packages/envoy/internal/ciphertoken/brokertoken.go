@@ -204,6 +204,9 @@ type Caller struct {
 	// Person is the person that session acts for. A Caller names a person or a service, never
 	// both and never neither: an answer that names no person names the service it is.
 	Person string
+	// SessionBoundAt is the broker's recorded binding start for Session and Person, or zero
+	// when the broker cannot prove a start. It does not change what this caller may do.
+	SessionBoundAt time.Time
 	// PersonPod is whether the broker minted this token for a person's pod, which acts for its
 	// person but is never the person themselves: a reader that takes an act as the person's own
 	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).

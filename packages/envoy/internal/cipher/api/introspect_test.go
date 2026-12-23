@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 // wireIntrospection is the canonical answer, including optional validity metadata.
@@ -172,4 +173,99 @@ func TestIntrospectionTakesOnlyAListedCallersToken(t *testing.T) {
 	if status, _ := introspect(t, rig, "anything", stranger); status != http.StatusForbidden {
 		t.Fatalf("introspecting as an unlisted account = %d, want 403", status)
 	}
+}
+
+func TestIntrospectionKeepsTheStartOfAProvedSessionBinding(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t)
+	const session, legacy = "binding-start", "binding-start-legacy"
+	scopes := []string{oauthwire.ScopePerson}
+	firstMachine, firstLogin, firstCredential := approvedDispatchSignIn(t, rig, scopes, scopes)
+
+	trade := func(phase string, machine *deviceMachine, login, name, credential string) (string, *time.Time, *time.Time) {
+		t.Helper()
+		result := tradeAt(t, rig.URL, cipherclient.NewDPoPTransport(machine.key, http.DefaultTransport), login, name, "", nil)
+		if result.status != http.StatusOK {
+			t.Fatalf("%s: token exchange status = %d, want 200", phase, result.status)
+		}
+		token := decode[struct {
+			AccessToken string `json:"access_token"`
+		}](t, result.body).AccessToken
+		if token == "" {
+			t.Fatalf("%s: token exchange returned no access token", phase)
+		}
+		status, answer := introspect(t, rig, token, rig.UIToken)
+		if status != http.StatusOK {
+			t.Fatalf("%s: introspection status = %d, want 200", phase, status)
+		}
+		requireConsented(t, phase, rig, answer, oauthwire.ScopePerson)
+		if answer.Session != name || answer.SignIn != credential {
+			t.Fatalf("%s: introspection named session %q and sign-in %q, want %q and %q", phase, answer.Session, answer.SignIn, name, credential)
+		}
+
+		var stored *time.Time
+		if err := rig.Store.Pool.QueryRow(t.Context(), `
+			select bound_at from oauth_session_bindings where session = $1`, name).Scan(&stored); err != nil {
+			t.Fatalf("%s: read binding for %q: %v", phase, name, err)
+		}
+		return token, answer.SessionBoundAt, stored
+	}
+	inWindow := func(phase string, got *time.Time, from, through time.Time) {
+		t.Helper()
+		if got == nil || got.Before(from) || got.After(through) {
+			t.Errorf("%s: session binding start = %v, want a time in [%v, %v]", phase, got, from, through)
+		}
+	}
+	matchesStored := func(phase string, proof, stored *time.Time) {
+		t.Helper()
+		if proof != nil && (stored == nil || !proof.Equal(*stored)) {
+			t.Errorf("%s: introspected session binding start = %v, stored = %v", phase, proof, stored)
+		}
+	}
+
+	firstStarted := time.Now().Truncate(time.Microsecond)
+	firstToken, first, stored := trade("first claim", firstMachine, firstLogin.AccessToken, session, firstCredential)
+	firstDone := time.Now()
+	inWindow("first claim", first, firstStarted, firstDone)
+	matchesStored("first claim", first, stored)
+
+	// The two successful exchanges must mint in different Unix seconds, even if
+	// the implementation that substitutes mint time only records whole seconds.
+	time.Sleep(time.Until(firstDone.Truncate(time.Second).Add(time.Second)))
+	renewedToken, renewed, stored := trade("renewal", firstMachine, firstLogin.AccessToken, session, firstCredential)
+	if renewedToken == firstToken {
+		t.Fatal("renewal did not mint a different access token")
+	}
+	inWindow("renewal", renewed, firstStarted, firstDone)
+	matchesStored("renewal", renewed, stored)
+	if first != nil && renewed != nil && !renewed.Equal(*first) {
+		t.Errorf("renewal: session binding start = %v, want original %v", renewed, first)
+	}
+
+	tag, err := rig.Store.Pool.Exec(t.Context(), `
+		insert into oauth_session_bindings (session, principal, expires_at)
+		select $1, principal, now() + interval '1 minute'
+		from oauth_session_bindings where session = $2`, legacy, session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one legacy binding: %v, %v", tag, err)
+	}
+	_, unknown, stored := trade("legacy renewal", firstMachine, firstLogin.AccessToken, legacy, firstCredential)
+	if unknown != nil || stored != nil {
+		t.Errorf("legacy renewal: introspected binding start = %v, stored = %v; want both unknown", unknown, stored)
+	}
+
+	replacement, replacementLogin, replacementCredential := approvedDispatchSignIn(t, rig, scopes, scopes)
+	if replacementCredential == firstCredential {
+		t.Fatal("replacement sign-in did not get a different credential")
+	}
+	tag, err = rig.Store.Pool.Exec(t.Context(), `
+		update oauth_session_bindings set expires_at = now() - interval '1 minute'
+		where session = $1 and expires_at > now()`, session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire exactly one live binding: %v, %v", tag, err)
+	}
+	reclaimStarted := time.Now().Truncate(time.Microsecond)
+	_, reclaimed, stored := trade("reclaimed name", replacement, replacementLogin.AccessToken, session, replacementCredential)
+	inWindow("reclaimed name", reclaimed, reclaimStarted, time.Now())
+	matchesStored("reclaimed name", reclaimed, stored)
 }

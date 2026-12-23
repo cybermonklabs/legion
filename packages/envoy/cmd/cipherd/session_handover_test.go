@@ -419,8 +419,12 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		// This defer runs before any process/database cleanup, even if the wait fails.
 		defer tx.Rollback(context.Background())
 		actual := kubernetes.Principal(listedAccount)
-		if _, err := tx.Exec(testwait.Context(t), `update oauth_session_bindings set principal=$2 where session=$1`, handoverRace, actual); err != nil {
+		var replacedStart *time.Time
+		if err := tx.QueryRow(testwait.Context(t), `update oauth_session_bindings set principal=$2 where session=$1 returning bound_at`, handoverRace, actual).Scan(&replacedStart); err != nil {
 			t.Fatal(err)
+		}
+		if replacedStart != nil {
+			t.Fatal("the legacy holder update retained the previous holder's binding start")
 		}
 		type result struct {
 			status int
@@ -470,9 +474,13 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		if err := json.Unmarshal([]byte(after["binding"][0]), &newBinding); err != nil {
 			t.Fatal(err)
 		}
+		if start, ok := oldBinding["bound_at"].(string); !ok || start == "" {
+			t.Fatal("the original holder had no binding start for the legacy update to clear")
+		}
 		oldBinding["principal"] = actual
+		oldBinding["bound_at"] = nil
 		if !reflect.DeepEqual(oldBinding, newBinding) {
-			t.Error("the racing exchange changed the binding beyond the competitor's committed principal")
+			t.Error("the racing exchange changed the binding beyond the competitor's committed principal and cleared start")
 		}
 		encoded := handoverJSON(t, answer.body)
 		if strings.Contains(encoded, actual) || strings.Contains(encoded, from) {

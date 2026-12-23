@@ -485,6 +485,133 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 	}
 }
 
+// TestSweepKeepsASessionBindingRenewedWhileDeleteWaits makes Sweep select the committed,
+// expired version before the claimant commits a fresh hold on the same name.
+func TestSweepKeepsASessionBindingRenewedWhileDeleteWaits(t *testing.T) {
+	url := storetest.URL(t, "pool_max_conns=3", "default_query_exec_mode=cache_statement")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, err := testpool.NewPool(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := oauthstore.New(pool)
+
+	var now time.Time
+	var isolation string
+	if err := pool.QueryRow(ctx, `select now(), current_setting('default_transaction_isolation')`).Scan(&now, &isolation); err != nil {
+		t.Fatal(err)
+	}
+	if isolation != "read committed" {
+		t.Fatalf("default transaction isolation = %q, want read committed", isolation)
+	}
+	const renewed, stale, holder = "sweep-renewed", "sweep-stale", "person:holder@example.test"
+	oldStart := now.Add(-48 * time.Hour)
+	tag, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at, bound_at)
+		values ($1, $3, $4, $6), ($2, $3, $5, $6)`, renewed, stale, holder, now.Add(-2*time.Hour), now.Add(-time.Hour), oldStart)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("seed two expired session bindings: inserted %d, error %v", tag.RowsAffected(), err)
+	}
+
+	renewal, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = renewal.Rollback(rollbackCtx)
+	}()
+	tokenExpiry := now.Add(time.Hour)
+	take, err := s.BindExchangeSession(oauthstore.WithTx(ctx, renewal), oauthstore.ExchangeClaim{
+		Session: renewed, Principal: holder, Expires: tokenExpiry,
+	})
+	if err != nil || take.BoundAt == nil || !take.BoundAt.After(oldStart) {
+		t.Fatalf("reclaim the lapsed binding with a new start: bound_at=%v, error %v", take.BoundAt, err)
+	}
+	const bindingRow = `select to_jsonb(b)::text, bound_at, expires_at
+		from oauth_session_bindings b where session = $1`
+	var wantRow string
+	var wantStart, wantExpiry time.Time
+	if err := renewal.QueryRow(ctx, bindingRow, renewed).Scan(&wantRow, &wantStart, &wantExpiry); err != nil {
+		t.Fatalf("read the uncommitted renewal: %v", err)
+	}
+	if !wantStart.Equal(*take.BoundAt) || !wantExpiry.Equal(tokenExpiry.Add(oauthstore.SessionRetention)) {
+		t.Fatalf("renewal wrote bound_at=%s and expires_at=%s; want %s and %s",
+			wantStart, wantExpiry, take.BoundAt, tokenExpiry.Add(oauthstore.SessionRetention))
+	}
+
+	var deleteSQL string
+	for _, q := range oauthstore.SweepStatements() {
+		if q.What == "session bindings" {
+			deleteSQL = q.SQL
+			break
+		}
+	}
+	if deleteSQL == "" {
+		t.Fatal("Sweep has no session-binding DELETE to observe")
+	}
+	holderPID := int32(renewal.Conn().PgConn().PID())
+	done := make(chan error, 1)
+	go func() { done <- s.Sweep(ctx) }()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiterPID int32
+		err := pool.QueryRow(ctx, `select a.pid from pg_stat_activity a
+			where a.datname = current_database() and a.state = 'active' and a.query = $1
+			and $2::int = any(pg_blocking_pids(a.pid))`, deleteSQL, holderPID).Scan(&waiterPID)
+		if err == nil {
+			t.Logf("observed the session-binding DELETE on backend %d blocked by renewal backend %d", waiterPID, holderPID)
+			break
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("observe the session-binding DELETE blocked by renewal backend %d: %v", holderPID, err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Sweep returned before its session-binding DELETE waited: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("session-binding DELETE never observed waiting on renewal backend %d: %v", holderPID, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if err := renewal.Commit(ctx); err != nil {
+		t.Fatalf("commit the renewal while Sweep waits: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Sweep after renewal committed: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("Sweep did not finish after renewal committed: %v", ctx.Err())
+	}
+
+	var staleExists bool
+	if err := pool.QueryRow(ctx, `select exists(select 1 from oauth_session_bindings where session = $1)`, stale).Scan(&staleExists); err != nil || staleExists {
+		t.Fatalf("unrenewed expired session binding remains=%t, error %v; want deleted", staleExists, err)
+	}
+	t.Log("Sweep deleted the unrenewed expired session binding")
+	var gotRow string
+	var gotStart *time.Time
+	var gotExpiry time.Time
+	err = pool.QueryRow(ctx, bindingRow, renewed).Scan(&gotRow, &gotStart, &gotExpiry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("Sweep deleted the renewed session binding")
+	}
+	if err != nil {
+		t.Fatalf("read the renewed binding after Sweep: %v", err)
+	}
+	if gotStart == nil || !gotStart.Equal(wantStart) {
+		t.Errorf("Sweep changed bound_at from %s to %v", wantStart, gotStart)
+	}
+	if gotRow != wantRow {
+		t.Errorf("Sweep changed the renewed binding: got %s, want %s", gotRow, wantRow)
+	}
+}
+
 // TestSweepDeletesABacklogOfSeveralBatches: a backlog of several batches, within the per-call cap,
 // is all deleted in one Sweep, and a live family survives it.
 func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {

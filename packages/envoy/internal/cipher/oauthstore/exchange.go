@@ -99,6 +99,10 @@ type ExchangeSession struct {
 	// (Store.BindExchangeSession). Like Registrar it is no claim of the token and is not stored.
 	ActorPrincipal string `json:"-"`
 
+	// SessionBoundAt is stored on the issued access token after the exchange proves its own
+	// binding. It is zero when the binding's start is unknown or the token acquired no binding.
+	SessionBoundAt time.Time `json:"session_bound_at,omitzero"`
+
 	// AdmittedUntil is the latest anything minted under the session's name where ActorPrincipal
 	// admits the claim may end (oauth.Provider.actingMachine): the access token, an approve grant
 	// and the tokens minted for that grant. The machine's authorization is read at the trade alone,
@@ -253,6 +257,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		IssueCreateEligible: s.IssueCreateEligible,
 		Registrar:           s.Registrar,
 		ActorPrincipal:      s.ActorPrincipal,
+		SessionBoundAt:      s.SessionBoundAt,
 		AdmittedUntil:       s.AdmittedUntil,
 		Fleet:               s.Fleet,
 		DelegatingSession:   s.DelegatingSession,

@@ -108,21 +108,40 @@ func TestASessionThatTradedAsItsMachineKeepsItsNameOnceItsPersonSignsIn(t *testi
 		t.Fatalf("the person's token introspects as active=%t session=%q person=%q machine=%q, want a live token of %s for %s on %s",
 			answer.Active, answer.Session, answer.Person, answer.Machine, person, session, signInMachine)
 	}
+	if answer.SessionBoundAt != nil {
+		t.Errorf("the person's token introspects with binding start %v, want none: the machine holds %s", answer.SessionBoundAt, session)
+	}
 	if holder := holderOf(t, f, session); holder != google.Principal(signInMachine) {
 		t.Fatalf("after the person's trade %s is held by %q, want the machine still, %q", session, holder, google.Principal(signInMachine))
 	}
 
 	for _, trade := range []struct {
-		name string
-		run  func() (int, map[string]any)
+		name   string
+		person string
+		run    func() (int, map[string]any)
 	}{
-		{"the machine's own trade", func() (int, map[string]any) { return machineTrade(t, f, signInMachine, session) }},
-		{"another person's on a machine of the same account", func() (int, map[string]any) { return personTrade(t, f, otherPerson, signInMachine, session) }},
-		{"the first person's again", func() (int, map[string]any) { return personTrade(t, f, person, signInMachine, session) }},
+		{"the machine's own trade", "", func() (int, map[string]any) { return machineTrade(t, f, signInMachine, session) }},
+		{"another person's on a machine of the same account", otherPerson, func() (int, map[string]any) { return personTrade(t, f, otherPerson, signInMachine, session) }},
+		{"the first person's again", person, func() (int, map[string]any) { return personTrade(t, f, person, signInMachine, session) }},
 	} {
 		status, body := trade.run()
 		if status != http.StatusOK {
 			t.Errorf("%s under %s = %d %v, want 200: the machine still holds the name", trade.name, session, status, body)
+			continue
+		}
+		if trade.person == "" {
+			continue
+		}
+		answer, err := f.provider.IntrospectAs(context.Background(), accessTokenOf(t, status, body), testReader)
+		if err != nil {
+			t.Fatalf("%s: IntrospectAs: %v", trade.name, err)
+		}
+		if !answer.Active || answer.Session != session || answer.Person != trade.person || answer.Machine != signInMachine {
+			t.Errorf("%s: token introspects as active=%t session=%q person=%q machine=%q, want a live token of %s for %s on %s",
+				trade.name, answer.Active, answer.Session, answer.Person, answer.Machine, trade.person, session, signInMachine)
+		}
+		if answer.SessionBoundAt != nil {
+			t.Errorf("%s: token introspects with binding start %v, want none: the machine holds %s", trade.name, answer.SessionBoundAt, session)
 		}
 	}
 	if holder := holderOf(t, f, session); holder != google.Principal(signInMachine) {

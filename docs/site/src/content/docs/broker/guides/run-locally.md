@@ -602,11 +602,14 @@ ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 RE
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
 ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
 ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token] binding start: session_bound_at=2026-12-11T12:00:00.123456Z (want a UTC RFC 3339 timestamp within the first trade)
 ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
+ok   POST /v1/oauth/introspect [machine login's read token] omission control: differences: session_bound_at (want differences: session_bound_at)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=8 (want 8 to 8 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] binding start: session_bound_at=2026-12-11T12:00:00.123456Z (want the first trade's timestamp (2026-12-11T12:00:00.123456Z))
 ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
 ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
@@ -622,7 +625,11 @@ account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in,
 this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
 the cut the golden answers name. It checks each answer of the broker's introspection against
 `packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, with the run's own expiry,
-key, session and machine-login credential time put in. It holds the answer's `valid_for` apart:
+key, session and machine-login credential time filled in. Both machine-login answers must carry
+`session_bound_at`. The first timestamp must fall within the trade, in UTC with up to six
+fractional digits. The cut trade runs in a later second and must report the exact same timestamp.
+The script also verifies that removing only `session_bound_at` makes the first answer differ from
+the golden. It holds the answer's `valid_for` apart:
 whole seconds, at most eight, no later than a second before the expiry or than a not-held
 deadline, and rounded down, on the script's clock. It sends the first token a read
 and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of

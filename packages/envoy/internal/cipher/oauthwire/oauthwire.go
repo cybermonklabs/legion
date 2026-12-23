@@ -744,6 +744,9 @@ type Introspection struct {
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
+	// SessionBoundAt is the recorded start of the binding proved for this person and session.
+	// Unknown starts are omitted, not replaced with the token's issue time.
+	SessionBoundAt *time.Time `json:"session_bound_at,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
