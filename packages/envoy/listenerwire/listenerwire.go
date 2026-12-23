@@ -383,23 +383,31 @@ type SendResponse struct {
 	// within the gone horizon. Such a session is one the known-session store still knows, which
 	// State then answers stopped, or a stopped Legion agent whose daemon the send was handed to
 	// (the listener's handOffToLegion), which State leaves empty, whether the send named that
-	// session or carried the mark of a role whose newest session it is (SendRequest.Role). A
-	// sender that must know whether its message will be read soon reads it; one that only needs
-	// the message stored ignores it. It is left out when State is no_receiver, and only then: the
-	// session's entry may read live by its age, but no message reaches its conversation now, and
-	// an answer that said live would say it does. The field is left out rather than empty,
-	// because every released plugin refuses an empty string as no value of its closed list of
-	// three. A client reads an absent field as the empty SessionState.
+	// session or carried the mark of a role whose newest session it is (SendRequest.Role). Two
+	// answers name unresponsive whatever the record's age says, since neither session is stopped:
+	// one whose entry stands and whose connection probe met no responders, which State leaves
+	// empty, and one with no entry within the gone horizon whose plugin answered the probe, which
+	// State answers connected. A sender that must know whether its message will be read soon
+	// reads it; one that only needs the message stored ignores it. It is left out when State is
+	// no_receiver, and only then: the session's entry may read live by its age, but no message
+	// reaches its conversation now, and an answer that said live would say it does. The field is
+	// left out rather than empty, because every released plugin refuses an empty string as no
+	// value of its closed list of three. A client reads an absent field as the empty
+	// SessionState.
 	RecipientState SessionState `json:"recipient_state,omitempty"`
 	// State is what the connection probe and the entry found the recipient to be when the message
 	// was stored: connected, stopped or no_receiver, by the rules the listener's sendHandler
 	// states. It is a field of its own rather than a fourth value of RecipientState, because every
 	// released plugin reads that one as a closed list of three and would fail to read an answer
 	// carrying a fourth; a client older than this field drops it, and one older than no_receiver
-	// reads that word as connected. Neither stopped nor no_receiver is ever a SessionState. A send
-	// handed to a stopped Legion agent's daemon (the listener's handOffToLegion) was stored for no
-	// session and probed none, so it carries none of those words: it is empty, which a client
-	// reads as connected, since that daemon answers it now from the agent's own conversation.
+	// reads that word as connected. Neither stopped nor no_receiver is ever a SessionState. Stopped
+	// is only a session with no entry within the gone horizon whose probe met silence or no
+	// responders. A send to a session whose entry stands and whose probe met no responders carries
+	// none of those words: it is empty, which a client reads as connected, beside RecipientState
+	// unresponsive, since that entry stands for a session that may only be stalled. A send handed
+	// to a stopped Legion agent's daemon (the listener's handOffToLegion) was stored for no
+	// session, so it is empty too, since that daemon answers it now from the agent's own
+	// conversation.
 	State string `json:"state"`
 	// LastSeen is that recipient's last registration (Unix ms), so an unresponsive recipient's
 	// sender can say how long it has been stalled: its entry's where it holds one, else the later
@@ -597,16 +605,18 @@ type SessionInfo struct {
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
-// for a session the session registry holds no entry for within the accepted states and the
+// for a session the session registry holds no entry for within the gone horizon and the
 // known-session store holds a record of (session.KnownSession): the record's own fields, and
 // nothing it does not hold, but for LastSeen, which is read as SendResponse.LastSeen is: the
-// heartbeat of an entry the listener still holds outside those states, else the later of the final
+// heartbeat of an entry the listener still holds past the horizon, else the later of the final
 // heartbeat it remembers of the session and the record's last_seen. It carries no port and no
-// host, not even empty ones, because the record holds neither and a session that is not running
-// has no address to be reached at - a caller that read an empty host as one would dial nothing.
-// State is always stopped, which is never a SessionState: a session that holds an entry is
-// answered SessionInfo with the state its entry's age gives it, so both shapes of this one request
-// carry state, their shared fields under the same names, and a reader of it needs no second rule.
+// host, not even empty ones, because the record holds neither, and a caller that read an empty
+// host as an address would dial nothing. State is stopped, which is never a SessionState, where
+// the probe of the session's relay subject met silence or no responders, and unresponsive where a
+// plugin of the session answered it: such a session runs though its entry is gone, and the route
+// answers it so with include=unresponsive alone too. A session that holds an entry is answered
+// SessionInfo with the state its entry's age gives it, so both shapes of this one request carry
+// state, their shared fields under the same names, and a reader of it needs no second rule.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -989,7 +991,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // session registry (the entries of the sessions running now, each judged by its age:
 // session.StateOf) and the known-session store (every session that registered in the last 30
 // days, session.KnownSessions), and on the connection probe of the session's relay subject
-// (probeSessionConnection):
+// (probeRelaySubject: probeSessionConnection for an entry, pluginAnswers for a record):
 //
 //   - An entry within the gone horizon whose probe was answered, met silence or failed any other
 //     way (probeSessionConnection counts that as connected), or whose entry records no consumer
@@ -1002,36 +1004,46 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 //     stored, and it reaches the conversation from the session's own consumer once the session
 //     takes messages, within the stream's 72 hours. Only a plain send gets here: a payload that
 //     names a delivery mode is the 403 below, because the entry advertises none.
-//   - An entry within the gone horizon whose probe met no responders: 200, state stopped,
-//     recipient_state by the entry's age and last_seen the entry's. The probe wins over age.
+//   - An entry within the gone horizon whose probe met no responders: 200, no state,
+//     recipient_state unresponsive whatever the entry's age says, and last_seen the entry's. The
+//     entry stands for a session that may only be stalled, so the answer never says stopped: the
+//     message is stored, and connected_only does not refuse it.
+//   - No entry, or one past the gone horizon, and a known-session record, whose plugin answers the
+//     probe of its relay subject, which is sent before the Legion hand-off is decided: 200, state
+//     connected, recipient_state unresponsive and last_seen as the stopped answer below names it.
+//     The session runs, so the message is stored for it and never handed to its daemon.
 //   - No entry, or one past the gone horizon, for a stopped Legion agent whose daemon answers for
 //     it (handOffToLegion: the agent registry names the session and its project last said it
 //     answers, an agent whose idle issue pod the daemon released among them), whether or not a
-//     known-session record stands: 200, recipient the session, recipient_state gone and state
-//     empty (handedOffSendResponse), the message handed to that daemon, stored for no session and
-//     raising no wake report. A repeat under one idempotency key whose hand-off the stream already
-//     held is answered that hand-off's envelope, read back as a stored copy is and with duplicate
-//     where it is another request's (answerHandedOff), or the stored-copy 503 when it cannot be
-//     read back. A connected_only send and one carrying "handoff": false are never handed off.
-//   - No entry, or one past the gone horizon, and a known-session record: 200, state stopped,
-//     recipient_state gone and last_seen the record's. The message is stored either way, and
-//     Envoy keeps it for 72 hours, so a session that runs again under the same id gets it from
-//     its own consumer.
+//     known-session record stands, so long as no plugin of a recorded one answered its probe: 200,
+//     recipient the session, recipient_state gone and state empty (handedOffSendResponse), the
+//     message handed to that daemon, stored for no session and raising no wake report. A repeat
+//     under one idempotency key whose hand-off the stream already held is answered that
+//     hand-off's envelope, read back as a stored copy is and with duplicate where it is another
+//     request's (answerHandedOff), or the stored-copy 503 when it cannot be read back. A
+//     connected_only send and one carrying "handoff": false are never handed off.
+//   - No entry, or one past the gone horizon, and a known-session record, whose probe met silence
+//     or no responders, or failed: 200, state stopped, recipient_state gone and last_seen the
+//     record's. Silence is no session's answer: a subscriber that holds the subject and is no
+//     session, as an operator's natstail on notifications.> is, answers nothing. The message is
+//     stored either way, and Envoy keeps it for 72 hours, so a session that runs again under the
+//     same id gets it from its own consumer.
 //   - Neither: 404 "no live session <id>" (noLiveSession). The wording is load-bearing: Dispatch
 //     classifies a delivery failure on that prefix.
 //   - A stopped target whose request set connected_only: 409 "the session is stopped", with
-//     nothing stored. connected_only refuses no other state: a no_receiver target runs, and its
-//     message is stored for it.
+//     nothing stored. connected_only refuses no other state: a no_receiver target runs, a target
+//     whose entry stands may, and the message is stored for each.
 //
 // The entry is read from the session store itself and not merely from this listener's cache of
 // it: only the store's word that the key is gone can make a record-based stopped answer or a 404,
 // and a store or a bus that did not answer earns the 503 that asks the sender to try the same
-// route again. A target with no entry within the gone horizon that is not handed off raises the
-// wake report whatever the record says, at each answer it then gets, exactly where a 404 always
-// raised it; one whose probe met no responders raises none, as a lingering entry never did, and
-// nor does a no_receiver target, which runs. The route publishes that report off its answer, and
-// again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends or the
-// listener stops (reportAgentWake, publishWakeReport). The report is stored on the shared wake
+// route again. A target with no entry within the gone horizon that is not handed off and whose
+// plugin did not answer its probe raises the wake report whatever the record says, at each
+// answer it then gets, exactly where a 404 always raised it; one whose plugin answered raises
+// none, as it runs, nor does one whose entry stands, whatever its probe met, as a lingering entry
+// never did, nor a no_receiver target, which runs. The route publishes that report off its
+// answer, and again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends
+// or the listener stops (reportAgentWake, publishWakeReport). The report is stored on the shared wake
 // subject and on the wake subject of the project the target's Legion agent registry entry names:
 // the entry the route's hand-off read, or, where the hand-off made no read, one read the report
 // makes off the route's answer, within legionRegistryReadBound, so the read delays no answer; a
@@ -1351,7 +1363,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				charge.woke()
 			}
 		}
-		if errors.Is(err, nats.ErrKeyNotFound) {
+		stampSession := item.SourceSession
+		if aliasSource {
+			stampSession = senderSession
+		}
+		// A target with no entry within the gone horizon whose known-session record stands is
+		// probed before anything else is decided for it, the sender stamp read meanwhile as a
+		// probed entry's is: a plugin of it that answers (pluginAnswers) runs, so the message is
+		// stored for it, unresponsive, and neither handed to its daemon nor woken for. Silence, no
+		// responders and a probe that failed leave it to the hand-off and the stopped answer below.
+		stamped, running := false, false
+		if errors.Is(err, nats.ErrKeyNotFound) && recorded {
+			answered := make(chan bool, 1)
+			go func() { answered <- pluginAnswers(ctx, d.clk(), d.client, recipientSession) }()
+			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+			stamped, running = true, <-answered
+		}
+		switch {
+		case running:
+			// Nothing is decided for a running session here: its message is stored for it below.
+		case errors.Is(err, nats.ErrKeyNotFound):
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below: that record
 			// stores the message for a session that runs again, and a stopped Legion agent's
@@ -1365,7 +1396,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// a private project the token does not name is answered as a session no listener has
 			// heard of, with nothing handed off or woken (privateHold.agentRefusal).
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
-				session: targetSession, stampSender: true,
+				session: targetSession, stampSender: !stamped,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 				hold: d.privateProjects.holdOf(r),
 			}, record, sender, &item)
@@ -1422,7 +1453,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
 				return
 			}
-		} else if err != nil {
+		case err != nil:
 			record.refuseBusUnavailable(w, err)
 			return
 		}
@@ -1443,29 +1474,33 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The connection probe runs on a goroutine of its own while this one stamps, in the second
 		// the two share (connectionProbeTimeout, on the listener's clock). It is sent only for a
 		// target whose entry records consumer delivery, whose plugin subscribes its relay subject
-		// before it registers: a target with no entry is stopped with nobody asked, and an entry an
-		// older listener wrote without the field counts as connected while it holds that entry. A
-		// probed target whose probe passed but whose entry advertises no delivery mode is
-		// no_receiver: its plugin holds the relay subject, but nothing writes a message into its
-		// conversation now.
+		// before it registers: a target with no entry was probed above where its record stands, and
+		// is stopped with nobody asked where none does, and an entry an older listener wrote without
+		// the field counts as connected while it holds that entry. A probed target whose probe
+		// passed but whose entry advertises no delivery mode is no_receiver: its plugin holds the
+		// relay subject, but nothing writes a message into its conversation now.
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
 			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, logger) }()
 		} else {
-			connected <- hasEntry && !aliasTarget
+			connected <- (hasEntry && !aliasTarget) || running
 		}
-		stampSession := item.SourceSession
-		if aliasSource {
-			stampSession = senderSession
+		if !stamped {
+			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
 		}
-		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
 		}
-		switch {
-		case !<-connected:
+		unanswered := false
+		switch held := <-connected; {
+		case !held && hasEntry && !aliasTarget:
+			// The entry stands for a session that may only be stalled, so a probe that met no
+			// responders gives it no state, which every client reads as connected: connected_only
+			// does not refuse it, and no wake is owed for it.
+			state, unanswered = "", true
+		case !held:
 			state = sessionStateStopped
 		case probed && !aliasTarget && len(target.Capabilities) == 0:
 			state = sessionStateNoReceiver
@@ -1507,10 +1542,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			d.sendsToUnresponsive.Inc()
 		}
 		// A no_receiver answer names no recipient_state (listenerwire.SendResponse.RecipientState):
-		// the entry's age may read live, and no message reaches that session's conversation now.
+		// the entry's age may read live, and no message reaches that session's conversation now. A
+		// session the probe found running with no entry, and one whose entry stands while its probe
+		// met no responders, are named unresponsive whatever the registry's age of them says.
 		answered := recipientState
-		if state == sessionStateNoReceiver {
+		switch {
+		case state == sessionStateNoReceiver:
 			answered = ""
+		case running, unanswered:
+			answered = session.Unresponsive
 		}
 		record.accept(w, listenerwire.SendResponse{
 			Envelope:       item,
@@ -2413,13 +2453,15 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 // value is ignored rather than refused: a caller asking for something this build does not know
 // still gets the live sessions, which is what it would have got without the selector.
 //
-// include=unresponsive asks for the sessions that have stopped answering beside the live ones.
-// stopped, which only GET /v1/registry/<session_id> takes, asks for a session the registry holds
-// no entry for within the accepted states, and that the known-session store still knows, to be
-// answered 200 with that record (listenerwire.StoppedSessionInfo) rather than 404. Dispatch's
-// delivery asks for it and nothing else does, so an issue claim's holder, a role resolution and
-// the session list never see a stopped session; GET /v1/sessions ignores it, as it ignores every
-// value it does not know.
+// include=unresponsive asks for the sessions that have stopped answering beside the live ones,
+// and for those with no entry within the gone horizon whose plugin still answers the probe of
+// their relay subject (pluginAnswers). stopped, which only GET /v1/registry/<session_id> takes,
+// asks for a session the registry holds no entry for within the gone horizon, and that the
+// known-session store still knows, to be answered 200 with that record
+// (listenerwire.StoppedSessionInfo) rather than 404; it also accepts an entry past the live
+// window, as unresponsive does. Dispatch's delivery asks for it and nothing else does, so an issue
+// claim's holder, a role resolution and the session list never see a stopped session; GET
+// /v1/sessions ignores it, as it ignores every value it does not know.
 func includes(selector, value string) bool {
 	return slices.Contains(strings.Split(selector, ","), value)
 }
@@ -2450,26 +2492,29 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 // sessionsHandler answers GET /v1/sessions with listedSessions, enriching each row from the
 // interest copy and the role claims alone (listedSessionInfo). Each row carries the state its
 // last registration puts it in and that registration as last_seen. With include=unresponsive,
-// sessions that have stopped answering are listed too. An ids parameter selects only the named
-// sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none selects none. The
-// route refuses a repeated ids parameter with 400. Both listings apply the directory, title and
-// edge project filters. Each row's roles are those whose claims name the session; a claims view
-// that cannot answer is a read that did not answer and ends the request with the bus-unavailable
-// 503. While either copy cannot be served it answers the refilling 503 (writeListRefilling),
-// never a list that could be missing a live agent.
-// repositories is the edge listener's repository reader, nil on every other listener: at the edge
-// a row shows only the topics of the token's projects (edgeShownTopics). private is the listener's
-// copy of the private projects (listenerDeps.privateProjects), nil on an edge listener and in a
-// test's deps built without it, which holds no request.
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
+// sessions that have stopped answering are listed too, and so is each session with no entry
+// whose plugin answers the probe of its relay subject (listedWithoutEntry). An ids parameter
+// selects only the named sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none
+// selects none. The route refuses a repeated ids parameter with 400. Both listings apply the
+// directory, title and edge project filters. Each row's roles are those whose claims name the
+// session; a claims view that cannot answer is a read that did not answer and ends the request
+// with the bus-unavailable 503. While either copy cannot be served it answers the refilling 503
+// (writeListRefilling), never a list that could be missing a live agent. d's repositories is the
+// edge listener's repository reader, nil on every other listener: at the edge a row shows only the
+// topics of the token's projects (edgeShownTopics). d's privateProjects is the listener's copy of
+// the private projects, nil on an edge listener and in a test's deps built without it, which holds
+// no request.
+func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		registry, sessions := d.registry, d.sessions
 		query := r.URL.Query()
 		list := sessions.List
 		readRoles := registry.RolesBySession
+		withoutEntry := sessions.LastSeenIDs
 		if query.Has("ids") {
 			values := query["ids"]
 			if len(values) != 1 {
@@ -2485,9 +2530,11 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 				return sessions.ListByIDs(ids, include...)
 			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
+			withoutEntry = func() []string { return ids }
 		}
 		include := sessionsListing
-		if includes(query.Get("include"), string(session.Unresponsive)) {
+		unresponsive := includes(query.Get("include"), string(session.Unresponsive))
+		if unresponsive {
 			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
@@ -2516,7 +2563,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// nothing recorded while such a project exists, and no role or topic of such a project
 		// (privateHold); a row the hold cannot judge without a list makes the whole list the 503
 		// private_projects_unknown, for the same reason.
-		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
+		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -2551,8 +2598,98 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			}
 			result = append(result, info)
 		}
+		// A stopped session's record names no project the edge reads, so the edge lists none.
+		if unresponsive && scope == nil {
+			running, err := listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, dirFilter, titleFilter)
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
+			if len(running) > 0 {
+				result = append(result, running...)
+				slices.SortFunc(result, func(a, b listenerwire.SessionInfo) int { return cmp.Compare(a.SessionID, b.SessionID) })
+			}
+		}
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+// listedWithoutEntry is the rows GET /v1/sessions?include=unresponsive lists beside entries, the
+// rows it lists from the session copy, which both listings sort by id: each of ids that no row of
+// entries names, that the copy reads gone (session.SessionRegistry.Lookup: no entry within the
+// gone horizon) and that the known-session store holds a record of, whose plugin answers the
+// probe of its relay subject (pluginAnswers), as GET /v1/registry/<session_id> answers it:
+// unresponsive, with the record's title, capabilities and topics, last_seen as stoppedLastSeen
+// names it and the roles of held whose claims name it, and no machine, host or directory, which
+// the record holds none of. Each passes the list's directory and title filters on its record, and
+// the private rule (privateHold.hidesStopped), before it is probed, and the probes run at once,
+// each within its own bound (connectionProbeTimeout), so the list waits for one probe at most. A
+// decision of the private rule it could not make is its error, which writePrivateHoldError
+// answers.
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, dir, title string) ([]listenerwire.SessionInfo, error) {
+	if dir != "" {
+		return nil, nil
+	}
+	type candidate struct {
+		id     string
+		entry  session.SessionEntry
+		record session.KnownSession
+	}
+	candidates := make([]candidate, 0, len(ids))
+	for _, id := range ids {
+		if _, listed := slices.BinarySearchFunc(entries, id, func(row session.ListEntry, id string) int { return cmp.Compare(row.SessionID, id) }); listed {
+			continue
+		}
+		entry, state := d.sessions.Lookup(id)
+		if state != session.Gone {
+			continue
+		}
+		record, recorded := d.known.Get(id)
+		if !recorded || !strings.Contains(record.Title, title) {
+			continue
+		}
+		hidden, err := hold.hidesStopped(d.known, id, entry, false)
+		if err != nil {
+			return nil, err
+		}
+		if !hidden {
+			candidates = append(candidates, candidate{id: id, entry: entry, record: record})
+		}
+	}
+	answered := make([]bool, len(candidates))
+	var probes sync.WaitGroup
+	for i, each := range candidates {
+		probes.Go(func() { answered[i] = pluginAnswers(ctx, d.clk(), d.client, each.id) })
+	}
+	probes.Wait()
+	rows := make([]listenerwire.SessionInfo, 0, len(candidates))
+	for i, each := range candidates {
+		if !answered[i] {
+			continue
+		}
+		claimed := held[each.id]
+		if claimed == nil {
+			claimed = []string{}
+		}
+		roles, err := hold.roles(claimed)
+		if err != nil {
+			return nil, err
+		}
+		topics, err := hold.topics(each.id, each.record.Topics)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, listenerwire.SessionInfo{
+			SessionID:    each.id,
+			State:        session.Unresponsive,
+			Title:        each.record.Title,
+			Capabilities: append([]string{}, each.record.Capabilities...),
+			Topics:       append([]string{}, topics...),
+			Roles:        roles,
+			LastSeen:     stoppedLastSeen(d.sessions, each.id, each.entry, each.record),
+		})
+	}
+	return rows, nil
 }
 
 // sessionRegistrationView is the one value the view selector of GET /v1/registry/<session_id>
@@ -2698,7 +2835,8 @@ func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID
 //
 // A session past the live window is answered 404 as it always was, with the state its record puts
 // it in and that record's last registration added (listenerwire.NoLiveSessionRefusal), unless the
-// caller asks for it with include=unresponsive, which answers it 200 with state "unresponsive".
+// caller asks for it with include=unresponsive or include=stopped, which answers it 200 with state
+// "unresponsive".
 // The 404's wording is load-bearing: Dispatch classifies a delivery failure on the "no live
 // session " prefix, as the send route's own 404 writes it, so the two new fields go beside that
 // error and an older Dispatch reading only the prefix is unaffected. The 404 carries handoff
@@ -2721,13 +2859,16 @@ func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID
 // and answers; any other value of view is refused 400 naming the selector, and no view at all is
 // this route's own answer, unchanged in every respect.
 //
-// With stopped in the include list (includes), and only then, the route answers one more
-// kind of session: one it would otherwise answer 404 that the known-session store holds a record
-// of is answered 200 with listenerwire.StoppedSessionInfo, state "stopped", while a session whose
-// entry the list accepts answers its ordinary listenerwire.SessionInfo. The record is read from
-// memory alone, and only when stopped is asked for. Without stopped in the list the route answers
-// that session 404, which is what the Agents page, issue_claim.go's holder liveness and every
-// other reader of it read; GET /v1/sessions never lists a stopped session whatever it is asked.
+// With unresponsive or stopped in the include list (includes) the route answers one more kind of
+// session: one with no entry within the gone horizon that the known-session store holds a record
+// of is answered 200 with listenerwire.StoppedSessionInfo, built from that record and read from
+// memory, with state "unresponsive" where a plugin of it answers the probe of its relay subject
+// (pluginAnswers) and, with stopped in the list, state "stopped" where the probe meets silence or
+// no responders, or fails; with unresponsive alone such a session is otherwise the 404. stopped
+// accepts an entry past the live window as unresponsive does, so a session whose entry stands
+// answers its ordinary listenerwire.SessionInfo, judged by its age with no probe, and is never
+// stopped. Without either in the list the route probes nothing and answers such a session 404.
+// The edge and the private rule hide a session before any probe, as they hide every other.
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -2757,8 +2898,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "view must be "+sessionRegistrationView, "view")
 			return
 		}
+		include := query.Get("include")
+		asked := includes(include, string(session.Unresponsive)) || includes(include, sessionStateStopped)
 		accept := sessionIsLive
-		if includes(query.Get("include"), string(session.Unresponsive)) {
+		if asked {
 			accept = notGone
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
@@ -2787,8 +2930,15 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					return
 				}
 			}
-			if scope == nil && includes(query.Get("include"), sessionStateStopped) {
-				if known, recorded := d.known.Get(sessionID); recorded {
+			if known, recorded := d.known.Get(sessionID); scope == nil && asked && recorded {
+				answer := ""
+				switch {
+				case pluginAnswers(ctx, d.clk(), d.client, sessionID):
+					answer = string(session.Unresponsive)
+				case includes(include, sessionStateStopped):
+					answer = sessionStateStopped
+				}
+				if answer != "" {
 					topics, err := hold.topics(sessionID, known.Topics)
 					if err != nil {
 						writePrivateHoldError(w, err)
@@ -2796,7 +2946,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					}
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
-						State:        sessionStateStopped,
+						State:        answer,
 						LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
 						Title:        known.Title,
 						Capabilities: append([]string{}, known.Capabilities...),
@@ -5475,7 +5625,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger, d.checkCounters, d.privateProjects, d.known))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects))
+	v1.Handle("/v1/sessions", sessionsHandler(d))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))

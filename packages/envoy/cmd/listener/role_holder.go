@@ -196,13 +196,14 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 // A caller that may act on a session which merely stopped answering passes notGone: the send
 // route, whose message is stored for such a session; the agent delivery path; both reapers
 // (sessionMayBeLive); the Legion hand-off's read of the agent's session
-// (legionHandoff.handOffToLegion); and GET /v1/registry/<id> asked with include=unresponsive. The
-// three that may act only on a session answering now pass sessionIsLive: that same lookup asked
-// without include, a soft claim weighing the holder it found (roleSupersessionVerdict), and a
-// pass of a handover record weighing the session the claimant replaced (sessionLiveNow). A
-// role-holder resolution reads its holder through a roles.SessionLookup of this file
-// (roleHolderSessions, cachedThenLeaderHolderSessions, leaderHolderSessions) instead, which asks
-// the same reads in the order its freshness needs and leaves the judgement to internal/roles.
+// (legionHandoff.handOffToLegion); and GET /v1/registry/<id> asked with include=unresponsive or
+// include=stopped. The three that may act only on a session answering now pass sessionIsLive:
+// that same lookup asked without either, a soft claim weighing the holder it found
+// (roleSupersessionVerdict), and a pass of a handover record weighing the session the claimant
+// replaced (sessionLiveNow). A role-holder resolution reads its holder through a
+// roles.SessionLookup of this file (roleHolderSessions, cachedThenLeaderHolderSessions,
+// leaderHolderSessions) instead, which asks the same reads in the order its freshness needs and
+// leaves the judgement to internal/roles.
 // The claim route's read of its claimant turns on no state, so it does not read through here: it
 // takes the claimant's record in any state while the bucket would still hold it (roleSetHandler).
 //
@@ -490,20 +491,21 @@ func (e *holderSessionUnread) Unwrap() error { return e.err }
 
 // notGone is the state test of every caller that may act on a session that stopped answering as
 // it acts on one that answers: a session-addressed send, an agent delivery, both reapers
-// (sessionMayBeLive) and a session lookup asked for the unresponsive ones
-// (include=unresponsive). A session within the gone horizon of its last registration is
-// unresponsive, not dead: it keeps its claims, its messages are stored for it, and no
-// replacement is started for it, so only session.Gone is an absence these callers may act on.
+// (sessionMayBeLive) and a session lookup asked for the unresponsive or the stopped ones
+// (include=unresponsive, include=stopped). A session within the gone horizon of its last
+// registration is unresponsive, not dead: it keeps its claims, its messages are stored for it, and
+// no replacement is started for it, so only session.Gone is an absence these callers may act on.
 func notGone(state session.State) bool { return state != session.Gone }
 
 // sessionIsLive is the state test of the decisions that may act only on a session that is
 // answering now, because each of them waits for that session to answer or moves its role: a soft
 // claim weighing the holder it found and the predecessor it was given (roleSupersessionVerdict);
 // a role send's test of whether its first resolution's holder still needs resolving again
-// (sendToRole); and GET /v1/registry/<id> asked without include=unresponsive, which answers for
-// the live sessions alone. A role-holder resolution asks the same question of its holder, and
-// asks it of internal/roles, which reads the holder's state itself (roles.ResolveHolder):
-// what says a role reached its holder is the stream's acknowledgement that it stored the forward
+// (sendToRole); and GET /v1/registry/<id> asked with neither include=unresponsive nor
+// include=stopped, which answers for the live sessions alone. A role-holder resolution asks the
+// same question of its holder, and asks it of internal/roles, which reads the holder's state
+// itself (roles.ResolveHolder): what says a role reached its holder is the stream's
+// acknowledgement that it stored the forward
 // on that holder's agent subject, which the holder reads from its session consumer
 // (forwardAndWait), so a role whose holder stopped answering is forwarded nothing. Its message is
 // kept on the role's kept lane instead, for the next session that holds the role live within the

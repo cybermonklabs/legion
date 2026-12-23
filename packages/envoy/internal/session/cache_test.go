@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -185,7 +186,7 @@ func TestGet_ValidReturnsEntry(t *testing.T) {
 
 // The registry reads a clock the test holds (heldClock), so the record a session leaves is within
 // its retention until the test moves the clock past it, however long the machine takes between
-// two lines.
+// two lines. LastSeenIDs lists exactly the sessions LastSeen answers a heartbeat for.
 func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const ttl = 200 * time.Millisecond
@@ -199,8 +200,11 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	if got := r.LastSeen("ses_lapsed"); got != 0 {
 		t.Fatalf("LastSeen(ses_lapsed) = %d, want 0 for an expired record", got)
 	}
+	if ids := r.LastSeenIDs(); len(ids) != 0 {
+		t.Fatalf("LastSeenIDs() = %v, want none for an expired record", ids)
+	}
 	if !lastSeenHeld(r, "ses_lapsed") {
-		t.Fatal("LastSeen removed a record: a read must change nothing")
+		t.Fatal("LastSeen or LastSeenIDs removed a record: a read must change nothing")
 	}
 
 	// A record the registry writes when a session leaves leaves lastSeen at its own deadline, one
@@ -211,10 +215,16 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	if got := r.LastSeen("ses_gone"); got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
 	}
+	if ids := r.LastSeenIDs(); !slices.Equal(ids, []string{"ses_gone"}) {
+		t.Fatalf("LastSeenIDs() = %v, want [ses_gone]", ids)
+	}
 	clock.advance(2 * ttl)
 	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_gone") })
 	if got := r.LastSeen("ses_gone"); got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
+	}
+	if ids := r.LastSeenIDs(); len(ids) != 0 {
+		t.Fatalf("LastSeenIDs() after the deadline = %v, want none", ids)
 	}
 }
 
@@ -242,6 +252,9 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if got := r.LastSeen("ses_lapsed"); got == 0 {
 		t.Fatal("last seen timestamp was lost before its retention TTL")
 	}
+	if ids := r.LastSeenIDs(); !slices.Equal(ids, []string{"ses_lapsed"}) {
+		t.Fatalf("LastSeenIDs() = %v, want [ses_lapsed]", ids)
+	}
 
 	hold(t, r, map[string]cachedSession{
 		"ses_lapsed": {entry: SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(time.Minute)},
@@ -251,6 +264,9 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	}
 	if got := r.LastSeen("ses_lapsed"); got != 0 {
 		t.Fatalf("last seen = %d after re-registration, want removed diagnostic", got)
+	}
+	if ids := r.LastSeenIDs(); len(ids) != 0 {
+		t.Fatalf("LastSeenIDs() after re-registration = %v, want none", ids)
 	}
 }
 

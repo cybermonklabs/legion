@@ -105,7 +105,7 @@ func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *t
 	t.Parallel()
 	d, sessionClock := stalledSessionsRig(t)
 	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
-	sessions := sessionsHandler(d.registry, d.sessions, nil, nil)
+	sessions := sessionsHandler(&listenerDeps{registry: d.registry, sessions: d.sessions})
 	const seed = 8474
 	t.Logf("filtered query seed: PCG(%d, 12)", seed)
 	// A session write and a raw bucket write are setup for the property, not tests of the JetStream

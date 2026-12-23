@@ -2087,6 +2087,35 @@ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.lastSeenLocked(sessionID, now)
+}
+
+// LastSeenIDs lists, sorted, every session LastSeen answers a final heartbeat for: each whose row
+// left the cache within the retention, and each row past its deadline that the cache still holds.
+// GET /v1/sessions?include=unresponsive reads it for the sessions that left the registry and may
+// still run (cmd/listener's listedWithoutEntry). It takes only the shared lock and changes
+// nothing.
+func (r *SessionRegistry) LastSeenIDs() []string {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.lastSeen))
+	for id := range r.lastSeen {
+		if r.lastSeenLocked(id, now) != 0 {
+			ids = append(ids, id)
+		}
+	}
+	for id, cs := range r.cache.All() {
+		if _, kept := r.lastSeen[id]; !kept && cs.expired(now) && r.lastSeenLocked(id, now) != 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// lastSeenLocked is LastSeen's answer for sessionID at now. Callers hold r.mu.
+func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) int64 {
 	if cs, ok := r.cache.Get(sessionID); ok {
 		if !cs.expired(now) {
 			return 0

@@ -205,13 +205,16 @@ const includeUnresponsiveAndStopped = includeUnresponsive + "," + StateStopped
 
 // SendStateConnected and SendStateStopped are two of the three values a send's answer puts in
 // `state` (cmd/listener, sendHandler), beside the recipient_state the registry's age gives.
-// Connected means the session's relay subscriber answered the listener's probe or kept silent;
-// stopped means no subscriber holds the session, or the listener knows it only by its record, so
-// the message is stored for the session's own consumer and reaches it when it runs again. The
+// Connected means the relay subscriber of a session whose entry stands answered the listener's
+// probe or kept silent, or that a plugin of a session the listener knows only by its record
+// answered it, which the answer names unresponsive; stopped means the listener knows the session
+// only by its record and the probe met silence or no responders, so the message is stored for
+// the session's own consumer and reaches it when it runs again. A session whose entry stands and
+// whose probe met no responders gets no state at all, beside recipient_state unresponsive. The
 // third, no_receiver, means the probe passed but the session advertises no delivery mode, as a
 // Claude Code terminal does while no mod is connected to it; that answer names no
 // recipient_state. Only a send whose payload names no delivery mode can get it, and Dispatch
-// reads it as it reads connected: only stopped is queued.
+// reads it, and no state, as it reads connected: only stopped is queued.
 const (
 	SendStateConnected = "connected"
 	SendStateStopped   = "stopped"
@@ -230,7 +233,8 @@ type Session struct {
 	// Host is where the session process actually runs, as the client reported it
 	// (envoy-client's machineID()); MachineID is always the registering listener's own
 	// machine and keeps its routing meaning. The listener falls back to MachineID when a
-	// session's plugin predates this field, so Host is never empty here.
+	// session's plugin predates this field, so Host is empty only for a session the listener
+	// answered from its known-session record, which records neither (sessionOf).
 	Host string `json:"host"`
 	// MachineLabel is the listener's listenerwire.SessionInfo.MachineLabel. Empty, and no key of an
 	// agents row, for a session that names none and on a role lookup's answer, which carries none.
@@ -271,9 +275,11 @@ func (s *Session) normalize(sessionID string) {
 }
 
 // sessionOf is Dispatch's reading of a session the listener answered with info (normalize fills
-// in what it left out). A stopped session's answer (listenerwire.StoppedSessionInfo) carries its
-// fields under the same names, so it reads here too, with no Dir, MachineID, Host, TmuxPlace or
-// Roles.
+// in what it left out). A session the listener answers from its known-session record - the
+// registry read's listenerwire.StoppedSessionInfo, stopped or unresponsive, and a list row of a
+// session with no entry whose plugin answered the listener's probe, unresponsive - carries its
+// fields under the same names, so it reads here too, with no Dir, MachineID, Host or TmuxPlace,
+// and with no Roles on the registry read's answer.
 func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	session := Session{
 		SessionID:    info.SessionID,
@@ -334,10 +340,12 @@ type SendInput struct {
 // State is what the target was when the listener stored the message: SendStateConnected,
 // SendStateStopped, or the listener's no_receiver for a running session that advertises no
 // delivery mode. A listener that predates the field answers none, which reads as a connected
-// target. A send for a role that the listener kept on the role's kept lane, because the role's
-// claim named another session than the target when the send arrived, answers no State, and
-// EnvelopeID names the copy the lane holds: the message reaches the session that holds the role,
-// live, through the lane's walk, and the delivery records it sent like any other.
+// target, and so does a send to a session whose entry stands and whose probe met no responders,
+// which the listener names unresponsive and never stopped. A send for a role that the listener
+// kept on the role's kept lane, because the role's claim named another session than the target
+// when the send arrived, answers no State, and EnvelopeID names the copy the lane holds: the
+// message reaches the session that holds the role, live, through the lane's walk, and the
+// delivery records it sent like any other.
 type SendResult struct {
 	EnvelopeID string
 	Recipient  string
@@ -1021,8 +1029,10 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 // that session has ended. A caller asks here rather than scanning Sessions, because that list
 // is answered from the listener's in-memory cache alone: a session whose cache entry is still
 // being refilled is absent from the list while its record is there to be read, and a missing
-// row cannot tell the two apart. A session the listener knows only by its known-session record,
-// one that is not running, is ErrNotFound here (SessionIncludingStopped reads it). Every other
+// row cannot tell the two apart. A session the listener knows only by its known-session record is
+// ErrNotFound here (SessionIncludingStopped reads it), unless a plugin of it answers the
+// listener's probe of its relay subject: such a session runs, and comes back StateUnresponsive,
+// built from that record as sessionOf reads it, so an issue claim it holds stays held. Every other
 // status, a body that does not decode and a transport failure alike are ErrUnavailable carrying
 // the listener's own reason, so a read the message bus did not answer reads as "ask again", never
 // as "that session is gone"; only a transport failure and a listener outage (listenerwire.Outage:
@@ -1034,10 +1044,11 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 
 // SessionIncludingStopped is Session widened by one answer: a session the listener's registry
 // holds no entry for, or one past its gone horizon, whose known-session record it still holds
-// comes back as that record, with State StateStopped and the Title, Capabilities and LastSeen
-// it holds, rather than as ErrNotFound. It carries no Dir, MachineID, Host, TmuxPlace or Roles:
-// the record holds none, and a session that is not running has no address to be reached at, so
-// a caller that needs one of those needs a running session.
+// comes back as that record, with State StateStopped where the listener's probe of its relay
+// subject met silence or no responders, and StateUnresponsive where a plugin of it answered, and
+// the Title, Capabilities and LastSeen the record holds, rather than as ErrNotFound. It carries no
+// Dir, MachineID, Host, TmuxPlace or Roles: the record holds none, so a caller that needs one of
+// those needs a session whose entry stands.
 //
 // A delivery reads this one, and nothing else does. The listener takes a message for a stopped
 // session it knows, stores it for the session's own consumer and hands it over when that session
