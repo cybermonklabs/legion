@@ -174,6 +174,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MIGRATE_STEP":                        {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                         {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                              {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
+	"DISPATCH_FORCE_START_OWNER":                   {"invalid-secret", nil},
 	"DISPATCH_VERDICT_APP_ID":                      {"invalid-secret", nil},
 	"DISPATCH_GITHUB_API_BASE":                     {"https://user:secret@github.example", nil},
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"https://example.com/invalid-secret", nil},

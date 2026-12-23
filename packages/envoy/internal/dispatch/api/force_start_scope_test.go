@@ -569,6 +569,12 @@ func TestAForceStartScopeSurvivesAMixedBuild(t *testing.T) {
 	if slices.Contains(oldScopes, model.ScopePerson) || readOnly {
 		t.Fatalf("previous build read person in place of force-start: %v readOnly=%v", oldScopes, readOnly)
 	}
+	// The previous build's seven-column row predates expiry and project restrictions.
+	scanPreviousToken := func(row interface{ Scan(...any) error }) (model.AgentToken, error) {
+		var token model.AgentToken
+		err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt)
+		return token, err
+	}
 	// The same release's agentTokensOf read. The grant is intentionally invisible to it.
 	rows, err := database.Pool.Query(ctx, `
 		select id::text, name, prefix, scopes, created_at, last_used_at, revoked_at
@@ -584,7 +590,7 @@ func TestAForceStartScopeSurvivesAMixedBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	for rows.Next() {
-		listed, err := scanAgentToken(rows)
+		listed, err := scanPreviousToken(rows)
 		if err != nil {
 			rows.Close()
 			t.Fatal(err)
@@ -599,7 +605,7 @@ func TestAForceStartScopeSurvivesAMixedBuild(t *testing.T) {
 	rows.Close()
 	// The pinned build's updateAgentTokenScopesFrom, byte-for-byte SQL and whole-array rewrite.
 	var rewritten model.AgentToken
-	rewritten, err = scanAgentToken(database.Pool.QueryRow(ctx, `
+	rewritten, err = scanPreviousToken(database.Pool.QueryRow(ctx, `
 		update agent_tokens
 		set scopes = $3
 		where id = $1 and owner = $2
