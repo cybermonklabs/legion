@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -78,8 +79,9 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 }
 
 // errFanOutMoved is a fan-out transaction finding, under the deploy's row lock, that the oldest
-// deploy owing events, or its cursor, is not the one its batch was read from.
-var errFanOutMoved = errors.New("the deploy the fan-out batch was read from moved before its transaction locked it")
+// deploy owing events, or its cursor, is not the one its batch was read from, or, under its issues'
+// owner locks, that an issue now owed the deploy is not one of those its batch holds.
+var errFanOutMoved = errors.New("the deploy or the issues the fan-out batch was read from moved before its transaction locked them")
 
 // fanOutRead is one fan-out batch as read before its transaction: the oldest deploy that owes
 // events, its cursor, and the issues after that cursor (liveCheckIssues).
@@ -121,9 +123,11 @@ func readFanOutBatch(ctx context.Context, pool *store.Pool) (fanOutRead, bool, e
 
 // fanOutBatchHolding is fanOutBatch's transaction, which holds the owner locks of batch's issues
 // before it begins (store.Pool.BeginHolding, in owner_lock's order), takes the row of the oldest
-// deploy owing events, and announces batch's deploy on batch's issues where that row is batch's
-// deploy at batch's cursor, its own LockOwners granted at once; otherwise it answers
-// errFanOutMoved, having locked no issue, or no work where no deploy owes events.
+// deploy owing events, and where that row is batch's deploy at batch's cursor reads the issues owed
+// it again (liveCheckIssues) once its own LockOwners of batch's issues is granted, since an issue
+// can close, or its result be retracted, while the hold waits. It announces the deploy on those
+// issues alone; where one of them is not among batch's issues, or the row is not batch's deploy at
+// batch's cursor, it answers errFanOutMoved, and no work where no deploy owes events.
 func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Broker, batch fanOutRead) (appended int, worked bool, err error) {
 	hold := make([]store.Owner, len(batch.issues))
 	for index, issue := range batch.issues {
@@ -145,16 +149,28 @@ func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Br
 	if deploy.ID != batch.deploy.ID || !sameText(cursor, batch.cursor) {
 		return 0, false, errFanOutMoved
 	}
-	issues := batch.issues
-	owners := make([]model.Event, len(issues))
-	for index := range issues {
-		owners[index].IssueKey = &issues[index]
+	held := batch.issues
+	owners := make([]model.Event, len(held))
+	for index := range held {
+		owners[index].IssueKey = &held[index]
 	}
 	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
 		return 0, false, err
 	}
-	recorded := make([]model.Event, 0, len(owners))
-	for _, owner := range owners {
+	after := ""
+	if cursor != nil {
+		after = *cursor
+	}
+	issues, err := liveCheckIssues(ctx, tx, deploy.Repo, deploy.Program, after, DeployFanOutBatch)
+	if err != nil {
+		return 0, false, err
+	}
+	if slices.ContainsFunc(issues, func(issue string) bool { return !slices.Contains(held, issue) }) {
+		return 0, false, errFanOutMoved
+	}
+	recorded := make([]model.Event, 0, len(issues))
+	for index := range issues {
+		owner := model.Event{IssueKey: &issues[index]}
 		owner.Type, owner.Actor = "deploy.recorded", deploy.RecordedBy
 		owner.Payload = struct {
 			Repo       string    `json:"repo"`

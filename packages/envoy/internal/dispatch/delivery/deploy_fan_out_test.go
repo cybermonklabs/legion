@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
@@ -170,8 +171,54 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	if appended, err := FanOutDeploys(ctx, traced, events.NewBroker()); err != nil || appended != issues {
 		t.Fatalf("the fan-out appended %d events, %v: want %d", appended, err, issues)
 	}
-	if resolutions := log.count("repo_chain"); resolutions != 2 {
-		t.Fatalf("the fan-out resolved repositories in %d statements for %d issues, want 2: one for each batch", resolutions, issues)
+	if resolutions := log.count("repo_chain"); resolutions != 4 {
+		t.Fatalf("the fan-out resolved repositories in %d statements for %d issues, want 4: for each batch, one read before its hold and one under it", resolutions, issues)
+	}
+}
+
+// An issue whose close commits while the fan-out waits for its owner gets no deploy.recorded, and
+// the batch's other issues each get theirs: the fan-out reads the issues the deploy is owed again
+// once it holds their owners. The close is made under the issue's owner before the fan-out reads
+// its batch, and commits once the fan-out queues behind that owner. Control: the fan-out that
+// announces the deploy on the issues it read before its hold (the closed issue holds the event;
+// fails).
+func TestAnIssueClosedWhileTheFanOutWaitsForItGetsNoDeploy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := []string{seedLiveCheck(t, ctx, pool, 1000, ""), seedLiveCheck(t, ctx, pool, 1001, ""), seedLiveCheck(t, ctx, pool, 1002, "")}
+	closing := issues[1]
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+		t.Fatal(err)
+	}
+	closer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closer.Rollback(context.Background()) }()
+	if err := store.LockOwner(ctx, closer, store.IssueOwner(closing)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closer.Exec(ctx, `update issues set closed_at = now(), status = 'done' where key = $1`, closing); err != nil {
+		t.Fatal(err)
+	}
+	var appended int
+	answered := make(chan error, 1)
+	go func() {
+		var err error
+		appended, err = FanOutDeploys(context.Background(), pool, events.NewBroker())
+		answered <- err
+	}()
+	storetest.WaitForLockWaiters(t, closer, 1)
+	if err := closer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the fan-out once the close committed", answered); err != nil {
+		t.Fatalf("the fan-out: %v", err)
+	}
+	got := deployEventsOf(t, ctx, pool)
+	if got[closing] != 0 || got[issues[0]] != 1 || got[issues[2]] != 1 || appended != 2 {
+		t.Errorf("the fan-out appended %d events: %s holds %d, %s %d and the closed %s %d; want one on each open issue and none on the closed one",
+			appended, issues[0], got[issues[0]], issues[2], got[issues[2]], closing, got[closing])
 	}
 }
 
