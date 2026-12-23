@@ -5387,10 +5387,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
 			continue
 		}
-		// A retired claim was stopped on purpose, and starting the phase again here would hand back,
-		// a second later, the worker that stop ended. The ways back are the workflow's own starts of
-		// that role, which this skip touches none of. The issue keeps its admission slot with no
-		// worker in it until one of those starts or a person moves the issue.
+		// A retired claim waits for a start of its role, which this skip leaves to the workflow's
+		// own starts: where a stop retired it, starting the phase again here would hand back, a
+		// second later, the worker that stop ended. The issue keeps its admission slot with no worker
+		// in it until one of those starts or a person moves the issue.
 		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
 			continue
 		}

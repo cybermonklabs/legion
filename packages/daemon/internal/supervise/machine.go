@@ -8396,8 +8396,9 @@ func (m *Machine) forgetSend() {
 // (repair); PutDelivery is an upsert of one row; RetireDelivery treats ErrNoSuchDelivery after a
 // landed first try as a completed delete, while owing any later claim write; MarkDeliveryRan sets
 // a mark the first try may have set, and folds a copy whose second fold changes nothing;
-// HoldSessions inserts on conflict do nothing. A new caller of write must
-// have such a reason too. The one bounded write that has none is the exception to the retry and
+// HoldSessions inserts on conflict do nothing; StampStop is fenced on a mark of 0, so a second try
+// stamps nothing. A new caller of write must have such a reason too. The one bounded write that
+// has none is the exception to the retry and
 // does not come here: ReleaseHolds answers the names it freed, so ReleaseNames makes it once under
 // bounded. A second cut is owed as every write the database did not take is (claimWriteFailed,
 // repair). Any other failure is answered at once and is not made

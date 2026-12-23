@@ -4371,10 +4371,12 @@ func stopRetired(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.current().HeldAgainst(by); err != nil {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
-	writing, cancel := m.bounded(ctx)
-	defer cancel()
-	stamped, err := m.deps.Store.StampStop(writing, m.claim.Token)
-	if err != nil {
+	var stamped bool
+	if err := m.write(ctx, func(ctx context.Context) error {
+		var err error
+		stamped, err = m.deps.Store.StampStop(ctx, m.claim.Token)
+		return err
+	}); err != nil {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
 	if stamped {
