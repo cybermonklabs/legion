@@ -1712,18 +1712,6 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editArtifactInput, body []byte) {
-	prelock := func(ctx context.Context) {
-		artifact, err := s.loadArtifactForRequest(ctx, s.deps.Store.Pool, r)
-		if err == nil && artifact.Kind == "doc" {
-			s.deps.Docs.SpellEditBeforeLock(ctx, artifact.ID, input.Ops, input.Precondition)
-		}
-	}
-	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
-		s.applyEditsInTry(w, r, input, body)
-	})
-}
-
-func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input editArtifactInput, body []byte) {
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1733,8 +1721,7 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 	if !ok {
 		return
 	}
-	personScoped := s.personScoped(r, actor)
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1750,6 +1737,7 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 	}
 	release := func() {}
 	if input.Precondition != nil {
+		// Reading the live document can wait behind a writer, so admission after spelling would leave that wait uncounted.
 		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1758,6 +1746,16 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
+	prelock := func(ctx context.Context) {
+		s.deps.Docs.SpellEditBeforeLock(ctx, artifact.ID, input.Ops, input.Precondition)
+	}
+	s.spellingTries(w, r, prelock, func(w http.ResponseWriter, r *http.Request) {
+		s.applyEditsInTry(w, r, input, actor, artifact, release)
+	})
+}
+
+func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor, artifact model.Artifact, release func()) {
+	personScoped := s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1770,8 +1768,17 @@ func (s *server) applyEditsInTry(w http.ResponseWriter, r *http.Request, input e
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
+	artifact, err = loadLiveArtifactRowByID(r.Context(), tx, artifact.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if artifact.Kind != "doc" {
+		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		return
+	}
+	if artifact.Retired {
+		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, artifact.Name))
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
