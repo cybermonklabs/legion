@@ -92,12 +92,12 @@ func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings 
 
 // A task in another order than today's moves back by its own order, so a hook's `moves` names a
 // move between any two different workflow phases: testing-reviewing, the move back of a task whose
-// review comes before its test, loads. A step of a role the deployment or an issue's plan defines
-// runs as step, so a move into or out of step loads, and so does step-step, the move back from one
-// such step to another. A step that runs again at its own place returns to itself, so
-// testing-testing, reviewing-reviewing and implementing-implementing load too; any other phase
-// paired with itself is refused, since it is no move, by its place in the list, as every word that
-// is no move is. The twin: a move back of today's line still loads.
+// review comes before its test, loads. A step of a role an issue's plan defines runs as step, so a
+// move into or out of step loads, and so does step-step, the move back from one such step to
+// another. A step that runs again at its own place returns to itself, so testing-testing,
+// reviewing-reviewing and implementing-implementing load too; any other phase paired with itself
+// is refused, since it is no move, by its place in the list, as every word that is no move is. The
+// twin: a move back of today's line still loads.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step",
 		"testing-testing", "reviewing-reviewing", "implementing-implementing"} {
@@ -122,7 +122,8 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 // accepting, since every tester, reviewer and acceptance step comes after the implementer's. These
 // 16 and the reason each refusal names are written out here, not read from the code under test.
 // The twin: each of the other 44 pairs of MovePairs loads, a move back of today's line, one of
-// another order, one of a step of a role the deployment defines and a step's return to itself alike.
+// another order, one of a step of a role an issue's plan defines and a step's return to itself
+// alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",

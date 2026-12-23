@@ -50,8 +50,8 @@ const reviewOperatorRetrySuffix = " Reason: the operator retried this phase's wo
 // sentence once. An operator's retry appends its reason after the stored text.
 //
 // A task of any other of Legion's roles names no commit
-// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A review step of a role of the
-// deployment or of the plan names its commit alone (namingTheReviewRound).
+// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A plan-defined review step
+// names its commit alone.
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"

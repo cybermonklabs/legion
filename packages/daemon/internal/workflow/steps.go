@@ -835,10 +835,10 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a move whose task stops at a
 // step of a lost role, stopLostRole), and the handoff record handoff names when its role is the
 // role whose step the move of w's task out of from ends (Walk.endingRole): at step the role the
-// step at the task's place names, a role the deployment or the plan defines, and elsewhere the
-// role of from's phase. Its callers name it for the step they found the issue in, on the walk as
-// it stood before the move wrote it: nameMoveEnd, and transition for the stop it hands
-// stopLostRole. So from runs a step, and a completion of no role names no report.
+// step at the task's place names, a role the issue's plan defines, and elsewhere the role of
+// from's phase. Its callers name it for the step they found the issue in, on the walk as it stood
+// before the move wrote it: nameMoveEnd, and transition for the stop it hands stopLostRole. So
+// from runs a step, and a completion of no role names no report.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
@@ -930,8 +930,8 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // workflow core (a promotion's start of its phase worker, StartPromotedWorker's hand-off) gets no
 // run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
-// ended as over by the settle before that start and leave the start two runs (the copy's
-// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
+// ended as over by the settle before that start, giving the start two runs. The core's start
+// opens the step at the task's place alone, so a later
 // step of a join the task stands at still starts here, as the run of a step no core start opens.
 // Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
 // that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that

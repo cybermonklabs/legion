@@ -153,7 +153,7 @@ func cwVerdict(trigger TriggerKind) string {
 // completion, a review, or a worker's or the architect's move back — and the parent waits in
 // awaiting_children holding that start, with no worker started and the one awaiting-children
 // notice in place of the phase-finished the start would have sent. The rule holds step too, the
-// phase of a role the deployment defines. Today's line has no step, so the table this test walks
+// phase of a role the issue's plan defines. Today's line has no step, so the table this test walks
 // holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
 // TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
@@ -776,11 +776,10 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	}
 }
 
-// Two roles the deployment defines (deploymentEngine's checker and linter) share the same
-// displayed phase. The operator names the current linter claim. An open child holds the retry of
-// the linter's step, as it holds any retried start, whether only the earlier checker entered or
-// the linter itself did: the issue waits in awaiting_children holding step for task a, and no
-// linter is started.
+// Two roles the plan defines (planRolesOf) share the same displayed phase. The operator names the
+// current linter claim. An open child holds the retry of the linter's step, as it holds any retried
+// start, whether only the earlier checker entered or the linter itself did: the issue waits in
+// awaiting_children holding step for task a, and no linter is started.
 func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -793,7 +792,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskRunning, place: stepPlace(2)})

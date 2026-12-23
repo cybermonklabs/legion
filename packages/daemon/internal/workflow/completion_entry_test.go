@@ -225,7 +225,7 @@ func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *tes
 	}
 }
 
-// The checker, a role of the deployment, runs as step, which ends with no handoff record: its
+// The checker, a role of the issue's plan, runs as step, which ends with no handoff record: its
 // completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
 // commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
 // step 2. The control completes the entry that stands, starting merging with the retro beside it.
@@ -242,7 +242,7 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {

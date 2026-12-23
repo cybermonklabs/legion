@@ -83,13 +83,10 @@ import (
 // phase's resume task, so its ready writes no second start (readyWorkerTask); a claim behind its
 // entry gets that entry's work, the role of an open look that look, and any other claim no task.
 //
-// The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
-// that still has to run a step no role may start, of a role neither the deployment nor the plan in
-// force defines or of a role the plan defines on a model the deployment no longer lists
-// (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. Boot then retries refused
-// starts whose role or model the deployment restores (handBackRefusedStarts). A start that
-// stopLostRoles stopped does not resume. The owners' read
+// The sweep first closes lingering trees. A task that still needs an unlisted model then stops
+// where it can (stopLostRoles). If the deployment lists a previously unavailable model, the boot
+// tries the refused start on its original obligation (handBackRefusedStarts). A task already
+// stopped is not restarted. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -141,13 +138,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	return intake.Result{}, nil
 }
 
-// handBackRefusedStarts has the workflow core start again each start of a step of the project's
-// issues in the workflow that the engine refused because the deployment no longer defined the
-// step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
-// deployment is set when the engine is built, so a boot is where a role or a model comes back.
-// Each starts once on its own obligation if the deployment restores the role or model.
-// OpenUncountedRuns opens no run for a refused start, and a start that stopLostRoles stopped does
-// not resume.
+// handBackRefusedStarts reuses each refused start's open obligation when the boot lists its
+// model again. OpenUncountedRuns must not have opened a run for it, and a task already stopped is
+// not restarted.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core

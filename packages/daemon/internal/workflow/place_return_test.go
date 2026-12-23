@@ -27,7 +27,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "review", "critic": "review"}
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
 
@@ -41,9 +41,8 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 // review, cannot take the work back, so the linter runs again at step 2. The critic itself, at step
 // 1, has no step before it at all, so the table holds no row of its fail, and its fail runs it
 // again the same way. No task stops, the issue is not held, and the owner is sent no task-stopped
-// notice. The deployment defines the critic and the linter (deploymentEngine): the step starts
-// again, and a start of a role the deployment no longer defines stops its task instead
-// (lostStop).
+// notice. The issue's plan defines the critic and the linter (seedStepsAt), so the step starts
+// again.
 func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -53,7 +52,7 @@ func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	}{{"the linter at step 2", 2, "linter"}, {"the critic at step 1", 1, "critic"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedStepsAt(t, pool, root.Key, root.Generation, tc.at, map[string]string{"critic": "review", "linter": "testing"}, "critic", "linter", "implementer")
 
@@ -88,7 +87,7 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 
 // A held reviewing that comes back past the implementer's step on an open pull request starts the
 // first step after it, at its place and under the role the plan names there: in `checker
-// implementer linter reviewer` two steps of roles the deployment defines run as step, the
+// implementer linter reviewer` two steps of roles the issues' plans define run as step, the
 // checker's at step 1 and the linter's at step 3. LEGION-208 waits in awaiting_children holding
 // the start of reviewing, its task at step 4, and the linter's row still holds the handoff of its
 // last run. The return takes the task to step 3 with the linter running, starts the linter once,
@@ -98,7 +97,7 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
 		seedStepsAt(t, pool, cwParent, 1, 4, map[string]string{"checker": "testing", "linter": "testing"},
 			"checker", "implementer", "linter", "reviewer")

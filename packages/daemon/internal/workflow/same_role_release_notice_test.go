@@ -346,7 +346,7 @@ func TestAMergeForwardMessageIsJudgedWithoutItsMergeRunsClaim(t *testing.T) {
 			msg := rows[0]
 			msg.Claim = tc.target
 			m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-				_, got, why, err := MergeForwardAt(ctx, m.engine.store, tx, m.engine.Deployment(), child.Key, msg)
+				_, got, why, err := MergeForwardAt(ctx, m.engine.store, tx, child.Key, msg)
 				if err != nil {
 					return err
 				}

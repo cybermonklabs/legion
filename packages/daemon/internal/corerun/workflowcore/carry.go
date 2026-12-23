@@ -372,9 +372,9 @@ type start struct {
 // start runs s: the engine's move into s's place where s enters it (Engine.EnterStep), the start
 // its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else the start
 // of the step where the task stands (Engine.StartStep), each naming the owe effect; then the check
-// that the run it opened holds the entry owed (raised), unless the engine refused the start of a
-// step whose role or model the deployment no longer defines, which opens no run and leaves the
-// obligation open. An owe_task the core made at once of a start the engine handed it
+// that the run it opened holds the entry owed (raised), unless the engine refused a start because
+// the step's model is not listed. It opens no run and leaves the obligation open.
+// An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
 // (KeepWaitedStart), opening no run.
@@ -728,7 +728,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 
 // Refused says whether the start of task's step at place of issue is one the engine refused and
 // the core still owes (refusedStarts): no release started it, and the boot hands it back
-// (HandBack) where the deployment defines its role or model again.
+// (HandBack) where the deployment lists the model again.
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
 	if !claim.IsIssueKey(issue) {
 		return false, nil
