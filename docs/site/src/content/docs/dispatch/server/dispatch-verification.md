@@ -19,6 +19,7 @@ Configuring an entry does not change the merge window's approval settings.
 Set `ENVOY_VERIFICATION_APP_ID` to the same comma-separated list of GitHub App IDs on the listener and on Dispatch.
 For Dispatch, the component renders this setting from `verificationAppIds`.
 Use both App IDs during an App change.
+The record keeps each App's newest run, so a branch rule can still read the old App's result after the new App posts its run.
 
 With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
 Dispatch applies the same rule when it recovers a run from GitHub.
