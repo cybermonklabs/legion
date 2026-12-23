@@ -55,11 +55,11 @@ const eventStoreQuietAfter = 10 * time.Second
 //     outbox as the route (dispatchSender): each write's event is held so the stream delivers it
 //     again, and its stored copy published again under its own Nats-Msg-Id is a duplicate. The
 //     two in_progress events are two rows under two event ids, and a copy of the table with no key,
-//     keyed on their content (type, issue and status), counts them once. The project's Legion
-//     daemon then records a run of the issue through the API, its plan and its step's start and
-//     end: each is a row of Dispatch's event log that no issue owns, which the outbox publishes on
-//     the record family alone, and one row of events.dispatch_records under its event id, with the
-//     issue and the project its envelope carries and the record's id, role, step and generation.
+//     keyed on their content (type, issue and status), counts them once. During the first hold,
+//     the project's Legion daemon records a run of the issue through the API. Its plan and its
+//     step's start and end share the notification durable with the held status events. The outbox
+//     publishes each run event on the record family alone, and events.dispatch_records holds
+//     one row per event id, with the issue, project, record id, role, step and generation.
 //  3. A CI publish before the CI stream exists is refused; once the stream and its durable appear,
 //     the reader reads the CI case's messages with no restart of ClickHouse or Dispatch.
 //  4. A second boot on the same store applies nothing and changes no version row, and writes each

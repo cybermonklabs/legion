@@ -523,7 +523,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		})
 	}
 	release()
-	deliveredAfter := s.awaitEveryDelivery(t, name, held, subjects, deliveredBefore)
+	deliveredAfter := s.awaitEveryDelivery(t, name, subjects)
 	s.Settle(t)
 
 	storedAfter := s.storedOn(t, subjects)
@@ -542,9 +542,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 			}
 		}
 		made := deliveredAfter[d] - deliveredBefore[d]
-		t.Logf("%s: first way: durable %s made %d deliveries of the %d messages held on it", name, d.name, made, heldOn)
+		t.Logf("%s: first way: durable %s made %d deliveries while %d case messages were held on it", name, d.name, made, heldOn)
 		if made <= heldOn {
-			t.Errorf("%s: first way: durable %s made %d deliveries of the %d messages held on it: the stream delivered nothing again", name, d.name, made, heldOn)
+			t.Errorf("%s: first way: durable %s made %d deliveries while %d case messages were held on it, want more than the first deliveries", name, d.name, made, heldOn)
 		}
 	}
 	for _, message := range held {
@@ -856,29 +856,24 @@ func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 
 	return delivered
 }
 
-// awaitEveryDelivery waits until events.bus holds a copy of held for each delivery each durable of
-// subjects made since before, and the reader runs no insert, and answers the durables' consumer
-// sequences then. The reader acknowledges a message once its first copy is in, so a delivery made
-// again before that acknowledgement can still be in the reader when the durable holds nothing
-// unacknowledged (Settle); and an insert writes events.bus before the typed views under it, so a
-// copy in events.bus can still lack its typed rows while its insert runs. Either would land rows
-// under a check that has begun.
-func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
+// awaitEveryDelivery waits for a row in events.bus for every delivery on the durables
+// that read subjects, and for the reader's inserts to finish. Start resets both
+// the durables and the table. The consumer sequence counts the entire durable,
+// including unrelated notifications, so count the entire stream, not just held
+// messages. The per-message checks in redeliver prove that each held message
+// was written twice. Settle alone cannot see a redelivery still in the reader
+// after the first copy was acknowledged.
+func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
 	var delivered map[durable]uint64
 	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
 		delivered = s.deliveredBy(t, subjects)
 		short := ""
-		for d, after := range delivered {
-			copies := uint64(0)
-			for _, message := range held {
-				if durableOf(s, message.Subject) == d {
-					copies += uint64(s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)))
-				}
-			}
-			if copies < after-before[d] {
-				short = fmt.Sprintf("durable %s made %d deliveries and events.bus holds %d copies of them", d.name, after-before[d], copies)
+		for d, deliveries := range delivered {
+			rows := uint64(s.count(t, "SELECT count() FROM events.bus WHERE stream = "+quote(d.stream)))
+			if rows < deliveries {
+				short = fmt.Sprintf("durable %s made %d deliveries and events.bus holds %d rows for %s", d.name, deliveries, rows, d.stream)
 			}
 		}
 		if short == "" {
