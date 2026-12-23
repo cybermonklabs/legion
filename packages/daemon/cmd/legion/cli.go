@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -21,39 +21,35 @@ import (
 // keeps no userinfo, and no query but a `file:` URL's: no command can print a credential a URL
 // carries, such as a remote's URL `git remote -v` lists, a flag's value or an error quoting
 // either. Standard output stays as written, since it carries what a caller parses (`legion gh`'s
-// answer, `legion git-credential`'s token to git). Three commands get stderr as it is as well,
+// answer, `legion git-credential`'s token to git). Two commands get stderr as it is as well,
 // because they hand it to a child process as that child's own stream, which the rule must not
-// touch: the launcher hands its streams to each role's shim (launcher.RoleInitConfig.Stderr),
-// `legion claude-bridge` hands its stderr to Claude Code, and `legion controller start` hands it
-// to its Oh My Pi probe's foreground attempts, where a launch prefix writes its prompt. Each of the
-// three passes its own lines through the rule itself (the launcher's roleLog and its subcommands'
-// writers, the bridge's log and printRefusal, and the controller's lines through this writer).
+// touch: the launcher hands its streams to each role's shim (launcher.RoleInitConfig.Stderr), and
+// `legion claude-bridge` hands its stderr to Claude Code. Each of the two passes its own lines
+// through the rule itself (the launcher's roleLog and its subcommands' writers, and the bridge's
+// log and redact.PrintRefusal).
 // Other streams that go to a child untouched: `legion gh`, `legion git` and `legion jj` give the
 // real command they run this process's own os.Stdout and os.Stderr (what `legion jj`'s push step
-// reads of a jj it runs first, and prints again, passes the rule); `legion worker-shim` gives Oh
-// My Pi its os.Stderr (internal/shim) and agent-secrets the same os.Stderr for both of its
-// streams; and `legion controller start` gives its foreground Oh My Pi session os.Stdin,
-// os.Stdout and os.Stderr. `legion workspace-init` reads ws instead of this process (runIn).
+// reads of a jj it runs first, and prints again, passes the rule); and `legion worker-shim` gives
+// Oh My Pi its os.Stderr (internal/shim) and agent-secrets the same os.Stderr for both of its
+// streams. `legion workspace-init` reads ws instead of this process (runIn).
 func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	own := redact.Writer(stderr)
-	root := group(&cobra.Command{
+	root := clicmd.Group(&cobra.Command{
 		Use:           "legion",
 		Short:         "Run the Legion daemon, and reach it as its operator",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	},
 		newVersionCommand(stdout),
-		group(&cobra.Command{Use: "config", Short: "read legion.yaml: check it as a start would, or print its key table"},
-			newConfigCheckCommand(stdout, own),
+		clicmd.Group(&cobra.Command{Use: "config", Short: "read legion.yaml: check it as a start would, or print its key table"},
 			newConfigReferenceCommand(stdout, own),
 		),
-		newStartCommand(own),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: its Dispatch status, and the release of its pod"},
+		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: its Dispatch status, and the release of its pod"},
 			newIssueStatusCommand(stdout, own),
 			newIssueConfirmPodReleaseCommand(stdout, own),
 			newIssuePodReleaseRecordsCommand(stdout, own),
@@ -61,17 +57,13 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
-		newMergeHistoryReportCommand(stdout, own),
 		newReopenedReportCommand(stdout, own),
 		newTreeWaitsCommand(stdout),
 		newProjectCommand(stdout, own),
-		group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
+		clicmd.Group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
 		),
-		newProbeBootCommand(stdout, own),
-		group(&cobra.Command{Use: "controller", Short: "start the operator's controller, the interactive Oh My Pi session an operator talks to"},
-			newControllerStartCommand(own, stderr),
-		),
+		clicmd.Group(&cobra.Command{Use: "controller", Short: clicmd.ControllerShort}),
 		newWorkerShimCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),
@@ -86,6 +78,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		passThrough("gh", "the gh first on a pane's or pod's PATH: runs the real gh with the gh directory of the owner the command names (a pane runs it, never a person)", runGh, stdout, own),
 		newLeakCheckCommand(own),
 	)
+	addDaemonForwards(root)
 	root.SetOut(stdout)
 	root.SetErr(own)
 	// cobra's completion command runs nothing of its own, so a word naming none of its shells
@@ -95,9 +88,9 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	root.InitDefaultCompletionCmd()
 	for _, command := range root.Commands() {
 		if command.Name() == "completion" {
-			group(command)
+			clicmd.Group(command)
 			for _, shell := range command.Commands() {
-				shell.Args = noArguments
+				shell.Args = clicmd.NoArguments
 			}
 		}
 	}
@@ -115,7 +108,7 @@ func newHelpCommand() *cobra.Command {
 		Long:  "Help provides help for any command in the application.\nSimply type legion help [path to command] for full details.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if target, rest, err := cmd.Root().Find(args); err != nil || target == nil || len(rest) > 0 {
-				return usageError{fmt.Errorf("unknown help topic %q", strings.Join(args, " "))}
+				return clicmd.UsageError{Err: fmt.Errorf("unknown help topic %q", strings.Join(args, " "))}
 			}
 			return nil
 		},
@@ -167,20 +160,7 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 		fmt.Fprintln(root.ErrOrStderr(), message)
 		return 2
 	}
-	root.SetArgs(args)
-	cmd, err := root.ExecuteContextC(ctx)
-	var code exitCode
-	var usage usageError
-	switch {
-	case err == nil:
-		return 0
-	case errors.As(err, &code):
-		return int(code)
-	case errors.As(err, &usage):
-		return refuse(cmd, "%v", usage.error)
-	}
-	fmt.Fprintf(root.ErrOrStderr(), "%s: %v\n", cmd.CommandPath(), err)
-	return 1
+	return clicmd.Execute(ctx, root, args)
 }
 
 // movedForm answers the refusal of args when they are one of the three forms the command tree
@@ -212,90 +192,6 @@ func movedForm(args []string) (string, bool) {
 	return "", false
 }
 
-// exitCode ends a command with that status, once the command has printed what it had to say.
-type exitCode int
-
-func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
-
-// usageError is a call the command line cannot run as written: a flag or a word it does not know,
-// or a command it does not have. run prints it (refuse) and exits 2.
-type usageError struct{ error }
-
-func (e usageError) Unwrap() error { return e.error }
-
-// refuse prints a usage error of cmd, as one line naming the command and one naming its help, and
-// answers 2, the status of a usage error.
-func refuse(cmd *cobra.Command, format string, a ...any) int {
-	path := cmd.CommandPath()
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\nRun '%s --help' for usage.\n", path, fmt.Sprintf(format, a...), path)
-	return 2
-}
-
-// action is a command's body once cobra has read its flags: it runs on the words left and answers
-// the command's exit status, having printed whatever it reports.
-type action func(ctx context.Context, args []string) int
-
-// runs is the RunE of a command whose body is do.
-func runs(do action) func(*cobra.Command, []string) error {
-	return func(cmd *cobra.Command, args []string) error {
-		if code := do(cmd.Context(), args); code != 0 {
-			return exitCode(code)
-		}
-		return nil
-	}
-}
-
-// group is cmd as a command that holds children: a word naming none of them is a usage error with
-// cobra's suggestions (wordFirst), and the group with no word prints its usage on stderr and
-// exits 2. cobra would answer both with the group's help and exit 0, and its suggestions read
-// SuggestionsMinimumDistance only where cobra itself looks a word up.
-func group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
-	wordFirst(cmd)
-	cmd.SuggestionsMinimumDistance = 2
-	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
-		return exitCode(2)
-	}
-	cmd.AddCommand(children...)
-	return cmd
-}
-
-// wordFirst makes cmd, whose words are its commands' names alone, refuse a word that names none of
-// them (commandNamed), even when a flag that is not cmd's follows the word: cobra reads cmd's flags
-// before its words, and `legion workspace-init init --issue X` or `legion launcher role-inix
-// --generation 1` would otherwise be refused for the flag. Every other flag error of cmd, and of
-// each command under it that sets none of its own, is a usage error.
-func wordFirst(cmd *cobra.Command) {
-	cmd.Args = commandNamed
-	cmd.SetFlagErrorFunc(func(failed *cobra.Command, err error) error {
-		if words := failed.Flags().Args(); failed == cmd && len(words) > 0 {
-			return commandNamed(failed, words)
-		}
-		return usageError{err}
-	})
-}
-
-// commandNamed refuses a word that names none of cmd's commands, suggesting the ones it may have
-// meant as cobra does: "Did you mean this?", then one name a line.
-func commandNamed(cmd *cobra.Command, args []string) error {
-	if len(args) == 0 {
-		return nil
-	}
-	err := fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
-	if names := cmd.SuggestionsFor(args[0]); len(names) > 0 {
-		err = fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(names, "\n\t"))
-	}
-	return usageError{err}
-}
-
-// noArguments refuses any word: the command takes its flags alone.
-func noArguments(_ *cobra.Command, args []string) error {
-	if len(args) > 0 {
-		return usageError{fmt.Errorf("unexpected argument %q", args[0])}
-	}
-	return nil
-}
-
 // passThrough is a hidden command that hands every word after its name to its body unread, as git
 // or gh would be handed them: a wrapper of another program, whose flags are that program's.
 func passThrough(name, short string, do func(ctx context.Context, args []string, stdout, stderr io.Writer) int, stdout, stderr io.Writer) *cobra.Command {
@@ -304,7 +200,7 @@ func passThrough(name, short string, do func(ctx context.Context, args []string,
 		Short:              short,
 		Hidden:             true,
 		DisableFlagParsing: true,
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return do(ctx, args, stdout, stderr)
 		}),
 	}

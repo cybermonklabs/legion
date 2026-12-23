@@ -135,6 +135,7 @@ mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 printf '#!/bin/sh\nexec %q "$@"\n' "$(mise where "$pin")/bin/omp" >"$work/bin/omp"
 chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
+(cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
   nice -n 19 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 # Every port is one the kernel chose, held from that choice until its process serves on it

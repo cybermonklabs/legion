@@ -207,7 +207,7 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 
-			_, _, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+			_, _, checked := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, "")
 
 			if checked == nil {
 				t.Fatalf("legion config check took a state directory whose %s belongs to the daemon's own user", clone)
@@ -361,7 +361,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			left, kept := tc.leave(t, cfg.StateDir, located, paneuser.ModesFor(account))
 			leftBefore, keptBefore := standing(t, left), standing(t, kept)
 
-			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
+			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, ""); err != nil {
 				t.Errorf("legion config check refused what was left at %s: %v", left, err)
 			}
 			var logged syncBuffer

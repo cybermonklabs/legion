@@ -5923,7 +5923,7 @@ interface LaunchedControllerOptions {
 
 /** The session `legion controller start` launches against the daemon: the `LEGION_CONTROLLER`
  * marker, and the controller capability as a 0600 file behind `LEGION_CONTROLLER_SECRET_FILE`
- * (`packages/daemon/cmd/legion/controller.go`). The stub answers the claim registration with
+ * (`packages/daemon/internal/app/admincmd/controller.go`). The stub answers the claim registration with
  * the controller's registration (or `register`'s answer, when it gives one), mints grants (or
  * answers `grant`'s refusal), takes an issue-status write, and 404s every other daemon path as
  * the daemon's catch-all does; its Envoy side keeps a role holder and an interest registry, as

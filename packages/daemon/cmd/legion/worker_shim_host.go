@@ -21,10 +21,12 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -83,9 +85,9 @@ func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 		Hidden: true,
 		Args:   hostWords,
 	}
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		if err := hostOp(ctx, args, os.Stdin, stdout); err != nil {
-			printRefusal(stderr, "legion worker-shim host "+args[0], err)
+			redact.PrintRefusal(stderr, "legion worker-shim host "+args[0], err)
 			return 1
 		}
 		return 0
@@ -105,11 +107,11 @@ func hostWords(_ *cobra.Command, args []string) error {
 	case len(args) == 2 && args[0] == shimwire.OpWarmCodegraphPodRun:
 		return nil
 	case len(args) != 1:
-		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
+		return clicmd.UsageError{Err: fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
-		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
+		return clicmd.UsageError{Err: fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
 	case args[0] == shimwire.OpWarmCodegraphPodRun:
-		return usageError{fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
+		return clicmd.UsageError{Err: fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
 	}
 	return nil
 }

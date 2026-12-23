@@ -24,8 +24,8 @@ controller_rig_unset_session() {
 }
 
 # controller_rig_prebuilt PREBUILT CHECKOUT: in the rig's subshell, where PREBUILT names a build
-# Job's directory, the run takes the driver, legion and Dispatch from it (LIVE_RIG_PREBUILT,
-# LEGION_E2E_LEGION_BINARY, LEGION_E2E_PREBUILT_ENVOY), and the driver is told its checkout,
+# Job's directory, the run takes the driver, legion with legiond beside it, and Dispatch from it
+# (LIVE_RIG_PREBUILT, LEGION_E2E_LEGION_BINARY, LEGION_E2E_PREBUILT_ENVOY), and the driver is told its checkout,
 # CHECKOUT. The nats-server is require_nats_server's: LEGION_E2E_NATS_BIN where the caller set it,
 # else the one packages/envoy links, built for the run. Where PREBUILT is empty it changes nothing.
 controller_rig_prebuilt() {
