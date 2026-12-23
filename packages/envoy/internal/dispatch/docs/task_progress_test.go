@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seedUncountedIssue commits issue TP-<number> whose primary document's version 1 is markdown,
-// with no task count stored, as the migration that added the count left every row.
 func seedUncountedIssue(t *testing.T, database *store.Store, number int, markdown string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -64,8 +62,6 @@ func seedUncountedIssue(t *testing.T, database *store.Store, number int, markdow
 	return key
 }
 
-// seedUncountedIssues seeds TP-1 to TP-<len(markdowns)>, each one's version 1 the markdown at its
-// place, and answers their keys.
 func seedUncountedIssues(t *testing.T, database *store.Store, markdowns ...string) []string {
 	t.Helper()
 	keys := make([]string, len(markdowns))
@@ -75,8 +71,6 @@ func seedUncountedIssues(t *testing.T, database *store.Store, markdowns ...strin
 	return keys
 }
 
-// The task lists the rows seed, with the counts this build's reader takes of them: oneOfTwo
-// holds two items with one checked, twoOfThree three with two, noneOfOne one unchecked.
 const (
 	oneOfTwo   = "- [x] a\n- [ ] b\n"
 	twoOfThree = "- [x] a\n- [x] b\n- [ ] c\n"
@@ -84,13 +78,8 @@ const (
 	threeOfAll = "- [x] a\n- [x] b\n- [x] c\n"
 )
 
-// headingBox is a task list whose first item is a heading that opens with a box. This build's
-// reader reads the heading as text (TaskProgressRule), so it counts one of two items; a reader
-// that took a box at the start of any block of an item counted the heading as a third, checked:
-// two of three.
 const headingBox = "- # [x] words\n- [x] a\n- [ ] b\n"
 
-// primaryDocumentOf is the id of issue key's primary document.
 func primaryDocumentOf(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	var artifactID string
@@ -101,8 +90,6 @@ func primaryDocumentOf(t *testing.T, database *store.Store, key string) string {
 	return artifactID
 }
 
-// appendSpecVersion writes version number of issue key's primary document, holding markdown, and
-// nothing else: the version write of a build that records no count, or an earlier build's.
 func appendSpecVersion(t *testing.T, database *store.Store, key string, number int, markdown string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -113,8 +100,6 @@ func appendSpecVersion(t *testing.T, database *store.Store, key string, number i
 	}
 }
 
-// storeCount stores done of total at version as issue key's count, and stamps nothing: the count
-// an earlier build, or one of an earlier reading rule, writes.
 func storeCount(t *testing.T, database *store.Store, key string, done, total, version int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -124,7 +109,6 @@ func storeCount(t *testing.T, database *store.Store, key string, done, total, ve
 	}
 }
 
-// stampCount stamps issue key's count with version and rule, in place of any stamp it had.
 func stampCount(t *testing.T, database *store.Store, key string, version int, rule string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -135,7 +119,6 @@ func stampCount(t *testing.T, database *store.Store, key string, version int, ru
 	}
 }
 
-// taskCount reads an issue's stored task count; version is -1 while none is stored.
 func taskCount(t *testing.T, database *store.Store, key string) (done, total, version int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -146,8 +129,6 @@ func taskCount(t *testing.T, database *store.Store, key string) (done, total, ve
 	return done, total, version
 }
 
-// taskStamp reads the stamp of an issue's count: the version and the rule it names, -1 and the
-// empty rule while it has none.
 func taskStamp(t *testing.T, database *store.Store, key string) (version int, rule string) {
 	t.Helper()
 	version = -1
@@ -159,7 +140,6 @@ func taskStamp(t *testing.T, database *store.Store, key string) (version int, ru
 	return version, rule
 }
 
-// taskDrift is whether issue key's count is TaskProgressDrift.
 func taskDrift(t *testing.T, database *store.Store, key string) bool {
 	t.Helper()
 	var drifted bool
@@ -170,9 +150,6 @@ func taskDrift(t *testing.T, database *store.Store, key string) bool {
 	return drifted
 }
 
-// taskTreeOf is markdown's rendering (pmdoc.ParseRendering), the tree a read of a version
-// stored as that markdown renders, for a test that writes a version row itself and records the
-// count of its tree as the seed hook does.
 func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -182,8 +159,6 @@ func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
 	return tree
 }
 
-// requireCounted fails unless issue key's stored count is done of total at version, stamped with
-// that version and TaskProgressRule, and so not drift.
 func requireCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
 	t.Helper()
 	gotDone, gotTotal, gotVersion := taskCount(t, database, key)
@@ -197,8 +172,6 @@ func requireCounted(t *testing.T, database *store.Store, key string, done, total
 	}
 }
 
-// awaitCounted waits until issue key holds a count at version, then requires it is done of total
-// at that version (requireCounted).
 func awaitCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
 	t.Helper()
 	testwait.Until(t, key+" to be counted", func() (int, bool) {
@@ -208,7 +181,6 @@ func awaitCounted(t *testing.T, database *store.Store, key string, done, total, 
 	requireCounted(t, database, key, done, total, version)
 }
 
-// requireUncounted fails unless issue key holds no count and is drift.
 func requireUncounted(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	if done, total, version := taskCount(t, database, key); version != -1 {
@@ -219,7 +191,6 @@ func requireUncounted(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// taskOwedKeys is every issue key task_progress_owed holds, each once, in key order.
 func taskOwedKeys(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select distinct issue_key from task_progress_owed order by issue_key`)
@@ -233,8 +204,6 @@ func taskOwedKeys(t *testing.T, database *store.Store) []string {
 	return keys
 }
 
-// requireTaskOwed fails unless the issues task_progress_owed owes are exactly keys, in key order,
-// however many rows owe each.
 func requireTaskOwed(t *testing.T, database *store.Store, what string, keys ...string) {
 	t.Helper()
 	if got := taskOwedKeys(t, database); !slices.Equal(got, keys) {
@@ -242,7 +211,6 @@ func requireTaskOwed(t *testing.T, database *store.Store, what string, keys ...s
 	}
 }
 
-// taskOwedRowsOf is the id of every row of task_progress_owed that owes issue key, in id order.
 func taskOwedRowsOf(ctx context.Context, database *store.Store, key string) ([]int64, error) {
 	rows, err := database.Pool.Query(ctx, `select id from task_progress_owed where issue_key = $1 order by id`, key)
 	if err != nil {
@@ -255,9 +223,6 @@ func taskOwedRowsOf(ctx context.Context, database *store.Store, key string) ([]i
 	return ids, nil
 }
 
-// oweAgain appends a row to task_progress_owed that owes issue key, as an owing trigger, the
-// migration that owed the drift standing before them, or another process's step that owes the
-// stamps of another rule writes one, and answers its id.
 func oweAgain(t *testing.T, database *store.Store, key string) int64 {
 	t.Helper()
 	var id int64
@@ -268,10 +233,6 @@ func oweAgain(t *testing.T, database *store.Store, key string) int64 {
 	return id
 }
 
-// seedCountedIssues commits issues TP-1 to TP-<n> in one transaction, each with a primary document
-// whose version 1 is oneOfTwo, counted 1 of 2 at that version and stamped by this build's rule, so
-// none is drift and the commit owes none, and reads the statistics of the tables the reconciliation
-// reads, as a database that has served a while holds them. It answers the keys.
 func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -315,7 +276,6 @@ func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
 	return keys
 }
 
-// rowXmin is the transaction that last wrote the row of table whose column holds key.
 func rowXmin(t *testing.T, database *store.Store, table, column, key string) string {
 	t.Helper()
 	var xmin string
@@ -326,16 +286,11 @@ func rowXmin(t *testing.T, database *store.Store, table, column, key string) str
 	return xmin
 }
 
-// reconcilePass runs one pass of service (ReconcileTaskProgress) on a goroutine of its own, on a
-// context the test's cleanup cancels, and answers what it returned. Its one bound is the test
-// binary's deadline less testwait's margin.
 func reconcilePass(t *testing.T, service *Service) (driftLeft bool) {
 	t.Helper()
 	return testwait.Receive(t, "the task progress reconciliation pass to return", reconcileInTheBackground(t, service))
 }
 
-// reconcileInTheBackground starts one pass of service and answers the channel that carries what it
-// returned.
 func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -345,7 +300,6 @@ func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 	return returned
 }
 
-// taskProgressService is a document service on database whose lines go to a log of its own.
 func taskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -363,10 +317,6 @@ func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *c
 	return service, fake
 }
 
-// taskProgressLoop is a reconciliation loop (RunTaskProgressReconciliation) whose wakes are the
-// test's own channels, so no notification of the database reaches it: it runs a round at its boot,
-// when the test wakes it, and at each due time a pass of it asked for. The test hooks' worker counts
-// the rounds it has ended.
 type taskProgressLoop struct {
 	service    *Service
 	owed       chan struct{}
@@ -375,14 +325,11 @@ type taskProgressLoop struct {
 	done       chan struct{}
 }
 
-// runTaskProgressLoop starts service's loop and stops it when the test ends.
 func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
 	t.Helper()
 	return runTaskProgressLoopIn(t, context.Background(), service)
 }
 
-// runTaskProgressLoopIn is runTaskProgressLoop on a context of parent, whose values every
-// statement the loop sends carries.
 func runTaskProgressLoopIn(t *testing.T, parent context.Context, service *Service) *taskProgressLoop {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
@@ -401,15 +348,10 @@ func runTaskProgressLoopIn(t *testing.T, parent context.Context, service *Servic
 	return loop
 }
 
-// taskProgressWakes registers the loop's two wakes on hub, as cmd/dispatch's configureWakes
-// registers them on the process's hub before it runs.
 func taskProgressWakes(hub *hubtest.Hub) (owed, membership <-chan struct{}) {
 	return hub.Wake(TaskProgressOwedChannel), hub.Wake(processes.MembershipChannel)
 }
 
-// runServedTaskProgress starts service's loop as the server starts it
-// (RunTaskProgressReconciliation) on owed and membership, the wakes of a listener hub
-// (taskProgressWakes), and stops it when the test ends.
 func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -424,7 +366,6 @@ func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-ch
 	})
 }
 
-// awaitRounds waits until the worker has ended n rounds.
 func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (int, bool) {
@@ -433,7 +374,6 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	})
 }
 
-// wake signals the loop's owed wake, as a notification on TaskProgressOwedChannel does.
 func (l *taskProgressLoop) wake() {
 	select {
 	case l.owed <- struct{}{}:
@@ -441,23 +381,18 @@ func (l *taskProgressLoop) wake() {
 	}
 }
 
-// stop cancels the loop's context and waits for it to return.
 func (l *taskProgressLoop) stop(t *testing.T) {
 	t.Helper()
 	l.cancel()
 	testwait.Receive(t, "the loop to return once its context ended", l.done)
 }
 
-// loopWait is one wait of a loop (duty.WokenLoop.Waiting): the moment its timer is armed for and
-// whether it armed one, a rest where it did not, and how many rounds its worker had ended by then.
 type loopWait struct {
 	at     time.Time
 	ok     bool
 	rounds int
 }
 
-// recordWaits is a taskProgressTest.waiting for service's loop that sends each of its waits on
-// waits without blocking the loop: a wait the full channel has no room for is dropped.
 func recordWaits(service *Service, waits chan<- loopWait) func(time.Time, bool) {
 	return func(at time.Time, ok bool) {
 		state, _ := service.ReadTaskProgressWorker()
@@ -468,7 +403,6 @@ func recordWaits(service *Service, waits chan<- loopWait) func(time.Time, bool) 
 	}
 }
 
-// awaitRest receives the loop's waits until one is a rest, and answers it.
 func awaitRest(t *testing.T, waits <-chan loopWait, what string) loopWait {
 	t.Helper()
 	for {
@@ -489,12 +423,9 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	database := storetest.Open(t)
 	keys := seedUncountedIssues(t, database, headingBox, twoOfThree, oneOfTwo)
 	missing, earlier, control := keys[0], keys[1], keys[2]
-	// The earlier build's count of the heading's box, at the latest version, with no stamp.
 	storeCount(t, database, missing, 2, 3, 1)
-	// A count of the latest version that an earlier rule took and stamped.
 	storeCount(t, database, earlier, 9, 9, 1)
 	stampCount(t, database, earlier, 1, "an-earlier-rule")
-	// The control, counted and stamped as this build counts it.
 	storeCount(t, database, control, 1, 2, 1)
 	stampCount(t, database, control, 1, TaskProgressRule)
 	for _, key := range []string{missing, earlier} {
@@ -558,8 +489,6 @@ func TestTaskProgressCountsALateOldCountOnItsWake(t *testing.T) {
 	requireCounted(t, database, key, 1, 2, 1)
 	requireTaskOwed(t, database, "after the boot round,")
 
-	// The earlier build writes version 2 with no count, and its boot pass counts it by its own
-	// reading, writing no stamp.
 	appendSpecVersion(t, database, key, 2, headingBox)
 	storeCount(t, database, key, 2, 3, 2)
 	if !taskDrift(t, database, key) {
@@ -586,8 +515,6 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	counter := &storetest.StatementCounter{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 
-	// Open the first traced connection outside the bubble. The pool lazily initializes its
-	// cancellation channel on the first connection, and its cleanup closes it outside.
 	if conn, err := traced.Pool.Acquire(context.Background()); err != nil {
 		t.Fatalf("open the traced connection: %v", err)
 	} else {
@@ -598,7 +525,6 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		service, fake := newTaskProgressServiceOn(t, traced)
 		var waited, armed bool
 		service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, ok bool) {
-			// RunWoken arms an immediate timer to start the boot pass. Observe only later waits.
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
 				return
 			}
@@ -623,8 +549,6 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 
 		before := counter.Count()
 		fake.Advance(10 * time.Minute)
-		// This sleep advances only synctest's clock. Wait again so a round woken by
-		// a stray ticker has finished its writes before we check the stored counts.
 		time.Sleep(time.Minute + 5*time.Second)
 		synctest.Wait()
 		if made := counter.Count() - before; made != 0 {
@@ -679,7 +603,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		return number
 	}
 
-	// The write of a document's text, which queues the count after its own version.
 	var written WrittenText
 	precondition := liveDocumentToken(t, service, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -693,7 +616,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 	requireCounted(t, database, "DOC-1", 2, 3, written.Version.Number)
 
-	// The same write rolled back: no version, and the count and its stamp as they were.
 	errAbandoned := errors.New("the test abandons the write")
 	precondition = liveDocumentToken(t, service, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -709,7 +631,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 	requireCounted(t, database, "DOC-1", 2, 3, written.Version.Number)
 
-	// A settlement's version, with a box the edit adds.
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "- [x] d\n"}}, alice, nil); err != nil {
 		t.Fatalf("add a task item: %v", err)
 	}
@@ -720,8 +641,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 	requireCounted(t, database, "DOC-1", 3, 4, settled)
 
-	// A settlement that fails after its version write rolls the version, the count and the
-	// stamp back together.
 	var abandoned atomic.Bool
 	service.afterSettleVersionWrite = func(room string) error {
 		if room == artifactID && abandoned.CompareAndSwap(false, true) {
@@ -744,8 +663,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	requireCounted(t, database, "DOC-1", 3, 5, latest())
 
-	// A caller that inserts the version row itself and records the count of its tree, in one
-	// transaction under the issue's owner lock: rolled back, then committed.
 	key := seedUncountedIssue(t, database, 1, noneOfOne)
 	spec := primaryDocumentOf(t, database, key)
 	record := func(commit bool) {
@@ -788,7 +705,6 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	record(true)
 	requireCounted(t, database, key, 3, 3, 2)
 
-	// A document that is no issue's primary owns no issue row: its count records nothing.
 	other := createIssueDocument(t, database, 2, threeOfAll)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -825,8 +741,6 @@ func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.Background()) }()
-	// The pass tries each issue's owner lock rather than its row (store.TryLockOwners), so a
-	// writer holds an issue out of a pass by holding that lock, as every writer of the issue does.
 	if err := store.LockOwner(ctx, writer, store.IssueOwner(held)); err != nil {
 		t.Fatalf("hold %s: %v", held, err)
 	}
@@ -925,8 +839,6 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 			}
 		},
 	}
-	// A writer of this build: a version or a count of one, and the count, in one transaction
-	// under the issue's owner lock.
 	write := func(key string, version int, markdown string) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
