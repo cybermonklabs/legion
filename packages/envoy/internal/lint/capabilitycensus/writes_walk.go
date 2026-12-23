@@ -605,9 +605,8 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 		return
 	}
 	s := r.shapeOf(n, c)
-	// The census's walks word these whole, each its fault and its advice in one.
-	for _, message := range s.faults {
-		w.report(n, at, message, "")
+	for _, f := range s.faults {
+		w.report(n, at, f.fault, f.advice)
 	}
 	switch {
 	case s.quiet:
@@ -718,17 +717,16 @@ func (w *writesWalk) moduleInterface(n *node, at place, site *program.CallSite, 
 	held := site.Func.Package.Interfaces[site.Call.Names.Interface-1]
 	id := held.Methods[site.Call.Names.Method].ID
 	method, unexported := id[strings.LastIndex(id, ".")+1:], unexportedMethod(held, site.Call.Names.Method)
-	fault := w.c.unlisted(c)
-	if fault != "" {
-		// unlisted words its fault and its advice in one, as the census's walks report it.
-		w.report(n, at, fault, "")
+	unlisted := w.c.unlisted(c)
+	if unlisted.fault != "" {
+		w.report(n, at, unlisted.fault, unlisted.advice)
 	}
 	module, outside := w.interfaceTypes(held, id)
 	listed, named := w.c.implementers[held.Name]
 	if named {
 		w.c.implementersMet[held.Name] = true
 	}
-	if missing := slices.DeleteFunc(slices.Clone(listed), w.c.holdsType); fault == "" && len(missing) > 0 {
+	if missing := slices.DeleteFunc(slices.Clone(listed), w.c.holdsType); unlisted.fault == "" && len(missing) > 0 {
 		w.report(n, at, "it calls "+name+", whose implementers in Census.Implementers include "+strings.Join(missing, ", ")+", which package api's program does not "+
 			"hold, so the walk cannot follow them", "call a function the program holds, or make package api's program hold the type")
 	}

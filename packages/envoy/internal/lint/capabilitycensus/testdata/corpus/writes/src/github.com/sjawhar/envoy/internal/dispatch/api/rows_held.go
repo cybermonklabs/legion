@@ -93,6 +93,18 @@ func (s *server) markStepsMoved(ctx context.Context, table, key string) {
 	_, _ = pool.Exec(ctx, "update "+table+" d set moved = true where d.key = $1", key)
 }
 
+// A Drops stop whose reason names the table it writes, and whose statement's text Postgres's
+// scanner does not read, in a function the program keeps no text of: the stop pins that
+// function's code as a stop's code pin reads any function's (Facts.Code).
+// corpus: writes/admitted-unread-writer-of-no-text-pinned
+func (s *server) markStepsHidden(ctx context.Context, key string) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return
+	}
+	_, _ = pool.Exec(ctx, "select mark_steps_hidden($1, 'hidden)", key)
+}
+
 // answerNoComment answers a comment's write that the layer let through.
 func answerNoComment(w http.ResponseWriter, r *http.Request) {}
 

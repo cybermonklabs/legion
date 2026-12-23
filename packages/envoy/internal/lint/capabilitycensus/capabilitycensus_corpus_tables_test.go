@@ -480,6 +480,9 @@ var corpusTables = map[string]corpusTable{
 			{"api.tablesKeyedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge " +
 				"runs next and holds to the write's position", later: "api.tablesPlan", code: "8f4e318de09e6c64", holds: map[string]string{
 				"api.tablesKeyedWrite": "ddd3932529270c72"}},
+			{"api.tablesOracleProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge " +
+				"runs next and holds to the write's position", later: "api.tablesPlan", code: "f54c3c4522fe4ba1", holds: map[string]string{
+				"api.tablesOracleWrite": "ec26eb244a3a8434"}},
 			{"api.tablesNeverProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the write " +
 				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe through tablesNeverAtCall, " +
 				"whose code, as its pin holds it, answers it at-call for each move with a key", later: "api.tablesPlan", code: "7b1dccc0d37edd07",
@@ -549,6 +552,9 @@ var corpusTables = map[string]corpusTable{
 			"api.server.markStepsMoved": {kind: corpusDrops,
 				reason:       "the moved mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's moved column",
 				unreadWrites: map[string]string{"api.server.markStepsMoved": "0123456789abcdef"}},
+			"api.server.markStepsHidden": {kind: corpusDrops,
+				reason:       "the hidden mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's hidden column",
+				unreadWrites: map[string]string{"api.server.markStepsHidden": "e6ceffefa84c4bab"}},
 			"api.server.gateCommentKey": {kind: corpusHolds,
 				reason: "the layer judges the request's Idempotency-Key, which no step sends"},
 			"api.server.answerCommentLate": {kind: corpusHolds,
@@ -597,6 +603,8 @@ var corpusTables = map[string]corpusTable{
 				Reason: "lockedDigestStatement reads a digest of each key of the table its caller names, a constant"},
 			{"api.readStepsSprawled", "Exec", 1}: {Code: "f3b6e2e44477b855",
 				Reason: "sprawledStepsStatement reads digests and columns of each key of the table its caller names, a constant"},
+			{"api.readStepsSprawledSeeded", "Exec", 1}: {Code: "2854694f14958e9a",
+				Reason: "sprawledSeededStatement reads the keys of the table its caller names, a constant, and columns of it"},
 		},
 	},
 	"writesformat": {

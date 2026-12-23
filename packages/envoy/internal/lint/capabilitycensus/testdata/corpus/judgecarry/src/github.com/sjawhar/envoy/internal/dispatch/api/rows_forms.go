@@ -56,6 +56,7 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		tablesNestedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesUnscannedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesKeyedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesOracleWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesNeverWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesCountedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 	} {
@@ -200,6 +201,9 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if err := tablesKeyedJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if err := tablesOracleJudged(context.Background(), nil, input); err != nil {
 		return nil, err
 	}
 	if atCall, err := tablesNeverJudged(context.Background(), nil, input); err != nil || atCall != nil {

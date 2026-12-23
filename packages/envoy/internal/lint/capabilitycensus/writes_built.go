@@ -80,14 +80,16 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 // of a statement the census reads, up to the first that reports. A string literal of that code
 // that no text holds, one behind a leaf the entry names, is still read alone (pieceTakes). Where
 // that code can give more texts than maxBuiltTexts, which the census does not read, the one report
-// names each call its string literals make that provenCall cannot prove (unprovenPieces), before
-// the report of the texts it does not read.
+// names each call that provenCall cannot prove that its string literals make, read alone and as
+// the code joins them (unprovenPieces, builtJoins), before the report of the texts it does not
+// read.
 func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built builtText) {
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
-		if unproven := w.unprovenPieces(built.pieces); len(unproven) > 0 && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the string literals of the code that builds it call "+
-				strings.Join(unproven, ", ")+", "+unprovenFault, unprovenAdvice)
+		pieces := slices.Concat(built.pieces, w.c.code.builtJoins(built.in, built.text))
+		if unproven := w.unprovenPieces(pieces); len(unproven) > 0 && !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the string literals of the code that builds it, alone and as it "+
+				"joins them, call "+strings.Join(unproven, ", ")+", "+unprovenFault, unprovenAdvice)
 		}
 		w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the code that builds it can build more than "+strconv.Itoa(maxBuiltTexts)+
 			" texts, which the census does not read, so it cannot tell each from a write", "build fewer")
@@ -252,8 +254,8 @@ func pieceReadings(piece string) []string {
 }
 
 // unprovenPieces is each call that provenCall cannot prove in any reading (pieceReadings) the
-// scanner reads of each of pieces, the string literals of the code that builds a statement's text,
-// once each.
+// scanner reads of each of pieces, parts of a statement's text that the code that builds it holds
+// or joins, once each.
 func (w *writesWalk) unprovenPieces(pieces []string) []string {
 	var unproven []string
 	for _, piece := range pieces {
@@ -277,7 +279,7 @@ func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (tex
 	if held, ok := code.rendered[text]; ok {
 		return held.texts, held.more
 	}
-	r := &renderer{code: code, decls: map[string][]string{}, params: map[string][]string{}, active: map[string]bool{}}
+	r := newRenderer(code)
 	rendered := r.render(&renderFrame{fn: in}, *text)
 	if !r.more {
 		for _, each := range rendered {
@@ -288,6 +290,31 @@ func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (tex
 	}
 	code.rendered[text] = rendering{texts: texts, more: r.more}
 	return texts, r.more
+}
+
+// builtJoins is what the census reads of the texts the code that builds text, a statement of
+// in's, gives where it can give more than maxBuiltTexts (builtTexts): each two texts that code
+// joins, read along the code as builtTexts reads it, where both hold text, joined, and each text
+// it gives, each a text that stands for a join as its ends (renderer.join), cut and collapsed as
+// builtTexts cuts and collapses a text, up to maxBuiltTexts joins, once each, sorted. Each is a
+// part of the statement, as each string literal of that code is (pieceReadings).
+func (code *builtCode) builtJoins(in *program.TextFunc, text *program.Text) []string {
+	if joins, ok := code.joins[text]; ok {
+		return joins
+	}
+	r := newRenderer(code)
+	r.joins, r.exact = map[string]bool{}, newRenderer(code)
+	for _, each := range r.render(&renderFrame{fn: in}, *text) {
+		r.joins[each] = true
+	}
+	var joins []string
+	for each := range r.joins {
+		joins = append(joins, uncommented(sqltext.Collapse(lineCommentsCut(each))))
+	}
+	slices.Sort(joins)
+	joins = slices.Compact(joins)
+	code.joins[text] = joins
+	return joins
 }
 
 // rendering is what builtTexts read of a statement's text.
@@ -329,12 +356,28 @@ func lineCommentsCut(text string) (cut string) {
 // renderer reads the texts a built statement's code can give: the texts of each package-level
 // declaration and of each parameter of a function no frame enters, which no frame changes, once;
 // the parameters and declarations it is within, which a cycle meets as a part built at run time;
-// and whether it met more texts than maxBuiltTexts.
+// and whether it met more texts than maxBuiltTexts. Where joins is set, as builtJoins reads a
+// statement past that cap, it keeps there each join of two texts that both hold text (join), and
+// exact reads each text the renderer compares or parses rather than joins (plain).
 type renderer struct {
 	code          *builtCode
 	decls, params map[string][]string
 	active        map[string]bool
 	more          bool
+	joins         map[string]bool
+	exact         *renderer
+}
+
+func newRenderer(code *builtCode) *renderer {
+	return &renderer{code: code, decls: map[string][]string{}, params: map[string][]string{}, active: map[string]bool{}}
+}
+
+// plain is the renderer that reads a text as it is: exact where joins is set, r otherwise.
+func (r *renderer) plain() *renderer {
+	if r.exact != nil {
+		return r.exact
+	}
+	return r
 }
 
 // renderFrame is the function a text is read in and, for one entered through a call, that call's
@@ -408,7 +451,7 @@ func (r *renderer) reached(at *renderFrame, alternatives []program.Text) []progr
 			if at.caller == nil || guard.Param >= len(at.args) {
 				return false
 			}
-			argument := r.render(at.caller, at.args[guard.Param])
+			argument := r.plain().render(at.caller, at.args[guard.Param])
 			return len(argument) == 1 && !strings.Contains(argument[0], builtPart) && (argument[0] == guard.Value) != guard.Equal
 		})
 	}
@@ -492,7 +535,7 @@ func (r *renderer) pure(at *renderFrame, text program.Text) []string {
 		return r.product(segments)
 	case text.Name == "strings.Repeat" && len(text.Of) == 2:
 		var texts []string
-		for _, count := range r.render(at, text.Of[1]) {
+		for _, count := range r.plain().render(at, text.Of[1]) {
 			times := []int{0, 1, 2, 3}
 			if n, err := strconv.Atoi(count); err == nil && n >= 0 && n <= 16 {
 				times = []int{n}
@@ -506,7 +549,7 @@ func (r *renderer) pure(at *renderFrame, text program.Text) []string {
 		return texts
 	case text.Name == "fmt.Sprintf" && len(text.Of) > 0:
 		var texts []string
-		for _, format := range r.render(at, text.Of[0]) {
+		for _, format := range r.plain().render(at, text.Of[0]) {
 			texts = r.union(texts, r.sprintf(at, format, text.Of[1:]))
 		}
 		return texts
@@ -592,8 +635,8 @@ func (r *renderer) union(texts, more []string) []string {
 	return texts
 }
 
-// product is each text that joins one text of each segment, in order, each once; none where a
-// segment gives none.
+// product is each text that joins one text of each segment, in order (join), each once; none
+// where a segment gives none.
 func (r *renderer) product(segments [][]string) []string {
 	texts := []string{""}
 	for _, segment := range segments {
@@ -604,11 +647,32 @@ func (r *renderer) product(segments [][]string) []string {
 		joined := make([]string, 0, len(texts)*len(segment))
 		for _, text := range texts {
 			for _, each := range segment {
-				joined = append(joined, text+each)
+				joined = append(joined, r.join(text, each))
 			}
 		}
 		slices.Sort(joined)
 		texts = slices.Compact(joined)
 	}
 	return texts
+}
+
+// join is text and then each. Where joins is set and both hold text, it keeps their join there,
+// marking the renderer as having met more than maxBuiltTexts once it holds that many, and answers
+// text up to its first part built at run time and each from its last, with builtPart between: a
+// call that spans the two is read in the join, and the texts that stand for joins stay few, since
+// each holds only its ends, between which no call spans builtPart.
+func (r *renderer) join(text, each string) string {
+	if r.joins == nil || text == "" || each == "" {
+		return text + each
+	}
+	if len(r.joins) < maxBuiltTexts {
+		r.joins[text+each] = true
+	} else {
+		r.more = true
+	}
+	head, _, _ := strings.Cut(text, builtPart)
+	if at := strings.LastIndex(each, builtPart); at >= 0 {
+		each = each[at+len(builtPart):]
+	}
+	return head + builtPart + each
 }

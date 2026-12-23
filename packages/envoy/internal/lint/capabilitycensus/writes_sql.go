@@ -166,7 +166,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 			w.judgeText(statement, at, uncommented(text))
 		}
 	case w.mode.holds():
-		w.items[at.fn.name+" writes unread"]++
+		w.items[at.fn.name+writesUnread]++
 	default:
 		w.unread(statement, at)
 	}
@@ -182,13 +182,13 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 		read, relations := w.readSQL(text), w.relations(text)
 		switch {
 		case runtimeTable(at.fn, text), relations.unnamed, read.unread != "":
-			w.items[at.fn.name+" writes unread"]++
+			w.items[at.fn.name+writesUnread]++
 		case relations.parsed:
 			for _, table := range relations.writes {
 				w.items[at.fn.name+" writes "+table]++
 			}
 		case keyedwrite.Writes(text) || scannedWrite(text):
-			w.items[at.fn.name+" writes unread"]++
+			w.items[at.fn.name+writesUnread]++
 		}
 		return
 	}

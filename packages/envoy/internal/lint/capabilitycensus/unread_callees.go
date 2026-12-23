@@ -70,8 +70,8 @@ func (w *walk) dispatchedTo(n *node) bool {
 func (w *walk) callees(n *node, c *call) []*node {
 	r := w.run
 	s := r.shapeOf(n, c)
-	for _, message := range s.faults {
-		r.unreadAt(n, c, message)
+	for _, f := range s.faults {
+		r.unreadAt(n, c, f.message())
 	}
 	if (w.judging || w.pinning) && s.strict != "" {
 		r.unreadAt(n, c, s.strict)

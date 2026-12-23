@@ -20,8 +20,9 @@ import (
 // function that keeps no text (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
 // It keeps, once read, what the walk of the writes reads of each statement built at run time:
 // its code (writesWalk.builder), by its site and the functions its entry pins; the texts it
-// builds (builtTexts), by the text the statement sends; and whether each string literal of that
-// code reads as a write, a lock or a transaction's begin or end.
+// builds (builtTexts), and past maxBuiltTexts what it joins (builtJoins), by the text the
+// statement sends; and whether each string literal of that code reads as a write, a lock or a
+// transaction's begin or end.
 type builtCode struct {
 	funcs     map[string]*program.TextFunc
 	decls     map[string]*program.TextDeclaration
@@ -36,6 +37,7 @@ type builtCode struct {
 	called    map[string]bool
 	built     map[builtKey]builtText
 	rendered  map[*program.Text]rendering
+	joins     map[*program.Text][]string
 	takes     map[string]bool
 }
 
@@ -53,7 +55,7 @@ func newBuiltCode(prog *program.Program) *builtCode {
 	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{},
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
 		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
-		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, takes: map[string]bool{}}
+		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, joins: map[*program.Text][]string{}, takes: map[string]bool{}}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
 			fn := &pkg.Texts[index]
@@ -145,16 +147,18 @@ func (code *builtCode) closure(in *program.TextFunc, text program.Text) (string,
 	return linesHash(lines), others
 }
 
-// siteCode is the hash of n's code and of the code that builds each statement its QueryRows build
-// at run time, as closure hashes it, whatever leaves their text takes: what a site stop whose
-// reason leans on how n builds its statements pins (SiteStop.Code); "" where the census holds no
-// text of n.
-func (code *builtCode) siteCode(n *node) string {
-	fn := code.funcs[textName(n)]
-	if fn == nil {
-		return ""
+// functionCode is the hash a stop's code pin reads the declared function name by, its
+// program.TextName: its code and the code that builds each statement its QueryRows build at run
+// time (funcCode), its code alone where the program keeps no text of it; "" where the program
+// holds no such function.
+func (code *builtCode) functionCode(name string) string {
+	if fn := code.funcs[name]; fn != nil {
+		return code.funcCode(fn)
 	}
-	return code.funcCode(fn)
+	if hash, ok := code.hashes[name]; ok {
+		return code.funcCode(&program.TextFunc{Name: name, Code: hash})
+	}
+	return ""
 }
 
 // funcCode is the hash of fn's code and of the code that builds each statement its QueryRows
@@ -168,20 +172,19 @@ func (code *builtCode) funcCode(fn *program.TextFunc) string {
 }
 
 // pinned is the hash a stop's code pin (Facts.Code) reads name by, the census's name of a
-// function or a package-level declaration: a function's as funcCode hashes it, one that keeps no
-// text by its code alone, and a declaration's code and the code its value's text is built from,
-// as closure hashes a statement's. found is false unless exactly one function or declaration of
-// the program goes by name.
+// function or a package-level declaration: a function's as functionCode hashes it, and a
+// declaration's code and the code its value's text is built from, as closure hashes a statement's.
+// found is false unless exactly one function or declaration of the program goes by name.
 func (code *builtCode) pinned(name string) (hash string, found bool) {
 	var hashes []string
-	for full, fn := range code.funcs {
+	for full := range code.funcs {
 		if shortName(full) == name {
-			hashes = append(hashes, code.funcCode(fn))
+			hashes = append(hashes, code.functionCode(full))
 		}
 	}
-	for full, each := range code.hashes {
+	for full := range code.hashes {
 		if shortName(full) == name {
-			hashes = append(hashes, linesHash(map[string]bool{"func " + full + " " + each: true}))
+			hashes = append(hashes, code.functionCode(full))
 		}
 	}
 	for full, declared := range code.decls {
@@ -411,12 +414,11 @@ func (c *checker) staleBuilt(built map[string]map[string]string) []finding {
 }
 
 // staleSiteCode is the fault of each site stop that pins the code that builds its function's
-// statements (SiteStop.Code) where that code now hashes otherwise, at the function: its reason
-// leans on how the function builds them, so an edit of that code fails the stop until it is read
-// again. A site stop keyed by a function literal pins the literal's own code (literalCode), and
-// one that pins none is a fault too.
+// statements (SiteStop.Code) where that code now hashes otherwise (codesOf), at the function: its
+// reason leans on how the function builds them, so an edit of that code fails the stop until it
+// is read again. A site stop keyed by a function literal pins the literal's own code, and one that
+// pins none is a fault too.
 func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding {
-	var code *builtCode
 	var faults []finding
 	for _, name := range slices.Sorted(maps.Keys(sites)) {
 		_, literal := literalIn(name)
@@ -425,19 +427,7 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 			if stop.Code == "" && !literal || len(c.named[name]) == 0 {
 				continue
 			}
-			var now []string
-			for _, n := range c.named[name] {
-				hash := c.literalCode(n)
-				if !literal {
-					if code == nil {
-						code = newBuiltCode(c.prog)
-					}
-					hash = code.siteCode(n)
-				}
-				if hash != "" && !slices.Contains(now, hash) {
-					now = append(now, hash)
-				}
-			}
+			now := c.codesOf(name)
 			if stop.Code != "" && slices.Contains(now, stop.Code) {
 				continue
 			}
@@ -455,6 +445,26 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 		}
 	}
 	return faults
+}
+
+// codesOf is the hash of the code of each function the census names name, once each, as a site
+// stop (SiteStop.Code) and an UnreadWrites pin hold it: a literal's own code (literalCode), and a
+// declared function's as a stop's code pin reads it (builtCode.functionCode).
+func (c *checker) codesOf(name string) []string {
+	var hashes []string
+	for _, n := range c.named[name] {
+		hash := c.literalCode(n)
+		if hash == "" {
+			if c.code == nil {
+				c.code = newBuiltCode(c.prog)
+			}
+			hash = c.code.functionCode(textName(n))
+		}
+		if hash != "" && !slices.Contains(hashes, hash) {
+			hashes = append(hashes, hash)
+		}
+	}
+	return hashes
 }
 
 // literalStops is the fault of each same-read stop keyed by a function literal whose code pin

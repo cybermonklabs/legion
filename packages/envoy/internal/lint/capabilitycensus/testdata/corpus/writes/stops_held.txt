@@ -6,6 +6,10 @@ walk api.server.markCommentsSeen	api.server.markCommentsSeen writes unread	1
 walk api.server.markCommentsSeen	api.stepKeyValue.Value writes step_key_values	1
 walk api.server.markCommentsSeen	api.stepTracer.TraceQueryStart writes step_traces	1
 walk api.server.markCommentsSeen	caller api.server.handleComments	1
+walk api.server.markStepsHidden	api.server.markStepsHidden writes unread	1
+walk api.server.markStepsHidden	api.stepKeyValue.Value writes step_key_values	1
+walk api.server.markStepsHidden	api.stepTracer.TraceQueryStart writes step_traces	1
+walk api.server.markStepsHidden	caller api.server.handleComments	1
 walk api.server.markStepsMoved	api.server.markStepsMoved writes unread	1
 walk api.server.markStepsMoved	api.stepKeyValue.Value writes step_key_values	1
 walk api.server.markStepsMoved	api.stepTracer.TraceQueryStart writes step_traces	1
