@@ -179,13 +179,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
   Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - In mode A2, a session uses the issue's working copy unless the architect names a copy key.
   Sessions in the same copy can run at the same time.
   The runtime prepares a separate copy at the named revision over the same object store.
   In the shared copy, a review or test can read the request's pinned revision without moving the checkout.
   The runtime reports `checkout_mismatch` if the named commit cannot be reached from the requested ref.
+
+- The runtime removes task and session copies before it removes the issue's shared copy.
+  With a pane user, the bounded helper removes the copies as that user.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 

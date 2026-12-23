@@ -104,6 +104,7 @@ go_test(
         "review_prepare_test.go",
         "reviewclone_test.go",
         "role_overlay_test.go",
+        "session_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_lifecycle_test.go",

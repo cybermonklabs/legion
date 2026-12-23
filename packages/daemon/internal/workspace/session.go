@@ -85,6 +85,34 @@ func (r Runtime) Provision(ctx context.Context, target Checkout) (Copy, error) {
 	return r.provisionTarget(ctx, run, req, issue, target)
 }
 
+func (r Runtime) Reset(ctx context.Context, copy Copy, target Checkout) (Copy, error) {
+	if err := r.Delete(ctx, copy); err != nil {
+		return Copy{}, err
+	}
+	return r.Provision(ctx, target)
+}
+
+func (r Runtime) Delete(ctx context.Context, copy Copy) error {
+	lock := r.Request.StoreLock
+	if lock == nil {
+		lock = CloneLock(copy.Clone)
+	}
+	return remove(ctx, r.Runner, copy.Workspace, lock, true)
+}
+
+func (r Runtime) DeleteIssue(ctx context.Context) error {
+	req := r.Request
+	issue, err := Location(req.StateDir, req.Repo, req.Issue)
+	if err != nil {
+		return err
+	}
+	lock := req.StoreLock
+	if lock == nil {
+		lock = CloneLock(issue.Clone)
+	}
+	return removeIssue(ctx, r.Runner, issue, lock, true)
+}
+
 func (r Runtime) ensureIssue(ctx context.Context, req Request, issue Workspace) (Workspace, error) {
 	exists, err := pathExists(issue.Dir)
 	if err != nil {
@@ -100,10 +128,19 @@ func (r Runtime) ensureIssue(ctx context.Context, req Request, issue Workspace) 
 	return Provision(ctx, r.Runner, req)
 }
 
+const sessionCopyPart = ".session-"
+
+func isSessionCopyPart(part string) bool {
+	digest, ok := strings.CutPrefix(part, sessionCopyPart)
+	return ok && len(digest) == sha256.Size*2 && strings.IndexFunc(digest, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'a' || c > 'f')
+	}) < 0
+}
+
 func CopyLocation(issue Workspace, key string) Workspace {
 	if key != "" {
 		// Keys are case-sensitive and may exceed the filesystem's component length.
-		issue.Dir += fmt.Sprintf("..session-%x", sha256.Sum256([]byte(key)))
+		issue.Dir += fmt.Sprintf(".%s%x", sessionCopyPart, sha256.Sum256([]byte(key)))
 	}
 	return issue
 }
