@@ -51,12 +51,11 @@ func testEngineReplay(t *testing.T) {
 			"engine", "events", "--project", "LEGION", "--after", strconv.FormatInt(after, 10))
 		cmd.Dir = r.root
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
-			"DISPATCH_URL=" + d.base, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=legion-daemon:LEGION",
-			"DISPATCH_STATE_DIR=" + home, "DISPATCH_BROKER_TOKEN_FILE=" + tokenFile, "DISPATCH_BROKER_DPOP_KEY_FILE=" + keyFile}
+			"DISPATCH_URL=" + d.base, "DISPATCH_BROKER_TOKEN_FILE=" + tokenFile, "DISPATCH_BROKER_DPOP_KEY_FILE=" + keyFile}
 		answer, err := cmd.Output()
 		if err != nil {
 			if exit, ok := err.(*exec.ExitError); ok {
-				t.Fatalf("dispatch engine events after %d: %v: %s", after, err, exit.Stderr)
+				t.Fatalf("dispatch engine events after %d: %v\n%s\n%s", after, err, answer, exit.Stderr)
 			}
 			t.Fatal(err)
 		}
