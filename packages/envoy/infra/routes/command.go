@@ -42,9 +42,6 @@ const usageText = `usage: envoy-infra routes record --namespace <ns> --statefuls
     pod uid is not a UUID, or whose CA entry is not a 64-hex SHA-256, naming the field.
 `
 
-// timeout bounds a command's reads of the hub: each kubectl call, each wait for a port-forward to
-// listen, and each read through one. A port-forward's own process runs under no deadline; Close
-// stops it when the command ends.
 const timeout = 5 * time.Minute
 
 // Command runs `envoy-infra routes` on args, the words after "routes", reading the hub through
@@ -60,8 +57,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 		return 0
 	case "record", "check":
 	default:
-		// The word given is not echoed, as the rest of the command echoes none: a seed pasted there
-		// must not reach the terminal.
 		stderrf(stderr, "envoy-infra routes: the subcommand is record or check\n")
 		stderrf(stderr, "%s", usageText)
 		return 2
@@ -91,7 +86,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		// The flag package's message quotes the word or value it refused; this one does not.
 		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if fs.NArg() > 0 {
@@ -134,9 +128,6 @@ func record(ctx context.Context, target Target, out string, stdout, stderr io.Wr
 		return 2
 	}
 	defer closeSource(src, stderr, "envoy-infra routes record")
-	// The cluster first: its read refuses a server kubectl's errors could print, before any call
-	// that reads an object of the cluster, and kubectl's Source learns there the kubeconfig text its
-	// later errors must not show; that Source refuses any other read before it (ErrClusterNotRead).
 	cluster, err := src.Cluster(ctx)
 	if err != nil {
 		stderrf(stderr, "envoy-infra routes record: not recorded: which cluster it reads is not known: %v\n", err)
@@ -186,9 +177,6 @@ func check(ctx context.Context, target Target, recordPath string, stdout, stderr
 		return 2
 	}
 	defer closeSource(src, stderr, "envoy-infra routes check")
-	// The cluster first, as record reads it: its read refuses a server kubectl's errors could print,
-	// and kubectl's Source learns there the kubeconfig text its later errors must not show; that
-	// Source refuses any other read before it (ErrClusterNotRead).
 	cluster, err := src.Cluster(ctx)
 	if err != nil {
 		stderrf(stderr, "envoy-infra routes check: which cluster it reads is not known: %v\n", err)
@@ -226,21 +214,16 @@ func check(ctx context.Context, target Target, recordPath string, stdout, stderr
 	return int(verdict)
 }
 
-// closeSource reports on stderr a port-forward Close could not stop, which may still be running.
 func closeSource(src Source, stderr io.Writer, program string) {
 	if err := src.Close(); err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 	}
 }
 
-// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
-// go, and the exit code still carries the outcome.
 func stderrf(stderr io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(stderr, format, args...)
 }
 
-// readRecord decodes the record at path, refusing a field it does not know, a record that names no
-// pod, and a field of another form than routes record writes (recordFieldsForm).
 func readRecord(path string) (Record, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -261,9 +244,6 @@ func readRecord(path string) (Record, error) {
 	return rec, nil
 }
 
-// The forms of a record's fields that check prints unquoted: a namespace, StatefulSet or pod name
-// is a DNS label, as Kubernetes holds each; a pod's uid is a UUID, as Kubernetes gives each pod;
-// and a CA entry is a SHA-256 in hex, as caCertificates writes it.
 var (
 	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 	podUID       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -271,10 +251,6 @@ var (
 	recordFields = "a record file is text a person or a process can edit, and check prints this field to the terminal"
 )
 
-// recordFieldsForm refuses a record whose namespace, StatefulSet or pod name is no DNS label,
-// whose pod uid is no UUID, or whose CA entry is no SHA-256 in hex, naming the field and not its
-// value, which could hold an escape sequence for the operator's terminal. The context and the
-// server are printed quoted, so any value of theirs is safe to print.
 func recordFieldsForm(rec Record) error {
 	if !dnsLabel.MatchString(rec.Namespace) {
 		return fmt.Errorf("its namespace is no DNS label (%s)", recordFields)

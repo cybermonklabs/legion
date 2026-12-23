@@ -12,37 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The timeline at volume, as legion_dispatch_reader reads it (2 threads and Dispatch's limits: 5 s
-// and 200 MB a query), on the store timelineVolume fills beside the fixture: 3,000,000 Dispatch
-// events of 50,000 issues in 20 projects (four times Dispatch's whole log, whose events numbered
-// 739,267 on 2026-12-01, asof's recorded payloads), TL-9000, an issue of 4,000 events in INFRA-979's
-// mix (INFRA-979 held about 3,900 on 2026-12-20), 1,000,000 GitHub deliveries of 20,000 pull
-// requests under repository names as long as production's, 1,000,000 daemon state events and
-// 500,000 worker events.
-//
-//   - Refresh: the stored rows fill in batches of 2,000 issues. Once they are full, a refresh with
-//     no new event reads at most a tenth of the change log's rows from its mark on plus 1,000 rows
-//     (measured: 18 rows); the control is person_waits made again to read the project defaults from
-//     events.dispatch_events, a whole input, which the refresh then reads past the bound (265,765
-//     rows measured). A refresh after one new event of TL-1 reads under a hundredth of the rows the
-//     fill read (the fill read about 10.7 million rows a refresh of 2,000 issues on a 2-CPU store;
-//     the control is the fill itself, a refresh of every issue). Stored rows equal the live views
-//     for every issue of TL, and the comparison sees TL-2 differ after a new event of it that no
-//     refresh has stored (its control).
-//   - One issue: one issue's timeline from its stored row (events.issue_timeline) of TL-1, TL-2 and
-//     TL-9000 answers in under 1,000 ms median of three reads (INFRA-979 R6's bound). Each live
-//     per-issue view answers within the reader's limits (the read fails otherwise). Each view's
-//     pruned read of TL-1 reads under a tenth of the rows of the same read by an expression the sort
-//     key cannot use (each view's own control): a pruned read reads at least a granule of each part
-//     of each table it reads, 8,192 rows of events.legion_state_events, so its rows move with how
-//     many parts the store holds at the read (issue_state_spans read 24,576 and 57,632 rows of 1
-//     million in two runs). But issue_pull_requests, which joins the project's credits: its read is
-//     under a tenth of the bytes of the same join over events.github_deliveries, which a view of the
-//     raw deliveries would read. The live views' medians are logged, and R6 does not bound them:
-//     issue_intervals takes about a second of 2 CPUs.
-//   - A project: each window view over TL's 30 days answers within the reader's limits, under 10 s
-//     (INFRA-979 R6's bound for a project's measures), and reads under a tenth of the bytes of the
-//     same figures from the live views (the control: the read the stored rows replace).
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -57,10 +26,6 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Fatalf("events.dispatch_events holds %d rows, want at least 3,000,000", got)
 	}
 
-	// The fill: a refresh per 2,000 stale issues, once the fill's merges have ended. The store runs
-	// on 2 GiB (volumeClickHouseMemory). Each refresh's own peak must stay under 40% of the server's
-	// cap, so a regression fails with its number rather than as the server's out-of-memory error;
-	// the server's memory before the fill, and after a failure, is logged.
 	testwait.Until(t, "the fill's merges to end", func() (int, bool) {
 		merges := count(t, store, "SELECT count() FROM system.merges")
 		return merges, merges == 0
@@ -80,7 +45,6 @@ FROM numbers(33)`); err != nil {
 		}
 		query := rootsQuery("issue_roots", issues, at)
 		rows := timelineRows(t, store, "SELECT count() FROM ("+query+")")
-		// Only the even-numbered issues of P1 get whole events in timelineVolume.
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
@@ -104,14 +68,11 @@ FROM numbers(33)`); err != nil {
 		t.Errorf("the stored rows of %d changed issues filled in %d refresh, want a refresh per 2,000",
 			count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"), refreshes)
 	}
-	const refreshPeakBound = volumeClickHouseMemory * 4 / 5 * 2 / 5 // 40% of the server's cap, 80% of its container
+	const refreshPeakBound = volumeClickHouseMemory * 4 / 5 * 2 / 5
 	if peak > refreshPeakBound {
 		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d (40%% of the server's cap)", peak, refreshPeakBound)
 	}
 
-	// A refresh with no new event, once the stored rows are settled (settleTimeline): the issues the
-	// fill's last changes reached within the margin of their stored rows are computed again first,
-	// as the next scheduled refresh would.
 	quietBound := func() int {
 		t.Helper()
 		return count(t, store, "SELECT count() FROM events.timeline_changes WHERE (changed_at, toString(project), issue_key) >= "+
@@ -210,8 +171,6 @@ FROM numbers(33)`); err != nil {
 	}
 }
 
-// refreshReads is the rows the refreshes of events.issue_timeline_rows read since the last call,
-// from system.query_log, where each refresh is an insert into the table.
 func refreshReads(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
@@ -224,8 +183,6 @@ func refreshReads(t *testing.T, store *telemetrytest.Store) int {
 	return rows
 }
 
-// refreshPeak is the greatest peak memory of a refresh of events.issue_timeline_rows since the last
-// refreshReads, finished or failed, from system.query_log.
 func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
@@ -236,9 +193,6 @@ func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
 		"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')")
 }
 
-// storeMemory is one line of what holds the test server's memory: the memory it tracks, that of
-// merges, its resident memory, its caches that hold any (system.asynchronous_metrics), and the
-// primary keys of the active parts.
 func storeMemory(t *testing.T, store *telemetrytest.Store) string {
 	t.Helper()
 	return store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arrayConcat("+
@@ -248,14 +202,8 @@ func storeMemory(t *testing.T, store *telemetrytest.Store) string {
 		"[concat('primary keys ', formatReadableSize((SELECT sum(primary_key_bytes_in_memory_allocated) FROM system.parts WHERE active)))]), '; ')")
 }
 
-// read is one query's figures from system.query_log: the median of three runs' query_duration_ms,
-// and the rows and bytes the slowest run read.
 type read struct{ median, rows, bytes int }
 
-// timedRead runs query three times as login and answers its read figures. A reader login reads
-// with the join setting its role carries (query_plan_join_swap_table = 0, from the timeline
-// migration) and sets nothing, as Dispatch's reads do, under legion_dispatch_reader's limits;
-// another login sets it on the query, as REFERENCE.md asks.
 func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
 	t.Helper()
 	comment := "timeline-" + uuid.NewString()
@@ -288,28 +236,8 @@ func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	return read{median: figures[0], rows: figures[1], bytes: figures[2]}
 }
 
-// volumeClickHouseMemory is the volume test's ClickHouse container, 2 GiB, its server capped at 80%
-// of it (telemetrytest.Options.ClickHouseMemory), where every other test of the store runs 1 GiB.
-// ClickHouse 26.8 holds its server to the cap by the container's memory as the cgroup counts it
-// (memory_worker_use_cgroup), not by what its queries hold: after the fill, with merges done and
-// no query running, the server counted 540 to 760 MiB on a dev box and 640 MiB on CI's arm64 leg
-// (run 50685840178) while its queries and caches held 205 to 230 MiB; the rest is the allocator's
-// own (jemalloc's metadata alone was 193 MiB on the dev box), and neither dropping the caches nor
-// SYSTEM JEMALLOC PURGE gave any of it back. A refresh of 2,000 issues itself used 145 to 320 MiB,
-// and on 1 GiB it met the 819 MiB cap whatever the batch: on the arm64 leg of run 50680869427 the
-// server counted 762 MiB when a refresh asked for 59 MiB more, and on the dev box, with batches of
-// 1,000 (148 to 202 MiB each), the fiftieth refresh failed at 817 MiB. On 2 GiB all 26 refreshes
-// of the fill passed.
 const volumeClickHouseMemory = 2 << 30
 
-// timelineVolume fills the store beside the fixture: Dispatch events of 2,500 issues in each of 20
-// projects, TL among them (TL-1000 to TL-3499), in the mix of an issue's events (comments with
-// bodies of about 600 bytes, issue updates, hand-offs, asks, results, documents, messages); TL-9000,
-// an issue of 4,000 events in INFRA-979's mix (three in five comments, with stage comments, issue
-// updates, hand-offs and asks); GitHub deliveries of 20,000 pull requests in 50 repositories named
-// as long as production's (theorem-labs/machcsl-riscv-proofs-<n>), each credited to one of those
-// issues; state events and worker events of the same issues. Each insert writes 500,000 rows or
-// fewer.
 var timelineVolume = func() []string {
 	var statements []string
 	for part := range 6 {
@@ -367,9 +295,6 @@ SELECT 'fill', p, 'fill-run', toString(number), 0, ['launch', 'prompt', 'prompt_
     'implementer', concat('ses_', toString(number % 997)), toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(number * 4000),
     '{"delivery":"d","send":"s","outcome":"sent","model":"m","start":"fresh"}', p, now64(3)
 FROM (SELECT number, if(number % 20 = 0, 'TL', concat('P', toString(number % 20))) AS p FROM numbers(500000))`)
-	// Blocks of 16,384 rows keep each insert, and the materialized views each block passes through
-	// with its payload (the narrow tables' and the pull requests' sets), inside the test server's
-	// 819 MiB: blocks of 65,536 GitHub deliveries took it past that.
 	for i := range statements {
 		statements[i] += "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1"
 	}
