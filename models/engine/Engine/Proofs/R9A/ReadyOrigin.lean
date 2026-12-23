@@ -4,13 +4,12 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private theorem captureFleetKeepsSaved (s : RuleRunner.NativeState) (f t : TimedFleet.State) (e : TimedFleet.Event) :
-    (s.captureFleet f e t).savedReady = s.savedReady := by
-  cases h : s.limits <;> rfl
-
 private theorem captureGapKeepsSaved (s : RuleRunner.NativeState) (f t : TimedFleet.State) (e : GapControls.Event) :
     (s.captureGap f e t).savedReady = s.savedReady := by
-  cases h : s.limits <;> cases e <;> rfl
+  unfold RuleRunner.NativeState.captureGap
+  split
+  · rfl
+  · cases e <;> rfl
 
 private def SavedChange (s t : RuleRunner.State) (event : RuleRunner.Event) (id : SessionId) : Prop :=
   t.native.savedReady id = s.native.savedReady id ∨
@@ -21,11 +20,7 @@ private def SavedChange (s t : RuleRunner.State) (event : RuleRunner.Event) (id 
 private theorem savedChange {s t : RuleRunner.State} {p event} (move : RuleRunner.Step Original s p event t)
     (id : SessionId) : SavedChange s t event id := by
   cases move <;> try exact Or.inl rfl
-  case fleet => exact Or.inl (congrFun (captureFleetKeepsSaved _ _ _ _) _)
-  case admission => exact Or.inl (congrFun (captureFleetKeepsSaved _ _ _ _) _)
-  case parent => exact Or.inl (congrFun (captureFleetKeepsSaved _ _ _ _) _)
   case gap => exact Or.inl (congrFun (captureGapKeepsSaved _ _ _ _) _)
-  case acceptReady => exact Or.inl (congrFun (captureFleetKeepsSaved _ _ _ _) _)
   case retainReady attempt frame buffered retain =>
     by_cases same : id = attempt
     · subst id
@@ -35,8 +30,7 @@ private theorem savedChange {s t : RuleRunner.State} {p event} (move : RuleRunne
     by_cases same : id = attempt
     · subst id
       exact Or.inr (Or.inr ⟨Or.inl rfl, by simp [put]⟩)
-    · exact Or.inl (by rw [show s.native.savedReady id = (s.native.captureFleet _ _ _).savedReady id from
-        (congrFun (captureFleetKeepsSaved _ _ _ _) id).symm]; simp [put, same])
+    · exact Or.inl (by simp [put, same] <;> rfl)
   case retireReady attempt frame saved obsolete =>
     by_cases same : id = attempt
     · subst id

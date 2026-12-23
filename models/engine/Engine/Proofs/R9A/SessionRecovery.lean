@@ -29,20 +29,21 @@ private theorem sessionOffer (r : Runner Original) (boot : Boots r) {limits : Li
   rw [original]
   exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
 
+private theorem sessionSource {s t : NativeDuties.State} {f g z z' p attempt seq owed}
+    (step : NativeDuties.Step s f z p (.session attempt seq owed) t g z') :
+    ∃ key, s.failures attempt = some ⟨key, seq⟩ ∧
+      NativeDuties.sourceCommit (.session attempt seq owed) t = some (.session attempt seq, key, owed) := by
+  cases step
+  exact ⟨_, by assumption, by simp [NativeDuties.sourceCommit, NativeDuties.Event.source,
+    NativeDuties.State.markSource, put]⟩
+
 private theorem sessionWritesExactSource (r : Runner Original) (input : InputTrace) (m attempt seq owed : Nat)
     (label : r.event m = .duties (.session attempt seq owed)) :
     ∃ key record, (r.state m).native.duties.failures attempt = some ⟨key, seq⟩ ∧
       (project r input).sourceCommit m = some (.session attempt seq, key, owed) ∧
       (world (r.state (m + 1))).dispatch.obligations owed = some record ∧ record.key = key := by
   have raw := r.nativeStepAt m _ label (by intro action impossible; cases impossible)
-  have effect := raw.dutyEffect (Or.inr rfl)
-  have write : ∃ key, (r.state m).native.duties.failures attempt = some ⟨key, seq⟩ ∧
-      NativeDuties.sourceCommit (.session attempt seq owed) (r.state (m + 1)).native.duties =
-        some (.session attempt seq, key, owed) := by
-    cases effect
-    exact ⟨_, by assumption, by simp [NativeDuties.sourceCommit, NativeDuties.Event.source,
-      NativeDuties.State.markSource, put]⟩
-  obtain ⟨key, found, written⟩ := write
+  obtain ⟨key, found, written⟩ := sessionSource (raw.dutyEffect (Or.inr rfl))
   have projected := projectedNativeSource r input m (.session attempt seq owed) label
   obtain ⟨record, obligation, exactKey⟩ := projected.2 (.session attempt seq) key owed written
   exact ⟨key, record, found, by rw [projected.1, written]; rfl, obligation, exactKey⟩
@@ -61,8 +62,7 @@ theorem stableWorkerFailureReopensDuty (r : Runner Original) (input : InputTrace
   obtain ⟨actual, record, failure, source, exactWrite, keyed⟩ := sessionWritesExactSource r input m attempt seq owed taken
   have same : actual = key := congrArg NativeDuties.Failure.key
     (Option.some.inj (failure.symm.trans (kept m later).1))
-  subst actual
-  exact ⟨m, later, owed, record, source, exactWrite, keyed⟩
+  exact ⟨m, later, owed, record, by simpa only [same] using source, exactWrite, keyed.trans same⟩
 
 #print axioms stableWorkerFailureReopensDuty
 

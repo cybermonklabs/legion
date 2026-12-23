@@ -1,5 +1,6 @@
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R9A.SendOrigin
+import Engine.Proofs.Ownership.Release
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -46,6 +47,27 @@ theorem recurringWorkerLaunchSubmits (r : Runner Original) (input : InputTrace)
   exact ⟨m, later, _, rfl, rfl, safetyAt input configured m id _
     (workerLabelWritesExactTicket r m id key seen)⟩
 
+/-- The selected send retains its original ticket identity and writes its
+own runtime outbox entry. Selection alone is not a runtime receipt. -/
+theorem recurringExactSendRecordsDisposition (r : Runner Original)
+    (daemon : DaemonService r) (n id : Nat) (ticket : StartClock)
+    (stored : (timed (r.state n)).starts id = some ticket)
+    (offers : ∀ k ≥ n, ∃ m ≥ k, ∃ event next, timedEvent event = some (.send id) ∧
+      RuleRunner.Step Original (r.state m) .daemon event next ∧
+      RuleRunner.NativeUrgency.permits Original (r.state m) event) :
+    ∃ m ≥ n, StartSent r m id ticket.key := by
+  obtain ⟨m, later, _, seen⟩ := daemon.1 (.send id) trivial n (by
+    intro k atLeast
+    obtain ⟨m, later, event, next, exactId, step, priority⟩ := offers k atLeast
+    have original : r.policy m = Original := by simp [Runner.policy]
+    exact ⟨m, later, event, next, exactId, original.symm ▸ step, original.symm ▸ priority⟩)
+  obtain ⟨actual, pending, sent, runtime⟩ := Ownership.sendWrites r m id seen
+  have known := startTicketPersists r n id ticket stored m later
+  have same : actual = ticket := Option.some.inj (pending.1.symm.trans known)
+  subst actual
+  exact ⟨m, later, seen, sent, runtime⟩
+
+#print axioms recurringExactSendRecordsDisposition
 #print axioms recurringArchitectLaunchSubmits
 #print axioms recurringWorkerLaunchSubmits
 

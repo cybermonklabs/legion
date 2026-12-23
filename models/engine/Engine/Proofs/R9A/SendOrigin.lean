@@ -154,8 +154,8 @@ theorem unusedTicketNeverSent (r : Runner Original) (boot : Boots r) (n id : Nat
     (unused : (timed (r.state n)).starts id = none) : (timed (r.state n)).sent id = none := by
   cases sent : (timed (r.state n)).sent id with
   | none => rfl
-  | some unit =>
-    cases unit
+  | some emitted =>
+    cases emitted
     obtain ⟨m, earlier, ticket, written, _⟩ := sendOrigin r boot n id sent
     have present := startTicketPersists r m id ticket written n (Nat.le_of_lt earlier)
     cases unused.symm.trans present
