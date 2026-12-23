@@ -159,6 +159,145 @@ create view labels as select seen_label(key) from steps;`,
 	}
 }
 
+func TestRoutineAttachmentsDoNotDependOnTheSharedSchema(t *testing.T) {
+	t.Parallel()
+	const (
+		table    = "create table tester_tokens_child (like agent_tokens);\n"
+		inherit  = "alter table tester_tokens_child inherit agent_tokens;\n"
+		remove   = "alter table tester_tokens_child no inherit agent_tokens;\n"
+		adopt    = "create or replace function tester_adopt() returns void language plpgsql as $$ begin " + inherit + "end $$;\n"
+		stays    = "makes tester_tokens_child no longer inherit agent_tokens, which the routine tester_adopt() the migrations leave"
+		uncalled = "runs, in a do block, an execute or a function's body, which need not run, SQL that drops or renames the routine tester_adopt()"
+		replaced = `create table tester_tokens_child (like agent_tokens);
+create function tester_adopt() returns void language plpgsql as $$
+begin
+  alter table tester_tokens_child inherit agent_tokens;
+end $$;
+create or replace function tester_adopt() returns void language plpgsql as $$
+begin
+  alter table tester_tokens_child inherit agent_tokens;
+end $$;
+alter table tester_tokens_child inherit agent_tokens;
+alter table tester_tokens_child no inherit agent_tokens;
+`
+		cleanup = `create table tester_tokens_child (like agent_tokens);
+create function tester_adopt() returns void language plpgsql as $$
+begin
+  alter table tester_tokens_child inherit agent_tokens;
+end $$;
+create function tester_cleanup() returns void language plpgsql as $$
+begin
+  if false then
+    drop function tester_adopt();
+  end if;
+end $$;
+alter table tester_tokens_child inherit agent_tokens;
+alter table tester_tokens_child no inherit agent_tokens;
+`
+	)
+	for _, row := range []struct {
+		name, migration string
+		want            []string
+	}{
+		{"already inherited", table + inherit + adopt + remove, []string{stays}},
+		{"same body replaced after inheritance", table + adopt + inherit + adopt + remove, []string{stays}},
+		{"tester replacement fixture", replaced, []string{stays}},
+		{"two attaching routines", table + adopt + strings.ReplaceAll(adopt, "tester_adopt", "tester_other") +
+			inherit + "drop function tester_adopt();\n" + remove, []string{strings.ReplaceAll(stays, "tester_adopt", "tester_other")}},
+		{"tester uncalled cleanup fixture", cleanup, []string{uncalled, stays}},
+		{"conditional cleanup", table + adopt + inherit +
+			"do $$ begin if false then drop function tester_adopt(); end if; end $$;\n" + remove, []string{uncalled, stays}},
+		{"already inherited and routine dropped", table + inherit + adopt + "drop function tester_adopt();\n" + remove, nil},
+		{"same body replaced and routine dropped", table + adopt + inherit + adopt + "drop function tester_adopt();\n" + remove, nil},
+		{"routine replaced with no attachment", table + adopt + inherit +
+			"create or replace function tester_adopt() returns void language sql as $$ select 1 $$;\n" + remove, nil},
+		{"both routines dropped", table + adopt + strings.ReplaceAll(adopt, "tester_adopt", "tester_other") + inherit +
+			"drop function tester_adopt(), tester_other();\n" + remove, nil},
+		{"cleanup actually removes routine", table + adopt + inherit + "drop function tester_adopt();\n" + remove, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "0001_routine.up.sql"), []byte(row.migration), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			faults := readMigrations(t, dir).faults
+			if len(faults) != len(row.want) {
+				t.Fatalf("the migration gives faults %q, want faults starting %q", faults, row.want)
+			}
+			for at, want := range row.want {
+				if !strings.HasPrefix(faults[at], "0001_routine.up.sql "+want) {
+					t.Errorf("fault %d is %q, want one starting %q", at, faults[at], want)
+				}
+			}
+		})
+	}
+}
+
+func TestABodyCannotReplaceOrRenameAnAttachingRoutine(t *testing.T) {
+	t.Parallel()
+	for _, statement := range []string{
+		"create or replace function tester_adopt() returns void language plpgsql as $$ begin return; end $$",
+		"alter function tester_adopt() rename to tester_other",
+	} {
+		dir := t.TempDir()
+		seed := "create function tester_adopt() returns void language sql as $$ alter table tester_tokens_child inherit agent_tokens $$;\n" +
+			"alter table tester_tokens_child inherit agent_tokens;\n"
+		if err := os.WriteFile(filepath.Join(dir, "0001_seed.up.sql"), []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read := readMigrations(t, dir)
+		if len(read.faults) != 0 {
+			t.Fatal(read.faults)
+		}
+		state := migrationState{triggers: read.triggers, rules: read.rules, children: read.children,
+			routines: map[string][]childLink{"tester_adopt()": {{child: "tester_tokens_child", parent: "agent_tokens"}}}}
+		if fault := state.bodyRuns([]string{statement}); fault == "" {
+			t.Errorf("body statement %q changed a callable routine without a fault", statement)
+		}
+		if links := state.routines["tester_adopt()"]; len(links) != 1 {
+			t.Errorf("body statement %q erased the callable routine's attachments: %v", statement, state.routines)
+		}
+	}
+}
+
+func TestPossiblePartitionCycleTraversalTerminates(t *testing.T) {
+	graph := migrationState{children: map[string]migrationChild{
+		"tokens_a": {table: "tokens_a", parents: []string{"tokens_b"}, partition: true},
+		"tokens_b": {table: "tokens_b", parents: []string{"tokens_a"}, partition: true},
+	}}
+	if descendants := graph.partitions("tokens_a"); !slices.Equal(descendants, []string{"tokens_b"}) {
+		t.Fatalf("cyclic possible descendants are %q, want tokens_b once", descendants)
+	}
+}
+
+func TestPossiblePartitionCyclesTerminateAndReport(t *testing.T) {
+	dir := t.TempDir()
+	migration := `create table tokens_a (like agent_tokens);
+create table tokens_b (like agent_tokens);
+create function possible_attach() returns void language plpgsql as $$
+begin
+  alter table tokens_a attach partition tokens_b for values in ('b');
+end $$;
+alter table tokens_b attach partition tokens_a for values in ('a');
+alter table agent_tokens attach partition tokens_a for values in ('a');`
+	if err := os.WriteFile(filepath.Join(dir, "0001_cycle.up.sql"), []byte(migration), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := readMigrations(t, dir)
+	if len(read.faults) != 0 {
+		t.Fatal(read.faults)
+	}
+	faults := writeRunFaults(read, admittedWrites, nil)
+	if len(faults) != 3 {
+		t.Fatalf("the possible cycle gives faults %q, want its three child relationships", faults)
+	}
+	for _, want := range []string{"child tokens_a of agent_tokens", "child tokens_a of tokens_b", "child tokens_b of tokens_a"} {
+		if !slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, `"`+want+`"`) }) {
+			t.Errorf("the possible cycle gives faults %q, want %s reported", faults, want)
+		}
+	}
+}
+
 // migrationsRead is what readMigrations reads of a directory of migrations: each view, as the
 // latest migration to define it leaves it, with each call of its query, and of each view it
 // reads, that provenCall cannot prove; each function they create that the census proves only
@@ -376,7 +515,7 @@ func migrationStatements(text string) ([]string, error) {
 // by its name, each extension created, each definition of each function and aggregate by its
 // name, each in public (dynamicFault, publicAlone), each trigger and each rule by
 // "<table>.<name>", each partition and inheritance child by its name, and each child the body of
-// a routine the migrations leave adds, by the routine (routineKey).
+// a routine the migrations leave can attach, by the routine (routineKey).
 type migrationState struct {
 	queries   map[string]string
 	created   map[string]bool
@@ -385,6 +524,8 @@ type migrationState struct {
 	rules     map[string]migrationRule
 	children  map[string]migrationChild
 	routines  map[string][]childLink
+	// A routine records attachment statements even when the shared schema already has the link.
+	attachments *[]childLink
 }
 
 // migrationFunction is one definition of a function a migration creates: its signature

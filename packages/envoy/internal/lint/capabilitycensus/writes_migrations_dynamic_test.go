@@ -141,7 +141,7 @@ create trigger legacy_used after update of last_used_at on tokens_legacy for eac
 			"enables or disables a trigger on tokens_legacy"},
 		{"a do block's disable of a rule", legacy + "create rule legacy_quiet as on delete to tokens_legacy do instead nothing;\n" +
 			"do $$ begin alter table tokens_legacy disable rule legacy_quiet; end $$;", "enables or disables a rule on tokens_legacy"},
-		{"a do block's drop of a trigger", legacy + "do $$ begin drop trigger legacy_used on tokens_legacy; end $$;", "drops the trigger tokens_legacy.legacy_used"},
+		{"a do block's drop of a trigger", legacy + "do $$ begin drop trigger legacy_used on tokens_legacy; end $$;", "drops or renames the trigger tokens_legacy.legacy_used"},
 		{"a do block's drop of a table that holds nothing", legacy + "do $$ begin drop table if exists scratch; end $$;", ""},
 		{"a do block's enable of an enabled trigger", legacy + "do $$ begin alter table tokens_legacy enable trigger legacy_used; end $$;", ""},
 	} {
@@ -428,11 +428,9 @@ func standardTexts(body *pg_query.Node) (texts []string, why string) {
 	return texts, ""
 }
 
-// bodyRuns reads into state, by writeRuns, each statement of texts, the SQL a do block's, an
-// execute's or a function's body runs. A body need not run, so a statement there may add a
-// trigger, a rule or a child, and it answers the fault of one that takes away or changes what
-// state held before it (taken). It answers too the fault of a text Postgres's parser does not
-// read, and writeRuns'.
+// bodyRuns reads the SQL of a body that might never run. Each statement may add possible schema
+// effects, but removing an existing effect or a callable routine would discard a possibility.
+// Such changes report through taken, and the routine records remain available to later reads.
 func (state migrationState) bodyRuns(texts []string) string {
 	for _, text := range texts {
 		statements, err := migrationStatements(text)
@@ -446,6 +444,8 @@ func (state migrationState) bodyRuns(texts []string) string {
 				return fault
 			}
 			if what := state.taken(before); what != "" {
+				clear(state.routines)
+				maps.Copy(state.routines, before.routines)
 				return "runs, in a do block, an execute or a function's body, which need not run, SQL that " + what + ", which the census cannot " +
 					"tell runs: run it in a statement of its own"
 			}
@@ -454,20 +454,26 @@ func (state migrationState) bodyRuns(texts []string) string {
 	return ""
 }
 
-// snapshot is state's triggers, rules and children as they stand, which writeRuns leaves as they
-// are where it changes state.
+// snapshot keeps the records that a body must not remove. Mutations replace slice and map
+// values, so cloning the outer maps preserves their earlier values.
 func (state migrationState) snapshot() migrationState {
-	return migrationState{triggers: maps.Clone(state.triggers), rules: maps.Clone(state.rules), children: maps.Clone(state.children)}
+	return migrationState{triggers: maps.Clone(state.triggers), rules: maps.Clone(state.rules),
+		children: maps.Clone(state.children), routines: maps.Clone(state.routines)}
 }
 
-// taken is what state no longer holds, or holds otherwise, of what before held: a child's parent
-// (childLink.taken), a trigger, its statement, its OF list, its mode or that of its copy on a
-// partition before held, a rule, its statement and its mode; "" where state holds all before held.
+// taken describes the first schema effect or callable routine that the statement removed or
+// changed. Added records are permitted because a body may run later.
 func (state migrationState) taken(before migrationState) string {
-	now := childLinks(state.children)
-	for _, link := range childLinks(before.children) {
-		if !slices.Contains(now, link) {
-			return link.taken()
+	for _, link := range missingLinks(childLinks(before.children), childLinks(state.children)) {
+		return link.taken()
+	}
+	for _, routine := range slices.Sorted(maps.Keys(before.routines)) {
+		links, ok := state.routines[routine]
+		switch {
+		case !ok:
+			return "drops or renames the routine " + routine
+		case !slices.Equal(before.routines[routine], links):
+			return "replaces the routine " + routine
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(before.triggers)) {
@@ -475,12 +481,7 @@ func (state migrationState) taken(before migrationState) string {
 		trigger, ok := state.triggers[key]
 		switch {
 		case !ok:
-			if slices.ContainsFunc(slices.Collect(maps.Values(state.triggers)), func(each migrationTrigger) bool {
-				return each.statement == was.statement && before.triggers[each.key()].name == ""
-			}) {
-				return "renames the trigger " + key + " or its table"
-			}
-			return "drops the trigger " + key
+			return "drops or renames the trigger " + key
 		case trigger.statement != was.statement:
 			return "replaces the trigger " + key
 		case !slices.Equal(trigger.columns, was.columns):
@@ -533,19 +534,23 @@ func childLinks(children map[string]migrationChild) []childLink {
 	return links
 }
 
-// keepRoutine keeps with routine, a routine just created (routineKey), each child its body added
-// to state, which held before; a create of the routine again replaces them.
-func (state migrationState) keepRoutine(routine string, before []childLink) {
-	var added []childLink
-	for _, link := range childLinks(state.children) {
-		if !slices.Contains(before, link) {
-			added = append(added, link)
+// keepRoutine replaces the routine's possible attachments with all attachments read from its
+// body, including relationships that already exist in the shared schema.
+func (state migrationState) keepRoutine(routine string, links []childLink) {
+	delete(state.routines, routine)
+	if len(links) > 0 {
+		state.routines[routine] = links
+	}
+}
+
+func missingLinks(before, after []childLink) []childLink {
+	var missing []childLink
+	for _, link := range before {
+		if !slices.Contains(after, link) {
+			missing = append(missing, link)
 		}
 	}
-	delete(state.routines, routine)
-	if len(added) > 0 {
-		state.routines[routine] = added
-	}
+	return missing
 }
 
 // dropRoutine takes off what state keeps with the routine dropped names, each routine of its name
@@ -572,11 +577,7 @@ func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, to s
 // children state held before it, that the body of a routine the migrations leave adds again where
 // something calls it, "" for none.
 func (state migrationState) routineTakes(before []childLink) string {
-	now := childLinks(state.children)
-	for _, link := range before {
-		if slices.Contains(now, link) {
-			continue
-		}
+	for _, link := range missingLinks(before, childLinks(state.children)) {
 		for _, routine := range slices.Sorted(maps.Keys(state.routines)) {
 			if slices.Contains(state.routines[routine], link) {
 				return link.taken() + ", which the routine " + routine + " the migrations leave adds again where something calls it, so the census " +
