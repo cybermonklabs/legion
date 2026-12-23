@@ -1,11 +1,11 @@
---- a/packages/daemon/cmd/legion-harness/harness_driver.go
-+++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -415,7 +415,7 @@
- 					timer.Reset(wait)
- 					continue
- 				}
--				debug.FreeOSMemory()
-+				_ = debug.FreeOSMemory // report idle without returning heap pages
- 				lastRelease, lastIdle = time.Now(), idleSince
- 				mu.Unlock()
- 				logger.Info("legion-harness: idle", "idle_since_us", lastIdle.UnixMicro())
+--- a/packages/daemon/cmd/legion-harness/heap.go
++++ b/packages/daemon/cmd/legion-harness/heap.go
+@@ -20,7 +20,7 @@
+ // that the turns which ended meanwhile left, and without it the process would hold the most it
+ // ever held for as long as it works.
+ func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
+-	return heapRelease{quiet: 250 * time.Millisecond, interval: 10 * time.Second, release: debug.FreeOSMemory}.start(ctx, logger)
++	return heapRelease{quiet: 250 * time.Millisecond, interval: 10 * time.Second, release: func() { _ = debug.FreeOSMemory }}.start(ctx, logger) // report idle and released without returning heap pages
+ }
+ 
+ // heapRelease is releaseIdleHeap's schedule: quiet after local work ends, interval between two

@@ -60,6 +60,8 @@ MEMORY_PARTS = [
     ("turns_split", "TestDriverMemoryTurnsSplit"),
     ("idle_release_run", "TestDriverMemoryIdleReleaseRun"),
     ("idle_release_split", "TestDriverMemoryIdleReleaseSplit"),
+    ("busy_release_run", "TestDriverMemoryBusyReleaseRun"),
+    ("busy_release_split", "TestDriverMemoryBusyReleaseSplit"),
     ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun"),
     ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit"),
     ("a10", "TestDriverMemoryA10"),
