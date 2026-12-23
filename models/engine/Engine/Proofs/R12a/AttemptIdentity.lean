@@ -80,7 +80,9 @@ private theorem dutyIdentity {s t f next z z' p e} (step : NativeDuties.Step s f
     Preserves f.fleet.engine.world next.fleet.engine.world := by
   cases step <;> try exact unchanged rfl
   case delivery => cases ‹NativeDuties.Duty› <;> exact unchanged rfl
-  case finalized => exact trainIdentity (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have record := ‹NativeFinalization.Step _ _ _ _ _ _›
+    exact trainIdentity record
 
 private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) : Preserves (world s) (world t) := by
@@ -97,7 +99,10 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
     rcases ParentCapacityControls.originalMoves (by assumption) with native | ⟨_, observed⟩
     · exact timedIdentity native
     · exact observations observed
-  case acceptReady => unfold NativeTiming.acceptReady; split <;> exact coreIdentity (by assumption)
+  case acceptReady =>
+    have received := ‹Move _ _ (.receiveRunning _) _›
+    unfold NativeTiming.acceptReady
+    split <;> exact coreIdentity received
   case applyStop =>
     intro id a found
     by_cases older : NativeTiming.retires (Original.stopFromView _ _) a

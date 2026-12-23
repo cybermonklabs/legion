@@ -82,7 +82,9 @@ private theorem dutiesReport {s t f next z z' p e} (move : NativeDuties.Step s f
     CurrentReportEdge f.fleet.engine.world next.fleet.engine.world := by
   cases move <;> try exact unchangedReports rfl
   case delivery => cases ‹NativeDuties.Duty› <;> exact unchangedReports rfl
-  case finalized => exact trainReport (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have record := ‹NativeFinalization.Step _ _ _ _ _ _›
+    exact trainReport record
 
 private theorem originalReportStep {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) : CurrentReportEdge (world s) (world t) := by
@@ -102,8 +104,9 @@ private theorem originalReportStep {s t : RuleRunner.State} {p e}
     · exact timedReport native
     · exact observedReport observed
   case acceptReady =>
+    have received := ‹Move _ _ (.receiveRunning _) _›
     unfold NativeTiming.acceptReady
-    split <;> exact worldReport (by assumption)
+    split <;> exact worldReport received
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchangedReports rfl
   case workerDueSource =>

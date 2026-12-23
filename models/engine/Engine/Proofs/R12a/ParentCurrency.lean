@@ -92,7 +92,9 @@ private theorem dutiesCurrency {s t f next z z' p e} (move : NativeDuties.Step s
     ∀ key, CurrencyAt f.fleet.engine next.fleet.engine key := by
   cases move <;> try exact fun _ => unchanged rfl rfl rfl rfl
   case delivery => cases ‹NativeDuties.Duty› <;> exact fun _ => unchanged rfl rfl rfl rfl
-  case finalized => exact trainCurrency (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have record := ‹NativeFinalization.Step _ _ _ _ _ _›
+    exact trainCurrency record
 
 private theorem observationCurrency {s t : TimedFleet.State} {e}
     (move : AdmissionControls.DispatchObservation s e t) :

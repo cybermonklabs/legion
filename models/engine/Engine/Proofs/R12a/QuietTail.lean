@@ -202,7 +202,7 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact demand | contradiction
   case creditWrongDelivery =>
     have fault := ‹variant.rules.creditsWrongDelivery _ _ _›
-    cases variant <;> simp [Variant.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
+    cases variant <;> simp [Variant.rules, Variant.fleet, RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization =>
     cases variant <;> contradiction
 

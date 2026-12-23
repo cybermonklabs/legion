@@ -123,8 +123,7 @@ theorem queuedPauseFencesSend {s t : RuleRunner.State}
     (queued : s.native.pendingRelease = some (episode, actor)) :
     ¬ RuleRunner.Step queuedPauseFirst s p (.fleet (.send id)) t := by
   intro move
-  cases move
-  exact queuedDisablesSend configured queued (by assumption)
+  cases move <;> exact queuedDisablesSend configured queued (by assumption)
 
 theorem queuedPauseFencesGapSend {s t : RuleRunner.State}
     {limits : Limits} {episode id : Nat} {actor : ReleaseActor} {p : Part}

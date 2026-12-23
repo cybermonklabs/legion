@@ -96,6 +96,32 @@ theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} 
   · exact (waited m afterFinish before).1 sent
   · exact (waited m afterFinish before).2 cancelled
 
+theorem earlyStartBreaksIdentity {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id old : Nat} {key : EscalationKey} {attempt : Attempt}
+    (started : Seen r n (.start key id))
+    (present : (world (r.state n)).daemon.attempts old = some attempt)
+    (sameIssue : attempt.key.issue = key.issue) (older : attempt.key.epoch < key.epoch)
+    (live : attempt.phase ≠ .ended) : ¬ identity r b := by
+  intro cert
+  exact live ((cert.2.2.1 n key id (.inl started)).2 old attempt present sameIssue older)
+
+theorem staleStopPastDeadlineBreaksIdentity {rules : Rules} {r : Runner rules} {b : Boundary}
+    {stop : StopReceipt} {a : Attempt} {n arrival id expired : Nat}
+    (feed : StopFeedWithinBound r b n stop arrival)
+    (present : (world (r.state (n + 1))).daemon.attempts id = some a)
+    (sameIssue : a.key.issue = stop.stopped.issue) (older : a.key.epoch < stop.newEpoch)
+    (live : a.phase ≠ .ended) (afterFeed : arrival ≤ expired)
+    (notRetired : ∀ m, n < m → m ≤ expired →
+      (world (r.state m)).daemon.attempts id ≠ some { a with phase := .ended })
+    (late : (timed (r.state (n + 1))).now + b.stopLimit stop.stopped.issue < (timed (r.state expired)).now) :
+    ¬ identity r b := by
+  intro cert
+  exact Nat.not_le_of_lt late
+    (cert.2.2.2.1 n stop arrival id a feed present sameIssue older live expired afterFeed notRetired)
+
+#print axioms earlyStartBreaksIdentity
+#print axioms staleStopPastDeadlineBreaksIdentity
+
 #print axioms undrainedTicketBreaksReleaseProgress
 
 #print axioms fleetOnlyFault
