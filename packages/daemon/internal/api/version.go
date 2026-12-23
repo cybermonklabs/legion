@@ -680,9 +680,8 @@ const DaemonAPIFirstFloor = 293
 // answer at this contract and the record left them out.
 //
 // 53: INFRA-976 -- the daemon spreads the wakes it causes at the pace its operator set
-// (`legion.yaml`'s `worker_wakes_per_minute`, default 8, and `worker_wake_burst`, default 1, which
-// the settings carry as the two numbers they are), and `api.State` gains `wakesWaiting`, the wakes
-// that pace is holding until their turn: an array, never null, of `{claim, issue, role, kind,
+// (`legion.yaml`'s `worker_wakes_per_minute` and `worker_wake_burst`), and `api.State` gains
+// `wakesWaiting`, an array, never null, of `{claim, issue, role, kind,
 // dueAt}`, beside `strandedClaims` and `heldOutboxRows`, one row per wake of the three lanes it
 // paces — `launch`, a role process it is about to start, `plugin-task`, the update task a
 // stale-plugin round queues to a session already running (73 below deletes that round and names
@@ -2713,8 +2712,9 @@ const DaemonAPIFirstFloor = 293
 // `{kind: controller, session}` or `{kind: operator}`. The refusals are one shape, the Failure body
 // with what it names beside the code (api.PauseFailure): 400 `PAUSE_REASON_REQUIRED` for a blank
 // reason; 409 `PAUSE_UNAVAILABLE` with the `setting` that turns the pause off (`runtime: tmux`,
-// `runtime.kubernetes.idle_release.idle_minutes: 0`, `worker_wakes_per_minute: 0`), and with no
-// setting from a daemon that runs no workflow; 409 `PROJECT_ALREADY_PAUSED` with the `pause` that
+// `runtime.kubernetes.idle_release.idle_minutes: 0`, and, when this contract shipped,
+// `worker_wakes_per_minute: 0`), and with no setting from a daemon that runs no workflow;
+// 409 `PROJECT_ALREADY_PAUSED` with the `pause` that
 // stands; 409 `PROJECT_NOT_PAUSED` with the `lastPause`, where one has ended. While the project is
 // paused, the controller's `compact` and `fresh_session` and the operator's `claims resume`,
 // `retry`, `compact`, `spawn` and `deliver` answer 409 `PROJECT_PAUSED`, with the `pause` that

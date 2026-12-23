@@ -159,14 +159,14 @@ func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, 
 	return stallFloor{pause: p.ID, at: p.EndedAt}, false, nil
 }
 
-// readPauseLetOuts is, by root key, when the wake pacing let out the launch of the root's
+// readPauseLetOuts is, by root key, when the daemon let out the launch of the root's
 // architect that the floor's pause held (store.PauseLetOutsTx, the stuck clock of the architect's
 // resume of that pause), read once per reading through tx, and nothing for a project no pause has
 // ended. A root whose architect the pause held no launch of is absent. The pause owes an
 // architect it stops a launch where the architect holds a task it did not finish or a launch the
 // pacing had parked, and it holds each wake of an architect that arrives while it stands; the
-// resume lets each such launch out through the pacing, so the architect could take no turn
-// before that let-out. A launch that still waits in the pacing's queue has no let-out yet, and
+// resume lets each such launch out, subject to any configured pacing. The architect could take
+// no turn before that let-out. A launch that still waits in the pacing's queue has no let-out yet, and
 // reads as let out at now, the reading's own moment, so no time counts while it waits.
 func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stallFloor, now time.Time) (map[string]time.Time, error) {
 	if floor.pause == 0 {
@@ -429,7 +429,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 // In queued, launch_uncertain, launching, shim_connected and registered no agent is up to take a
 // prompt, so the task counts nothing. A launch the wake pacing has parked stands there
 // (supervise's waitOnMachine persists the claim launching), and the pacing lets launches out at
-// its rate (worker_wakes_per_minute, 8 by default, one every 7.5 seconds). After a pause, the
+// its configured rate (for example, worker_wakes_per_minute: 8). After a pause, the
 // resume lets every launch the pause held out through it, so an architect ninety launches back
 // waits about eleven minutes for its own, past the bound. Counted through that wait, its task
 // would raise the arm before its agent was up, about a stall the resume's queue made, and spend
@@ -591,10 +591,10 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // slot raises the entry in the same transaction (promoteHolds).
 //
 // The architect can take no turn of the entry before the wake pacing lets its launch out, and a
-// resume lets every launch a pause held out through the pacing, 8 a minute by default. So a root
+// resume lets every launch a pause held out at the configured rate, if any. So a root
 // the resume's own pass admits, or one whose architect the pause stopped, would otherwise count
-// the architect's wait in that queue, about eleven minutes at ninety launches and longer in a
-// larger project, against its 90 minutes. Two moments say when that wait ended. An architect
+// the architect's wait in that queue, about eleven minutes at ninety launches and eight per minute,
+// against its 90 minutes. Two moments say when that wait ended. An architect
 // that confirmed its entry before a pause, and that the pause stopped owing a launch, was let out
 // at the stuck clock of its resume of that pause (readPauseLetOuts), which the reservation of
 // that launch sets. And the claim's handshake of the entry (record.RoleClaim.Handshake) keeps
@@ -626,7 +626,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	}
 	from, counted := floor.count(since)
 	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the wake pacing let out its architect's launch, which pause %d held.",
+		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the daemon let out its architect's launch, which pause %d held.",
 			letOut.UTC().Format(time.RFC3339), floor.pause)
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
