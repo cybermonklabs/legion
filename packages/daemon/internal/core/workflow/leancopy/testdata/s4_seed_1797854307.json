@@ -836,7 +836,9 @@
           "Record": ""
         },
         "ReviewHead": "",
-        "ReviewBody": ""
+        "ReviewBody": "",
+        "ReworkHead": "",
+        "ReworkPlace": 0
       },
       "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
       "Join": {
@@ -942,7 +944,9 @@
           "Record": ""
         },
         "ReviewHead": "",
-        "ReviewBody": ""
+        "ReviewBody": "",
+        "ReworkHead": "",
+        "ReworkPlace": 0
       },
       "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
       "Join": {
@@ -1048,7 +1052,9 @@
           "Record": ""
         },
         "ReviewHead": "",
-        "ReviewBody": ""
+        "ReviewBody": "",
+        "ReworkHead": "",
+        "ReworkPlace": 0
       },
       "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
       "Join": {
