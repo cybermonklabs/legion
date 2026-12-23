@@ -249,14 +249,16 @@ func indexSeededVersion(t *testing.T, service *Service, artifactID string) {
 	if markdown == versionMarkdown(t, service.store, artifactID, 1) {
 		return
 	}
+	// The schema version the row records is the tree's, as a version write takes it from the tree
+	// it rendered (writeVersionTx): a guarded document's markdown does not read back.
+	tree, err := serviceTree(service, artifactID)
+	if err != nil {
+		t.Fatalf("read the seeded document: %v", err)
+	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		ledger := ledgerFrom(ctx)
 		tx, _ := txFromContext(ctx)
-		parsed, err := pmdoc.ParseRendering(markdown)
-		if err != nil {
-			return err
-		}
-		version, err := ledger.QueueVersion(ctx, artifactID, markdown, []model.Actor{{Kind: "user", ID: "seed"}}, nil, pmdoc.DocumentSince(parsed))
+		version, err := ledger.QueueVersion(ctx, artifactID, markdown, []model.Actor{{Kind: "user", ID: "seed"}}, nil, pmdoc.DocumentSince(tree))
 		if err != nil {
 			return err
 		}
