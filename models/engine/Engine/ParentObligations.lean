@@ -109,6 +109,13 @@ def State.firstOrRearmed (s : State) (key : ParentDutyKey) (now : Nat) : Prop :=
     key.episode = k + 1 ∧
     s.decisions { key with episode := k } = some (.waitUntil earlier) ∧ earlier ≤ now
 
+def State.recordParentStop (s : State) (key : ParentDutyKey)
+    (choice : ParentChoice) (parent : Issue) : State :=
+  { s with
+    decisions := put s.decisions key (some .stopParent)
+    parentEffects := put s.parentEffects key (some .stopParent)
+    world := s.world.stopFamily key.parent parent (.architect choice.actor) }
+
 def Event.currentV7 : Event → Bool
   | .replacementFailed _ | .sampleDeadlock _ | .intent .. | .reserve _ => false
   | _ => true
@@ -187,13 +194,7 @@ inductive Step : State → Part → Action → State → Prop where
       (session : s.world.currentArchitect key.parent choice.authority) (active : parent.active)
       (fresh : s.decisions key = none) (unapplied : s.parentEffects key = none)
       (notCancelled : s.cancelledChoices key = none) :
-      Step s .dispatch (.stopForChild key) { s with
-        decisions := put s.decisions key (some .stopParent)
-        parentEffects := put s.parentEffects key (some .stopParent)
-        world := { s.world with dispatch := { s.world.dispatch with
-          issues := put s.world.dispatch.issues key.parent.issue (some { parent with
-            row := parent.row.edit .backlog true
-            stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ }) } } }
+      Step s .dispatch (.stopForChild key) (s.recordParentStop key choice parent)
   | failAttempt (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
       (found : s.world.daemon.attempts id = some a) (live : a.phase ≠ .ended) :
       Step s .daemon (.failedAttempt id) { s with
@@ -293,10 +294,11 @@ theorem parentCommitsUseCurrentPremise {s t : State} {owner : Part} {action : Ac
   case cancelParentChoice key reason _ stale evidence _ _ =>
     exact ⟨stale, reason, by simp [put], evidence⟩
   case stopForChild key choice parent _ _ current _ _ _ _ _ _ _ _ _ =>
-    exact ⟨current, by simp [put], by simp [put],
-      { parent with row := parent.row.edit .backlog true,
-        stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ },
-      choice.actor, by simp [put]⟩
+    let stopped := { parent with
+      row := parent.row.edit .backlog true
+      stopped := some ⟨key.parent, .architect choice.actor, key.parent.epoch + 1⟩ }
+    exact ⟨current, by simp [State.recordParentStop, put], by simp [State.recordParentStop, put],
+      stopped, choice.actor, by simp [State.recordParentStop, World.stopFamily, Issue.withStop, put, stopped]⟩
 
 structure Run where
   state : Nat → State

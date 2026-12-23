@@ -112,6 +112,31 @@ structure World where
   agents : Agents := {}
   controller : Controller := {}
 
+def Issue.withStop (row : Issue) (key : EscalationKey) (actor : StopActor) : Issue :=
+  { row with row := row.row.edit .backlog true, stopped := some ⟨key, actor, key.epoch + 1⟩ }
+
+def World.stopFamily (s : World) (key : EscalationKey) (row : Issue) (actor : StopActor) : World :=
+  let children i :=
+    if s.dispatch.parents i = some key.issue then
+      (s.dispatch.issues i).map fun child =>
+        if child.row.status = .done then child else child.withStop (child.key i) actor
+    else s.dispatch.issues i
+  { s with dispatch := { s.dispatch with issues := put children key.issue (some (row.withStop key actor)) } }
+
+theorem World.stopFamilyCommitsChild (s : World) (key : EscalationKey) (row child : Issue) (actor : StopActor)
+    (i : IssueId) (different : i ≠ key.issue) (parent : s.dispatch.parents i = some key.issue)
+    (found : s.dispatch.issues i = some child) (openChild : child.row.status ≠ .done) :
+    (s.stopFamily key row actor).dispatch.issues i = some (child.withStop (child.key i) actor) := by
+  simp [stopFamily, put, different, parent, found, openChild]
+
+def IssueCustody.authorizesResume (custody : IssueCustody) : StopActor → Prop
+  | .architect _ => False
+  | actor => custody.authorizesStop actor
+
+def World.resume (s : World) (issue : IssueId) (row : Issue) : World :=
+  { s with dispatch := { s.dispatch with
+    issues := put s.dispatch.issues issue (some { row with row := row.row.edit .todo false }) } }
+
 def World.currentArchitect (s : World) (key : EscalationKey) (id : SessionId) : Prop :=
   s.daemon.architectAuthority key = some id ∧
     s.daemon.attempts id = some ⟨key, .architect, .running⟩
@@ -216,6 +241,7 @@ inductive Event where
   | reportAuthored (id : Nat) | reportRecorded (id : Nat) | workDecided (id : Nat)
   | lateReportApproved (id : Nat) | modeFenced (issue : IssueId)
   | reparented (child : IssueId)
+  | resumed (issue : IssueId)
   | workCommitted (issue : IssueId) (id : V3.RequestKey)
   | waitDeclared (issue : IssueId) | waitAccepted (issue : IssueId)
   | intent (issue : IssueId) (attempt : SessionId)
@@ -245,6 +271,10 @@ inductive Move : World → Part → Event → World → Prop where
       (committed : V3.grantAdmission x.row read true = some (row, grant)) :
       Move s .dispatch (.admit i) { s with dispatch := { s.dispatch with
         issues := put s.dispatch.issues i (some { x with row }) } }
+  | resume (s : World) (i : IssueId) (x : Issue) (actor : StopActor)
+      (found : s.dispatch.issues i = some x) (stopped : x.row.status = .backlog)
+      (authorized : IssueCustody.authorizesResume x.custody actor) :
+      Move s .dispatch (.resumed i) (s.resume i x)
   | reparent (s : World) (child parent : IssueId) (x newParent : Issue) (actor : Nat)
       (found : s.dispatch.issues child = some x)
       (destination : s.dispatch.issues parent = some newParent) (distinct : child ≠ parent)
@@ -266,10 +296,7 @@ inductive Move : World → Part → Event → World → Prop where
   | stop (s : World) (i : IssueId) (x : Issue) (actor : StopActor) (key : EscalationKey)
       (current : s.dispatch.issues i = some x) (epoch : key = x.key i)
       (authorized : x.custody.authorizesStop actor) (active : x.active) :
-      Move s .dispatch (.stop i) { s with dispatch := { s.dispatch with
-        issues := put s.dispatch.issues i (some { x with
-          row := x.row.edit .backlog true
-          stopped := some ⟨key, actor, key.epoch + 1⟩ }) } }
+      Move s .dispatch (.stop i) (s.stopFamily key x actor)
   | release (s : World) (i : IssueId) (x : Issue) (found : s.dispatch.issues i = some x)
       (terminal : x.row.status = .done ∨ x.row.status = .backlog) :
       Move s .daemon (.release i) { s with daemon := { s.daemon with slots := s.daemon.slots.filter (· != i) } }

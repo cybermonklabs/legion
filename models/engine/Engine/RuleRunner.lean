@@ -1,4 +1,7 @@
 import Engine.FleetRuleControls
+import Engine.AdmissionRuleControls
+import Engine.GapRuleControls
+import Engine.ParentRuleControls
 import Engine.OpaqueMerge
 import Engine.OpaqueModeDrain
 
@@ -6,48 +9,168 @@ namespace Engine.V7.RuleRunner
 
 open TimedFleet
 
--- The runner interleaves the fleet with the two opaque observations called out
--- by R12. Neither observation gives the daemon a Git tree or an A1 cursor.
+open Engine.V6
+
+-- A cutover trace attaches the opaque ledger to one Dispatch issue. The
+-- fleet row and the ledger change in the same mode step.
 structure State where
   fleet : TimedFleet.State
   merge : OpaqueMerge.State
   mode : OpaqueModeDrain.State
+  modeIssue : Option IssueId := none
+  gap : Option GapControls.Cursor := none
 
 structure Rules where
   fleet : Audit.Variant := .original
   merge : OpaqueMerge.Variant := .original
   mode : OpaqueModeDrain.Variant := .original
+  admission : AdmissionControls.Variant := .original
+  gap : GapControls.Variant := .original
 
 inductive Event where
   | fleet (event : TimedFleet.Event)
   | merge (event : OpaqueMerge.Event)
   | mode (event : OpaqueModeDrain.Event)
+  | gap (event : GapControls.Event)
+
+def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
+  match mode.phase with
+  | .active .a2 => true
+  | _ => false
+
+def observeMode (fleet : TimedFleet.State) (issue : IssueId) (mode : OpaqueModeDrain.State) : Prop :=
+  ∃ row, fleet.fleet.engine.world.dispatch.issues issue = some row ∧
+    row.modeEpoch = mode.epoch ∧ row.stepless = modeIsA2 mode
+
+private def reflectIssueModes (issues : Table IssueId Issue) (issue : IssueId)
+    (mode : OpaqueModeDrain.State) : Table IssueId Issue :=
+  put issues issue ((issues issue).map fun row =>
+    { row with modeEpoch := mode.epoch, stepless := modeIsA2 mode })
+
+private def replaceIssues (fleet : TimedFleet.State) (issues : Table IssueId Issue) : TimedFleet.State :=
+  let world := fleet.fleet.engine.world
+  let dispatch := { world.dispatch with issues }
+  { fleet with fleet := { fleet.fleet with engine := { fleet.fleet.engine with world := { world with dispatch } } } }
+
+def reflectMode (fleet : TimedFleet.State) (issue : IssueId) (mode : OpaqueModeDrain.State) :
+    TimedFleet.State :=
+  replaceIssues fleet (reflectIssueModes fleet.fleet.engine.world.dispatch.issues issue mode)
+
+private theorem reflectModeObserves {fleet : TimedFleet.State} {issue : IssueId}
+    (available : ∃ row, fleet.fleet.engine.world.dispatch.issues issue = some row)
+    (mode : OpaqueModeDrain.State) : observeMode (reflectMode fleet issue mode) issue mode := by
+  obtain ⟨row, found⟩ := available
+  exact ⟨{ row with modeEpoch := mode.epoch, stepless := modeIsA2 mode },
+    by simp [reflectMode, replaceIssues, reflectIssueModes, put, found], rfl, rfl⟩
+
+private theorem overwriteMode (fleet : TimedFleet.State) (issue : IssueId)
+    (a b : OpaqueModeDrain.State) : reflectMode (reflectMode fleet issue a) issue b = reflectMode fleet issue b := by
+  let rows := fleet.fleet.engine.world.dispatch.issues
+  change replaceIssues fleet (reflectIssueModes (reflectIssueModes rows issue a) issue b) =
+    replaceIssues fleet (reflectIssueModes rows issue b)
+  apply congrArg (replaceIssues fleet)
+  funext i
+  by_cases same : i = issue
+  · subst i
+    cases h : rows issue <;> simp [reflectIssueModes, put, h]
+  · simp [reflectIssueModes, put, same]
+
+def attachMode (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (issue : IssueId)
+    (mode : OpaqueModeDrain.State) : State :=
+  ⟨reflectMode fleet issue mode, merge, mode, some issue, none⟩
+
+def State.keepsMode (s : State) (next : TimedFleet.State) : Prop :=
+  ∀ issue, s.modeIssue = some issue → observeMode next issue s.mode
 
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
-  | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t) :
+  | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
+      (keepsMode : s.keepsMode t) (untracked : s.gap = none) :
       Step rules s p (.fleet e) { s with fleet := t }
   | merge (s : State) {p e t} (move : OpaqueMerge.Step rules.merge s.merge p e t) :
       Step rules s p (.merge e) { s with merge := t }
-  | mode (s : State) {p e t} (move : OpaqueModeDrain.Step rules.mode s.mode p e t) :
-      Step rules s p (.mode e) { s with mode := t }
+  | mode (s : State) {p e t issue} (move : OpaqueModeDrain.Step rules.mode s.mode p e t)
+      (bound : s.modeIssue = some issue) (observes : observeMode s.fleet issue s.mode) :
+      Step rules s p (.mode e) { s with
+        fleet := reflectMode s.fleet issue t
+        mode := t
+        gap := s.gap.map fun cursor =>
+          { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
+  | admission (s : State) {p e t} (move : AdmissionControls.MoveWith rules.admission s.fleet p e t)
+      (keepsMode : s.keepsMode t) (untracked : s.gap = none) :
+      Step rules s p (.fleet e) { s with fleet := t }
+  | gap (s : State) {p e t cursor} (tracked : s.gap = some cursor)
+      (move : GapControls.Step rules.gap (cursor.withFleet s.fleet) p e t)
+      (keepsMode : s.keepsMode t.fleet) :
+      Step rules s p (.gap e) { s with fleet := t.fleet, gap := some t.cursor }
+
+theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {event : Event}
+    (step : Step rules s p event t) :
+    t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
+  cases step
+  · exact ⟨rfl, fun _ => by assumption⟩
+  · exact ⟨rfl, id⟩
+  · rename_i attached _ bound observes
+    refine ⟨rfl, fun _ issue tracked => ?_⟩
+    have same : attached = issue := Option.some.inj (bound.symm.trans tracked)
+    subst issue
+    obtain ⟨row, found, _, _⟩ := observes
+    exact reflectModeObserves ⟨row, found⟩ _
+  · exact ⟨rfl, fun _ => by assumption⟩
+  · exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
 
-/-- The opaque transitions stutter in the fleet engine and vice versa, so
-    the certificate names the actual subtrace in the composed runner. -/
+theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
+    (trace : Fleet.Path (Audit.MoveWith rules.fleet) a b)
+    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    Path rules ⟨a, merge, mode, none, none⟩ ⟨b, merge, mode, none, none⟩ := by
+  induction trace with
+  | initial => exact .initial
+  | next _ move ih => exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl)
+
+theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
+    (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
+    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    Path rules ⟨a, merge, mode, none, none⟩ ⟨b, merge, mode, none, none⟩ := by
+  induction trace with
+  | initial => exact .initial
+  | next _ move ih => exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl)
+
+def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
+  ⟨gap.fleet, merge, mode, none, some gap.cursor⟩
+
+private theorem gapStepEmbeds {rules : Rules} {a b : GapControls.State} {p : Part} {e : GapControls.Event}
+    (step : GapControls.Step rules.gap a p e b) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    Step rules (attachGap merge mode a) p (.gap e) (attachGap merge mode b) := by
+  apply Step.gap (cursor := a.cursor) _ rfl
+  · simpa only [attachGap, GapControls.Cursor.roundTrip] using step
+  · intro _ impossible
+    cases impossible
+
+theorem gapTraceEmbeds {rules : Rules} {a b : GapControls.State}
+    (trace : GapControls.Path rules.gap a b) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    Path rules (attachGap merge mode a) (attachGap merge mode b) := by
+  induction trace with
+  | initial => exact .initial
+  | next _ move ih => exact .next ih (gapStepEmbeds move merge mode)
+
+/-- Merge observations leave the issue and its mode unchanged. -/
 theorem mergeTraceEmbeds {rules : Rules} {a b : OpaqueMerge.State}
     (trace : OpaqueMerge.Trace rules.merge a b) (fleet : TimedFleet.State) (mode : OpaqueModeDrain.State) :
-    Path rules ⟨fleet, a, mode⟩ ⟨fleet, b, mode⟩ := by
+    Path rules ⟨fleet, a, mode, none, none⟩ ⟨fleet, b, mode, none, none⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih => exact .next ih (.merge _ move)
 
 theorem modeTraceEmbeds {rules : Rules} {a b : OpaqueModeDrain.State}
-    (trace : OpaqueModeDrain.Path rules.mode a b) (fleet : TimedFleet.State) (merge : OpaqueMerge.State) :
-    Path rules ⟨fleet, merge, a⟩ ⟨fleet, merge, b⟩ := by
+    (trace : OpaqueModeDrain.Path rules.mode a b) {fleet : TimedFleet.State} (merge : OpaqueMerge.State)
+    (issue : IssueId) (available : ∃ row, fleet.fleet.engine.world.dispatch.issues issue = some row) :
+    Path rules (attachMode fleet merge issue a) (attachMode fleet merge issue b) := by
   induction trace with
   | initial => exact .initial
-  | next _ move ih => exact .next ih (.mode _ move)
+  | next _ move ih =>
+    exact .next ih (by simpa only [attachMode, overwriteMode, Option.map_none] using
+      (Step.mode (attachMode fleet merge issue _) move rfl (reflectModeObserves available _)))
 
 theorem mergeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b) :
     OpaqueMerge.Trace rules.merge a.merge b.merge := by
@@ -57,6 +180,8 @@ theorem mergeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b
     cases move
     · exact ih
     · exact .next ih (by assumption)
+    · exact ih
+    · exact ih
     · exact ih
 
 theorem modeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b) :
@@ -68,6 +193,8 @@ theorem modeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b)
     · exact ih
     · exact ih
     · exact .next ih (by assumption)
+    · exact ih
+    · exact ih
 
 theorem protectedMergeSafe {a b : State} {base : OpaqueMerge.Base} {policy : OpaqueMerge.Policy}
     {landing : OpaqueMerge.Landing} (initial : a.merge = OpaqueMerge.initial base policy)
@@ -84,6 +211,17 @@ theorem modeStepSafe {a b c : State} {mode : OpaqueModeDrain.Mode} {owner : Part
   cases step
   exact OpaqueModeDrain.original_step_safe seen (by assumption)
 
+theorem modeCommitUsesIssueEpoch {a b c : State} {mode : OpaqueModeDrain.Mode}
+    {owner : Part} {effect : OpaqueModeDrain.Effect}
+    (initial : a.mode = OpaqueModeDrain.initial mode) (trace : Path {} a b)
+    (step : Step {} b owner (.mode (.commit effect)) c) :
+    ∃ issue row, b.modeIssue = some issue ∧ b.fleet.fleet.engine.world.dispatch.issues issue = some row ∧
+      effect.epoch = row.modeEpoch ∧ c.mode.receipts effect.id = some row.modeEpoch := by
+  have safety := modeStepSafe initial trace step
+  cases step
+  obtain ⟨row, found, epoch, _⟩ := (by assumption : observeMode _ _ _)
+  exact ⟨_, row, by assumption, found, safety.1.trans epoch.symm, epoch ▸ safety.2.2⟩
+
 structure Run (rules : Rules) where
   state : Nat → State
   owner : Nat → Part
@@ -92,10 +230,17 @@ structure Run (rules : Rules) where
 
 def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) : Run rules where
-  state n := ⟨run.state n, merge, mode⟩
+  state n := ⟨run.state n, merge, mode, none, none⟩
   owner := run.owner
   event n := .fleet (run.event n)
-  valid n := .fleet _ (run.valid n)
+  valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
+
+def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
+    (mode : OpaqueModeDrain.State) : Run rules where
+  state n := attachGap merge mode (run.state n)
+  owner := run.owner
+  event n := .gap (run.event n)
+  valid n := gapStepEmbeds (run.valid n) merge mode
 
 def MergeControl (mutation : OpaqueMerge.Variant) (fleet : TimedFleet.State)
     (mode : OpaqueModeDrain.State) : Prop :=
@@ -124,29 +269,133 @@ theorem protectedMergeControls (fleet : TimedFleet.State) (mode : OpaqueModeDrai
     embedMergeControl fleet mode retractedGood retractedBad rfl rfl retractedViolation⟩
 
 def ModeControl (mutation : OpaqueModeDrain.Variant) (fleet : TimedFleet.State)
-    (merge : OpaqueMerge.State) : Prop :=
+    (merge : OpaqueMerge.State) (issue : IssueId) : Prop :=
   ∃ start before after : State, ∃ owner event,
-    start.fleet = fleet ∧ start.merge = merge ∧
+    start = attachMode fleet merge issue (OpaqueModeDrain.initial .a1) ∧
     Path {} start before ∧ Path { mode := mutation } start after ∧
+    observeMode before.fleet issue before.mode ∧ observeMode after.fleet issue after.mode ∧
     Step { mode := mutation } before owner (.mode event) after ∧
     ¬ OpaqueModeDrain.OneDeciderStep before.mode event after.mode
 
-private theorem embedModeControl {mutation : OpaqueModeDrain.Variant} {start before after : OpaqueModeDrain.State}
+private theorem embedModeControl {mutation : OpaqueModeDrain.Variant} {before after : OpaqueModeDrain.State}
     {owner : Part} {event : OpaqueModeDrain.Event}
-    (fleet : TimedFleet.State) (merge : OpaqueMerge.State)
-    (original : OpaqueModeDrain.Path .original start before)
-    (mutant : OpaqueModeDrain.Path mutation start after)
+    {fleet : TimedFleet.State} (merge : OpaqueMerge.State) (issue : IssueId)
+    (available : ∃ row, fleet.fleet.engine.world.dispatch.issues issue = some row)
+    (original : OpaqueModeDrain.Path .original (OpaqueModeDrain.initial .a1) before)
+    (mutant : OpaqueModeDrain.Path mutation (OpaqueModeDrain.initial .a1) after)
     (step : OpaqueModeDrain.Step mutation before owner event after)
-    (violation : ¬ OpaqueModeDrain.OneDeciderStep before event after) : ModeControl mutation fleet merge :=
-  ⟨_, _, _, owner, event, rfl, rfl, modeTraceEmbeds original fleet merge,
-    modeTraceEmbeds mutant fleet merge, .mode _ step, violation⟩
+    (violation : ¬ OpaqueModeDrain.OneDeciderStep before event after) : ModeControl mutation fleet merge issue :=
+  ⟨_, _, _, owner, event, rfl, modeTraceEmbeds original merge issue available,
+    modeTraceEmbeds mutant merge issue available, reflectModeObserves available before,
+    reflectModeObserves available after, by
+      simpa only [attachMode, overwriteMode, Option.map_none] using
+        (Step.mode (rules := { mode := mutation }) (attachMode fleet merge issue before) step
+          rfl (reflectModeObserves available before)), violation⟩
 
-theorem opaqueModeControls (fleet : TimedFleet.State) (merge : OpaqueMerge.State) :
-    ModeControl .uncheckedEpoch fleet merge ∧ ModeControl .uncheckedRecoveryDrain fleet merge := by
+theorem opaqueModeControls (merge : OpaqueMerge.State) :
+    let fleet : TimedFleet.State := { fleet := Fleet.AdmissionFixture.granted }
+    ModeControl .uncheckedEpoch fleet merge 0 ∧ ModeControl .uncheckedRecoveryDrain fleet merge 0 := by
   obtain ⟨epochGood, epochBad, epochStep, epochViolation⟩ := OpaqueModeDrain.uncheckedEpoch_lateA1Start
   obtain ⟨drainGood, drainBad, drainStep, drainViolation⟩ :=
     OpaqueModeDrain.uncheckedRecoveryDrain_switchesWithoutDisposition
-  exact ⟨embedModeControl fleet merge epochGood epochBad epochStep epochViolation,
-    embedModeControl fleet merge drainGood drainBad drainStep drainViolation⟩
+  exact ⟨embedModeControl merge 0 ⟨_, rfl⟩ epochGood epochBad epochStep epochViolation,
+    embedModeControl merge 0 ⟨_, rfl⟩ drainGood drainBad drainStep drainViolation⟩
+
+private theorem appendNative {v : AdmissionControls.Variant} {a b c : TimedFleet.State}
+    (first : Fleet.Path (AdmissionControls.MoveWith v) a b) (suffix : Fleet.Path TimedFleet.Step b c) :
+    Fleet.Path (AdmissionControls.MoveWith v) a c := by
+  induction suffix with
+  | initial => exact first
+  | next _ move ih => exact .next ih (.native move)
+
+private def inRunner (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
+    (fleet : TimedFleet.State) : State := ⟨fleet, merge, mode, none, none⟩
+
+theorem protectedDeliveryControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start good bad : State, Path {} start good ∧ Path { admission := .missesProtectedVerdict } start bad ∧
+      good.fleet.fleet.engine.world.daemon.slots = [0] ∧ bad.fleet.fleet.engine.world.daemon.slots = [1] := by
+  obtain ⟨a, b, _, _, _, good, bad, _, intake, ranked, delivery, _, current, missed, _, _, high, low,
+    highSlots, lowSlots, _, _⟩ := AdmissionControls.protectedDeliveryRankBypassControl
+  have initialPath (v : AdmissionControls.Variant) : Fleet.Path (AdmissionControls.MoveWith v) a _ :=
+    .next (appendNative (.next .initial (.observed intake)) ranked) (.native delivery)
+  exact ⟨inRunner merge mode a, inRunner merge mode good, inRunner merge mode bad,
+    admissionTraceEmbeds (.next (.next (initialPath _) current) high) merge mode,
+    admissionTraceEmbeds (.next (.next (initialPath _) missed) low) merge mode, highSlots, lowSlots⟩
+
+theorem staleAdmissionControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start good bad : State, Path {} start good ∧ Path { admission := .ignoresGrantRevision } start bad ∧
+      good.fleet.fleet.grantReplies 3 = some (.refused .staleRevisionOrStatus) ∧
+      bad.fleet.fleet.grantReplies 3 = some (.committed ⟨0, 3⟩) := by
+  obtain ⟨start, _, _, good, bad, _, _, reparent, update, _, refuse, grant, refused, _, _, granted, _, _, _⟩ :=
+    AdmissionControls.staleEligibleAdmissionControl
+  exact ⟨inRunner merge mode start, inRunner merge mode good, inRunner merge mode bad,
+    admissionTraceEmbeds (.next (.next (.next .initial (.native reparent)) (.native update)) refuse) merge mode,
+    admissionTraceEmbeds (.next (.next (.next .initial (.native reparent)) (.native update)) grant) merge mode,
+    refused, granted⟩
+
+theorem directWorkingControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start good bad : State, Path {} start good ∧ Path { admission := .startsWithoutReservation } start bad ∧
+      (∃ r ∈ good.fleet.fleet.occupied, r.key = ⟨0, 0⟩) ∧ good.fleet.results 8 = some (.running 0) ∧
+      bad.fleet.fleet.occupied = [] ∧ bad.fleet.results 8 = some (.running 0) := by
+  obtain ⟨start, _, _, _, _, _, good, _, _, bad, _, _, direct, publish, _, reserve, stage, request, run,
+    normalReceipt, heldSlot, sameSlots, _, early, earlySend, earlyRun, earlyReceipt, emptySlots, _, _, _⟩ :=
+    AdmissionControls.directWorkingFirstTurnBeforeReservationControl
+  have runningHasSlot : ∃ r ∈ good.fleet.occupied, r.key = ⟨0, 0⟩ := by
+    obtain ⟨r, member, key, _⟩ := heldSlot
+    exact ⟨r, by rw [sameSlots]; exact member, key⟩
+  have initialPath (v : AdmissionControls.Variant) : Fleet.Path (AdmissionControls.MoveWith v) start _ :=
+    .next (.next .initial (.observed direct)) (.native publish)
+  exact ⟨inRunner merge mode start, inRunner merge mode good, inRunner merge mode bad,
+    admissionTraceEmbeds (.next (.next (.next (.next (initialPath _) reserve) stage) request) run) merge mode,
+    admissionTraceEmbeds (.next (.next (.next (initialPath _) early) earlySend) earlyRun) merge mode,
+    runningHasSlot, normalReceipt, emptySlots, earlyReceipt⟩
+
+theorem stopResumeGapControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start stopped : State, Path {} start stopped ∧
+      (stopped.fleet.fleet.engine.world.daemon.attempts 5).map (·.phase) = some .ended ∧
+      ∃ mutant : Run { gap := .losesGapSnapshot }, Path { gap := .losesGapSnapshot } start (mutant.state 0) ∧
+        ∀ n, (GapControls.Snapshot.read (mutant.state n).fleet).issues 0 = some (.todo, 1) ∧
+          ((mutant.state n).gap.map fun c => c.observed.issues 0) = some (some (.in_progress, 0)) ∧
+          (∃ attempt, (mutant.state n).fleet.fleet.engine.world.daemon.attempts 5 = some attempt ∧
+            attempt.phase = .running ∧ attempt.key.epoch = 0) := by
+  obtain ⟨ended, original, phase, mutant, badPath, _, wrong⟩ := GapControls.stopResumeAcrossGapControl
+  refine ⟨_, _, gapTraceEmbeds original merge mode, phase, embedGapRun mutant merge mode,
+    gapTraceEmbeds badPath merge mode, ?_⟩
+  intro n
+  obtain ⟨latest, stale, live⟩ := wrong n
+  exact ⟨latest, congrArg some stale, _, live, rfl, rfl⟩
+
+theorem epochRetirementControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start viewed ended premature : State,
+      Path {} start viewed ∧ Step {} viewed .daemon (.gap (.endObsolete 5)) ended ∧
+      (ended.fleet.fleet.engine.world.daemon.attempts 5).map (·.phase) = some .ended ∧
+      Path { gap := .countsActBeforeRetirement } start premature ∧
+      Step { gap := .countsActBeforeRetirement } viewed .daemon (.gap (.fleet (.start ⟨0, 1⟩ 8))) premature ∧
+      premature.fleet.fleet.engine.world.daemon.attempts 8 = some ⟨⟨0, 1⟩, .architect, .pending⟩ ∧
+      ∃ cursor, viewed.gap = some cursor ∧ ¬ (cursor.withFleet viewed.fleet).beforeNewAct ⟨0, 1⟩ := by
+  obtain ⟨original, ⟨_, endMove, ended⟩, premature, mutant, startMove, pending, owed⟩ :=
+    GapControls.nextEpochActBeforeRetirementControl
+  exact ⟨_, _, _, attachGap merge mode premature, gapTraceEmbeds original merge mode,
+    gapStepEmbeds endMove merge mode, ended, gapTraceEmbeds mutant merge mode,
+    gapStepEmbeds startMove merge mode, pending, _, rfl,
+    by
+      simp only [attachGap, GapControls.Cursor.roundTrip]
+      exact owed⟩
+
+theorem parentStopCascadeControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    ∃ start ended missed : State,
+      Path {} start ended ∧ (ended.fleet.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 1 ∧
+      (ended.fleet.fleet.engine.world.daemon.attempts 6).map (·.phase) = some .ended ∧
+      Path { fleet := .stopsParentOnly } start missed ∧
+      (missed.fleet.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 0 ∧
+      (missed.fleet.fleet.engine.world.daemon.attempts 6).map (·.phase) = some .running := by
+  obtain ⟨stopped, ended, _, original, advanced, finish, retired, mutant, _, unchanged, running⟩ :=
+    ParentControls.parentStopCascadesControl
+  have rows : ended.fleet.engine.world.dispatch.issues = stopped.fleet.engine.world.dispatch.issues :=
+    writesOnlyOwnedFacts finish (.core .issue) (by decide)
+  have childEpoch := congrArg (fun table => (table 1).map (fun (row : Issue) => row.row.basis.epoch)) rows
+  have phase := congrArg (Option.map (fun (attempt : Attempt) => attempt.phase)) running
+  exact ⟨_, _, _, fleetTraceEmbeds (.next original (.native finish)) merge mode, childEpoch.trans advanced,
+    retired, fleetTraceEmbeds mutant merge mode, unchanged, phase⟩
 
 end Engine.V7.RuleRunner

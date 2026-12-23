@@ -32,6 +32,9 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
     change row.status = .done at bad
     rw [active] at bad
     cases bad
+  case resume =>
+    have bad := (changedToDoneAt before (by simpa only [World.resume] using after)).2
+    cases bad
   case reparent =>
     obtain ⟨same, done⟩ := changedToDoneAt before after
     subst i
@@ -48,9 +51,18 @@ theorem onlyAuthorizedCloseWritesDone {s t : World} {p : Part} {e : Event} (i : 
     have same := (changedToDoneAt before after).1
     subst j
     exact ⟨x, rfl, rfl, found, complete, by simp [put, epoch]⟩
-  case stop =>
-    have bad := (changedToDoneAt before after).2
-    cases bad
+  case stop j row actor key _ _ _ _ =>
+    by_cases self : i = key.issue
+    · simp [World.stopFamily, statusAt, put, self, Issue.withStop, V3.IssueRow.edit] at after
+    · by_cases child : s.dispatch.parents i = some key.issue
+      · cases found : s.dispatch.issues i with
+        | none => simp [World.stopFamily, statusAt, put, self, child, found] at after
+        | some childRow =>
+          by_cases done : childRow.row.status = .done
+          · exact (before (by simp [statusAt, found, done])).elim
+          · simp [World.stopFamily, statusAt, put, self, child, found, done,
+              Issue.withStop, V3.IssueRow.edit] at after
+      · exact (before (by simpa [World.stopFamily, statusAt, put, self, child] using after)).elim
 
 private def mergeCheck : CheckSubject := ⟨0, 12⟩
 private def oldCheck : CheckSubject := ⟨0, 11⟩

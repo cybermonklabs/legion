@@ -1,4 +1,4 @@
-import Engine.TimedFleet
+import Engine.FleetNoStranding
 
 namespace Engine.V7.TimedFleet.AdmissionControls
 
@@ -167,7 +167,7 @@ it causes the reservation of rank 5 instead of the eligible rank 2. -/
 theorem protectedDeliveryRankBypassControl :
     ∃ created working ranked delivered current winner loser : State,
       Reachable created ∧
-      MoveWith .original created .dispatch (.base (.admission .external)) working ∧
+      DispatchObservation created (.base (.admission .external)) working ∧
       Fleet.Path Step working ranked ∧
       Step ranked .dispatch (.base (.engine (.engine (.basisRecorded 1)))) delivered ∧
       (∃ x, delivered.fleet.engine.world.dispatch.issues 1 = some x ∧ x.active ∧
@@ -259,7 +259,7 @@ theorem protectedDeliveryRankBypassControl :
         subst x
         cases candidate.1.2.2
       · simp [one, zero] at found
-  refine ⟨created, working, ranked, delivered, current, _, _, reached, .observed externalMove, path, delivery,
+  refine ⟨created, working, ranked, delivered, current, _, _, reached, externalMove, path, delivery,
     ⟨deliveredIssue, rfl, Or.inl rfl, rfl⟩, .observed observe, .missesProtectedVerdict _ _ 0 rfl observe,
     high, ?_, .native (reserveStep current 0 3 todo .needsGrant high (by decide) rfl firstHigh ⟨0, rfl⟩),
     .native (reserveStep delivered 1 3 deliveredIssue .alreadyWorking low (by decide) rfl firstLow ⟨0, rfl⟩),
@@ -297,9 +297,10 @@ theorem staleEligibleAdmissionControl :
   let refused := answerAs ready 3 oldGrant
   let admitted := answerAs ready 3 { oldGrant with basis := moved.row.basis }
   have reachedFirst : Reachable first :=
-    .next (.next (.next (.initial 1) (.base _ _ _ _ Fleet.AdmissionFixture.createStep trivial trivial))
-      (.base _ _ _ _ Fleet.AdmissionFixture.eligibilityStep trivial trivial))
-      (.base _ _ _ _ Fleet.AdmissionFixture.reserveStep trivial trivial)
+    .next (.next (.next (.initial 1)
+      (.base _ .dispatch (.engine (.engine (.create 0))) _ Fleet.AdmissionFixture.createStep trivial trivial))
+      (.base _ .dispatch (.admission (.eligibility 0)) _ Fleet.AdmissionFixture.eligibilityStep trivial trivial))
+      (.base _ .daemon (.admission (.reserve 3)) _ Fleet.AdmissionFixture.reserveStep trivial trivial)
   have reparent : Step reserved .dispatch (.base (.engine (.engine (.reparented 0)))) revised :=
     worldStep (.reparent _ 0 1 todo todo 0 rfl rfl (by decide) rfl) rfl trivial trivial trivial trivial
   have reply : Step ready .dispatch (.base (.admission (.reply 3))) refused :=
@@ -381,7 +382,7 @@ theorem directWorkingFirstTurnBeforeReservationControl :
   let ready := publish working 0 active true
   let held := reserve ready 0 3 active .alreadyWorking
   have reached : Reachable before :=
-    .next (.initial 1) (.base _ _ _ _ Fleet.AdmissionFixture.createStep trivial trivial)
+    .next (.initial 1) (.base _ .dispatch (.engine (.engine (.create 0))) _ Fleet.AdmissionFixture.createStep trivial trivial)
   have direct : DispatchObservation before (.base (.admission .external)) working :=
     .directWorking _ 0 todo 0 rfl rfl rfl
   have candidate : ready.fleet.admission.candidate 0 active .alreadyWorking :=
@@ -424,7 +425,8 @@ theorem directWorkingFirstTurnBeforeReservationControl :
   let live := withWorld earlySent { ew with daemon := { ew.daemon with
     attempts := put ew.daemon.attempts 8 (some ⟨root, .architect, .running⟩)
     architectAuthority := put ew.daemon.architectAuthority root (some 8) } }
-  let earlyRunning : State := { live with results := put earlySent.results 8 (some (.running 0))
+  let earlyRunning : State := { live with
+    results := put earlySent.results 8 (some (.running 0))
     deliveries := fun (k, id) => if id = 8 ∧ Role.architect = .architect ∧ k.parent = root ∧
       (earlySent.fleet.engine.owed k).isSome then some () else earlySent.deliveries (k, id) }
   have earlyConnect : Step earlySent .daemon (.connected 8) earlyRunning :=

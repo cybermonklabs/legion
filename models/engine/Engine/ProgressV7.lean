@@ -287,7 +287,7 @@ theorem finalMoveWritesReceipt (req : TerminalRequest) {s t : World} {p : Part}
     change key = x.key key.issue at epoch
     change Move s p (.stop key.issue) t at move
     cases move
-    simp [TerminalRequest.completed, TerminalRequest.key, put] <;> grind
+    simp [TerminalRequest.completed, TerminalRequest.key, World.stopFamily, Issue.withStop, put] <;> grind
 
 /-- C. The finite sequence of architect choices has produced a final authorized
     request. If it remains current and eligible until consumed, the engine
