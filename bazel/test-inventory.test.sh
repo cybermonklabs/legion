@@ -65,7 +65,7 @@
 #                         expect line lists fails, naming the fixture and the test, and one whose
 #                         changed file git tracks no more fails too.
 #
-# Run from anywhere: bash bazel/test-inventory.test.sh
+# Run it with bazel test //bazel:test_inventory_test, which supplies the pinned Bazel and registry.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -102,9 +102,25 @@ make_tree() {
 
 echo "real Bazel target membership"
 real_bazel=$(command -v bazel)
+# The sandbox has no network, so the pinned Bazel resolves its own default module graph from the
+# pinned registry the target declares (@downloader_config_registry), laid out as a local registry:
+# each locked MODULE.bazel and source.json, and a metadata.json with no yanked version for each
+# module. The query fetches no module, so no archive is needed.
+registry=$work/registry
+python3 - "${TEST_SRCDIR:?}/${INVENTORY_REGISTRY_ANCHOR:?}" "$registry" <<'PY'
+import json, pathlib, sys
+anchor, registry = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+manifest = json.loads(anchor.read_text())
+files = {path: (anchor.parent / "files" / digest).read_bytes() for path, digest in manifest["files"].items()}
+files.update({f"modules/{name}/metadata.json": b'{"yanked_versions":{}}' for name in manifest["modules"]})
+files["bazel_registry.json"] = b"{}"
+for path, body in files.items():
+    (registry / path).parent.mkdir(parents=True, exist_ok=True)
+    (registry / path).write_bytes(body)
+PY
 actual=$work/real-graph
 make_tree "$actual"
-: > "$actual/WORKSPACE"
+: > "$actual/MODULE.bazel"
 cat > "$actual/pkg/rule.bzl" <<'BZL'
 def _test_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
@@ -121,7 +137,7 @@ cat > "$work/real-bazel" <<'SH'
 #!/usr/bin/env bash
 exec "$INVENTORY_REAL_BAZEL" --batch --ignore_all_rc_files \
   --output_user_root="$INVENTORY_OUTPUT_ROOT" "$@" \
-  --enable_bzlmod=false --enable_workspace=true --incompatible_autoload_externally=
+  --registry="file://$INVENTORY_REGISTRY" --lockfile_mode=off --incompatible_autoload_externally=
 SH
 chmod +x "$work/real-bazel"
 for case_name in held omitted; do
@@ -138,6 +154,7 @@ sh_test(
 BZL
   graph_status=0
   BAZEL="$work/real-bazel" INVENTORY_REAL_BAZEL="$real_bazel" INVENTORY_OUTPUT_ROOT="$work/bazel-output" \
+    INVENTORY_REGISTRY="$registry" \
     "$actual/bazel/test-inventory.sh" > "$work/real-$case_name.out" 2>&1 || graph_status=$?
   if [ "$case_name" = held ]; then
     check "a live source edge places the tracked harness in a test" "$(is "$graph_status" 0)"
