@@ -16,30 +16,37 @@ inductive CapturedWorkAuthor (w : World) : DispatchDuty → IssueId → NativeDr
       (current : w.dispatch.issues decision.key.issue = some row)
       (stamp : decision.modeEpoch = row.modeEpoch)
       (unread : w.dispatch.decided id = none) :
-      CapturedWorkAuthor w (.commit decision.key.issue decision.request) decision.key.issue (.workDecision, id)
+      CapturedWorkAuthor w (.commit id decision) decision.key.issue (.workDecision, id)
 
 private abbrev workAfter (f : TimedFleet.State) (id : Nat) (w : WorkState) :=
   f.afterBase (.work (.answer id)) (f.fleet.applyWork w)
 
 private theorem unchangedWorkCannotCapture (f : TimedFleet.State) (id issue : Nat) (addr : NativeDrain.Addr)
-    (next : WorkState) (same : next.engine.world = NativeDrain.world f) :
+    (next : WorkState)
+    (reports : next.engine.world.dispatch.recordedReports = (NativeDrain.world f).dispatch.recordedReports)
+    (decisions : next.engine.world.dispatch.decided = (NativeDrain.world f).dispatch.decided) :
     NativeDrain.captureCommit f (workAfter f id next) (.base (.work (.answer id))) issue addr = false := by
   obtain ⟨kind, key⟩ := addr
-  have worldFrame : NativeDrain.world (workAfter f id next) = NativeDrain.world f := by
+  have reportsFrame : (NativeDrain.world (workAfter f id next)).dispatch.recordedReports =
+      (NativeDrain.world f).dispatch.recordedReports := by
     unfold NativeDrain.world
     rw [TimedFleet.afterBaseFleet]
-    exact same
+    exact reports
+  have decisionsFrame : (NativeDrain.world (workAfter f id next)).dispatch.decided =
+      (NativeDrain.world f).dispatch.decided := by
+    unfold NativeDrain.world
+    rw [TimedFleet.afterBaseFleet]
+    exact decisions
   cases kind <;> try rfl
   case reportAcceptance =>
     cases row : (NativeDrain.world f).dispatch.recordedReports key <;>
-      simp [NativeDrain.captureCommit, worldFrame, row]
+      simp [NativeDrain.captureCommit, reportsFrame, row]
   case workDecision =>
-    simp only [NativeDrain.captureCommit, worldFrame]
+    simp only [NativeDrain.captureCommit, decisionsFrame]
     cases sent : f.fleet.workRequests id <;> try rfl
     case some duty =>
       cases duty <;> try rfl
       case commit =>
-        cases authored : (NativeDrain.world f).agents.decisions key <;> try rfl
         cases result : (NativeDrain.world f).dispatch.decided key <;> simp_all
 
 /-- A native consumer receipt is indexed by the authored report or work
@@ -51,8 +58,12 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
     (observed : NativeDrain.captureCommit f (workAfter f id next) (.base (.work (.answer id))) issue addr = true) :
     CapturedWorkAuthor (NativeDrain.world f) requested issue addr := by
   cases edge
-  case replay => rw [unchangedWorkCannotCapture _ _ _ _ _ rfl] at observed; cases observed
-  case refuse => rw [unchangedWorkCannotCapture _ _ _ _ _ rfl] at observed; cases observed
+  case replay =>
+    rw [unchangedWorkCannotCapture _ _ _ _ _ rfl rfl] at observed
+    cases observed
+  case refuse =>
+    rw [unchangedWorkCannotCapture _ _ _ _ _ rfl rfl] at observed
+    cases observed
   case execute =>
     expose_names
     have equal : duty = requested := Option.some.inj (sent_1.symm.trans sent)
@@ -76,30 +87,16 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
             Fleet.State.applyWork, fresh, put] using observed
         subst issue
         exact .report _ _ _ authored found allowed.2.1 fresh
-    case commit requestIssue requestKey =>
+    case commit obligation author =>
       cases commit
       expose_names
       cases kind <;> try (solve | simp [NativeDrain.captureCommit, sent] at observed)
       case workDecision =>
-        change f.fleet.engine.world.agents.decisions id_1 = some d at decision
-        change f.fleet.engine.world.dispatch.decided id_1 = none at uncommitted
-        have exactId : addressId = id_1 := by
-          apply Classical.byContradiction
-          intro different
-          cases prior : f.fleet.engine.world.agents.decisions addressId <;>
-            simp [NativeDrain.captureCommit, sent, prior, NativeDrain.world,
-              TimedFleet.afterBaseFleet, Fleet.State.applyWork, Fleet.State.work, put, different] at observed
-          have impossible := observed.2.2.2.1.symm.trans observed.2.2.2.2
-          cases impossible
-        subst addressId
-        have scope : owed.key.issue = issue := by
-          have read := observed
-          simp [NativeDrain.captureCommit, sent, NativeDrain.world, decision, uncommitted,
-            TimedFleet.afterBaseFleet, Fleet.State.applyWork, Fleet.State.work, put] at read
-          exact read.1
+        simp only [NativeDrain.captureCommit, sent, decide_eq_true_eq] at observed
+        obtain ⟨rfl, scope, signed, waiting, _⟩ := observed
         subst issue
-        rw [answers] at current ⊢
-        exact .decision _ _ _ decision current authority.2.2.2.1 uncommitted
+        rw [answers] at current
+        exact .decision _ _ _ signed current authority.2.2.2.1 waiting
 
 #print axioms workCaptureHasAuthor
 
