@@ -33,11 +33,18 @@ private theorem replacementPreservesObligation {s t : RuleRunner.State} {p id at
         subst a
         rcases live with impossible | impossible <;> cases impossible
       · have pre : (some a : Option Attempt) = some ⟨owed.key, .architect, a.phase⟩ := by
-          cases a
-          simp_all
-        have known := (show _ = some a from by simpa only [put, ite_eq_right sameAttempt] using post).trans pre
-        exact (sameAttempt (unique other a.phase known (fun ended => by
-          rcases live with pending | running <;> cases ended.symm.trans (by assumption)))).elim
+          cases a with
+          | mk k r phase =>
+            change k = owed.key at keyEq
+            change r = .architect at role
+            subst k r
+            rfl
+        simp only [put, ite_eq_right sameAttempt] at post
+        have phaseLive : a.phase ≠ .ended := by
+          intro ended
+          rw [ended] at live
+          rcases live with impossible | impossible <;> cases impossible
+        exact (sameAttempt (unique other a.phase (post.trans pre) phaseLive)).elim
     · rcases owned with installed | impossible
       · exact installed.1
       · cases impossible

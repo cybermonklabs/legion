@@ -16,6 +16,9 @@ import Engine.Proofs.R9BSilent.ReplacementDebt
 import Engine.Proofs.R9BSilent.ArchitectSlot
 import Engine.Proofs.R9BSilent.OrdinaryCoverage
 import Engine.Proofs.R9BSilent.TypedWindow
+import Engine.Proofs.R9BSilent.WorkDutyCoverage
+import Engine.Proofs.R9BSilent.DrainSlot
+import Engine.Proofs.R9BSilent.ConclusionSlot
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
