@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeDashboardAssets answers from files by key, as the router's adapter of dashboard.Store
-// answers the API what the builds published (routes.BuildAppContext), and a key it does not hold
-// with ErrDashboardAssetNotFound. It records every key it is asked for, in order. hold, where set,
-// runs at the start of every read with the read's context and key, and the read waits for it to
-// return; an error it returns is the read's answer.
 type fakeDashboardAssets struct {
 	files map[string][]byte
 	hold  func(ctx context.Context, key string) error
@@ -52,42 +47,30 @@ func (f *fakeDashboardAssets) DashboardAsset(ctx context.Context, key string) ([
 	return content, nil
 }
 
-// keysRead is every key the store has been asked for, in order.
 func (f *fakeDashboardAssets) keysRead() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.read)
 }
 
-// storedSourceMap is the bytes of a map as the web build writes one: JSON naming each source by
-// its path from the repository's root, with no source text.
 const storedSourceMap = `{"version":3,"file":"index-a1b2c3.js","sources":["packages/dispatch/web/src/main.tsx"],"names":["createRoot"],"mappings":"AAAA"}`
 
-// storedSourceMapName is the name a test's store holds storedSourceMap under, below source-maps/.
 const storedSourceMapName = "index-a1b2c3.js.map"
 
-// holdingSourceMap is a store of the dashboard builds' files that holds storedSourceMap alone,
-// under source-maps/<name>.
 func holdingSourceMap(name string) *fakeDashboardAssets {
 	return &fakeDashboardAssets{files: map[string][]byte{"source-maps/" + name: []byte(storedSourceMap)}}
 }
 
-// sourceMapCaller is the credential a read of a map carries.
 type sourceMapCaller struct {
 	name string
 	send func(*http.Request)
 }
 
-// sourceMapRig is a server whose people sign in with a session cookie, beside the shared agent
-// bearer, reading each map from store: its handler and its two signed-in callers, alice@d.example's
-// cookie and the shared token.
 type sourceMapRig struct {
 	handler http.Handler
 	callers []sourceMapCaller
 }
 
-// newSourceMapRig builds a sourceMapRig over assets, its server's timers on onClock (nil for the
-// real clock).
 func newSourceMapRig(t *testing.T, assets DashboardAssets, onClock clock.Clock) sourceMapRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -112,9 +95,6 @@ func newSourceMapRig(t *testing.T, assets DashboardAssets, onClock clock.Clock) 
 	}}
 }
 
-// request is GET /api/v2/source-maps/<file>, file written as it goes on the path, carrying the
-// credential caller sends (none where caller is the zero value) and an If-None-Match of etag
-// where it names one.
 func (rig sourceMapRig) request(t *testing.T, file string, caller sourceMapCaller, etag string) *http.Request {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/source-maps/"+file, nil)
@@ -127,7 +107,6 @@ func (rig sourceMapRig) request(t *testing.T, file string, caller sourceMapCalle
 	return request
 }
 
-// read sends rig.request and answers its response.
 func (rig sourceMapRig) read(t *testing.T, file string, caller sourceMapCaller, etag string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -135,14 +114,11 @@ func (rig sourceMapRig) read(t *testing.T, file string, caller sourceMapCaller, 
 	return response
 }
 
-// sourceMapETag is the ETag a map's bytes are answered under: their SHA-256 in lower-case hex,
-// quoted.
 func sourceMapETag(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// requireSourceMapRefusal fails unless response is status with the refusal code.
 func requireSourceMapRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 	t.Helper()
 	if got, _ := refusalOf(t, response); response.Code != status || got != code.Name() {
@@ -295,9 +271,6 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 		testwait.Receive(t, "a held read to reach the store", entered)
 	}
 
-	// The fifth read's wait is due sourceMapReadWait from the fake's moment, which stands still; the
-	// held reads' bounds on their store calls, and any timer of the server's own, that are due then
-	// are counted first, so the move waits for the read's wait itself.
 	due := fake.Now().Add(sourceMapReadWait)
 	armedAtDue := 0
 	for _, at := range fake.Armed() {
@@ -347,8 +320,6 @@ func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 	var once sync.Once
 	releaseAll := func() { once.Do(func() { close(release) }) }
 	testcleanup.Add(t, releaseAll)
-	// One stall: the first read to reach the store takes it, and every later read is held until
-	// the test releases it.
 	stall := make(chan struct{}, 1)
 	stall <- struct{}{}
 	assets := holdingSourceMap(storedSourceMapName)
@@ -379,7 +350,6 @@ func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 		stalled <- response
 	}()
 	testwait.Receive(t, "the stalled read to reach the store", entered)
-	// The read armed its bound before it called the store, so the bound is pending now.
 	fake.Advance(sourceMapStoreReadTimeout)
 	busy := testwait.Receive(t, "the stalled read's answer", stalled)
 	requireSourceMapRefusal(t, "a read whose store call passed its bound", busy, http.StatusServiceUnavailable, apicode.SourceMapsBusy)

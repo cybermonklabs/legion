@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// foreignProject is the Dispatch project of the issues these tests name that are not the daemon's:
-// the daemon's is testDispatchProject.
 const foreignProject = "OTHER"
 
-// wantBothProjects holds a refusal's text to naming the issue's project and the daemon's, each as
-// the refusal names it, "Dispatch project <project>", not by the issue key that holds the first.
 func wantBothProjects(t *testing.T, text string) {
 	t.Helper()
 	if !strings.Contains(text, "Dispatch project "+foreignProject) || !strings.Contains(text, "Dispatch project "+testDispatchProject) {
@@ -28,8 +24,6 @@ func wantBothProjects(t *testing.T, text string) {
 	}
 }
 
-// controllerGrantMints are the two controller grants a set_status is made with: one a controller
-// session minted, and one the operator's bearer minted.
 var controllerGrantMints = []struct {
 	name string
 	mint func(t *testing.T, h *harness) string
@@ -229,10 +223,6 @@ func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
 	statuses.issues[foreign] = dispatch.Issue{Key: foreign, Status: "backlog", LastSeq: 7}
 	seedTree(t, h, statusRoot, statusChild)
 
-	// The controller session registers, its grant is revoked by a newer mint of the controller
-	// capability, and it registers again under that one. A mint revokes every controller grant
-	// minted before it, the operator's too, so the operator's grant that expires is minted after
-	// the last mint, and the controller's current grant after the clock moved past that one's end.
 	revoked := h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
 	current := h.registeredController(h.mintedSecret(), controllerSession)
 	expired := controllerGrant(t, h).GrantID

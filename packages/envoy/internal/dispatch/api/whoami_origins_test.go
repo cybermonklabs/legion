@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// decodedWhoamiOrigins parses response as a JSON object and returns its origins array (nil when
-// absent) and whether the "origins" key appeared at all.
 func decodedWhoamiOrigins(t *testing.T, what string, response *httptest.ResponseRecorder) ([]string, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {

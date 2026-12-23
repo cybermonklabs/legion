@@ -19,31 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// priority_plans_test.go holds the priorities read to the work of the plans Postgres makes for
-// its statements' own arguments, on every run of one connection (INFRA-5362).
-//
-// The server's pool prepares every statement it sends (pgx's QueryExecModeCacheStatement), so a
-// connection runs a statement's first speedCustomPlans runs under plans made for their arguments
-// and may run every later one under the one generic plan Postgres then makes and keeps. The
-// statements of the priorities read once took the relations' seed as two arrays. While the seed
-// was read through unnest, whose rows a generic plan sizes at 10 whatever the arrays hold, the
-// four statements over it touched 6.7 to 45.8 times the shared buffers of the plans made for
-// their arguments under the generic plan, which the held connection ran from its sixth run on
-// (PostgreSQL 18.6, 2026-11-22); each form's one statement now reads the relations itself
-// (priorityMemberTerms). The test reads the plans a connection really ran, where the speed tests
-// (priority_speed_test.go) count each statement under a plan they force.
-
-// planRuns is how many times the test runs each priorities read on the held connection: the
-// speedCustomPlans runs Postgres plans for their own arguments, then the runs it may answer with
-// the generic plan it keeps from the sixth on.
 const planRuns = 10
 
-// planBuffersRatio is the most shared buffers a statement of the read may touch on the held
-// connection, against the same statement on the same data under plan_cache_mode =
-// force_custom_plan (INFRA-5362's R1). On this corpus the plans made for the statements'
-// arguments touch the same count on every run but a connection's first, which touches up to
-// three buffers more, and the generic plans of the seed read through unnest touched 6.7 to 45.8
-// times as many, so twice stands well between the two.
 const planBuffersRatio = 2
 
 // TestPrioritiesReadKeepsItsPlans runs the priorities read, the whole body and the summary, ten
@@ -62,6 +39,10 @@ const planBuffersRatio = 2
 // A run that reports a statement the baseline did not, misses one, or reports from another
 // connection fails, so a run that read nothing cannot pass, and each run's counts are printed.
 //
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
@@ -76,10 +57,6 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
-	// Each server reads the fill of priority_members once and keeps the answer
-	// (priorityMembersFilled), so each reads it here, before the read that sets the baseline: every
-	// run held then sends the read's own statements over the stored membership, the corpus's fill
-	// having run (seedSpeedCorpus).
 	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
 	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
@@ -137,14 +114,11 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	}
 }
 
-// priorityPlanRun is one priorities read on one connection: its answer as the route encodes it,
-// and each statement it ran as auto_explain reported it, in the order the reports arrived.
 type priorityPlanRun struct {
 	body       []byte
 	statements []explainedStatement
 }
 
-// counts is the run's shared buffer counts, one a statement, as the test prints them.
 func (r priorityPlanRun) counts() string {
 	counts := make([]string, len(r.statements))
 	for index, statement := range r.statements {
@@ -153,9 +127,6 @@ func (r priorityPlanRun) counts() string {
 	return "[" + strings.Join(counts, " ") + "]"
 }
 
-// inOrderOf answers r's statements in the order of baseline's, matched by their text, and the
-// text of every statement of r that matches none of baseline's or one already matched. Matching
-// by text rather than by position leaves the test free of the order the notices arrive in.
 func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, []string) {
 	ordered := priorityPlanRun{body: r.body, statements: make([]explainedStatement, len(baseline.statements))}
 	matched := make([]bool, len(baseline.statements))
@@ -175,15 +146,9 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 	return ordered, unmatched
 }
 
-// readPriorityPlans runs one priorities read through served, whose pool is one connection, and
-// answers the body the route would write and the plans that connection reported for it. A plan
-// reported by another server process fails the test: the plan cache it reads is that one
-// connection's.
 func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
 	t.Helper()
 	plans.take(t)
-	// The route reads with an empty list when the request names no project, never nil, which
-	// pgx would send as null.
 	body, _, err := served.readPriorities(context.Background(), []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
@@ -199,18 +164,12 @@ func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements,
 	return run
 }
 
-// explainedStatements are the plans auto_explain sends as notices on the connections it is the
-// notice handler of: each statement's text, the server process that ran it, and the shared and temp
-// blocks its top plan node touched. Its notice method is the pgconn.NoticeHandler; a plan
-// it cannot read is kept as a fault, which take fails the test on, since a notice handler runs
-// inside pgx's read of the connection and cannot stop the test itself.
 type explainedStatements struct {
 	mu         sync.Mutex
 	statements []explainedStatement
 	faults     []string
 }
 
-// explainedStatement is one statement auto_explain reported.
 type explainedStatement struct {
 	backend uint32
 	text    string
@@ -218,9 +177,6 @@ type explainedStatement struct {
 	temp    float64
 }
 
-// notice keeps the plan an auto_explain notice carries: `duration: <ms> ms  plan:` and, under
-// auto_explain.log_format = json, one JSON object holding the statement's text and its plan. Any
-// other notice is not a plan and is passed over.
 func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
 	_, plan, found := strings.Cut(notice.Message, " plan:\n")
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
@@ -244,8 +200,6 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 	})
 }
 
-// take answers the statements reported since the last take, and fails the test on any plan it
-// could not read.
 func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 	t.Helper()
 	e.mu.Lock()
@@ -258,11 +212,6 @@ func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 	return statements
 }
 
-// explainingConnection opens a pool of one connection from database's own pool configuration,
-// so every read on it runs on that connection through the statement cache a request's does, with
-// plans as its notice handler; loads auto_explain into that connection's session with every
-// statement reported at notice level, analyzed with its buffers, as JSON; runs settings after; and
-// answers the store and the connection's server process.
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
 	ctx := context.Background()

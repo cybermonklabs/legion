@@ -180,17 +180,12 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	})
 }
 
-// personPageRow is what a row of a person's page is held to: its kind and visibility, and, where
-// they are set, its title and the dashboard path it opens, or that it opens none.
 type personPageRow struct {
 	kind, visibility string
 	title, href      string
 	opensNothing     bool
 }
 
-// requirePage fails unless response is person's page, 200, listing exactly the nodes want names,
-// each live, of the kind and at the visibility want gives it, with the title and the href want
-// gives it where want gives one, and with no href where want says it opens nothing.
 func requirePage(t *testing.T, response *httptest.ResponseRecorder, person string, want map[string]personPageRow) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -219,8 +214,6 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 	}
 }
 
-// writeAuthorOnlyLens writes a lens on issue reserved for author, a cookie's person, with verdict
-// as its verdict, through the one write path of a lens (writeReasoningNodes), and answers its id.
 func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, author model.Actor, verdict string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -234,9 +227,6 @@ func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, auth
 	return id
 }
 
-// seedAuthorOnlyComment writes a comment on issue reserved for author as the comment write would
-// store it if the store took one: its node, its row naming that node, and its authored_by tuple
-// with the author's own person node (graphstore.QueueAuthored). It answers the comment's id.
 func seedAuthorOnlyComment(t *testing.T, database *store.Store, issue string, author model.Actor, body string) string {
 	t.Helper()
 	ctx := context.Background()

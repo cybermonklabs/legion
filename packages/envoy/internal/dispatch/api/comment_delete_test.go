@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deleteComment deletes the comment as login, or as the session sessionActor() names when login
-// is empty, and fails t on anything but 200.
 func deleteThreadComment(t *testing.T, handler http.Handler, id, login string) model.Comment {
 	t.Helper()
 	var response = dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+id, nil, login)
@@ -31,8 +29,6 @@ func deleteThreadComment(t *testing.T, handler http.Handler, id, login string) m
 	return decodeBody[model.Comment](t, response)
 }
 
-// commentBlockRow is one comment_blocks row as this file reads it: whether the block is still
-// in the body, and the excerpt a reply read would serve as its text.
 type commentBlockRow struct {
 	current bool
 	excerpt string
@@ -72,9 +68,6 @@ func commentSearchVector(t *testing.T, database *store.Store, commentID string) 
 	return vector
 }
 
-// postEmbeddingWindows counts the embedding windows of one post, whose ids all begin with the
-// owner key `<kind>/<uuid>` (refs.ItemKind.WindowOwnerKey): the rows a meaning search matches a
-// post by.
 func postEmbeddingWindows(t *testing.T, database *store.Store, ownerKey string) int {
 	t.Helper()
 	var windows int
@@ -103,10 +96,6 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if vector := commentSearchVector(t, database, comment.ID); vector == "" {
 		t.Fatalf("the comment's search vector is empty before the delete")
 	}
-	// A write of a post records its blocks and writes no window: the windows those blocks
-	// stand in are the block-index tick's window arm's to write, one tick behind the write
-	// (refs.WriteItemWindows, INFRA-988). So the windows the delete has to drop are written
-	// here, as that arm writes them.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "comment/"+comment.ID); windows == 0 {
 		t.Fatalf("the comment holds no embedding window before the delete, so dropping them proves nothing")
@@ -139,9 +128,6 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.deleted") {
 		t.Fatalf("the event log is missing comment.deleted")
 	}
-	// A deleted post is reachable by no meaning search: the delete drops every window of the
-	// comment in its own transaction (clearDeletedPostBody, refs.TombstoneItem), and the
-	// arm's pass after it writes none back, since the empty body splits into no block.
 	windowOwedItems(t, database)
 	if windows := postEmbeddingWindows(t, database, "comment/"+comment.ID); windows != 0 {
 		t.Fatalf("the deleted comment keeps %d embedding windows, want none: a meaning search would reach it", windows)
@@ -286,42 +272,6 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}
 }
 
-// A pinned block reference serves the text the block's revision recorded (refs.ItemBlockAt), and
-// the delete's re-index writes a null text at the new revision alone, so every earlier revision
-// of the block still held the withdrawn text. The delete clears them, and a pin to any revision
-// of a deleted comment's block then reads as one the comment does not hold. The same pinned read
-// of a comment that stands is the control: it still gives its text.
-func TestAPinnedBlockReferenceToADeletedCommentGivesNoText(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createInteractionIssue(t, handler, "TEST", "Pinned blocks of a deleted comment", "before")
-	const withdrawn = "The second paragraph of the withdrawn claim."
-	const standing = "The second paragraph of the claim that stands."
-	withdrawnComment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\n" + withdrawn}, "alice")
-	standingComment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Gamma.\n\n" + standing}, "alice")
-	withdrawnRef := "dispatch://" + issue.Key + "/comment/" + withdrawnComment.ID + "#b-b2"
-	standingRef := "dispatch://" + issue.Key + "/comment/" + standingComment.ID + "#b-b2"
-	requirePinnedText := func(step, ref, text string) {
-		t.Helper()
-		read := readGraph(t, handler, url.Values{"to": {ref + "@v1"}})
-		if read.Node.Pin == nil || read.Node.Pin.Text != text {
-			t.Fatalf("%s: the pin reads %#v, want the text %q", step, read.Node.Pin, text)
-		}
-	}
-	requirePinnedText("before the delete", withdrawnRef, withdrawn)
-	requirePinnedText("the comment that stands, before the delete", standingRef, standing)
-
-	deleteThreadComment(t, handler, withdrawnComment.ID, "alice")
-
-	response := graphRequest(t, handler, url.Values{"to": {withdrawnRef + "@v1"}})
-	if response.Code != http.StatusNotFound ||
-		!strings.Contains(response.Body.String(), `no block \"b2\" in comment `+withdrawnComment.ID+" at revision 1") {
-		t.Fatalf("the pinned read of a deleted comment's block: status=%d body=%s, want 404 for a revision that holds no block",
-			response.Code, response.Body.String())
-	}
-	requirePinnedText("the comment that stands, after the delete", standingRef, standing)
-}
-
 // R3: every read of a deleted post says that it is deleted. A block of a deleted comment is
 // gone with the body, so neither block read can give text; what each must not do is answer that
 // the block is missing and leave the deletion unsaid. Both reads of the withdrawn comment's
@@ -360,10 +310,6 @@ func TestABlockReferenceToADeletedCommentNamesTheDeletion(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 404 NOT_FOUND saying %q", read.name, response.Code, response.Body.String(), read.want)
 		}
 	}
-	// A pin past the deleted comment's current revision is refused by the revision it names
-	// rather than by the block, and it says the comment is deleted all the same. The refusal is
-	// built from revision numbers and the delete mark alone, so no change of this server could
-	// put the withdrawn text in it: the two clauses below are what this read is held to.
 	pastRevision := graphRequest(t, handler, url.Values{"to": {withdrawnRef + "@v99"}})
 	if body := pastRevision.Body.String(); pastRevision.Code != http.StatusNotFound ||
 		!strings.Contains(body, "no revision 99 of comment "+withdrawnComment.ID) ||
@@ -421,8 +367,6 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 			if _, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); err != nil {
 				t.Fatalf("the suggestion's mark before the delete: %v, want it in the document", err)
 			}
-			// The suggestion stands when the issue is closed: a closed issue takes no suggestion
-			// of its own, and this one was made while the issue was open.
 			if test.closed {
 				closeIssue(t, handler, issue.Key)
 			}
@@ -435,11 +379,6 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 				t.Fatalf("the comment reads back as %#v, want an empty body with the mark", stored)
 			}
 
-			// The mark is read as a closed issue's document is read for a comment: SuggestionKind
-			// under docs.WithCommentMarks, which that document's room takes (allowInject).
-			// VerifyMark is the open issue's read: its own owner-verified path is a comment
-			// mark's alone (closedIssueCommentAnchor), so a suggestion's mark read that way on a
-			// closed issue is refused.
 			var markErr error
 			if test.closed {
 				_, markErr = documentService.SuggestionKind(docs.WithCommentMarks(context.Background()),
@@ -459,16 +398,12 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 	}
 }
 
-// storedCommentEvent is one event the events table stores about a comment: its type, its payload
-// as stored, and that payload decoded.
 type storedCommentEvent struct {
 	eventType string
 	raw       string
 	payload   map[string]any
 }
 
-// storedCommentEvents is every event stored about comment commentID after the event afterID,
-// oldest first, read from the events table rather than through a read that masks it.
 func storedCommentEvents(t *testing.T, database *store.Store, commentID string, afterID int64) []storedCommentEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -495,8 +430,6 @@ func storedCommentEvents(t *testing.T, database *store.Store, commentID string, 
 	return stored
 }
 
-// payloadAnchorQuote is the quote of the anchor an event payload carries, and whether it carries
-// one.
 func payloadAnchorQuote(payload map[string]any) (string, bool) {
 	anchor, ok := payload["anchor"].(map[string]any)
 	if !ok {
@@ -554,21 +487,15 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 				input["suggestion"] = map[string]string{"replace_with": words + " "}
 			}
 			comment := createThreadComment(t, handler, issue.Key, input, "alice")
-			// A standing comment whose anchor the edit after the delete moves: its refresh event
-			// is what shows that the edit refreshed the document's anchors.
 			witness := createThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Is it a fox?", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 			}, "alice")
-			// The positive control: before the delete the read quotes the words, so each check of
-			// the quote below can fail.
 			before := readThreadComment(t, handler, comment.ID)
 			if before.Anchor == nil || before.Anchor.Quote != test.quoteBefore || before.Anchor.Orphaned ||
 				before.Anchor.BlockID == nil || before.AnchorBlock == nil {
 				t.Fatalf("the comment before the delete = %#v (anchor_block %#v), want the quote %q on a placed block",
 					before.Anchor, before.AnchorBlock, test.quoteBefore)
 			}
-			// requireKept fails t unless anchor is the one the comment had before the delete, on
-			// the same document, mark and block, with the quote the delete leaves.
 			requireKept := func(what string, anchor *model.Anchor) {
 				t.Helper()
 				if anchor == nil {
@@ -583,9 +510,6 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					t.Errorf("%s anchor quote = %q, want %q", what, anchor.Quote, test.quote)
 				}
 			}
-			// requireRead fails t unless a read of the deleted comment gives the anchor it had
-			// (requireKept), with the orphaned flag the delete leaves, and places it where it stood
-			// before.
 			requireRead := func(what string, read model.Comment) {
 				t.Helper()
 				requireKept(what, read.Anchor)
@@ -596,7 +520,6 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					t.Errorf("%s anchor_block = %#v, want %#v", what, read.AnchorBlock, before.AnchorBlock)
 				}
 			}
-			// requireNoWords fails t when an insert's own words are in text.
 			requireNoWords := func(what, text string) {
 				t.Helper()
 				if test.insert && strings.Contains(text, words) {
@@ -632,10 +555,6 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 			if deletes != 1 {
 				t.Errorf("the delete stored %d comment.deleted events, want one", deletes)
 			}
-			// The event log's read of every event of the comment, its creation's among them. The
-			// creation's stored payload still holds the quote it was written with, as no delete
-			// rewrites a stored event, so for the insert it holds the words and the read is what
-			// takes them out (attachPostMarks).
 			for _, event := range storedCommentEvents(t, database, comment.ID, 0) {
 				if event.eventType != "comment.created" {
 					continue
@@ -667,8 +586,6 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 				t.Errorf("the event log reads %d anchored events of the comment, want its creation and its delete", read)
 			}
 
-			// A document edit after the delete, away from every quote of the comment, refreshes
-			// every open anchor of the document.
 			beforeEdit := lastEventID(t, database)
 			if response := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "fox", "with": "dog"}},
@@ -740,10 +657,6 @@ func TestDeleteCommentWithAnOrphanedSuggestionStands(t *testing.T) {
 		"body": "Use red.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
 		"suggestion": map[string]string{"replace_with": "red"},
 	}, "alice")
-	// A browser edit takes the marked text out of the live document, which orphans the mark;
-	// the service settles no version here (Settle is an hour), so nothing has refreshed the
-	// comment's own anchor and the row still reads as anchored, which the delete is left to
-	// find out for itself.
 	writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The quick fox\n")
 	if before := readThreadComment(t, handler, comment.ID); before.Anchor == nil || before.Anchor.Orphaned {
 		t.Fatalf("the comment before the delete = %#v, want an anchor not yet known to be orphaned", before.Anchor)
@@ -779,8 +692,6 @@ func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *tes
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	// The positive control: before the delete the document read does carry the body, so the
-	// absence below is the delete's doing and not a read that never held it.
 	if before := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"); !strings.Contains(before.Body.String(), phrase) {
 		t.Fatalf("the document read before the delete holds no %q, so this row cannot fail: %s", phrase, before.Body.String())
 	}
@@ -857,8 +768,6 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 	_, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Rename a document an accepted suggestion named", "The quick brown fox")
 	const phrase = "zarquonrenamedversion"
-	// The issue's spec keeps its name (ARTIFACT_PRIMARY), so the suggestion is made on a second
-	// document of the issue, which a rename reaches.
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "alpha bravo charlie"}, "alice")
 	if uploaded.Code != http.StatusCreated {

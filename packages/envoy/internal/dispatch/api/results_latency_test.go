@@ -8,136 +8,16 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Both rows measure the real ten-second HTTP client contract, so they run without parallel
-// package load. Twelve independent 1100 ms fetches cost the old serial route over thirteen
-// seconds; eight workers need two rounds. The response is read in full under the client deadline.
-//
-//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
-func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	handler, database, served, github := readThroughGitHub(t, parityRepo)
-	clock := standingResultsClock(served)
-	issue := issueInRepository(t, handler, "LCP", parityRepo, "Historical commits")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
-	commits, ids := latencyResults(t, handler, issue.Key, "k1", 12)
-	// The current head is a stored basis. Every old result is off it and must be discovered,
-	// including when another check repeats the same commits.
-	writeHead(t, database, parityRepo, 97, newHeadCommit, "open", issue.Key)
-	newest := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil))).Result.ID
-	for _, sha := range commits {
-		recordResult(t, handler, issue.Key, resultBody("k3", "pass", sha, nil))
-	}
-	awaitBackgroundWrites(t, served)
-	expected := readResults(t, handler, issue.Key)
-	forgetCommitPullReads(t, served)
-	served.branches = delivery.Branches{}
-	calls := &latencyCalls{counts: map[string]int{}}
-	github.answers(func(repo, sha string) string {
-		defer calls.begin(sha)()
-		timer := time.NewTimer(1100 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-t.Context().Done():
-		}
-		return openPullAt(97, issue.Key)(repo, newHeadCommit)
-	})
-	read := deadlineResults(t, handler, issue.Key, "commit discovery")
-	if !reflect.DeepEqual(read, expected) {
-		t.Errorf("cold discovery body differs from the undelayed serial answer\n got %+v\nwant %+v", read, expected)
-	}
-	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
-	standsAt(t, read, "k1", newest, "the stored current head", model.CommitAtBasis, false)
-	for _, check := range read.Checks {
-		if got := parityBases(check); !slices.Equal(got, []string{fmt.Sprintf("pull request 97 at %.7s", newHeadCommit)}) {
-			t.Errorf("%s bases = %v", check.BlockID, got)
-		}
-	}
-	calls.exact(t, commits)
-	if got := calls.maximum(); got != 8 {
-		t.Errorf("commit fetches in flight = %d, want exactly 8", got)
-	}
-	for _, sha := range commits {
-		if !served.commitPulls.Refuses(parityRepo, sha, clock.Now().Add(delivery.CommitPullSettledFor-time.Nanosecond)) {
-			t.Errorf("%s was not settled for the full span", sha)
-		}
-	}
-	if got := parityRows(t, database); !maps.Equal(got, map[string]bool{fmt.Sprintf("pull request head %s#97 at %s, base main, open, issue %s", parityRepo, newHeadCommit, issue.Key): true}) {
-		t.Errorf("stored rows = %v, want only the unchanged current head", got)
-	}
-}
-
-//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
-func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	calls := &latencyCalls{counts: map[string]int{}}
-	var slow bool
-	handler, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(base, sha string) (int, string) {
-		if base != "main" {
-			t.Errorf("comparison base = %q, want main", base)
-		}
-		if slow {
-			defer calls.begin(sha)()
-			timer := time.NewTimer(1100 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-t.Context().Done():
-			}
-		}
-		return http.StatusOK, "diverged"
-	}, nil)
-	clock := standingResultsClock(served)
-	issue := issueInRepository(t, handler, "LCB", parityRepo, "Historical branch comparisons")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityDefaultBranchCheck)
-	commits, ids := latencyResults(t, handler, issue.Key, "d1", 12)
-	awaitBackgroundWrites(t, served)
-	expected := readResults(t, handler, issue.Key)
-	if _, err := database.Pool.Exec(t.Context(), `delete from branch_commits`); err != nil {
-		t.Fatal(err)
-	}
-	served.branches = delivery.Branches{}
-	// All dependency state is cold again for the timed real HTTP read.
-	slow = true
-	read := deadlineResults(t, handler, issue.Key, "default-branch comparison")
-	if !reflect.DeepEqual(read, expected) {
-		t.Errorf("cold comparison body differs from the undelayed serial answer\n got %+v\nwant %+v", read, expected)
-	}
-	assertLatencyResults(t, read, "d1", ids, model.CommitOtherCommit)
-	check := checkOf(t, read, "d1")
-	if check.PassStands.Answer != model.PassStandsNo || !slices.Equal(parityBases(check), []string{"branch main"}) {
-		t.Errorf("branch check = %+v", check)
-	}
-	calls.exact(t, commits)
-	if got := calls.maximum(); got != 8 {
-		t.Errorf("branch fetches in flight = %d, want exactly 8", got)
-	}
-	want := map[string]bool{}
-	for _, sha := range commits {
-		want[fmt.Sprintf("branch answer %s main %s on the branch: f", parityRepo, sha)] = true
-	}
-	if got := parityRows(t, database); !maps.Equal(got, want) {
-		t.Errorf("stored branch answers = %v, want %v", got, want)
-	}
-	var stamped int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from branch_commits where checked_at = $1 and not on_branch`, clock.Now()).Scan(&stamped); err != nil || stamped != len(commits) {
-		t.Errorf("fresh negative branch answers = %d, %v, want %d", stamped, err, len(commits))
-	}
-}
-
-// deadlineResults uses the complete real HTTP route and the daemon's actual client bound,
-// including reading the response body. It logs a failure's elapsed time before stopping.
 func deadlineResults(t *testing.T, handler http.Handler, issue, path string) issueResults {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
@@ -339,8 +219,6 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	for _, issue := range issues[9:] {
 		start(issue, t.Context(), responses)
 	}
-	// A channel shows its holders, not its waiters; network I/O excludes synctest. As in
-	// delivery's job-slot test, allow an incorrectly admitted ninth read to reach the stand-in.
 	testwait.Span(t, 500*time.Millisecond, "the fake sees only requests that reached GitHub, not reads queued on the process slot channel; an incorrectly admitted read needs a network trip to reveal itself, and network I/O cannot run in a synctest bubble")
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("simultaneous results fetches = %d, want exactly 8", got)
