@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestRouteCLIMetadataValidationAndEmission holds the mounted rows to the command binding
-// contract and the OpenAPI document to the exact extensions a command generator reads.
 func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Parallel()
 

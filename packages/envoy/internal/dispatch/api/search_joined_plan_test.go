@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Inlining q must not turn a window's owner lookup into a Cartesian join.
-// Count executed work on the row/order oracle's corpus, with normal scan settings:
-// a small estimated join can otherwise compare every window with every owner.
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)

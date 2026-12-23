@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The merged root's close waits for an unstarted grandchild through its finished parent. If a
-// person closes the root anyway, linger expiry hands over the grandchild rather than stranding it.
 func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,8 +60,6 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	assertHandedOver(t, pool, grandchild, root, 7)
 }
 
-// The hand-over also applies when a person closes the root before it merges, in retro or held
-// from retro. Linger expiry reads the child's own state, not the root's prior phase.
 func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 	t.Parallel()
 	for _, standing := range []record.Issue{

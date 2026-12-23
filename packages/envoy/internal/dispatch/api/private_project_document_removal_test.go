@@ -1,14 +1,4 @@
-// private_project_document_removal_test.go holds the removal of a document, its restore and the
-// read of its text by its id to the rule the document check holds every route whose path names a
 // document to (withinSeenDocument): a caller who does not read a private project is answered for
-// each of its documents exactly as for a document that does not exist, every refusal the handler
-// makes before it reads the document among them. Each state a document of that project could
-// otherwise be told apart by is a case: the removal of an untouched document of an open issue,
-// which takes it (204), of a document written in (409 ARTIFACT_NOT_UNTOUCHED), of a closed issue's
-// document (409 ISSUE_CLOSED), of a project's document (400 ARTIFACT_PROJECT_DOCUMENT) and of a
-// document an earlier build marked deleted (204, nothing changed); the restore of each, 409
-// RESTORE_NOT_AVAILABLE; and the read of each one's text by its id. The rig and the callers are
-// private_project_documents_test.go's.
 package api
 
 import (
@@ -65,33 +55,6 @@ func tableRoute(t *testing.T, name string) apiRoute {
 	return apiRoute{}
 }
 
-// TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: the removal of a
-// document at both versions, its restore at both versions and the read of its text by its id answer
-// each credential that does not read the private project - the unlisted person at a browser and by
-// a personal token, a request with no credential (deniedCallers), an agent's broker token that
-// names another project, the unlisted person's broker token that names the private project, the
-// deployment's shared session token naming a session and naming no writer, and the unlisted
-// person's person-scoped broker token with its session parameter or its body's actor naming a
-// session it did not prove (credentialCallers) - for each of the project's
-// documents exactly as for an id no document has: the status, every byte of the body and every
-// header, Content-Type and Vary among them, once the missing id, its short spelling and the
-// Idempotency-Key are read as the hidden ones (answerDifferences). Each request names the document
-// by its whole id and by a short one. A refusal the handler makes before it reads any document is
-// that same answer for the hidden document and the missing one, and is the refusal the caller
-// names (documentCaller.refuses): 403 OAUTH_SCOPE_REQUIRED for every removal by a credential
-// without the person scope, 400 ACTOR_KIND for a restore by the shared token naming no writer,
-// and 403 ACTOR_SESSION_MISMATCH for a removal whose session parameter, and a restore whose body's
-// actor, names a session other than the one the person-scoped token proved; the scope gate's
-// refusal for a short id too, where the others come after the prefix layer's 404 of a short id no
-// document the caller reads starts with. A short id the private
-// handbook shares with a public twin names the twin alone: each of the routes and the read of the
-// document by that short id answer every credential exactly as the same request by the twin's
-// whole id, naming nothing of the private project's, while the owner's read by it is 409
-// ID_AMBIGUOUS listing both. None of the requests changes a document: its row, its mark, the
-// versions, the stored updates and the events stay as they were. The control is the project's
-// owner, who sends each request as the unlisted person's browser sends it and is answered what
-// the case says - the removal, a refusal of its own or the text - never the answer of a missing
-// document.
 func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -305,19 +268,6 @@ func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
 	return strings.Join(traces, "; ")
 }
 
-// TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt: for an ask, a comment
-// and a message of the private project's issue, the route that takes that kind's id in its path
-// answers the unlisted person - at a browser and by a personal token - and a request with no
-// credential (deniedCallers) a short id only the private item carries exactly as a short id
-// nothing carries, and a short id it shares with an item of the public project's issue exactly as
-// that item's whole id, and neither answer names anything of the private project's: the prefix
-// lookup leaves out an item of a project its caller does not read before it counts the matches
-// (refs.Viewer.Projects). A document is
-// TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne's case. The owner is
-// the control: the short id only the private item carries names it, and the shared one is 409
-// ID_AMBIGUOUS listing both. The whole id of a private project's ask, comment or message is no
-// case here: the routes of those items answer it to a caller who cannot see the project, which
-// the document check does not cover and row security is to close.
 func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

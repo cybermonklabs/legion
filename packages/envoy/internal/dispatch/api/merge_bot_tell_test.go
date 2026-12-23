@@ -227,9 +227,6 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 	}
 }
 
-// R8's comment on a member that left for its own build failure prints the failing action's log
-// line, as the staging stored it beside the departure, whole on one line and fenced as untrusted
-// text. A departure with no log line prints none.
 func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	t.Parallel()
 	const line = "pkg/x.go:3:2: undefined: y, as `go vet` says"

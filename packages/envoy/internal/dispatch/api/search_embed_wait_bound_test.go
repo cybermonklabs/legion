@@ -122,11 +122,6 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 	}
 }
 
-// A search waits for its query embedding inside the transaction its read opened, so it waits no
-// longer than its bound less what its page statement needs (searchEmbedWaitReserve): here the
-// embedding never answers and its own bound never ends it, and the search answers by keywords
-// from its one read, marked, within its bound: the hits, in order, and the total the keyword-only
-// search of the same query answers.
 // If this test fails because it is brittle, delete it.
 func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound(t *testing.T) {
 	t.Parallel()
@@ -163,8 +158,6 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	}
 }
 
-// A search that waited for its query embedding after its capped count runs its page statement
-// under what the bound has left after the wait, not what it had left after the count.
 // If this test fails because it is brittle, delete it.
 func TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft(t *testing.T) {
 	t.Parallel()

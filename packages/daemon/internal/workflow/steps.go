@@ -20,13 +20,6 @@ import (
 
 const defaultTask = plan.DefaultTask
 
-// StepAgent is what the daemon reads of a step's agent where it writes the step's end, the one
-// write of a step's record that names either field (endRun): the session its claim records now,
-// and the model that answered it last in that session as `<provider>/<model>`, or the model alone
-// when the frame named no provider. Either is "" where the daemon reads none, or reads text outside
-// the form of a step's agent text (the daemon's stepAgent), and the end then leaves that field
-// out, so the record names none. The role profile the end names is the run's own launches'
-// (writeCounts), which the store holds, never what the agent's claim names now.
 type StepAgent struct {
 	Session string
 	Model   string
@@ -99,12 +92,6 @@ func standingSteps(s TaskScope) []standing {
 	return steps
 }
 
-// StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
-// task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn, as
-// LineOf reads it, then standingStep): the role that works that task's step and the identity of
-// the agent that does it (stepAgent as started names it), ""
-// where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
-// the merge. ok is false where the issue stands in no step at all.
 func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -169,21 +156,11 @@ func stepAgent(s TaskScope) plan.AgentID {
 	return step.agent
 }
 
-// StepResult is how a run of a step ended: one of the three results Dispatch takes for a step
-// record, each the word contracts gives it (steprecord). Any other text is refused there as
-// 400 STEP_INPUT, which the outbox drops for good (internal/daemon's recordRefused), so every
-// end names its result by one of the three constants below.
 type StepResult string
 
 const (
-	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
-	ResultPassed StepResult = steprecord.ResultPassed
-	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
-	// for changes, a role's or the architect's backward move.
-	ResultFailed StepResult = steprecord.ResultFailed
-	// ResultStopped is a run that ended under its role with neither: an end no move of the table
-	// wrote (stepStopped).
+	ResultPassed  StepResult = steprecord.ResultPassed
+	ResultFailed  StepResult = steprecord.ResultFailed
 	ResultStopped StepResult = steprecord.ResultStopped
 )
 
@@ -197,27 +174,11 @@ func endOf(trigger TriggerKind) (result StepResult, returns bool) {
 
 var stepRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 
-// StepID is the id of the record of one run of one step: a version 5 uuid of the issue, its run
-// (record.Issue.Generation), the place — its task, kind and place in the task, the key the count
-// of starts is kept under, taken whole so no call can give its fields in another order — and the
-// count of starts of that place that began the run (record.StepRef.Starts). The start inserts the
-// run at that count and the end reads it unchanged from the run's row, so the two writes compute
-// one id apart, across a restart too, and the next start of the same place, which inserts its run
-// at the next count, writes another record.
 func StepID(issue string, generation uint64, place record.StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()
 }
 
-// StepEnd is how a step ends: its result, the step the work returns to (nil where it returns
-// nowhere; a retro's or a merge's place is 0), the handoff record the ending role's completion
-// named ("" for none) and the commit the end read: the head a review decision names, else the
-// commit the ending role's completion reported ("" for none, where endRun names the head of the
-// pull request the run names, runHead).
-// PullRequest is the recorded source of a review decision's commit, where known.
-// before is the generation of a relaunch of the run's agent on another role profile, which stops
-// the run there and opens another of the same step (splitAtProfile): the run's launches are those
-// before it (runLaunches). It is 0 for every other end.
 type StepEnd struct {
 	Result      StepResult
 	ReturnedTo  *int
@@ -538,7 +499,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
 	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
-	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
+	if err != nil || !record.MergedInMerging(pr, phase.Merging) {
 		return err
 	}
 	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
@@ -631,29 +592,6 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 	return headOf(pr), nil
 }
 
-// StartStepRecord writes the start of the step each task of issue stands in on its walk
-// (standingStep), under the agent that step names (startNamedStep): admission's promotion of a
-// member whose phase worker it does not start (admit's startMidPhaseMembers), whose step starts
-// again all the same. A step whose open run is of the issue's own generation goes on, and nothing
-// is written: a role the promotion found already started for this run (workflow.StartFor), or a
-// member held from merging whose tree is admitted again, whose merge step the linger left open
-// (beginLinger) and whose retry goes on with it. A second start there would open a second run of
-// the place while the one before it has no end, which the store refuses. A
-// run still open at an earlier generation is another run's: a member held from merging and then
-// handed over at the linger's close stands at the generation its readmit raised, while the settle
-// that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
-// (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
-// step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. The step at
-// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
-// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
-// through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
-// ended as over by the settle before that start, giving the start two runs. The core's start
-// opens the step at the task's place alone, so a later
-// step of a join the task stands at still starts here, as the run of a step no core start opens.
-// Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
-// that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that
-// step's run.
 func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {

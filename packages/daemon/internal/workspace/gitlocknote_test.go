@@ -9,28 +9,11 @@ import (
 	"time"
 )
 
-// What a role reads when a git lock fails its command (StaleGitLockNote, jjgit.go). The note is
-// one text in two implementations — this package's staleGitLockNoteText, which is the data file
-// stale-git-lock-note.txt, and the Legion tools' own, which
-// packages/pi-shared/src/git-lock.test.ts holds to that same file by reading it — and the
-// rows here are what that text must say. The numbers in it belong to internal/launcher, whose
-// TestStaleGitLockNoteCarriesTheLaunchersSweepNumbers renders this note for a planted lock and
-// asserts gitLockGuard and gitLockInterval in it: this package cannot read them, since the
-// launcher imports it.
-//
-// The launcher sweeps unused stale locks, so the note tells the role to wait and run its command
-// again. Replacing the pod loses its disk; the note instead tells the role to ask the architect
-// when a lock outlives the sweep.
-
-// noteAge is how long ago each planted lock here was last written, and ageWords is how the note
-// prints it: a Go duration rounded to the second.
 const (
 	noteAge  = 31*time.Minute + 4*time.Second
 	ageWords = "31m4s"
 )
 
-// plantedLock is an empty git lock file at name under dir, last written noteAge before now, which
-// is what makes it a lock StaleGitLockNote reports: a lock the note names must still be on disk.
 func plantedLock(t *testing.T, dir, name string, now time.Time) string {
 	t.Helper()
 	lock := filepath.Join(dir, name)
@@ -44,8 +27,6 @@ func plantedLock(t *testing.T, dir, name string, now time.Time) string {
 	return lock
 }
 
-// gitLockFailure is how git's own lockfile API names a lock it could not take, and jjLockFailure
-// how jj's git backend does: the two the note is read out of (gitLockReports).
 func gitLockFailure(lock string) string {
 	return fmt.Sprintf("error: cannot lock ref 'refs/heads/main': Unable to create '%s': File exists.", lock)
 }
@@ -55,16 +36,12 @@ func jjLockFailure(lock string) string {
 		strings.TrimSuffix(lock, ".lock"), lock)
 }
 
-// noteForOneLock is the note for a single planted lock, with that lock's path: what most rows
-// here read.
 func noteForOneLock(t *testing.T, now time.Time) (string, string) {
 	t.Helper()
 	lock := plantedLock(t, t.TempDir(), "index.lock", now)
 	return StaleGitLockNote(gitLockFailure(lock), now), lock
 }
 
-// wantNoteNaming fails t unless note is the note for each of locks, in order,
-// with each lock's path and age (noteAge).
 func wantNoteNaming(t *testing.T, note string, locks ...string) {
 	t.Helper()
 	notes := make([]string, len(locks))
@@ -92,7 +69,6 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 		dir := t.TempDir()
 		index := plantedLock(t, dir, "index.lock", now)
 		ref := plantedLock(t, dir, "main.lock", now)
-		// jj's backend and the git it ran both report the index lock: one line all the same.
 		output := strings.Join([]string{jjLockFailure(index), gitLockFailure(index), gitLockFailure(ref)}, "\n")
 		wantNoteNaming(t, StaleGitLockNote(output, now), index, ref)
 	})
@@ -108,9 +84,6 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 	})
 }
 
-// git and jj print paths without escaping quotes or line breaks. Each report ends at its first
-// fixed closing text, so two locks on one line remain separate. The suffix after the next opening
-// handles a cut-off opening. Trying the whole capture first preserves a path that holds the opening.
 func TestStaleGitLockNoteNamesALockWhosePathHoldsASingleQuote(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -155,7 +128,6 @@ func TestStaleGitLockNoteNamesALockWhosePathHoldsALineBreak(t *testing.T) {
 		{"jj's report", jjLockFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The newline belongs to the path, so compare the note without splitting it into lines.
 			wantNoteNaming(t, StaleGitLockNote(tc.report(lock), now), lock)
 		})
 	}
@@ -219,9 +191,6 @@ func TestStaleGitLockNoteNamesHowLongTheSweepTakes(t *testing.T) {
 func TestStaleGitLockNoteEndsWithTellingTheArchitect(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	// The last sentence is what keeps the note true in a pod whose image predates the launcher's
-	// sweep, where nothing removes the lock and the wait the note names passes with it still
-	// there: the role has one thing left to do, and it is not to remove the file.
 	last := "If the lock is still there after that time, tell the issue's architect."
 	note, _ := noteForOneLock(t, now)
 	if !strings.HasSuffix(note, last) {
@@ -243,8 +212,6 @@ func TestStaleGitLockNoteEndsWithTellingTheArchitect(t *testing.T) {
 func TestStaleGitLockNoteOffersNoPodReplacement(t *testing.T) {
 	t.Parallel()
 	note, _ := noteForOneLock(t, time.Now())
-	// Replacing the issue's pod takes the pod's disk with it, and every role in it. The note must
-	// direct the role to run its command again after the sweep, not replace the pod or keep the lock.
 	for _, forbidden := range []string{
 		"replacing the issue's pod",
 		"replace the pod",
@@ -263,7 +230,6 @@ func TestStaleGitLockNoteOffersNoPodReplacement(t *testing.T) {
 func TestStaleGitLockNoteKeepsItsTmuxSentence(t *testing.T) {
 	t.Parallel()
 	note, _ := noteForOneLock(t, time.Now())
-	// Under tmux there is no pod or launcher, so the note must explain when manual removal is safe.
 	tmux := "Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository."
 	if !strings.Contains(note, tmux) {
 		t.Errorf("the note is %q, want it to keep %q", note, tmux)

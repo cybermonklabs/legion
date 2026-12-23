@@ -49,15 +49,6 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read), nil)
 }
 
-// The capped count of a statement of the present tests each row's own project label before its
-// match and its owner, access and visibility tests (searchBM25Counted), and the label drops no row
-// the owner tests keep (nothing moves an item or its owner to another project: the code-rule
-// analyzer searchlabel), so the page
-// statement answers the same rows, total, reach and cap with it as without it, where OTHER holds
-// many rows that match and SCOPE a few (newLabelWorld): for a search of one project, of another,
-// of several, of every project and of conditions alone, in the count statement and in the page
-// statement's count over the fused hits alone while the GIN index is missing (countLabelAnswer),
-// and in the keyword statement and a meaning statement.
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
@@ -99,12 +90,6 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 	}
 }
 
-// The control of TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout: a label that
-// disagrees with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the count
-// with the label lose that issue, which the count without it keeps, so the comparison can fail. The
-// statements bind the answer of the bm25 read without its label (withoutLabel), which keeps the
-// issue among the fused hits, so the count over them alone, while the GIN index is missing, meets
-// it too, and neither form counts it among the hits no row matches.
 // If this test fails because it is brittle, delete it.
 func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()

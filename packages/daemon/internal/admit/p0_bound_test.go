@@ -42,8 +42,6 @@ func p0HoldersNow(t *testing.T, pool *pgxpool.Pool) int {
 	return holdersNow(t, pool).P0
 }
 
-// With no bound in legion.yaml and none set, every P0 issue that waits only for a slot starts,
-// whatever the number of P0 holders already: here four hold a slot and five more wait.
 func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -66,9 +64,6 @@ func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A bound of 2 that legion.yaml gives is used from the first pass: with two P0 holders the third
-// P0 issue starts no slot, waits first in the line, ahead of the P1 root, and the pass logs its
-// refusal with the bound.
 func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -93,9 +88,6 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 
 const p0BoundRefusalMessage = "admission holds a P0 issue at the P0 bound"
 
-// A value set while the daemon runs replaces legion.yaml's at the pass of its own fact, and a clear
-// returns to legion.yaml's at the pass of its: the fixture's daemon never restarts. The bound is
-// 2 in legion.yaml, with two P0 holders and two P0 issues waiting.
 func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
 	t.Parallel()
 	t.Run("a number", func(t *testing.T) {

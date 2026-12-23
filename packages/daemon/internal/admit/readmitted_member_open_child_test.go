@@ -22,18 +22,6 @@ import (
 
 const rmOpenChild = "LEGION-310"
 
-// dispatch://INFRA-3320 R9 over dispatch://INFRA-5471's return: a re-admitted tree's first run
-// brings its mid-phase members back (admit's startMidPhaseMembers, workflow's StartPromotedWorker),
-// and a member with an open Dispatch child under it gets no role back. It moves to
-// awaiting_children holding the start of the phase it stands in, whichever run brings it back —
-// the pass that finds the tree running once its design gate opened first, or the root's promotion
-// — with no start of any role of it, nothing that stops or wakes one, and no start of its step.
-// That holds for the implementing member, whose phase worker the return starts, and for the member
-// in accepting, whose role is an architect that no phase start brings back (workflow's
-// StopPromotedWorker). The control row is the same tree with no open child: its implementing
-// member gets its phase start back, waiting for a slot, and its member in accepting gets back each
-// role of it that ran, with no task, and the start of its step. The other members come back as
-// #5303 brings them back either way.
 func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -192,23 +180,6 @@ func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecor
 	return slices.DeleteFunc(stepWrites(t, pool, key), func(w record.StepRecord) bool { return w.EndedAt != nil })
 }
 
-// dispatch://INFRA-3320 R9 at the promotion of a root handed over carrying its slot in
-// implementing, all three sides in one tree (Verification v13's k12, INFRA-3320 item 45):
-//
-//  1. the root's carried implementing starts at its promotion, with its worker's launch queued,
-//     open child or not: k12 exempts that start alone among carried worker phases;
-//  2. a member under it in the middle of its phase, with an open Dispatch child under it, goes
-//     to awaiting_children at that same promotion holding the start of its phase, with no launch
-//     of its worker queued (admit's startMidPhaseMembers, workflow's StartPromotedWorker);
-//  3. the root, with an open Dispatch child of its own (the member, which Dispatch shows
-//     in_progress under it), is a parent with an open child once its tree runs, so once the outbox
-//     has delivered its start, the first admission pass after that moves it to awaiting_children
-//     holding its carried phase, with one phase-ended message to its worker (R10, workflow's
-//     StopForChildren).
-//
-// Each runs with the root's design gate opened before the promotion and with none open at it.
-// The control row has no open Dispatch child anywhere: the member's worker is launched at the
-// promotion beside the root's, and the pass after it leaves the root in implementing, told nothing.
 func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t *testing.T) {
 	t.Parallel()
 	for _, gate := range []struct {
@@ -297,15 +268,6 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 	}
 }
 
-// dispatch://INFRA-3320 R9 over a re-admitted tree a daemon of the release before promoted
-// (promotedByEarlierRelease). Its promotion brought the members back and never cleared the mark of
-// their return, so the first pass of this release that finds the root's design gate open clears
-// the mark and starts no member. A member of that tree in the middle of implementing, with an open
-// Dispatch child under it, is a started parent with an open child on that same pass: the pass moves
-// it to awaiting_children holding its phase, with one phase-ended message to its worker (R10,
-// workflow's StopForChildren). The return that would have decided how to hold it starts nothing, so
-// the stop does not leave the member to it (startsMembersThisPass). The control row is the same
-// tree with no open child, whose member stays in implementing, told nothing.
 func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

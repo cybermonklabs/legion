@@ -1,14 +1,3 @@
-// priority_history_test.go drives GET /api/v1/priorities/{id}/history (priorities.go) against
-// the database store/storetest's Open clones from the server's migrated template, through the
-// server the neighbouring tests drive (newTestServer, dispatchRequest), whose clock's moment the
-// test holds and moves (clocktest.WithNow), so the moment each act carries is known.
-//
-// What it reads is the margin of the priority page: every act stated about one priority, newest
-// first, each naming what was stated, the value it wrote or the issue at its other end, whether
-// it asserts or retracts, who stated it and when. The acts are written the way a person writes
-// them — the create, three attribute writes, a move, an issue that advances the priority and the
-// retraction of that relation — so the reading is of the route and of the log beneath it alone,
-// and the acts of the second priority this one is moved below are no part of it.
 package api
 
 import (

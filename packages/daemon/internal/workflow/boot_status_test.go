@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A child that was already planning when the daemon that writes its phase's status was deployed
-// shows `todo` in Dispatch, and no transition is coming to correct it: the boot writes it
-// (dispatch://INFRA-714/spec R4). The write is the phase's own status, conditional on the status
-// the record held, and the record takes that status with it.
 func TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -66,11 +62,6 @@ func recordedStatus(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return status
 }
 
-// A root waiting for a slot can stand in a workflow phase of its own: a re-admission leaves the
-// phase a hand-over carried (admit's readmit), and the root waits in the line as `todo` until a
-// slot reaches it. Only a `todo` root is in that line (record.line), so a status correction of its
-// phase would take it out and no slot would ever reach it: the boot leaves such a root, and every
-// issue of a tree that holds no slot or lingers, exactly as it stands.
 func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

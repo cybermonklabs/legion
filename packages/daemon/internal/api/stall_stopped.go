@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// StallStoppedRequest is `POST /legion/v1/stall/stopped`' body (entry 20261130090804,
-// stall-stopped): a root architect's grant, and the typed facts of its stall watch stopping short
-// of the step that would free a stuck tool call. ToolCallID and Tool name the call. Stop is which
-// stop it was (stallStops), and Exits, for `exit-cap` alone, how many times the worker had ended
-// itself. No field carries words of the architect's.
 type StallStoppedRequest struct {
 	GrantID    string `json:"grantId"`
 	ToolCallID string `json:"toolCallId"`

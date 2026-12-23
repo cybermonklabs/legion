@@ -258,12 +258,6 @@ func discardAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeDisc
 	return answer
 }
 
-// A give-up's id replays it through either door, with the daemon's own handlers: a decoded event
-// applies once through the live handling, its issue prepared as a delivery prepares it; a second
-// record of the same event answers already applied; a message that holds no fact of this project
-// answers no fact; and a message that still does not decode answers failed with its new error.
-// The first three close their records as their outcome, by the door's caller, at the replay's
-// time; the failed one stays open, keeping the error.
 func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 	t.Parallel()
 	for _, name := range giveUpDoorNames {
@@ -322,10 +316,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 	}
 }
 
-// A consumer and a stream sequence replay every open record of that consumer at or below the
-// sequence through either door, in stream order whatever order the records were written in, going
-// on past one that fails, which stays open and is counted among what remains; a record above the
-// sequence is not taken.
 func TestTheGiveUpRoutesReplayABulkSelectorThroughBothDoors(t *testing.T) {
 	t.Parallel()
 	for _, name := range giveUpDoorNames {
@@ -369,9 +359,6 @@ func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 	return f(ctx, tx, fact)
 }
 
-// A replay runs to its end when its caller hangs up: the client's connection closes while the
-// first record is being applied, and the replay still applies and closes every record it took,
-// so none is left to wait for its claim to go stale.
 func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -422,13 +409,6 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 	}
 }
 
-// A discard through either door closes the records it names without applying them, keeping each
-// row with the discard's time, caller and reason, and answers the id of each it closed: one by
-// its id, and a consumer's open records at or below a stream sequence, passing over one a running
-// replay holds and leaving one above the sequence open. It refuses an id it may not take — a
-// record already discarded or one a replay closed, naming how and when, and one a running replay
-// holds — and a request that names no reason, a reason longer than 2,048 characters, or a
-// selection of neither form or both, each before it writes anything.
 func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
 	t.Parallel()
 	const reason = "the event's issue was deleted in Dispatch"
@@ -531,10 +511,6 @@ func (g *countingGiveUps) made() []string {
 	return slices.Clone(g.calls)
 }
 
-// The give-up routes admit the operator, by its bearer, and the controller, by its grant, and no
-// one else: a request with no bearer or the wrong one at the operator's door, and at the
-// controller's a request with no grant, a grant the daemon never minted, a phase worker's grant
-// and an architect's, is refused before the replay or the discard is called.
 func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -605,9 +581,6 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 	}
 }
 
-// A daemon that runs no intake keeps no give-ups, so the replay and the discard answer 503
-// NO_INTAKE through either door; a daemon whose stop has begun refuses both through either door
-// with 503, naming the stop; and neither reaches the replay or the discard.
 func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -659,9 +632,6 @@ func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *tes
 	}
 }
 
-// A controller grant the operator's bearer minted names no controller session, so a record closed
-// through the controller's door with it is recorded as the operator's; a grant the controller's
-// registered session minted is recorded as that session's.
 func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -685,9 +655,6 @@ func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t 
 	}
 }
 
-// Another project's daemon's give-up, in the same database, is no give-up of this project: its id
-// is refused 404 through either door for a replay and a discard, a bulk replay of its consumer
-// takes nothing, and the record is left as it was.
 func TestTheGiveUpRoutesRefuseAnotherProjectsRecord(t *testing.T) {
 	t.Parallel()
 	for _, name := range giveUpDoorNames {
@@ -723,13 +690,11 @@ var goldenIntakeReplay = IntakeReplayResponse{
 
 var goldenIntakeDiscard = IntakeDiscardResponse{Discarded: []int64{41, 42}}
 
-// The replay's answer is what the controller's tool and `legion intake replay` read.
 func TestIntakeReplayAnswerGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "intake-replay.json", goldenIntakeReplay)
 }
 
-// The discard's answer is the ids it closed, in stream order.
 func TestIntakeDiscardAnswerGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "intake-discard.json", goldenIntakeDiscard)

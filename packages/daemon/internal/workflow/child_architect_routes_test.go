@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The CI message of a child goes to the architect that owns the child, as its phase's notices do
-// (owningArchitect): the child's own architect while its claim holds its role, and once it has
-// failed, or while the child has none, the nearest architect above it whose claim holds its role
-// (here the tree root's). The child's phase worker and its implementer are told as before, and the
-// message is queued on the child either way. A child in accepting, whose phase is its architect's
-// own, tells that architect once.
 func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -81,11 +75,6 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 	}
 }
 
-// A child whose repository Legion does not serve (acme/gadgets, whose review App is not installed)
-// is not recorded, and the architect told why is the one that owns its Dispatch parent: the notice
-// is queued on that parent when the record holds it in the tree, so a child released under a child
-// of the root reaches that child's architect while it holds its role, and a child released under
-// the root reaches the root's.
 func TestAChildNotRecordedIsToldOnItsRecordedParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

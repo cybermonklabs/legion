@@ -118,26 +118,6 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 }
 
 // If this test fails because it is brittle, delete it.
-// Each repair that starts or weighs a phase worker takes the claim of the step it starts, the
-// claim of that step's open run (workflow.StepWorker over record.RunOfStep, on that step's scope),
-// reads the entry from that run, and builds the start on it: admission's owed-entry repair, which
-// keeps one owner for each open step (admit's phaseWorkersOf, resumeSlottedWorkers); the boot's
-// resume of a suspended claim (workflow's suspendedPhaseOwners); the silence repair of a claim
-// (workflow's phaseWorkerRecord); and the open of a run no start counted (workflow's upgradedStart),
-// which names the claim the step's start runs on (record.StepRunClaim). The stored state is
-// twoReviewerSteps': the reviewer's newest entry is b's run's, on reviewer-2, and the role's first
-// open step is task a's, on the reviewer's own claim. The first three repairs reach reviewer-2,
-// behind b's entry, and each sends it b's start: task b, reviewer-2, b's entry 5 and the work b's
-// run's start raised. The fourth, where a's step has no run in the store, opens a's run on the
-// reviewer's own claim, while b's open run is reviewer-2's.
-//
-// The fault each row catches is that repair read on the role's newest entry with the scope of the
-// role's first open step (its control, one for each row: phaseWorkersOf naming each step's worker
-// and entry by the role's run, the role's first open run or record.RoleEntryRun, on the first open step of
-// its role; suspendedPhaseOwners the same; phaseWorkerRecord taking the role's first open step and
-// its newest entry; upgradedStart naming the claim of the role's open run), under which that row's
-// start is built on a's scope, on the reviewer's own claim, or a's run names reviewer-2, and only
-// that row fails.
 func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 	t.Parallel()
 	silent := fixedNow.Add(-2 * time.Hour)
@@ -243,14 +223,6 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	return reviewer
 }
 
-// Pending and queued work are judged at the selected task's phase, never the issue's aggregate
-// phase. The store holds task a implementing and task b reviewing, so its issue reads implementing.
-// Admission, the silence handler, the tick list and the stalled-tree measure must agree about b.
-// Own reviewing work covers b; another phase, generation or claim does not. A's pending task covers
-// none of b's missing work. Background stalls only notify, and a level silent worker gets its resume.
-//
-// Negative control: in workflow's unpromptedPhaseWorker, assign current = issue.Phase immediately
-// before Pending.StillWorked. The own-pending case then fails the silent-list assertion below.
 func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -410,9 +382,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-// The actual controller tick must keep b's current queued start, not finish and recreate it
-// because a keeps the issue in implementing. Stale task/run/generation identities are finished;
-// a replacement run is repaired on its actual claim and entry, and a held task is not restarted.
 func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []string{"current", "another task", "an ended run", "an earlier generation", "a held task"} {
