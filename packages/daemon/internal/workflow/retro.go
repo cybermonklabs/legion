@@ -410,9 +410,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
-// after the merger's start, or the start of the merge a parent's wait on its children saved
-// (startTerminalChildWait). mergeTaken tells its agent that the move found a merge and nothing
-// holds it. The retro holds neither the merge nor the close. The close keeps its agent and session
+// after the merger's start. mergeTaken tells its agent that the move found a merge and nothing holds
+// it. The retro holds neither the merge nor the close. The close keeps its agent and session
 // (keptRetroAgents, beginLinger), and its report ends it (retroReported).
 //
 // A run has one retro (record.RunRetro): its first pass of the last step opens it, owed, with its

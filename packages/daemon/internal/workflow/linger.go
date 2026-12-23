@@ -384,12 +384,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// verifying has its checks read again, which reads its children from Dispatch after this leave
 	// (D15), and is judged on what it holds now. Each ancestor's record is read again rather than
 	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
-	// leave) and may close the ones above it on the way. The same departure may be the last one a
-	// parent's wait on its children before its retro or its merge waited for (record.ChildrenWait,
-	// at a terminal start): admission's pass starts that retro or merge once no child holds it
-	// (ReconcileChildrenWait), as it does for every other change of what stands beneath it. An
-	// ancestor whose merge a pull request of its set holds in merging waits for that pull request,
-	// which no departure moves (closeMerged).
+	// leave) and may close the ones above it on the way. An ancestor whose merge a pull request of
+	// its set holds in merging waits for that pull request, which no departure moves (closeMerged).
 	for _, ancestor := range above {
 		current, err := e.store.Issue(ctx, tx, ancestor.Key)
 		if err != nil {

@@ -33,8 +33,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
 // phase the move left, with marks, its caller's beside the round's sentences every start of a step
-// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the start of
-// the retro or merge a parent's wait on its children saved (startTerminalChildWait), and, through
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition, and, through
 // start with no mark, the return out of awaiting_children (ReturnFromChildren), the start of each
 // ready task at its first step
 // (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
@@ -67,7 +66,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). This function is the one place in
-// the workflow that does this, since its six callers above are the only phase starts. Outside the
+// the workflow that does this, since its five callers above are the only phase starts. Outside the
 // workflow, a re-admission brings a mid-phase child's failed architect back with the member's
 // other roles (admit's startMidPhaseMembers), and so does an operator's retry. A retry of a step
 // (SendOwedEntryOfStep), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a

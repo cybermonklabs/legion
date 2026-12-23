@@ -108,8 +108,7 @@ func ancestorLeft(ancestor, why, status string, labelled bool) string {
 // movedAccepted is the act by which the daemon's own move of key into to, retro or merging,
 // accepted it (record.Accepted), as the end of a step's wait on key's approval request names it
 // (ancestorLeft): "The daemon moved LEGION-100 into retro, so LEGION-100 is accepted." The pass of
-// a step into either phase (transition) and the start of the retro or merge a parent's wait on its
-// children saved (startTerminalChildWait) end such waits with it.
+// a step into either phase (transition) ends such waits with it.
 func movedAccepted(key string, to phase.Phase) string {
 	return ancestorLeft(key, fmt.Sprintf("The daemon moved %s into %s", key, to), "", true)
 }

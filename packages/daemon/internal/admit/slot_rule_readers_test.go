@@ -239,9 +239,6 @@ func statusIn(stands phase.Phase) string {
 //     does not name because it needs no slot, and serves it no answer. A row.
 //   - classify.MergeComesNext reads "the merge is the next step on the task's own line": the line
 //     of the issue's plan says it, whatever slot the issue holds. No row.
-//   - A task waiting for its terminal child input keeps no slot under the main rule.
-//     ReconcileChildrenWait restores a current binding only when the start can run.
-//     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers both sides.
 //
 // The return of a re-admitted tree's members adds or changes readers beside the rule that read
 // none of its choices, so none of them is a row:

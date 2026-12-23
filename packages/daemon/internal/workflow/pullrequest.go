@@ -925,12 +925,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // merging, by its owner's stop of its task at its merge or by a hold an earlier release wrote,
 // since the merge is the one fact GitHub never sends again. A merge before merging is the
 // architect's to act on, as the shipped daemon routes it: it is told, and the merge is taken once
-// the issue reaches merging (transition, through startMove). So is a merge while a parent's wait
-// on its children holds the start of its merge, which awaits no merge: the start of that merge at
-// the wait's end moves it into merging, which takes the merge (startTerminalChildWait, through
-// startMove). A merge into another Legion issue's branch (OtherIssueBase) is no merge of the
-// issue: it records the pull
-// request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
+// the issue reaches merging (transition, through startMove). A merge into another Legion issue's
+// branch (OtherIssueBase) is no merge of the issue: it records the pull request merged with that
+// decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
 // request does: the review round is asked again (reaskRound) and the
