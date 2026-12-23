@@ -335,22 +335,6 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
-    name = "shfmt_linux_amd64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt",
-)
-
-ci_tools_archive(
-    name = "shfmt_linux_arm64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt-aarch64",
-)
-
-ci_tools_archive(
     name = "sqruff_linux_amd64",
     build_file_content = 'exports_files(["sqruff"])',
     ci_tools = "//:.github/ci-tools.yaml",

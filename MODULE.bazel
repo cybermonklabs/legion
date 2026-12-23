@@ -339,7 +339,7 @@ deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 deb_package(
     name = "bubblewrap",
     executables = {"bwrap": "usr/bin/bwrap"},
-    package = "bubblewrap",
+    lock = "//bazel/deb:bubblewrap.lock.json",
 )
 
 deb_package(
@@ -349,13 +349,13 @@ deb_package(
         "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
-    package = "postgresql",
+    lock = "//bazel/deb:postgresql.lock.json",
 )
 
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
-    package = "tmux",
+    lock = "//bazel/deb:tmux.lock.json",
 )
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it

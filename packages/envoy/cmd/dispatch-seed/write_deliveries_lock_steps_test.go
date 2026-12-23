@@ -30,6 +30,7 @@ import (
 // back - the answered ask holding the planned answer, the declined one the planned decline, and
 // each delivery's event on the issue - so the run followed is the one that committed.
 func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newSeedLockFixture(t)
 	ask := func(number int) askPlan {
