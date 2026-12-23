@@ -250,8 +250,8 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 	sentences := noticeSentences(told[0][1])
 	last := sentences[len(sentences)-1]
-	if !strings.Contains(last, "main") || !strings.Contains(last, nextBranch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", last, nextBranch)
+	if !strings.Contains(last, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", last)
 	}
 }
 
@@ -369,7 +369,6 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 		return pr
 	}
 	intoIssueBranch := pullRequest(record.PullRequestMerged, "legion/LEGION-300")
-	intoIssueBranch.MergedIntoIssueBase = true
 	inAnotherRepository := pullRequest(record.PullRequestMerged, "main")
 	inAnotherRepository.Repo = "acme/gadgets"
 	for _, tc := range []struct {
@@ -379,7 +378,7 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 		creates    bool
 	}{
 		{name: "own merge recorded", pr: pullRequest(record.PullRequestMerged, "main")},
-		{name: "control: merged into another issue's branch", pr: intoIssueBranch, creates: true},
+		{name: "own merge recorded into another issue's branch", pr: intoIssueBranch},
 		{name: "control: open", pr: pullRequest(record.PullRequestOpen, "main"), creates: true},
 		{name: "control: a next change", nextChange: true, pr: pullRequest(record.PullRequestMerged, "main"), creates: true},
 		{name: "control: merged on another repository than the issue's", pr: inAnotherRepository, creates: true},

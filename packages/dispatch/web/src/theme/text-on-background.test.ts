@@ -13,8 +13,8 @@ import {
 } from "@legion/design/checks";
 import * as ts from "typescript";
 
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
-import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent", "disclosureButtonText"]);

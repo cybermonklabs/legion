@@ -93,13 +93,10 @@ func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold ch
 	return answer(n)
 }
 
-// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *stepRecordDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
-// the embedded stand-in's own SetStatusAt would take the write, and statusWrites would show none.
 func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -107,12 +104,10 @@ func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, st
 	return dispatch.Issue{}, nil
 }
 
-// SetAcceptanceStatus is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *stepRecordDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 
-// SetStatusMarked is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *stepRecordDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
@@ -258,16 +253,6 @@ func (r *stepRecordRig) retriedThenLanded(refused int) []stepPut {
 	return puts
 }
 
-// A Dispatch older than the route answers each write with its router's 404 NOT_FOUND "no route
-// for …" (routes/router.go, staticHandler), and the daemon and Dispatch deploy in either order.
-// So the row waits rather than fails, as the role holders' publication does
-// (TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt): it logs `outbox row waits` and
-// no ERROR line, at INFO on its first run, DEBUG on the next six, and WARN from its seventh retry,
-// when its backoff has reached its cap of about a minute (waitWarnAttempts); each run keeps the row,
-// and nothing says the record was dropped, because it was not. Once Dispatch serves the route, the
-// next run writes the whole record, under its issue and its id, and ends the row. The stand-in
-// answers as the router does, through the daemon's real HTTP client, so the client's reading of
-// that body is what decides.
 func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	t.Parallel()
 	rig := newStepRecordRig(t, nil)
@@ -347,14 +332,6 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	rig.waitedNeverFailed(stepRefusedLine, []string{"INFO", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "DEBUG", "WARN"})
 }
 
-// The experiment and the variant of a record's issue reach Dispatch after the record's own write,
-// and only once that write was taken (outbox.run): a Dispatch before the experiment route then
-// takes the record and makes only the pair wait, and no pair is ever sent ahead of its record. A
-// start that names the pair is two writes, the start's on the step route and then the pair's on
-// the experiment route; a retro's rating that names it is the rating's on the rating route and
-// then the pair's; a start that names none is the one write it was. Where Dispatch does not take
-// the record's write (a 503 here), the run ends there, with no write of the pair, and the next
-// run sends the record again and then the pair.
 func TestAStepRecordSendsItsVariantAfterItsRecord(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
@@ -417,19 +394,6 @@ func TestAStepRecordSendsItsVariantAfterItsRecord(t *testing.T) {
 	}
 }
 
-// A Dispatch from before the experiment route serves the step route and answers the experiment
-// route its router's 404 NOT_FOUND "no route for …". A step record that names its issue's variant
-// still lands there, and only the variant waits: the run writes the record first and the variant
-// second, and execute makes the experiment route's NOT_FOUND a wait
-// (TestAStepRecordWaitsForADispatchThatHasNoRouteForIt). So after the first run of the start and
-// of the end of one step, two rows, Dispatch holds the record with every field of both and no
-// experiment or variant, both rows are still queued, and each logged `outbox row waits` at INFO and
-// no ERROR line. A later run sends each record again ahead of its variant, which changes nothing
-// Dispatch holds, since Dispatch keeps each field a record already holds. Once Dispatch serves the
-// route, the next run writes the variant and ends both rows. The stand-in is the live proofs'
-// board (liveDispatch), which takes each route as Dispatch does, behind a router that answers the
-// experiment route as an older Dispatch does until the test serves it; the runner's client is the
-// daemon's real HTTP client, so its requests and their order decide.
 func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
@@ -545,30 +509,6 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 	}
 }
 
-// A step record and the writes Dispatch gets are the same fields, the record's id aside, and the
-// publication copies them one by one (stepWriteOf), since the dispatch package imports no record
-// of the daemon's. A field added to both types and left out of the copy compiles and drops that
-// field from every write. So the record's fields but its rating, its commits and its experiment
-// are held to the step write's, each under the same JSON name, and each of the same type but the
-// answers and the pull request, which are of their mirror's type. Four are held to a mirror the
-// copy converts to, each struct of the same fields of the same types under the same JSON names:
-// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its pull request
-// (record.StepPullRequest) to the write's (dispatch.StepPullRequest), its rating
-// (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
-// Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
-// (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
-// stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
-// write either: they go to Dispatch on a route of their own. The fixtures are the writes
-// production makes, to a value in every field between them, which a new field must get in the
-// write that carries it: the end of a step carries every field but the rating, its pull request
-// among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
-// the step's identity and the rating. A third fixture is the end of a step with no call, whose
-// empty list of answers must reach the write as an empty list, not as nil, and which names no pull
-// request, which must reach the write as none. Each, as the write of an issue a draw put in an
-// experiment, carries the experiment and
-// the variant. The run (outbox.run) sends each to its own route, the commits a record names to the
-// commits route, and then its pair to the experiment route, and each write carries its own
-// record's value of each field.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
@@ -757,9 +697,6 @@ func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullReque
 	return &dispatch.StepPullRequest{Repo: pull.Repo, Number: pull.Number}
 }
 
-// A merge that moves back to the retro returns its task to place 0, the retro's: the row carries
-// that 0 through the store, and the write Dispatch gets names it, where a nil would read as a
-// failed merge that returned nowhere.
 func TestAReturnToTheRetroReachesDispatchAsPlaceZero(t *testing.T) {
 	t.Parallel()
 	ended := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
@@ -780,14 +717,6 @@ func TestAReturnToTheRetroReachesDispatchAsPlaceZero(t *testing.T) {
 	}
 }
 
-// What a retry can change is retried: an outage, "come back later", a codeless answer from a
-// proxy, and a credential an operator restores, as the shared rule rides each of them out
-// (dispatch.PermanentRefusal). So is a handler's 404 NOT_FOUND "not found", which is not the
-// router's "no route for …" that a Dispatch older than the route answers (a wait, as
-// TestAStepRecordWaitsForADispatchThatHasNoRouteForIt shows), and an older Dispatch's refusal of
-// a field this daemon added. Each is the answer to a real PUT of the queued row: the row stays,
-// its failed attempt is the outbox's own Error line and nothing says the record was dropped, and
-// once Dispatch answers again the next run writes the same record under the same id and ends it.
 func TestAStepRecordRetriesAnOutageAndACredential(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -811,10 +740,6 @@ func TestAStepRecordRetriesAnOutageAndACredential(t *testing.T) {
 	}
 }
 
-// What no retry changes ends the row after its one run, and the one Warn line says the record was
-// dropped, naming the issue, the record's id and Dispatch's code, since nothing else would: an
-// issue Dispatch does not have, a body Dispatch will never take, a writer the route refuses, and an
-// id of another issue. The row's failure is not logged as a failed attempt besides.
 func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -841,9 +766,6 @@ func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 	}
 }
 
-// A step record runs on a lane of its own (record.LaneRecord), so a Dispatch that hangs on the
-// route holds nothing else of the issue: with the record's PUT waiting, the same issue's status
-// write runs on the board lane and lands.
 func TestAStepRecordHoldsNoStatusWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

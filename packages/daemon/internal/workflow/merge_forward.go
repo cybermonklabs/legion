@@ -385,38 +385,6 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 	return nil
 }
 
-// MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
-// role on issue key, which the daemon's executor deletes in tx under the project barrier tx holds,
-// so the end is ordered with every fact, the ready of each launch of the
-// role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
-// claim of the worker on the row's role's step as the executor read it when the row ran (the
-// daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
-// claim the delivery reached, which the executor reads before the publish, and 0 for a row that
-// ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
-// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
-//
-// Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
-// row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
-// the launch the row was sent at (record.MergeForwardMessage.SentLaunch), so the ready of told,
-// which can come after the delivery, sends nothing again. A delivered row whose end names no
-// launch told is still taken as told to the launch it was sent at, or the ask would be sent to
-// that launch at every end. A row that ends undelivered records nothing, a row a close of the pull
-// request refused among them. No launch is recorded before a row reaches it, so the row a reopen
-// queues can tell the launch the refused row did not reach (askAtReopen).
-// A newer ask, of another head or to another role, is not the row's own and is left as it is; one
-// of the same head and role takes the row's delivery as its own, since the row tells the same merge
-// of the same head.
-//
-// Then, delivered or not, the ask is sent again at launch (askAgain): a launch whose ready came
-// while the row was still queued sent nothing and left the ask to the row, which reached an earlier
-// launch or none. So each launch is told the ask once, whichever of the row's end and the launch's
-// ready comes first. told is the launch the executor read before the publish: the listener stored
-// the message for that launch's own session, or named no holder, which names no other session
-// either. The executor publishes the ask only once the launch it reads has registered its session,
-// and does not end the row as delivered where the listener stored it for another session (the
-// daemon's deliverHeld), so a copy an earlier launch's session took credits no later launch, and a
-// launch that came up and took the publish between that read and the publish is told the ask again
-// here. No launch is left untold. log takes askAgain's Warn lines.
 func MergeForwardAskEnded(ctx context.Context, store record.Store, log *slog.Logger, tx pgx.Tx, key string, ask record.MergeForwardMessage,
 	token claim.Token, delivered bool, told, launch uint64, now time.Time) (bool, error) {
 	issue, err := store.Issue(ctx, tx, key)
@@ -773,23 +741,6 @@ func pushedMerge(s TaskScope, runs []record.Run, at phase.Phase, worker claim.Ro
 	return oneAgent(s, runs, worker, pusher)
 }
 
-// MergeForwardAt reads in tx what a merge-forward message msg (record.MergeForwardMessage) of issue
-// key is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull request
-// the message is about (messagePullRequest), and, for a withdrawal of an ask that pull request no
-// longer holds, where its task stands on the plan of the issue's generation (withdrawnAtOf). It
-// returns the issue and that pull request, with why a message of msg's step to its role about the
-// merge forward asked of its head is no longer to be delivered (leftMergeForwardAt), "" while it is.
-// An issue the record does not hold is a nil issue, no pull request and no reason.
-// The daemon's executor is its one caller: it reads the rule in one transaction at each attempt of
-// a row, just before it delivers (the daemon's mergeForwardMessage), so the executor judges each
-// queued row by this rule, and no row outlives the state it was written for. The workflow calls
-// neither this nor leftMergeForwardAt: it writes these rows only in states the rule accepts. The
-// rule is kept beside mergeForward and mergeForwardLanded, which write the rows,
-// record.MergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops the ask
-// they are about, since it restates their states for a row already queued. It is exported for that
-// executor. The pull request is its row alone (record.Store.PullRequestRowByNumber; for a row that
-// names no number, TaskPullRequestRows' row whose ask names msg's head, else MergePullRequestRow):
-// the executor names its repository and writes nothing of it.
 func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
