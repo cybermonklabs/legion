@@ -90,7 +90,8 @@ go_analysis_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy:go.mod",
         # writes_sql_test.go reads the Postgres the infra module runs the Dispatch server's database
-        # on, the store's migrations, and the test Postgres's pins of the extensions they create.
+        # on and the test Postgres's pins of the extensions the migrations create, and
+        # writes_migrations_test.go reads the store's migrations.
         "//bazel/postgres:extensions.bzl",
         "//packages/envoy/infra/aws:aurora.go",
         "//packages/envoy/infra/gcp:dispatch.go",
