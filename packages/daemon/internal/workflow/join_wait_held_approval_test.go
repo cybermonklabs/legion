@@ -83,9 +83,10 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			// The new reviewer has not yet reported ancestry. Review A's exact head.
+			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 			f, key := r.f, r.f.issue.Key
-			rejection := r.review(2, "head-c", "changes_requested", "Again.")
+			rejection := r.review(2, "head-a", "changes_requested", "Again.")
 			mustTake(t, "the request that returns the inputs", r.apply("reject", rejection))
 			if got := tasksOf(t, f.pool, f.engine, key)["c"].StepWait; got != record.StepWaitAttestation {
 				t.Fatalf("step wait = %q; want attestation", got)
@@ -95,7 +96,7 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 			}
 			dismissed := rejection
 			if late {
-				dismissed = r.review(3, "head-c", "approved", "Looks good.")
+				dismissed = r.review(3, "head-a", "approved", "Looks good.")
 			}
 			cue := dismissed
 			cue.State = "dismissed"

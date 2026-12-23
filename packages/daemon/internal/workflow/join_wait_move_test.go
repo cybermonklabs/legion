@@ -81,16 +81,10 @@ func (r rejoinedReviewer) review(id int64, head, state, body string) intake.Pull
 		State: state, CommitID: head, HeadSHA: head, Author: "maintainer", AuthorCanWrite: true, Body: body}
 }
 
-// rejoinedAtItsReviewer: C reviews A and implements nothing; Z needs C, so C does not merge. C's pull
-// request stands at head (head-c, or a head spelled as GitHub spells one where a test needs the
-// reviewer's own review, whose head is read from its Legion footer). A maintainer requests
-// changes on C's pull request, which fails A (rejectedAttestation): A goes back to its
-// implementation and C waits for its attestation. C's reviewer then reports at head, and A's
-// implementer passes A again at again, pushed to A's pull request first where it is a new head. The
-// settle of A's pass joins C again at its first attesting step, its reviewer's (rejoinAttester): C
-// runs there, waits for its join at the next attempt, and its task_branch row is queued. Every step
-// goes through the engine; nothing is seeded past newAttestationFixture, whose pull request and
-// joined head of C are put at head where it is not head-c.
+// rejoinedAtItsReviewer starts C's next attempt at the reviewer step after A's rework. C
+// implements nothing. Its pull request starts at head; initially it contains A's original
+// head. A maintainer returns A, C reports, and A passes again at again. The new review pins
+// that input but has not yet proved what its current pull request contains.
 func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	t.Helper()
 	f := newAttestationFixture(t,
