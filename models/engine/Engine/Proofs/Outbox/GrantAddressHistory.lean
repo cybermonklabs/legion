@@ -50,7 +50,7 @@ private theorem grantRecordPersistsSome (r : Runner Original) (n id : Nat) (chec
     ∀ m ≥ n, (fleet (r.state m)).grants id ≠ none := by
   intro m later blank
   cases known : (fleet (r.state n)).grants id with
-  | none => exact checked rfl
+  | none => exact checked known
   | some res =>
     have still := (R9.canonicalRequestsPersist r n).1 id res known m later
     rw [blank] at still
@@ -134,7 +134,10 @@ private theorem conclusionSettlesPreviousGrant (r : Runner Original) (limits : L
       subst old
       refine ⟨.grantHandedOver installed, ?_⟩
       rw [cert.rows]
-      simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, address, eligible]
+      have taken : (OpaqueModeDrain.Kind.admissionGrant gen, id) =
+          (r.state n).native.drain.oldGrantAddr (r.state n).fleet i id ∧
+          (r.state n).native.drain.canHandoverGrant (r.state n).fleet i installed id := ⟨address, eligible⟩
+      simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, taken]
   · exact (historical ((stamp.grantEpoch gen rfl).symm.trans epoch)).elim
 
 theorem otherGrantGenerationSettled (r : Runner Original) (boot : Boots r) (limits : Limits)
