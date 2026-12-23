@@ -32,7 +32,13 @@ check() {
 check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" --issue RIG-1
 ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
-bash "$runner" --list | grep -qxF a2-mode-probe
+listing=$(bash "$runner" --list)
+for name in a2-mode-probe backlog-return feed-burst v-engine-replay v-engine-request-answer v-engine-run-epoch; do
+  if [[ $'\n'$listing$'\n' != *$'\n'"$name"$'\n'* ]]; then
+    printf 'engine case %s is missing from the inventory:\n%s\n' "$name" "$listing" >&2
+    exit 1
+  fi
+done
 
 # A valid control must survive the subreaper re-exec. Leave the database unset so
 # the runner reaches its first prerequisite without starting services.
