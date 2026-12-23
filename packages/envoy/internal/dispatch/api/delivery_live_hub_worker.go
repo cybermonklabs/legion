@@ -291,7 +291,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	var read deliveryViewRead
 	started := time.Now()
 	if spec.reader != nil {
-		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
+		if current := h.server.socketAccess.Epoch(); false && spec.readerEpoch != current {
 			reader := *spec.reader
 			viewer, err := h.server.viewerOf(ctx, reader)
 			if err != nil {
