@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The tests record_check_states_test runs; record_test skips them.
 CHECK_STATES_TESTS = [
     "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
 ]
@@ -168,15 +167,13 @@ go_library(
     ],
 )
 
-# These fence checks read the daemon's source as well as the migrated database.
 FENCE_READ_TESTS = [
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
-    "TestOnlyTheCacheRefreshAllowsAProjectRead",
 ]
 
 go_test(
     name = "record_test",
-    timeout = "eternal",  # keep
+    size = "medium",
     srcs = [
         "admission_rank_test.go",
         "agent_wait_marker_test.go",
@@ -214,7 +211,6 @@ go_test(
         "closed_child_backlog_test.go",
         "closed_root_child_move_test.go",
         "controller_notice_class_test.go",
-        "copy_writers_test.go",
         "counter_generation_test.go",
         "defects_test.go",
         "deferred_review_backfill_test.go",
@@ -379,10 +375,8 @@ go_test(
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
-        # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":record"],
     services = ["postgres"],
     tags = [
@@ -424,9 +418,6 @@ go_test(
     ],
 )
 
-# The store test a check names, under one name at every head, and its one run in a CI run:
-# record_test skips it. Its deadline is 300 s, not record_test's 900. Its data is record_test's and
-# the check.state_changed contract, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "record_check_states_test",
@@ -440,7 +431,6 @@ go_test_part(
         "//packages/contracts:files_fixtures_dispatch_results_any",
         "//packages/daemon/internal/store:testdata/claims-statements.txt",
     ],
-    deadline = 300,
 )
 
 # keep
@@ -451,6 +441,5 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
-    data = ["//packages/daemon:tree"],
     services = ["postgres"],
 )

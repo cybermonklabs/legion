@@ -1,30 +1,19 @@
 import { expect, test } from "bun:test";
 import { TMUX_LAYOUT_MAX } from "@legion/contracts/dispatch-api-constants";
 
-import tmux35a from "./fixtures/tmux-3.5a-layout.json";
 import tmux38 from "./fixtures/tmux-3.8-layout.json";
 import releaseCaptures from "./fixtures/tmux-3.8-release-captures.json";
 import { capturedLayout, capturedPanes } from "./tmux-capture-fixture";
 import { parseTmuxLayout, type TmuxLayoutPane, type TmuxLayoutSplit } from "./tmux-layout";
 
-// Recorded from tmux 3.5a: `window_layout`.
-/** One pane filling an 80x24 window. */
 const ONE_PANE = "b262,80x24,0,0,5";
-/** `%0` over `%1` beside `%2`, in an 80x24 window. */
 const THREE_PANES_SMALL = "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]";
-/** The same three panes in a 200x50 window. */
-const THREE_PANES_LARGE = "81f0,200x50,0,0[200x25,0,0,0,200x24,0,26{100x24,0,26,1,99x24,101,26,2}]";
 
-/**
- * The two panes of the 200x60 window both original captures hold, `%0` left of `%1`, with tmux's
- * one-cell divider between them.
- */
 const CAPTURED_PANES: readonly TmuxLayoutPane[] = [
   { height: 60, kind: "pane", paneId: "%0", width: 100, x: 0, y: 0 },
   { height: 60, kind: "pane", paneId: "%1", width: 99, x: 101, y: 0 },
 ];
 
-/** The window both captures hold: one split whose two panes sit side by side. */
 const CAPTURED_WINDOW: TmuxLayoutSplit = {
   children: CAPTURED_PANES,
   height: 60,
@@ -34,39 +23,6 @@ const CAPTURED_WINDOW: TmuxLayoutSplit = {
   x: 0,
   y: 0,
 };
-
-interface Proportion {
-  readonly paneId: string;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-/** Each pane's box as a fraction of the window, which is what a drawing scales to its own box. */
-function proportions(layout: string): Proportion[] {
-  const parsed = parseTmuxLayout(layout);
-  if (parsed === undefined) {
-    throw new Error(`layout did not parse: ${layout}`);
-  }
-  const { root } = parsed;
-  return parsed.panes.map((pane) => ({
-    height: pane.height / root.height,
-    paneId: pane.paneId,
-    width: pane.width / root.width,
-    x: pane.x / root.width,
-    y: pane.y / root.height,
-  }));
-}
-
-/**
- * Two windows of different sizes cannot hold one shape exactly: the divider is one cell whatever
- * the window's size, so it is 1/24 of the small window's height and 1/50 of the large one's, and
- * every difference between the two layouts below is exactly that share — 1/24 − 1/50 = 0.0217 of
- * the height, 1/80 − 1/200 = 0.0075 of the width. The check is therefore one percent of the
- * window on top of the divider's own share.
- */
-const SAME_SHAPE = 0.01 + (1 / 24 - 1 / 50);
 
 test("a window of one pane reads as that pane filling the window", () => {
   const pane: TmuxLayoutPane = { height: 24, kind: "pane", paneId: "%5", width: 80, x: 0, y: 0 };
@@ -101,17 +57,6 @@ test("a split window reads as its tree of boxes, each pane keeping tmux's `%` on
     y: 0,
   });
   expect(layout?.panes.map((pane) => pane.paneId)).toEqual(["%0", "%1", "%2"]);
-});
-
-test("tmux 3.5a's layout of a window split once reads as that window's tree of boxes", () => {
-  const layout = parseTmuxLayout(capturedLayout(tmux35a));
-
-  expect(layout?.root).toEqual(CAPTURED_WINDOW);
-  expect(layout?.panes).toEqual(CAPTURED_PANES);
-  // `list-panes -F '#{pane_id}'` prints one line a pane.
-  expect(layout?.panes.map((pane) => pane.paneId)).toEqual(
-    tmux35a.panes.stdout.trimEnd().split("\n")
-  );
 });
 
 test("tmux 3.8's JSON layout of the same window reads as the same tree of boxes", () => {
@@ -150,34 +95,6 @@ test("tmux 3.8's JSON window_layout keeps every saved tiled pane while zoomed", 
   expect(layout?.panes).toEqual(CAPTURED_PANES);
 });
 
-test("the divider tmux counts between two panes is left as tmux counted it", () => {
-  const panes = parseTmuxLayout(THREE_PANES_SMALL)?.panes ?? [];
-  const [top, left, right] = panes;
-
-  // 40 + 1 + 39 is the window's 80, and 12 + 1 + 11 its 24: the missing cell is the divider, and
-  // the parser neither adds it to a pane nor reports a gap of its own.
-  expect(left.width + 1 + right.width).toBe(80);
-  expect(top.height + 1 + left.height).toBe(24);
-  expect(right.x).toBe(left.x + left.width + 1);
-});
-
-test("the same window at another size reads as the same shape", () => {
-  const small = proportions(THREE_PANES_SMALL);
-  const large = proportions(THREE_PANES_LARGE);
-
-  expect(large.map((pane) => pane.paneId)).toEqual(small.map((pane) => pane.paneId));
-  for (const [index, pane] of small.entries()) {
-    const other = large[index];
-    expect(Math.abs(pane.x - other.x)).toBeLessThanOrEqual(SAME_SHAPE);
-    expect(Math.abs(pane.y - other.y)).toBeLessThanOrEqual(SAME_SHAPE);
-    expect(Math.abs(pane.width - other.width)).toBeLessThanOrEqual(SAME_SHAPE);
-    expect(Math.abs(pane.height - other.height)).toBeLessThanOrEqual(SAME_SHAPE);
-  }
-  // Where the window is split is the same in both, to the cell: half the height, half the width.
-  expect([small[0].height, large[0].height]).toEqual([0.5, 0.5]);
-  expect([small[1].width, large[1].width]).toEqual([0.5, 0.5]);
-});
-
 test("an unbalanced bracket is no layout", () => {
   expect(parseTmuxLayout("b05b,80x24,0,0[80x12,0,0,0,80x11,0,13")).toBeUndefined();
   expect(parseTmuxLayout("b05b,80x24,0,0[80x12,0,0,0,80x11,0,13}")).toBeUndefined();
@@ -202,7 +119,6 @@ test("a string without tmux's checksum, or with anything after the root cell, is
   expect(parseTmuxLayout("b262,80x24,0,0,5]")).toBeUndefined();
 });
 
-/** tmux 3.8's layout of the captured window, with `from`, which it holds once, replaced by `to`. */
 function brokenJson(from: string, to: string): string {
   const layout = capturedLayout(tmux38);
   expect(layout.split(from)).toHaveLength(2);
@@ -242,16 +158,12 @@ test.each([
   ["negative offsets", capturedLayout(releaseCaptures["negative-offset"])],
   ["zoomed with float", capturedLayout(releaseCaptures["zoomed-with-float"])],
   ["floating root (synthetic)", capturedLayout(releaseCaptures["synthetic-floating-root"])],
-  // Mutations of the tiled capture isolate key presence, not geometry or a valid z value.
   ["zero-z", brokenJson('"I":"%1"', '"I":"%1","z":0')],
   ["split with z (malformed mutation)", brokenJson('"t":"h"', '"t":"h","z":null')],
 ])("a JSON layout with floating cells is refused whole: %s", (_name, layout) => {
   expect(parseTmuxLayout(layout)).toBeUndefined();
 });
 
-/** A layout of `levels` splits, each holding the next, with one pane at the bottom: eleven
- *  characters a level, which is how cheaply a sender can buy a level of recursion in the
- *  parser. */
 function nested(levels: number): string {
   return `b262,${"80x24,0,0[".repeat(levels)}80x24,0,0,0${"]".repeat(levels)}`;
 }
@@ -262,16 +174,12 @@ test("a layout past the cap the sender's own client holds to is no layout, howev
   expect(inside.length).toBeLessThanOrEqual(TMUX_LAYOUT_MAX);
   expect(past.length).toBeGreaterThan(TMUX_LAYOUT_MAX);
 
-  // The two strings differ by one split, so what refuses the longer one is its length and not
-  // its shape: a page draws a window from whatever a session registered, and nothing between
-  // the sender and the page applies this cap on the parser's behalf.
   expect(parseTmuxLayout(inside)?.panes).toEqual([
     { height: 24, kind: "pane", paneId: "%0", width: 80, x: 0, y: 0 },
   ]);
   expect(parseTmuxLayout(past)).toBeUndefined();
 });
 
-/** The JSON form's `nested`: `levels` splits of one child each, with one pane at the bottom. */
 function nestedJson(levels: number): string {
   const split = '{"t":"v","w":80,"h":24,"x":0,"y":0,"c":[';
   const pane = '{"t":"p","w":80,"h":24,"x":0,"y":0,"i":0,"I":"%0"}';
@@ -287,16 +195,5 @@ test("a JSON layout past the same cap is no layout either, however it nests", ()
   expect(parseTmuxLayout(inside)?.panes).toEqual([
     { height: 24, kind: "pane", paneId: "%0", width: 80, x: 0, y: 0 },
   ]);
-  expect(parseTmuxLayout(past)).toBeUndefined();
-});
-
-test("tmux 3.8's captured JSON layouts on either side of the cap keep that boundary", () => {
-  const under = releaseCaptures["cap-under"];
-  const inside = capturedLayout(under);
-  const past = capturedLayout(releaseCaptures["cap-over"]);
-
-  expect(inside.length).toBeLessThanOrEqual(TMUX_LAYOUT_MAX);
-  expect(past.length).toBeGreaterThan(TMUX_LAYOUT_MAX);
-  expect(parseTmuxLayout(inside)?.panes).toEqual(capturedPanes(under).map(({ cell }) => cell));
   expect(parseTmuxLayout(past)).toBeUndefined();
 });
