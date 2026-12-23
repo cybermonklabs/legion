@@ -1412,6 +1412,7 @@ const turnOutcomeFields = {
   httpStatus: z.number().int().min(100).max(599).optional(),
   unprompted: z.boolean().optional(),
   code: z.literal("cyber_policy").optional(),
+  carried: nonEmptyString.optional(),
 };
 
 export const LegionTurnOutcomeAgentRequest = z.strictObject({
@@ -1513,6 +1514,28 @@ export const LegionOwedResponse = z
   });
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
+
+export const LegionClaimTaskRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  forget: nonEmptyString.optional(),
+  carried: nonEmptyString.optional(),
+});
+
+export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
+
+export const LegionClaimTaskResponse = z
+  .object({
+    task: z.string(),
+    deliveryId: nonEmptyString.optional(),
+  })
+  .refine((body) => body.deliveryId === undefined || body.task !== "", {
+    message:
+      "deliveryId names the pending delivery a task is, so it never stands beside an empty task",
+  });
+
+export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
 const legionReleaseRecord = z.object({
   id: z.number().int().positive(),
@@ -2367,7 +2390,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|0.session",
   ],
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
-  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id"],
-  LegionWaitResponse: ["wait", "wait.id"],
+  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
+  LegionClaimTaskResponse: ["task", "deliveryId"],
+  LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };

@@ -947,21 +947,6 @@ type PullRequestBranchReadDone struct {
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
-type StackedCarryReadDone struct {
-	Issue  string
-	Repo   string
-	Branch string
-	Base   string
-	After  time.Time
-	Commit string
-	Number int
-	Head   string
-	Status string
-	Unread string
-}
-
-func (f StackedCarryReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
 type PullRequestMissing struct {
 	Issue         string
 	Repo          string

@@ -18311,7 +18311,6 @@ describe("envoy OMP extension", () => {
       });
 
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
-        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
@@ -25531,13 +25530,27 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 
   async function waitFor(
     condition: () => boolean | Promise<boolean>,
-    deadline: number,
+    deadline: number | undefined,
     what: string
   ): Promise<void> {
-    while (!(await condition())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await Bun.sleep(100);
-    }
+    const doing = `waiting for ${what}`;
+    await until(what, async () => {
+      let held: boolean;
+      try {
+        held = await condition();
+      } catch (error) {
+        const exited = stack?.exited();
+        if (exited === undefined) throw error;
+        throw new Error(`${doing}: ${exited}`, { cause: error });
+      }
+      if (held) return true;
+      const exited = stack?.exited();
+      if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
+      if (deadline !== undefined && Date.now() > deadline) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      return false;
+    });
   }
 
   // If this test fails because it is brittle, delete it.
@@ -25559,11 +25572,9 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const context = sessionContext(sessionID);
     try {
       await fixture.handlers.get("session_start")?.({}, context);
-      const started = Date.now();
-      await waitFor(
-        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
-        started + 30_000,
-        "the session's registration"
+      await until(
+        "the session's registration",
+        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
       const registration = {
         session_id: sessionID,
