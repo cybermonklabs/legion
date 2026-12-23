@@ -262,7 +262,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	for {
 		var frames []agentstream.Frame
 		var size int
-		var reply agentStreamReplay
+		var reply retryReply
 		var gotReply bool
 		// A held view takes no frame from its queue until the session answers: the push that queued
 		// one left the wake set, so the first loop after the answer sends them, behind the replay.
