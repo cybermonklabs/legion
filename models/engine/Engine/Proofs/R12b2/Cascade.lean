@@ -1852,6 +1852,100 @@ theorem matchedParentOnlyCascade (merge : OpaqueMerge.State) : Nonempty (ParentC
   obtain ⟨agrees, causal⟩ := parentMatchedArrivals a b unoffered
   exact ⟨⟨a, b, bootA, bootB, fitA, fitB, fixed, fa, fb, agrees, causal, states, labels⟩⟩
 
+private def KeepsCut {a b : Rules} {left right : Nat}
+    (p : Prefix a left) (q : Prefix b right) (cut : Nat) : Prop :=
+  ∀ n ≤ cut, p.state n = q.state n ∧ p.sender n = q.sender n
+
+private theorem KeepsCut.trans {a b c : Rules} {na nb nc cut : Nat}
+    {p : Prefix a na} {q : Prefix b nb} {s : Prefix c nc}
+    (one : KeepsCut p q cut) (two : KeepsCut q s cut) : KeepsCut p s cut := by
+  intro n early
+  exact ⟨(one n early).1.trans (two n early).1, (one n early).2.trans (two n early).2⟩
+
+private theorem KeepsCut.append {rules other : Rules} {cut size length : Nat}
+    {p : Prefix rules size} {target : Prefix other length} {part label next}
+    {move : RuleRunner.Step rules (p.state size) part label next}
+    {allowed : RuleRunner.NativeUrgency.permits rules (p.state size) label}
+    (bound : cut ≤ size) (prior : KeepsCut p target cut) :
+    KeepsCut (appendNative p part label next move allowed) target cut :=
+  KeepsCut.trans (fun n h =>
+    ⟨Contracts.Proofs.R12b2.appendNativeState p move allowed (h.trans bound),
+     Contracts.Proofs.R12b2.appendNativeSender p move allowed (h.trans bound)⟩) prior
+
+private theorem KeepsCut.exit {profile : TimedFleet.Audit.Variant} {other : Rules} {cut size length : Nat}
+    {p : Prefix { fleet := profile } size} {target : Prefix other length} {id}
+    {ready : WorkStop.CanFree (p.state size)}
+    {transport : WorkStop.StoppedTransport id (WorkStop.freed (p.state size))}
+    {unsent : p.sender size = {}}
+    (bound : cut ≤ size) (prior : KeepsCut p target cut) :
+    KeepsCut (WorkStop.appendExit profile p id ready transport unsent) target cut :=
+  KeepsCut.trans (fun _ h => WorkStop.appendExitFrame profile p id ready transport unsent (h.trans bound)) prior
+
+private theorem KeepsCut.receipt {profile : TimedFleet.Audit.Variant} {other : Rules} {cut size length : Nat}
+    {p : Prefix { fleet := profile } size} {target : Prefix other length} {req reply}
+    {nonWork : ∀ id, req ≠ .work id} {recorded : RuleRunner.RequestRecorded (p.state size) req}
+    {durable : RuleRunner.DurableReply (p.state size) req = some reply}
+    {empty : (p.state size).native.pendingInput = none}
+    {fresh : (p.sender size).reply req = none} {quiet : (p.sender size).offered req = none}
+    {unseen : (p.sender size).arrived req = none}
+    (bound : cut ≤ size) (prior : KeepsCut p target cut) :
+    KeepsCut (WorkStop.appendReceipt profile p req reply nonWork recorded durable empty fresh quiet unseen) target cut :=
+  KeepsCut.trans (fun _ h =>
+    WorkStop.appendReceiptFrame profile p req reply nonWork recorded durable empty fresh quiet unseen (h.trans bound)) prior
+
+private theorem parentGoodSharedCut (merge : OpaqueMerge.State) :
+    KeepsCut (originalParentSettledPrefix merge) (submittedPrefix merge) 12 := by
+  unfold originalParentSettledPrefix originalParentCommonReceipts originalParentRetired
+    parentOriginalChildCommandPrefix parentOriginalBeforeChild parentArm13
+  iterate 3 refine KeepsCut.append (by decide) ?_
+  refine KeepsCut.exit (by decide) ?_
+  iterate 6 refine KeepsCut.append (by decide) ?_
+  exact fun _ _ => ⟨rfl, rfl⟩
+
+private theorem parentBadSharedCut (merge : OpaqueMerge.State) :
+    KeepsCut (faultParentSettledPrefix merge) (faultSubmittedPrefix .parentOnly merge) 12 := by
+  unfold faultParentSettledPrefix faultParentCommonReceipts faultParentRetired
+    parentOnlyChildCommandPrefix parentFaultBeforeChild parentOnlyPrefix
+  refine KeepsCut.receipt (by decide) ?_
+  refine KeepsCut.exit (by decide) ?_
+  iterate 6 refine KeepsCut.append (by decide) ?_
+  exact fun _ _ => ⟨rfl, rfl⟩
+
+private theorem parentSubmittedShared (merge : OpaqueMerge.State) :
+    KeepsCut (submittedPrefix merge) (faultSubmittedPrefix .parentOnly merge) 12 := by
+  intro n early
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    first | omega | exact ⟨rfl, rfl⟩
+
+/-- The histories share their state, sender state and labels before the
+parent commits. The later fallback is outside the selected observation. -/
+theorem ParentCascadePair.controlFrame {merge : OpaqueMerge.State} (pair : ParentCascadePair merge) :
+    (∀ n ≤ 12, pair.good.state n = pair.bad.state n ∧ pair.good.sender n = pair.bad.sender n) ∧
+    (∀ n < 12, pair.good.owner n = pair.bad.owner n ∧ pair.good.event n = pair.bad.event n ∧
+      pair.good.senderEvent n = pair.bad.senderEvent n) := by
+  constructor
+  · intro n early
+    obtain ⟨ga, ba, gs, bs⟩ := pair.states n (by omega)
+    obtain ⟨a, sa⟩ := parentGoodSharedCut merge n early
+    obtain ⟨b, sb⟩ := parentBadSharedCut merge n early
+    obtain ⟨ab, sources⟩ := parentSubmittedShared merge n early
+    exact ⟨ga.trans (a.trans (ab.trans (ba.trans b).symm)),
+      gs.trans (sa.trans (sources.trans (bs.trans sb).symm))⟩
+  · intro n early
+    obtain ⟨a, b, pa, pb, sa, sb⟩ := pair.labels n
+    have sameEvents : parentEvent false n = parentEvent true n := by
+      unfold parentEvent
+      rw [ite_eq_left (show n < 13 from by omega), ite_eq_left (show n < 13 from by omega)]
+    have sameOwners : parentOwner false n = parentOwner true n := by
+      unfold parentOwner
+      rw [ite_eq_left (show n < 13 from by omega), ite_eq_left (show n < 13 from by omega)]
+    have sameSenders : parentSender false n = parentSender true n := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    exact ⟨pa.trans (sameOwners.trans pb.symm), a.trans (sameEvents.trans b.symm),
+      sa.trans (sameSenders.trans sb.symm)⟩
+
+#print axioms ParentCascadePair.controlFrame
+
 #print axioms matchedParentOnlyCascade
 
 /-- The out-of-band child stop comes after the violating sample, so later
