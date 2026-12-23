@@ -907,6 +907,20 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	c := populatedDeployment(s)
 	populatedIntake(s)
 	populatedPodHolds(s)
+	s.in("the flow run record", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, c.cfg.Project, at(22, 8, 0, 0)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into flow_legacy_repos (project,repo) values ($1,'acme/widgets')`, c.cfg.Project); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into flow_runs (project,issue,began_at,began_by,ended_at,ended_by,
+			delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number) values
+			($1,'LEGION-212',$2,'admission',null,null,null,null,null,null),
+			($1,'LEGION-207',$2,'admission',$3,'done',$3,'acme/widgets','acme/widgets',1239)`,
+			c.cfg.Project, at(22, 8, 1, 30), at(22, 8, 40, 12))
+		return err
+	})
 	// The controller set the P0 bound to 3 while the daemon ran, below legion.yaml's 4 (the route
 	// writes it as admission's recordP0BoundChange does, store.RecordP0BoundChangeTx), so the bound
 	// in force is the live one and every key of the bound's view is in the record. LEGION-212, the

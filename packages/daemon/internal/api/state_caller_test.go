@@ -1465,6 +1465,11 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(flowRunsContract) {
+		if admission, carries := want["admission"].(map[string]any); carries {
+			delete(admission, "flow")
+		}
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")

@@ -696,10 +696,16 @@ type ContractView struct {
 	Caller int `json:"caller"`
 }
 
+type FlowAdmission struct {
+	Repositories []record.FlowReading `json:"repositories"`
+	Runs         []record.FlowRun     `json:"runs"`
+}
+
 // Admission is the issue cap and the issues under it, in Dispatch rank order. Concurrency is
 // capped on issues, never on workers, so there is no worker queue here.
 type Admission struct {
-	Cap int `json:"cap"`
+	Cap  int            `json:"cap"`
+	Flow *FlowAdmission `json:"flow,omitempty"`
 	// P0Holders is how many of the issues holding a slot admission treats as P0 (record.HoldersOf,
 	// record.Issue.StartsNow): Dispatch resolves them to P0 (own or inherited), or with an older
 	// Dispatch release that sends no `resolved_priority` their own priority is P0. They start and
