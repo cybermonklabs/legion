@@ -1,0 +1,225 @@
+import Engine.Proofs.R9.Release
+
+namespace Engine.V7.Contracts.Proofs.R9A
+
+open Engine.V6 TimedFleet
+
+private def SameRelease (s t : TimedFleet.State) : Prop :=
+  t.fleet.release = s.fleet.release ∧ t.releaseActor = s.releaseActor
+
+private def ReleaseMove (s t : TimedFleet.State) (event : Option TimedFleet.Event) : Prop :=
+  SameRelease s t ∨
+  (∃ old episode actor, event = some (.beginRelease episode) ∧
+    s.fleet.release = .ready old ∧ old < episode ∧ t.fleet.release = .active episode ∧
+    t.releaseActor = some actor) ∨
+  ∃ episode, event = some (.finishRelease episode) ∧ s.fleet.release = .active episode ∧
+    t.fleet.release = .ready episode
+
+private theorem liftTimedRelease {s t : TimedFleet.State} {p event}
+    (step : TimedFleet.Step s p event t) : ReleaseMove s t (some event) := by
+  cases step <;> try exact Or.inl ⟨rfl, rfl⟩
+  case base =>
+    apply Or.inl
+    constructor
+    · rw [afterBaseFleet]
+      cases ‹Fleet.Step _ _ _ _› <;> first | rfl | contradiction
+    · expose_names
+      unfold TimedFleet.State.afterBase
+      split <;> try rfl
+      split <;> try rfl
+      split <;> rfl
+  case start => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case worker => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case send => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case connected => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case retire => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case beginRelease =>
+    cases ‹Fleet.Step _ _ _ _›
+    exact Or.inr (Or.inl ⟨_, _, _, rfl, by assumption, by assumption, rfl, rfl⟩)
+  case finishRelease =>
+    cases ‹Fleet.Step _ _ _ _›
+    exact Or.inr (Or.inr ⟨_, rfl, by assumption, rfl⟩)
+
+private theorem finalizationKeepsRelease {flag s t f next p event}
+    (step : NativeFinalization.StepWith flag s f p event t next) : SameRelease f next := by
+  cases step <;> try exact ⟨rfl, rfl⟩
+  · unfold NativeFinalization.observeOpenFleet
+    split <;> exact ⟨rfl, rfl⟩
+  · unfold NativeFinalization.recordFleet
+    split <;> exact ⟨rfl, rfl⟩
+
+private theorem observationKeepsRelease {s t : TimedFleet.State} {event}
+    (step : AdmissionControls.DispatchObservation s event t) : SameRelease s t := by
+  cases step <;> exact ⟨rfl, rfl⟩
+
+private theorem nativeRelease {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step Original s p event t) : ReleaseMove s.fleet t.fleet (timedEvent event) := by
+  cases move <;> try exact Or.inl ⟨rfl, rfl⟩
+  case fleet => exact liftTimedRelease (Audit.originalStep (by assumption))
+  case admission =>
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+    | exact liftTimedRelease (by assumption)
+    | exact Or.inl (observationKeepsRelease (by assumption))
+    | contradiction
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> first
+    | exact Or.inl ⟨rfl, rfl⟩
+    | exact liftTimedRelease (by assumption)
+    | contradiction
+    | skip
+    case retire =>
+      obtain same | shift := liftTimedRelease (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›)
+      · exact Or.inl same
+      · rcases shift with ⟨_, _, _, impossible, _⟩ | ⟨_, impossible, _⟩ <;> cases impossible
+  case parent =>
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with next | ⟨_, seen⟩
+    · exact liftTimedRelease next
+    · exact Or.inl (observationKeepsRelease seen)
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+      simp only [RuleRunner.Rules.afterWorkerClock] <;> exact Or.inl ⟨rfl, rfl⟩
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
+  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact Or.inl ⟨rfl, rfl⟩ | contradiction
+  case dutyInput =>
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl ⟨rfl, rfl⟩
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Duty› <;> exact Or.inl ⟨rfl, rfl⟩
+  case trainInput =>
+    rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with accepted | ⟨_, rfl⟩
+    · exact Or.inl (finalizationKeepsRelease accepted)
+    · exact Or.inl ⟨rfl, rfl⟩
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inl ⟨rfl, rfl⟩
+    case delivery => contradiction
+    case finalized =>
+      have frame := finalizationKeepsRelease (‹NativeFinalization.Step _ _ _ _ _ _›)
+      exact Or.inl frame
+  case finalization => exact Or.inl (finalizationKeepsRelease (by assumption))
+  case eligibility =>
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact liftTimedRelease (Audit.originalStep (by assumption))
+    · exact Or.inl ⟨rfl, rfl⟩
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+
+private theorem releaseAt (r : Runner Original) (n : Nat) :
+    ReleaseMove (timed (r.state n)) (timed (r.state (n + 1))) (timedEvent (r.event n)) := by
+  have step := r.valid n
+  cases tag : r.senderEvent n with
+  | none =>
+    rw [tag] at step
+    have original : r.policy n = Original := by simp [Runner.policy]
+    have move : RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := step.1
+    rw [original] at move
+    exact nativeRelease move
+  | some action =>
+    have same := ((r.senderMoveAt n action).mp tag).2.1
+    exact Or.inl ⟨congrArg (fun s => (fleet s).release) same, congrArg (fun s => (timed s).releaseActor) same⟩
+
+/-- The same release gap stays open until the actual next pause. No
+other transition can rewrite its episode number. -/
+theorem readyReleasePersistsUntilPause (r : Runner Original) (n episode : Nat)
+    (ready : (fleet (r.state n)).release = .ready episode)
+    (noPause : ∀ next, ¬ Seen r n (.beginRelease next)) :
+    (fleet (r.state (n + 1))).release = .ready episode := by
+  rcases releaseAt r n with same | ⟨_, next, _, begins, _⟩ | ⟨_, _, wasActive, _⟩
+  · exact same.1.trans ready
+  · exact (noPause next begins).elim
+  · cases ready.symm.trans wasActive
+
+theorem readyReleaseInterval (r : Runner Original) (n m episode : Nat)
+    (after : n ≤ m) (ready : (fleet (r.state n)).release = .ready episode)
+    (noPause : ∀ k, n ≤ k → k < m → ∀ next, ¬ Seen r k (.beginRelease next)) :
+    (fleet (r.state m)).release = .ready episode := by
+  have persist (offset : Nat)
+      (noEdge : ∀ k, n ≤ k → k < n + offset → ∀ next, ¬ Seen r k (.beginRelease next)) :
+      (fleet (r.state (n + offset))).release = .ready episode := by
+    induction offset with
+    | zero => exact ready
+    | succ d earlier =>
+      have previous := earlier (fun k lo hi => noEdge k lo (by omega))
+      exact readyReleasePersistsUntilPause r (n + d) episode previous
+        (noEdge (n + d) (by omega) (by omega))
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
+  exact persist offset noPause
+
+#print axioms readyReleasePersistsUntilPause
+#print axioms readyReleaseInterval
+
+/-- While the exact episode is active, its actor and phase persist unless the
+runner takes that episode's finish edge. No other edge can reopen starts. -/
+theorem activeReleasePersistsUntilFinish (r : Runner Original) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode)
+    (noFinish : ¬ Seen r n (.finishRelease episode)) :
+    (fleet (r.state (n + 1))).release = .active episode ∧
+      (timed (r.state (n + 1))).releaseActor = (timed (r.state n)).releaseActor := by
+  rcases releaseAt r n with same | ⟨_, _, _, _, wasOpen, _⟩ | ⟨_, finish, wasActive, _⟩
+  · exact ⟨same.1.trans active, same.2⟩
+  · cases active.symm.trans wasOpen
+  · cases Fleet.Release.active.inj (wasActive.symm.trans active)
+    exact (noFinish finish).elim
+
+/-- The active episode always has the actor who opened it, including after reboot. -/
+theorem activeReleaseHasActor (r : Runner Original) (boot : Boots r) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode) :
+    ∃ actor, (timed (r.state n)).releaseActor = some actor := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.release = .active episode at active
+    rw [empty] at active
+    cases active
+  | succ n earlier =>
+    rcases releaseAt r n with same | ⟨_, _, actor, _, _, _, _, held⟩ | ⟨ep, _, _, ready⟩
+    · obtain ⟨actor, held⟩ := earlier (same.1.symm.trans active)
+      exact ⟨actor, same.2.trans held⟩
+    · exact ⟨actor, held⟩
+    · cases active.symm.trans ready
+
+private theorem changedReleaseKeepsMode {rules : Rules} {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step rules s p event t) (changed : (fleet t).release ≠ (fleet s).release) :
+    t.keepsMode t.fleet := by
+  cases move <;> first | assumption | exact (changed rfl).elim | skip
+  case fleet =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ .tick _›
+    exact (changed rfl).elim
+  case gap =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases ‹TimedFleet.Event› <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ .tick _›
+    exact (changed rfl).elim
+
+/-- The actual begin edge establishes the mode frame used by subsequent handlers. -/
+theorem activeReleaseKeepsMode (r : Runner Original) (boot : Boots r) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode) :
+    (r.state n).keepsMode (r.state n).fleet := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.release = .active episode at active
+    rw [empty] at active
+    cases active
+  | succ n earlier =>
+    have valid := r.valid n
+    cases tag : r.senderEvent n with
+    | some action =>
+      have same := ((r.senderMoveAt n action).mp tag).2.1
+      have old : (fleet (r.state n)).release = .active episode := by rw [← same]; exact active
+      rw [same]
+      exact earlier old
+    | none =>
+      rw [tag] at valid
+      by_cases old : (fleet (r.state n)).release = .active episode
+      · exact (RuleRunner.Step.preservesModeAttachment valid.1).2 (earlier old)
+      · exact changedReleaseKeepsMode valid.1 (fun same => old (same.symm.trans active))
+
+#print axioms activeReleaseKeepsMode
+
+#print axioms activeReleasePersistsUntilFinish
+#print axioms activeReleaseHasActor
+
+end Engine.V7.Contracts.Proofs.R9A
