@@ -194,12 +194,12 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
-    # shared) run this one race binary with their own args, compiled and linked once.
-    shared_inner = True,  # keep
     # Run the remainder in separate targets, so CI can schedule the shards independently.
     # Each shard applies the same -test.skip and uses its own PostgreSQL and NATS services.
     shards = 28,  # keep
+    # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
+    # shared) run this one race binary with their own args, compiled and linked once.
+    shared_inner = True,  # keep
     # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
@@ -406,7 +406,10 @@ go_test_part(
     name = "daemon_project_move_test",
     size = "medium",
     of = "daemon_test",
-    args = ["-test.run", anchored(PROJECT_MOVE)],
+    args = [
+        "-test.run",
+        anchored(PROJECT_MOVE),
+    ],
     deadline = 300,
     shared = True,
     tools = ["tmux"],
