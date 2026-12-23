@@ -16,6 +16,8 @@ private def quietWorld (existsIssue : Bool) (proposal rank : Option Nat) : World
   { dispatch := {
       issues := if existsIssue then put (fun _ => none) 0 (some inertIssue) else fun _ => none
       parents := if existsIssue then put (fun _ => none) 0 none else fun _ => none
+      creationOrdinals := if existsIssue then rankTable (some 0) else rankTable none
+      nextCreationOrdinal := if existsIssue then 1 else 0
       rank := rankTable rank }
     controller := { proposedRank := rankTable proposal } }
 
@@ -45,6 +47,7 @@ private theorem rankCommitQuiet {before after : TimedFleet.State} {e} (label : R
 private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
     (label : RankLabel e) (move : Audit.MoveWith rules.fleet (rankSnapshot w now).fleet p e (rankSnapshot w' later).fleet)
     (noWorkers : ∀ id, w.daemon.attempts id = none)
+    (stillNoWorkers : ∀ id, w'.daemon.attempts id = none)
     (modes : ∀ i x, w.dispatch.issues i = some x → ∃ y, w'.dispatch.issues i = some y ∧
       y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
     RuleRunner.Step rules (rankSnapshot w now) p (.fleet e) (rankSnapshot w' later) := by
@@ -61,10 +64,19 @@ private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
     rw [rows]
   have allowed : rules.permitsNativeFleet s e t.fleet := by
     cases label <;> exact ⟨trivial, trivial⟩
+  have neverReady (key : EscalationKey) : ¬ NativeChoice.ready t.fleet key := by
+    rintro ⟨_, id, _, found⟩
+    change w'.daemon.attempts id = some _ at found
+    rw [stillNoWorkers] at found
+    cases found
+  have choice : s.native.choice.capture s.fleet t.fleet = t.native.choice := by
+    change ({} : NativeChoice.State).capture s.fleet t.fleet = {}
+    simp [NativeChoice.State.capture, neverReady]
   have native : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have configured : s.native.limits.isSome = true := rfl
     simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, drain]
-    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet]
+    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet,
+      NativeChoice.observesFleet, choice]
     all_goals first
     | (refine ⟨?_, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
     | (funext id; simp [NativeTiming.meters, noWorkers])
@@ -103,17 +115,18 @@ private theorem rankStep (bad : Bool) (n : Nat) :
   rcases n with _ | (_ | (_ | n))
   · exact rankMove .create
       (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 0 none inertRow rfl rfl) rfl)
-        trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ _ missing => by cases missing)
+        trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ _ missing => by cases missing)
   · exact rankMove .propose
       (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.proposeRank _ 0 1) rfl)
-        trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)
+        trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)
   · cases bad
     · exact rankMove .commit
         (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.commitRank _ 0 1 rfl) rfl)
-          trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)
-    · exact rankMove .commit (.writesForeignRank _ 0 1 rfl rfl) (fun _ => rfl)
+          trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)
+    · exact rankMove .commit (.writesForeignRank _ 0 1 rfl rfl) (fun _ => rfl) (fun _ => rfl)
         (fun _ x found => ⟨x, found, rfl, rfl⟩)
-  · exact rankMove .tick (.native (.tick _)) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)
+  · exact rankMove .tick (.native (.tick _)) (fun _ => rfl) (fun _ => rfl)
+      (fun _ x found => ⟨x, found, rfl, rfl⟩)
 
 private def rankRun (bad : Bool) : Runner (rankPolicy bad) where
   state := rankState
@@ -206,7 +219,9 @@ private def rankFrame (n : Nat) : QuietTail.Frame :=
     parents := (quietWorld true (some 1) (some 1)).dispatch.parents
     noParent := by intro issue; simp [quietWorld, put]
     rank := rankTable (some 1)
-    proposedRank := rankTable (some 1) }
+    proposedRank := rankTable (some 1)
+    creationOrdinals := rankTable (some 0)
+    nextCreationOrdinal := 1 }
 
 private theorem rankFrames (bad : Bool) (n : Nat) (later : 3 ≤ n) :
     ∃ f : QuietTail.Frame, (rankRun bad).state n = f.state ∧ (rankRun bad).sender n = {} := by

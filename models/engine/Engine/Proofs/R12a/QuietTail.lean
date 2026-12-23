@@ -21,24 +21,30 @@ structure Frame where
   noParent : ∀ i, parents i = none := fun _ => rfl
   rank : Table IssueId Nat := fun _ => none
   proposedRank : Table IssueId Nat := fun _ => none
+  creationOrdinals : Table IssueId Nat := fun _ => none
+  nextCreationOrdinal : Nat := 0
+  releaseDebt : RuleRunner.ReleaseDebt := {}
 
 def Frame.state (f : Frame) : RuleRunner.State :=
   { fleet := {
       fleet := { engine := { world := {
-        dispatch := { issues := f.issues, parents := f.parents, rank := f.rank }
+        dispatch := { issues := f.issues, parents := f.parents, rank := f.rank
+                      creationOrdinals := f.creationOrdinals, nextCreationOrdinal := f.nextCreationOrdinal }
         controller := { proposedRank := f.proposedRank } } }, release := .ready f.release }
       now := f.now }
     merge := f.merge
     mode := OpaqueModeDrain.initial .a2
-    native := { limits := some f.limits, releaseEnds := f.releaseEnds } }
+    native := { limits := some f.limits, releaseEnds := f.releaseEnds, releaseDebt := f.releaseDebt } }
 
 inductive Variant where
   | original | foreignRank | staleRelease
 
-def Variant.rules : Variant → Rules
-  | .original => Original
-  | .foreignRank => { fleet := .writesForeignRank }
-  | .staleRelease => { fleet := .staleReleaseCompletion }
+def Variant.fleet : Variant → Audit.Variant
+  | .original => .original
+  | .foreignRank => .writesForeignRank
+  | .staleRelease => .staleReleaseCompletion
+
+def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
 
 private def DemandedBase : Fleet.Action → Prop
   | .admission (.reserve _) | .admission (.release _) | .admission (.reply _)
@@ -153,12 +159,17 @@ private def DemandedNative : RuleRunner.Event → Prop
   | .request (.retry _) | .request (.receive _) | .request (.publish _)
   | .queueExpired _ | .replaceSilent .. | .workerClock (.due ..) | .workerClock (.exhaust _)
   | .duties (.session ..) | .duties (.finalized ..)
-  | .workerDueSource (.commit ..) | .finalization (.publish ..) | .drain (.boot _) => True
+  | .workerDueSource (.commit ..) | .finalization (.publish ..) | .drain (.boot _) | .mode .boot
+  | .openChoice .. | .retireOlder _ | .drain (.cancelStart ..)
+  | .drain (.authorizeStartCancellation ..) => True
   | _ => False
 
 private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     (move : RuleRunner.Step variant.rules s.state p e t) (demand : DemandedNative e) : False := by
   cases move <;> try exact demand <;> try contradiction
+  case mode => cases ‹s.state.modeIssue = some _›
+  case openChoice => exact ‹s.state.native.choice.candidate _ _›
+  case retireOlder => cases ‹(world s.state).daemon.attempts _ = some _›
   case gap => cases ‹s.state.gap = some _›
   case request => cases ‹s.state.request = some _›
   case replaceSilent => cases ‹(world s.state).dispatch.obligations _ = some _›
@@ -170,12 +181,17 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     contradiction
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact demand
-    have running (i : IssueId) : (s.state.native.drain.ledger s.state.fleet i).process = .running := by
-      cases observed : s.issues i <;>
-        simp [Frame.state, NativeDrain.State.ledger, NativeDrain.world, observed]
-    have crashed := ‹(s.state.native.drain.ledger s.state.fleet _).process = .crashed›
-    rw [running] at crashed
-    cases crashed
+    case authorizeStartCancellation => cases (‹TimedFleet.State.pending _ _ _›).1
+    case cancelStart => cases (‹TimedFleet.State.pending _ _ _›).1
+    case boot =>
+      have running (i : IssueId) : (s.state.native.drain.ledger s.state.fleet i).process = .running := by
+        change (((s.issues i).map fun x =>
+          ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)).getD {}).process =
+          .running
+        cases s.issues i <;> rfl
+      have crashed := ‹(s.state.native.drain.ledger s.state.fleet _).process = .crashed›
+      rw [running] at crashed
+      cases crashed
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact demand <;> try contradiction
     case session => cases ‹s.state.native.duties.failures _ = some _›
@@ -256,7 +272,7 @@ theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       fun id attempt => quietDutyService runnerFrames (.work id) attempt,
       fun id attempt => quietDutyService runnerFrames (.refusal id) attempt, ?_,
-      fun key attempt => quietDutyService runnerFrames (.parent key) attempt⟩
+      fun key attempt => quietDutyService runnerFrames (.parent key) attempt, ?_, ?_⟩
     · intro label handled
       exact quietServices runnerFrames fun e seen => Or.inr ⟨label, seen, handlerDemand (Or.inl handled)⟩
     · intro key
@@ -290,7 +306,15 @@ theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
     · intro duty
       exact quietServices runnerFrames fun e ⟨id, seen⟩ =>
         Or.inr ⟨.base (.work (.enqueue id duty)), seen, trivial⟩
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro issue id
+      apply quietServices runnerFrames
+      rintro _ rfl
+      exact Or.inl trivial
+    · intro attempt
+      apply quietServices runnerFrames
+      rintro _ rfl
+      exact Or.inl trivial
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro label handled
       exact quietServices runnerFrames fun e seen => Or.inr ⟨label, seen, handlerDemand (Or.inr handled)⟩
     · intro id
@@ -313,6 +337,18 @@ theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
       rintro _ rfl
       exact Or.inl trivial
     · intro issue
+      apply quietServices runnerFrames
+      rintro _ rfl
+      exact Or.inl trivial
+    · intro issue attached
+      apply quietServices runnerFrames
+      rintro _ rfl
+      exact Or.inl trivial
+    · intro key
+      apply quietServices runnerFrames
+      rintro _ ⟨_, rfl⟩
+      exact Or.inl trivial
+    · intro issue id
       apply quietServices runnerFrames
       rintro _ rfl
       exact Or.inl trivial

@@ -12,11 +12,28 @@ private def endOne := put noEnds 1 (some ())
 private def endBoth := put endOne 2 (some ())
 
 private def snapshot (release : Fleet.Release) (who : Option ReleaseActor)
-    (ends : Table Nat Unit) (now : Nat) : RuleRunner.State :=
+    (ends : Table Nat Unit) (now : Nat) (debt : RuleRunner.ReleaseDebt := {}) : RuleRunner.State :=
   { fleet := { fleet := { engine := { world := {} }, release }, releaseActor := who, now }
     merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
     mode := OpaqueModeDrain.initial .a2
-    native := { limits := some {}, releaseEnds := ends } }
+    native := { limits := some {}, releaseEnds := ends, releaseDebt := debt } }
+
+private def releaseDebt (before : TimedFleet.State) (episode : Nat) : RuleRunner.ReleaseDebt where
+  architect := fun gap key => gap = episode ∧ before.fleet.release = .active episode ∧
+    before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key
+  worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
+    before.current key ∧ before.fleet.hasAdmittedSlot key ∧
+    before.fleet.engine.world.daemon.attempts id = none ∧
+    ∃ req work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
+      req.runEpoch = key.epoch ∧ work.worker = id
+
+private def episodeDebt (active completed : Nat) : RuleRunner.ReleaseDebt :=
+  releaseDebt (snapshot (.active active) (some actor) noEnds 0).fleet completed
+
+private def nextDebt (s : RuleRunner.State) (event : TimedFleet.Event) : RuleRunner.ReleaseDebt :=
+  match event with
+  | .finishRelease episode => releaseDebt s.fleet episode
+  | _ => s.native.releaseDebt
 
 private inductive Quiet : TimedFleet.Event → Prop where
   | tick : Quiet .tick
@@ -42,15 +59,15 @@ private theorem quietDrain {before after : TimedFleet.State} {event} (quiet : Qu
   change { d with rows := (d.afterFleet before event after).rows } = d
   rw [rows]
 
-private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho ends now nextNow e}
+private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho ends now nextNow e debt}
     (quiet : Quiet e)
-    (move : TimedFleet.Audit.MoveWith rules.fleet (snapshot release who ends now).fleet .daemon e
+    (move : TimedFleet.Audit.MoveWith rules.fleet (snapshot release who ends now debt).fleet .daemon e
       (snapshot nextRelease nextWho ends nextNow).fleet)
-    (allowed : rules.permitsNativeFleet (snapshot release who ends now) e (snapshot nextRelease nextWho ends nextNow).fleet) :
-    RuleRunner.Step rules (snapshot release who ends now) .daemon (.fleet e)
-      (snapshot nextRelease nextWho ends nextNow) := by
-  let s := snapshot release who ends now
-  let t := snapshot nextRelease nextWho ends nextNow
+    (allowed : rules.permitsNativeFleet (snapshot release who ends now debt) e (snapshot nextRelease nextWho ends nextNow).fleet) :
+    RuleRunner.Step rules (snapshot release who ends now debt) .daemon (.fleet e)
+      (snapshot nextRelease nextWho ends nextNow (nextDebt (snapshot release who ends now debt) e)) := by
+  let s := snapshot release who ends now debt
+  let t := snapshot nextRelease nextWho ends nextNow (nextDebt s e)
   have permits : rules.permitsDrainFleet s e t.fleet :=
     NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (quietQueue quiet _)
       (fun _ _ impossible => by cases impossible)
@@ -77,11 +94,13 @@ private def staleState (bad : Bool) : Nat → RuleRunner.State
   | 0 => snapshot (.ready 0) none noEnds 0
   | 1 => snapshot (.active 1) (some actor) noEnds 0
   | 2 => snapshot (.active 1) (some actor) endOne 0
-  | 3 => snapshot (.ready 1) none endOne 0
-  | 4 => snapshot (.active 2) (some actor) endOne 0
-  | 5 | 6 => snapshot (.active 2) (some actor) endBoth 0
-  | 7 => if bad then snapshot (.ready 1) none endBoth 0 else snapshot (.active 2) (some actor) endBoth 1
+  | 3 => snapshot (.ready 1) none endOne 0 (episodeDebt 1 1)
+  | 4 => snapshot (.active 2) (some actor) endOne 0 (episodeDebt 1 1)
+  | 5 | 6 => snapshot (.active 2) (some actor) endBoth 0 (episodeDebt 1 1)
+  | 7 => if bad then snapshot (.ready 1) none endBoth 0 (episodeDebt 2 1)
+        else snapshot (.active 2) (some actor) endBoth 1 (episodeDebt 1 1)
   | n + 8 => snapshot (.ready (if bad then 1 else 2)) none endBoth (n + 1)
+      (episodeDebt 2 (if bad then 1 else 2))
 
 private def staleEvent (bad : Bool) : Nat → RuleRunner.Event
   | 0 => .fleet (.beginRelease 1)
@@ -238,7 +257,8 @@ private theorem staleFrames (bad : Bool) (n : Nat) (after : 8 ≤ n) :
     ∃ frame : QuietTail.Frame, (staleRun bad).state n = frame.state ∧ (staleRun bad).sender n = {} := by
   rw [← Nat.sub_add_cancel after]
   exact ⟨{ merge := (snapshot (.ready 0) none noEnds 0).merge, limits := {},
-           now := n - 8 + 1, release := if bad then 1 else 2, releaseEnds := endBoth },
+           now := n - 8 + 1, release := if bad then 1 else 2, releaseEnds := endBoth,
+           releaseDebt := episodeDebt 2 (if bad then 1 else 2) },
     rfl, rfl⟩
 
 private theorem staleTemporal (bad : Bool) : Temporal (staleRun bad) := by
