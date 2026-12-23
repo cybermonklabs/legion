@@ -618,8 +618,8 @@ func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
 	return target
 }
 
-// A named-commit read can neither decide an ordinary-read not_yet_due answer nor repair
-// read_failed: Dispatch could have missed a pull request the check applies to.
+// A named-commit read cannot repair read_failed: Dispatch could have missed a pull request
+// the check applies to.
 //
 // Dispatch's ordinary read lists all applicable heads as bases but keeps only open heads as
 // subjects, or the newest merged head once none are open.
@@ -630,8 +630,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	if check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue ||
-		check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
+	if check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
 		return CloseCheckOf(check), true
 	}
 	subject, atHead := f.subjectAtHead(check, merge)
@@ -678,7 +677,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 // recorded merge head can decide this check. A diagnostic read ignores branch applicability.
 func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) bool {
 	if f.Merge.Head == "" || check.When != dispatch.CheckBeforeMerge || strings.TrimSpace(check.CIRepo) != "" ||
-		len(check.Branches) > 0 || check.PassStands.Reason == dispatch.PassStandsReasonNotYetDue {
+		len(check.Branches) > 0 {
 		return false
 	}
 	_, atHead := f.subjectAtHead(check, f.Merge)
