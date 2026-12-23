@@ -524,5 +524,28 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
 
 #print axioms nativeReaderDeliveryOrDepartureOrFence
 
+/-- A real vacancy resumes responsibility in the installed generation.
+It does not credit the retired reader with delivery. -/
+theorem vacantInstalledGenerationSettles (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (daemon : DaemonService r)
+    (installed next : Nat) (key : EscalationKey) (duty : DutyId) (epoch : Nat)
+    (res : Admission.Reservation) (debt : NativeDutyDrain.Debt) (later : installed ≤ next)
+    (interval : ∀ k, installed ≤ k → k ≤ next →
+      NativeDutyGenerationAt (r.state k) key epoch res ∧ DutyOpen (r.state k) key duty ∧
+      DutyClock (r.state k) duty = some (debt.since, debt.deadline))
+    (current : (timed (r.state next)).current key)
+    (admitted : (fleet (r.state next)).hasAdmittedSlot key)
+    (native : RuleRunner.nativeDeciderOwns (r.state next).native.drain (timed (r.state next)) key)
+    (vacant : ¬ LiveOrReplacing (world (r.state next)) key) :
+    InstalledNativeDutySettlement r (project r input) installed key duty epoch res debt := by
+  refine ⟨next, later, interval, Or.inl ⟨native, Or.inr ?_⟩⟩
+  rcases vacantNativeIssueOwesOrWaits r boot next key current admitted native vacant with owes | ⟨ask, registered, unanswered⟩
+  · exact Or.inl owes
+  · have openAt := (interval next later (Nat.le_refl _)).2.1
+    exact Or.inr ⟨ask, registered, unanswered, admitted, waitDeliveryDebtOfClock r input boot causal daemon
+      next key duty (fun m after _ => dutyClockPersists r boot next m key duty openAt after)⟩
+
+#print axioms vacantInstalledGenerationSettles
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
 
