@@ -94,7 +94,9 @@ bun_script_test(
     size = "small",
     data = glob(["scripts/gen-go*.ts"]) + [
         ":srcs",
+        "fixtures/dispatch-frame-verdicts.json",
         "schemas/block-schema.schema.json",
+        "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
