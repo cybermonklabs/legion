@@ -592,7 +592,6 @@ async function runJobSteps({
   if (fixtureFault) {
     mkdirSync(join(root, "bazel-bin"));
     if (fixtureFault === "build") {
-      // An older build left a file that cquery can still resolve.
       writeFileSync(join(root, "bazel-bin/postgres"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     }
   }
