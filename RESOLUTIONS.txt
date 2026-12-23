@@ -1,0 +1,24 @@
+base e6d6f70756 (H10's main base)
+ours fc5bd3b0de0c30b31103526a41c25e36550df155 (trial-6859m3)
+main afcc13ea20ac24c1fca75312d58572a4db0f6a87
+rule: main's comment-stripped form + our code; our added comments dropped where main stripped the block
+files (path, main's blob when resolved):
+packages/envoy/BUILD.bazel eabe1fef79ac9652dbc2fc564b16e31618b43d48
+packages/envoy/cmd/listener/edge_frames.go 0fecf32305418c38db23649e15608f9fabdd011c
+packages/envoy/internal/dispatch/api/agent_dismissed_root_race_test.go 939789214f43dba1a27f96255ae4320f6d893562
+packages/envoy/internal/dispatch/api/artifact_removal_whole_test.go a989f5e06664304fe47dad5f77dc3ac70e5dbfde
+packages/envoy/internal/dispatch/api/comment_delivery.go cb3f5d215bd438637f23f3b6f23b7ee3e029dd70
+packages/envoy/internal/dispatch/api/delivery_sweep_test.go 8fa444afb85178efbb5e86e15bb002e4dfd7da28
+packages/envoy/internal/dispatch/api/object_node_address_test.go c726df719813cc090b8f2439e4e1c68616b1d4d0
+packages/envoy/internal/dispatch/api/project_default_assignee.go 3a342fa493f66846b652ce25f6d54d320c58c321
+packages/envoy/internal/dispatch/api/project_default_repository.go 507af8f2161c2c5e980cd1a5d71b1a7825ec55e1
+packages/envoy/internal/dispatch/api/project_gated_steps.go 917593d926aa1a30eecd4c68487365478f3b1a4c
+packages/envoy/internal/dispatch/api/rank_across_projects_lock_test.go 0740da18d8e55dd6946472d7723aa6e928d61b65
+packages/envoy/internal/dispatch/api/reasoning_write.go 5c0a046023c65380364d64a55f66f9ad4b988bff
+packages/envoy/internal/dispatch/api/replies.go 60dd30c8b6518a4635738e5c971255239055a02d
+packages/envoy/internal/dispatch/api/results.go a7f72cfe92b6757beb1fe9294cc30fdd774e6095
+packages/envoy/internal/dispatch/api/results_retract.go c86e1b6f1295466d6eb616ff2b50a96567a2274c
+packages/envoy/internal/dispatch/api/route_owner_lock_test.go 2b9a6bc980a0e1e30f20c9a6faf15ff1ccc2c6ec
+packages/envoy/internal/dispatch/api/test_hooks_fanout.go 796d23f708d8475b5fbdecded6b976c77154890a
+packages/envoy/internal/dispatch/delivery/change_outbox_test.go b874ba7780d364d9bf5e398915896d1e3c9b3a86
+packages/envoy/internal/dispatch/delivery/deployed.go 50326b2057208293510e7bbefdadc1e72ce1ca42

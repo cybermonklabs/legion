@@ -1,0 +1,927 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+const (
+	checkWhenAfterMerge    = "after_merge"
+	checkWhenDefaultBranch = "default_branch"
+)
+
+const checkResultReadingRunes = 80
+
+type checkBlockRef struct {
+	IssueKey   string
+	ArtifactID string
+	BlockID    string
+}
+
+type indexedCheck struct {
+	Version int
+	SHA256  string
+}
+
+type checkResolution struct {
+	indexedCheck
+	Attributes docs.CheckAttributes
+}
+
+type resolvedCheck struct {
+	checkBlockRef
+	checkResolution
+}
+
+type checkResultInput struct {
+	Actor           *model.Actor `json:"actor"`
+	Check           string       `json:"check" required:"true"`
+	Role            string       `json:"role"`
+	Surface         string       `json:"surface"`
+	Run             string       `json:"run"`
+	Observed        string       `json:"observed"`
+	Commit          string       `json:"commit" required:"true"`
+	NegativeControl string       `json:"negative_control"`
+	Verdict         string       `json:"verdict" required:"true"`
+	Failed          int          `json:"failed"`
+	Skipped         int          `json:"skipped"`
+	Excluded        int          `json:"excluded"`
+	Screenshots     []string     `json:"screenshots"`
+}
+
+type checkResultRecorded struct {
+	Line         string                   `json:"line"`
+	Result       displaymodel.CheckResult `json:"result"`
+	RoleNotice   string                   `json:"role_notice,omitempty"`
+	RoleNotTaken string                   `json:"role_not_taken,omitempty"`
+}
+
+type checkResultDryRun struct {
+	Line string `json:"line"`
+}
+
+// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
+type resultRequest struct {
+	issueKey         string
+	input            checkResultInput
+	actor            model.Actor
+	check            resolvedCheck
+	repo             *string
+	linkedCommitRepo *string
+	words            lineWords
+	callerProject    string
+}
+
+func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
+	var input checkResultInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.recordCheckResultFrom(w, r, input)
+}
+
+func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+	request, ok := s.readResultRequest(w, r, input)
+	if !ok {
+		return
+	}
+	written, err := s.recordResultWithFreshWords(
+		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor, request.callerProject)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	readThrough := request.repo
+	if request.linkedCommitRepo != nil {
+		readThrough = request.linkedCommitRepo
+	}
+	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
+	s.publish(r.Context(), written.event)
+	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
+	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
+	WriteJSON(w, http.StatusCreated, checkResultRecorded{
+		Line:         checkResultLine(written.check, written.result, request.words),
+		Result:       written.result,
+		RoleNotice:   notice,
+		RoleNotTaken: notTaken,
+	})
+}
+
+func (s *server) answerRole(issueKey, named string, stored issueActorRole, session string) (notice, notTaken string) {
+	const later = " A later release refuses a result that names a role."
+	taken := named != "" && named == stored.role
+	if named != "" {
+		s.noteResultRoleNamed(issueKey, session, taken)
+	}
+	if taken {
+		return fmt.Sprintf("This call named the role %s. Dispatch records the role that the session holds, and that is %s.%s",
+			named, stored.role, later), ""
+	}
+	reason := ""
+	switch {
+	case stored.role != "" || session == "":
+	case stored.unproven:
+		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
+			stored.project, session, issueKey)
+	case stored.unprovenRole != "":
+		reason = unprovenRoleHolderNotice(issueKey, stored.unprovenRole, session)
+	default:
+		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
+			session, issueKey)
+	}
+	if named == "" {
+		return reason, ""
+	}
+	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
+	if !stored.unproven && stored.unprovenRole == "" {
+		held := stored.role
+		if held == "" {
+			held = "no role"
+		}
+		notice += fmt.Sprintf(" It recorded the role that the session holds on %s: %s.", issueKey, held)
+	}
+	if reason != "" {
+		notice += " " + reason
+	}
+	return notice + later, named
+}
+
+// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
+func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
+	var input checkResultInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.dryRunCheckResultFrom(w, r, input)
+}
+
+func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+	request, ok := s.readResultRequest(w, r, input)
+	if !ok {
+		return
+	}
+	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
+		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
+	}, request.words)})
+}
+
+// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
+func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
+	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+		return errorf(apicode.NegativeControlRequired,
+			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+	}
+	return nil
+}
+
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
+	refused := func(err error) (resultRequest, bool) {
+		s.writeHandlerError(w, r, err)
+		return resultRequest{}, false
+	}
+	input.Observed = pmdoc.LineFeeds(input.Observed)
+	input.Surface = pmdoc.LineFeeds(input.Surface)
+	input.Run = pmdoc.LineFeeds(input.Run)
+	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return resultRequest{}, false
+	}
+	if err := input.refusal(); err != nil {
+		return refused(err)
+	}
+	issueKey := r.PathValue("key")
+	pool, err := s.readyPool()
+	if err != nil {
+		return refused(err)
+	}
+
+	callerProject, _ := s.callerProject(r)
+	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	if err != nil {
+		return refused(err)
+	}
+	// such a check here, before anything is written (refuseUncoveredCheck).
+	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
+		return refused(err)
+	}
+	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
+	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
+		return refused(err)
+	}
+
+	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
+	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
+	var checkRepo *string
+	if s.deps.resultsGitHub() != nil {
+		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
+	}
+
+	// (refuseUnknownCommit, results_linked.go).
+	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
+	if err != nil {
+		return refused(err)
+	}
+
+	words, err := s.readLineWords(r.Context(), pool)
+	if err != nil {
+		return refused(err)
+	}
+	return resultRequest{
+		issueKey: issueKey, input: input, actor: actor, check: check,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words, callerProject: callerProject,
+	}, true
+}
+
+// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
+func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
+	if caller == "" {
+		return nil
+	}
+	project, private, err := checkIssueProject(ctx, q, caller, checkIssue)
+	if err != nil {
+		return err
+	}
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+		return unknownCheck(check)
+	}
+	return nil
+}
+
+const checkContendedRetryAfter = 1
+
+type recordedCheckResult struct {
+	result displaymodel.CheckResult
+	event  model.Event
+	check  resolvedCheck
+	role   issueActorRole
+}
+
+// repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
+func (s *server) recordResultWithFreshWords(
+	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
+	linkedCommitRepo *string, actor model.Actor, caller string,
+) (recordedCheckResult, error) {
+	refusal := errorf(apicode.CheckContended,
+		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
+		check.BlockID, resolutionAttempts)
+	refusal.retryAfter = checkContendedRetryAfter
+
+	var locked indexedCheck
+	resolved := false
+	return resolveThenLock(ctx,
+		func(ctx context.Context) (checkResolution, error) {
+			if !resolved {
+				resolved = true
+				return check.checkResolution, nil
+			}
+			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
+			if err != nil {
+				return checkResolution{}, err
+			}
+			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
+		},
+		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			written, found, err := s.recordResultUnderOwnerLocks(
+				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor, caller)
+			locked = found
+			return written, err
+		},
+		refusal)
+}
+
+func (s *server) recordResultUnderOwnerLocks(
+	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
+	input checkResultInput, linkedCommitRepo *string, actor model.Actor, caller string,
+) (recordedCheckResult, indexedCheck, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if err := refuseUncoveredCheck(ctx, tx, caller, check.IssueKey, input.Check); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if indexed != resolved.indexedCheck {
+		return recordedCheckResult{}, indexed, errStaleResolution
+	}
+	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
+		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
+			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+	}
+	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	role, err := readIssueActorRole(ctx, tx, issueKey, actor)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	result := displaymodel.CheckResult{
+		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
+		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
+		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
+		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
+		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
+		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
+		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
+		Session: sessionOf(actor), Actor: actor,
+	}
+	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
+		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
+		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
+		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+	}))
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	seq := int64(event.Seq)
+	result.EventSeq = &seq
+	if err := insertCheckResult(ctx, tx, &result); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	return recordedCheckResult{
+		result: result,
+		event:  event,
+		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
+		role:   role,
+	}, indexed, nil
+}
+
+type issueCheckResults struct {
+	Checks                 []displaymodel.CheckBlock `json:"checks"`
+	Issue                  string                    `json:"issue"`
+	VerificationArtifactID string                    `json:"verification_artifact_id"`
+}
+
+func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	if refuseResultsCommitAtCut(w, r) {
+		return
+	}
+	at := r.URL.Query().Get("at")
+	if at != noCommitNamed && !commitid.Valid(at) {
+		writeError(w, r, apicode.InvalidQuery,
+			"at must be a commit of "+commitid.Words)
+		return
+	}
+	issueKey := r.PathValue("key")
+	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+		answerCompatibilityCurrency(body.Checks, at)
+	}
+	trees.resolve()
+	WriteJSON(w, http.StatusOK, body)
+}
+
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
+	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+	if err != nil {
+		return issueCheckResults{}, nil, 0, err
+	}
+	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	if !held {
+		return body, nil, 0, nil
+	}
+	_, atCut := asof.CutFrom(ctx)
+	var checks []displaymodel.CheckBlock
+	if atCut {
+		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
+	} else {
+		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
+	}
+	if err != nil {
+		return issueCheckResults{}, nil, 0, err
+	}
+	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
+	if err != nil {
+		return issueCheckResults{}, nil, 0, err
+	}
+	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
+	if err != nil {
+		return issueCheckResults{}, nil, 0, err
+	}
+	for index := range checks {
+		results := recorded[checks[index].BlockID]
+		if results == nil {
+			results = []displaymodel.CheckResult{}
+		}
+		for result := range results {
+			if retraction, held := retracted[results[result].ID]; held {
+				results[result].Retracted = &retraction
+			}
+		}
+		checks[index].Results = results
+	}
+	var reader *comparisonReader
+	ciHeads := 0
+	if !atCut {
+		if s.deps.resultsGitHub() != nil {
+			if err := s.takeResultsRead(ctx); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
+			defer func() { <-s.resultsReads }()
+		}
+		reader = newComparisonReader(ctx, s, at)
+		reader.gateHeads = claims
+		reader.learn(ctx, checks)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
+		}
+		reader.headCI, ciHeads = headCI, heads
+	}
+	for index := range checks {
+		for result := range checks[index].Results {
+			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
+		}
+	}
+	if atCut {
+		checksAtTheCut(ctx, checks)
+	} else {
+		for index := range checks {
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
+		}
+	}
+	body.Checks = checks
+	return body, reader, ciHeads, nil
+}
+
+func (input checkResultInput) refusal() error {
+	if strings.TrimSpace(input.Check) == "" {
+		return errorf(apicode.ResultInput, "check names the check block the result proves")
+	}
+	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
+		return errorf(apicode.ResultInput,
+			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
+	}
+	if input.Verdict != "pass" && input.Verdict != "fail" {
+		return errorf(apicode.ResultInput, "verdict is pass or fail")
+	}
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
+	}
+	for _, count := range []struct {
+		name  string
+		cases int
+	}{{"failed", input.Failed}, {"skipped", input.Skipped}, {"excluded", input.Excluded}} {
+		if count.cases < 0 || !fitsIntegerColumn(count.cases) {
+			return errorf(apicode.ResultInput, "%s counts cases, from 0 to %d", count.name, maxIntegerColumn)
+		}
+	}
+	if input.Verdict == "pass" && (input.Failed > 0 || input.Skipped > 0 || input.Excluded > 0) {
+		return errorf(apicode.ResultContradicts,
+			"a pass counts no failed, skipped or excluded case; this one counts %d failed, %d skipped and %d excluded",
+			input.Failed, input.Skipped, input.Excluded)
+	}
+	return nil
+}
+
+func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey string) (bool, bool, error) {
+	open := map[string]bool{}
+	rows, err := tx.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
+		[]string{issueKey, checkIssueKey})
+	if err != nil {
+		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var isOpen bool
+		if err := rows.Scan(&key, &isOpen); err != nil {
+			return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)
+		}
+		open[key] = isOpen
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)
+	}
+	recording, held := open[issueKey]
+	if !held {
+		return false, false, errorf(apicode.NotFound, "issue not found")
+	}
+	check, held := open[checkIssueKey]
+	if !held {
+		return false, false, errorf(apicode.NotFound, "issue not found")
+	}
+	return recording, check, nil
+}
+
+func (s *server) requireIssueExists(ctx context.Context, key string) error {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	}
+	var exists bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.NotFound, "issue not found")
+		}
+		return fmt.Errorf("read issue %s: %w", key, err)
+	}
+	return nil
+}
+
+func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
+		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
+		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
+		limit 1
+	`, issueKey, slug))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Artifact{}, false, nil
+	}
+	if err != nil {
+		return model.Artifact{}, false, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
+	}
+	return artifact, true, nil
+}
+
+func unknownCheck(value string) error {
+	return errorf(apicode.UnknownCheck,
+		"%s is no check of this issue's Verification document or of one above it", value)
+}
+
+func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
+	var indexed indexedCheck
+	err := q.QueryRow(ctx, `
+		select changed_version, text_sha256 from document_blocks
+		where artifact_id = $1::uuid and block_id = $2 and type = 'check'
+	`, check.ArtifactID, check.BlockID).Scan(&indexed.Version, &indexed.SHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return indexedCheck{}, unknownCheck(named)
+	}
+	if err != nil {
+		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
+	}
+	return indexed, nil
+}
+
+func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID string) (docs.CheckAttributes, error) {
+	attributes := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}
+	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ typedBlockTree) {
+		if id == blockID {
+			attributes = docs.CheckAttributesOf(node)
+		}
+	})
+	if err != nil {
+		return docs.CheckAttributes{}, err
+	}
+	return attributes, nil
+}
+
+func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
+	attributes := docs.CheckAttributesOfBlock(check)
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
+}
+
+// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
+func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
+	if !docs.CarriesCICheck(check.Attributes) {
+		return nil
+	}
+	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+	if err != nil || rule != "" {
+		return err
+	}
+	return errorf(apicode.CheckProvedByCI,
+		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
+		check.BlockID, check.Attributes.CICheck)
+}
+
+func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
+	if err != nil {
+		return nil, err
+	}
+	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
+}
+
+func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
+	issueKey := ""
+	if artifact.IssueKey != nil {
+		issueKey = *artifact.IssueKey
+	}
+	for index := range checks {
+		checks[index].IssueKey = issueKey
+		checks[index].Ref, _ = text.FormatBlockRef(text.Ref{
+			Kind: "block", IssueKey: issueKey, ID: artifact.Slug, Block: checks[index].BlockID,
+		})
+	}
+}
+
+func blockWords(node *pmdoc.Node) string {
+	var words []string
+	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
+		if child.Type != "text" || child.Text == "" {
+			return true
+		}
+		for _, word := range strings.Fields(child.Text) {
+			if holdsURL(word) {
+				continue
+			}
+			words = append(words, word)
+		}
+		return true
+	})
+	return strings.Join(words, " ")
+}
+
+func holdsURL(word string) bool {
+	if !holdsLink(word) {
+		return false
+	}
+	const scheme = "dispatch://"
+	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
+		return false
+	}
+	at := 0
+	for _, span := range text.DispatchSpans(word) {
+		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
+			return true
+		}
+		at = span[1]
+	}
+	return holdsLink(word[at:])
+}
+
+func holdsLink(word string) bool {
+	return strings.Contains(word, "://")
+}
+
+type lineWords struct {
+	issueKey    *regexp.Regexp
+	hosts       []string
+	punctuation string
+}
+
+const plainPunctuation = `.,;:!?'"-+()/`
+
+func plainWord(word, punctuation string) bool {
+	for _, r := range word {
+		letter := unicode.IsLetter(r) &&
+			!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Cf)
+		if !letter && !unicode.IsDigit(r) && !strings.ContainsRune(punctuation, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
+	rows, err := q.Query(ctx, `select key from projects`)
+	if err != nil {
+		return lineWords{}, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return lineWords{}, err
+	}
+	return lineWordsFor(keys, s.deps.Origins), nil
+}
+
+func lineWordsFor(keys []string, origins text.Origins) lineWords {
+	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
+	if len(keys) == 0 {
+		return words
+	}
+	quoted := make([]string, len(keys))
+	for index, key := range keys {
+		quoted[index] = regexp.QuoteMeta(key)
+	}
+	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
+		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+	return words
+}
+
+func (w lineWords) drops(word string) bool {
+	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+}
+
+func (w lineWords) holds(word string) bool {
+	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+}
+
+func (w lineWords) holdsHost(word string) bool {
+	if len(w.hosts) == 0 {
+		return false
+	}
+	lower := strings.ToLower(word)
+	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
+}
+
+const lineMark = "…"
+
+func (w lineWords) keep(text string) string {
+	return w.keepThrough(text, math.MaxInt)
+}
+
+func (w lineWords) keepThrough(text string, budget int) string {
+	var kept strings.Builder
+	runes := 0
+	lastDropped := false
+	for word := range strings.FieldsSeq(text) {
+		if runes > budget {
+			break
+		}
+		dropped := w.drops(word)
+		if dropped {
+			if lastDropped {
+				continue
+			}
+			word = lineMark
+		}
+		lastDropped = dropped
+		if kept.Len() > 0 {
+			kept.WriteByte(' ')
+			runes++
+		}
+		kept.WriteString(word)
+		runes += utf8.RuneCountInString(word)
+	}
+	return kept.String()
+}
+
+func blockContent(node *pmdoc.Node) string {
+	if len(node.Children) == 0 {
+		return ""
+	}
+	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
+	if err != nil {
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", docs.LoggedError(err))
+		return ""
+	}
+	return markdown
+}
+
+func checkResultLine(check resolvedCheck, result displaymodel.CheckResult, words lineWords) string {
+	recorder := "by " + result.Role
+	if result.Role == "" {
+		recorder = "with no role of the issue"
+	}
+	line := fmt.Sprintf("- Check %s (%s): %s at %s, recorded %s.",
+		check.BlockID, check.Attributes.When, result.Verdict, result.CommitSHA, recorder)
+	if strings.TrimSpace(result.Observed) == "" {
+		return line + " The role recorded no reading."
+	}
+	tail := words.cut(words.keepThrough(result.Observed, checkResultReadingRunes))
+	if tail == "" {
+		return line + " The reading holds only words this line leaves out."
+	}
+	return line + " " + tail
+}
+
+func (w lineWords) cut(kept string) string {
+	head, cut := text.HeadWords(kept, checkResultReadingRunes)
+	if !cut {
+		if head == "" || head == lineMark {
+			return ""
+		}
+		return head
+	}
+	if head == lineMark {
+		head = text.HeadRunes(kept, checkResultReadingRunes)
+	}
+	head = w.keep(head)
+	if head == "" || head == lineMark {
+		return ""
+	}
+	if !strings.HasSuffix(head, lineMark) {
+		return head + lineMark
+	}
+	return head
+}
+
+func sessionOf(actor model.Actor) string {
+	if actor.Kind == "session" {
+		return actor.ID
+	}
+	return ""
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+// refuseResultScreenshots holds a result's screenshots to image documents of the recording
+func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
+	for _, screenshot := range screenshots {
+		ref, ok := text.ParseRef(screenshot, text.Origins{})
+		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
+			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
+			return errorf(apicode.ResultInput,
+				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
+		}
+		var found bool
+		err := q.QueryRow(ctx, `
+			select true from artifacts where issue_key = $1 and slug = $2 and kind = 'image'
+		`, ref.IssueKey, ref.ID).Scan(&found)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.ResultInput,
+				"screenshot %q names no image document of %s or %s", screenshot, issueKey, checkIssueKey)
+		}
+		if err != nil {
+			return fmt.Errorf("read screenshot %q: %w", screenshot, err)
+		}
+	}
+	return nil
+}
+
+// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
+func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
+	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return
+	}
+	known, err := s.deps.Attributor.HeadAttributedTo(ctx, s.deps.Store.Pool, checkIssueKey, sha)
+	if err != nil {
+		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
+		return
+	}
+	if known {
+		return
+	}
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
+		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
+			"repo", *repo, "commit", sha, "error", err)
+	}
+}
