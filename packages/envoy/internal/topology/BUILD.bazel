@@ -42,9 +42,7 @@ go_test(
         anchored(_DRIFT_CASES),
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
-    # Each test that applies the whole table makes every row's store on a three-member hub of its
-    # own, beside the other tests' hubs.
-    deadline = 90,  # keep
+    deadline = 60,  # keep
     embed = [":topology"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "calloutd",
@@ -53,6 +51,9 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
+    # Each test that applies the whole table makes every row's store on a three-member hub of its
+    # own, in the one test process.
+    shards = 3,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
@@ -164,6 +165,8 @@ go_test_part(
         "-test.run",
         anchored(_DRIFT_CASES),
     ],
+    # Each drift case applies the whole table on a three-member hub of its own, all in parallel.
+    deadline = 90,
     shared = True,
     tags = ["exclusive-if-local"],
 )
