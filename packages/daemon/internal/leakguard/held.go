@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,23 +35,44 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
-func (g *Guard) advertised(ctx context.Context, dir, url string) (tips []string, not string, objects []string, err error) {
-	tips, err = g.destinationTips(ctx, dir, url)
+func (g *Guard) advertised(ctx context.Context, req PushRequest) (tips []string, fetchable map[string]bool, err error) {
+	out, err := g.destinationGit(ctx, req.URL, nil, "ls-remote",
+		"ls-remote", "--symref", "--", againstDir(req.Dir, req.URL), "HEAD", "refs/heads/*", "refs/tags/*")
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, err
 	}
-	not, objects, _, err = g.commitTips(ctx, dir, tips, fetchesNothing)
-	return tips, not, objects, err
+	tips, _ = advertisedIDs(out)
+	selected := make(map[string]bool, len(req.Updates)+1)
+	for _, update := range req.Updates {
+		if !update.deletion() {
+			selected[update.RemoteRef] = true
+		}
+	}
+	for line := range strings.Lines(out) {
+		first, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if branch, ok := strings.CutPrefix(first, "ref: refs/heads/"); ok && ref == "HEAD" {
+			selected["refs/heads/"+branch] = true
+			break
+		}
+	}
+	fetchable = make(map[string]bool, len(selected))
+	for line := range strings.Lines(out) {
+		id, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if selected[ref] && strings.HasPrefix(ref, "refs/heads/") && commitid.Valid(id) {
+			fetchable[id] = true
+		}
+	}
+	return tips, fetchable, nil
 }
 
-func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string, error) {
+func (g *Guard) destinationGit(ctx context.Context, url string, stdin io.Reader, operation string, command ...string) (string, error) {
 	if url == "" {
-		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
+		return "", errors.New("the hook was handed no URL, so there is no destination to read")
 	}
 	base := g.base()
 	origin, err := workspace.GitOriginFrom(func(name string) (string, bool) { return lookup(base, name) })
 	if err != nil {
-		return nil, fmt.Errorf("the git origin the destination is read under: %w", err)
+		return "", fmt.Errorf("the git origin the destination is read under: %w", err)
 	}
 	args := heldReadCredential
 	if pair, ok := origin.CAPair(); ok {
@@ -60,20 +82,50 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
-		argv:    gitArgv(slices.Concat(args, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
+		argv:    gitArgv(slices.Concat(args, command)...),
 		dir:     "/",
 		inherit: heldReadInherits,
 		env:     readsNoConfigFile,
 		stderr:  &stderr,
+		stdin:   stdin,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("git ls-remote %s: %w", redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
+		return "", fmt.Errorf("git %s %s: %w", operation, redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
 	}
 	if status != 0 {
-		return nil, fmt.Errorf("git ls-remote %s exited %d: %s", redact.URLCredentials(url), status, gitSaid(stderr.String()))
+		return "", fmt.Errorf("git %s %s exited %d: %s", operation, redact.URLCredentials(url), status, gitSaid(stderr.String()))
 	}
-	ids, _ := advertisedIDs(out)
-	return ids, nil
+	return out, nil
+}
+
+// Fetch the advertised object IDs, not the current values of the ref names. The
+// destination may have moved those refs since it advertised them. A clone's own
+// remote-tracking refs cannot prove that any commit has been published there.
+func (g *Guard) fetchDestinationHistory(ctx context.Context, req PushRequest, scratch string, ids []string) error {
+	url := againstDir(req.Dir, req.URL)
+	_, err := g.destinationGit(ctx, req.URL, strings.NewReader(strings.Join(ids, "\n")+"\n"), "fetch",
+		"--git-dir="+scratch, "-c", "remote.held.url="+url, "-c", "remote.held.promisor=true",
+		"fetch", "--stdin", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--filter=tree:0", "--quiet", "held")
+	return err
+}
+
+func (g *Guard) missingDestinationHistory(ctx context.Context, req PushRequest, missing []string) (scratch, not string, err error) {
+	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", "", err
+	}
+	scratch, err = g.historyScratch(ctx, strings.TrimSpace(format), "legion-leak-destination-")
+	if err != nil {
+		return scratch, "", err
+	}
+	if err = g.fetchDestinationHistory(ctx, req, scratch, missing); err != nil {
+		return scratch, "", err
+	}
+	not, _, absent, err := g.commitTips(ctx, req.Dir, missing, g.historyObjects(scratch))
+	if err == nil && len(absent) != 0 {
+		err = fmt.Errorf("fetched history is still missing %d advertised branch tips", len(absent))
+	}
+	return scratch, not, err
 }
 
 func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
@@ -133,6 +185,10 @@ func heldReadInherits(base []string) func(name, value string) bool {
 			return false
 		}
 		switch name {
+		case "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+			"GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+			"GIT_QUARANTINE_PATH":
+			return false
 		case "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
 			"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
 			"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Legion pre-push guard no longer rescans published main history just because the destination advanced after the clone fetched it. It fetches missing default and updated branch tips into a temporary repository without trusting local remote-tracking refs.
+time: 2026-12-23T22:02:47Z
+custom:
+    Issue: INFRA-3663

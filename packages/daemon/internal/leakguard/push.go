@@ -183,10 +183,33 @@ func (r *pushRead) held() map[string]bool {
 func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
 	read := &pushRead{}
 	var parent parentHistory
+	var destination parentHistory
 	if req.addsObjects() {
-		var err error
-		if read.tips, read.not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
+		tips, fetchable, err := g.advertised(ctx, req)
+		if err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+		}
+		read.tips = tips
+		var missing []string
+		read.not, read.objects, missing, err = g.commitTips(ctx, req.Dir, tips, fetchesNothing)
+		if err != nil {
+			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+		}
+		// A push to a large forge lacks most advertised tips. Fetch only the
+		// default branch and the branches updated by this push; a failure to
+		// verify any other missing tip must not hide a new commit.
+		missing = slices.DeleteFunc(missing, func(id string) bool { return !fetchable[id] })
+		if len(missing) > 0 {
+			scratch, not, err := g.missingDestinationHistory(ctx, req, missing)
+			if scratch != "" {
+				defer g.removeParentScratch(ctx, req, scratch)
+			}
+			if err != nil {
+				g.noteLine(ctx, req, "the destination's missing branch tips could not be fetched; only tips present locally count as held", err)
+			} else {
+				destination.scratch, destination.not = scratch, not
+				destination.env = g.historyObjects(scratch)
+			}
 		}
 		if slug != "" {
 			parent = g.readParent(ctx, req, slug)
@@ -195,13 +218,17 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 			}
 		}
 	}
-	not := read.not
+	not := read.not + destination.not
+	fallback := parentHistory{env: destination.env}
+	if destination.scratch != "" {
+		parent.env = g.historyObjects(parent.scratch, destination.scratch)
+	}
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
 	case errors.As(err, &walk):
 		g.parentWarning(ctx, req, "the push is read as at main", errors.Join(parent.readErr, err))
-		updates, err = g.pushCommits(ctx, req, not, parentHistory{})
+		updates, err = g.pushCommits(ctx, req, not, fallback)
 	case parent.readErr != nil:
 		g.parentWarning(ctx, req, parent.consequence, parent.readErr)
 	}
