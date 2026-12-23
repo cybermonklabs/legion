@@ -28,7 +28,7 @@ go_test(
         "writers_test.go",
     ],
     embed = [":deliveryrank"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",

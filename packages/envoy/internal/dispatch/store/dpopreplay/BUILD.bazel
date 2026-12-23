@@ -19,7 +19,7 @@ go_test(
     ],
     embed = [":dpopreplay"],
     race = "on",  # keep
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

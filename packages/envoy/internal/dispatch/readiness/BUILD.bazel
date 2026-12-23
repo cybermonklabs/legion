@@ -15,7 +15,7 @@ go_test(
     name = "readiness_test",
     srcs = ["readiness_test.go"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":readiness",
         "//packages/envoy/internal/dispatch/graphcensus",

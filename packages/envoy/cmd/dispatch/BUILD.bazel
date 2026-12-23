@@ -343,7 +343,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "moderate",
             of = "dispatch_test",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -375,7 +375,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "moderate",
             of = "dispatch_test",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -534,7 +534,7 @@ go_test(
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tools = ["git"],
     visibility = ["//packages/envoy:__pkg__"],  # keep
@@ -903,7 +903,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
 )
 

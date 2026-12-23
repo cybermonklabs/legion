@@ -24,7 +24,7 @@ go_test(
         "texttrees_test.go",
     ],
     embed = [":texttrees"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",

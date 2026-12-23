@@ -18,7 +18,7 @@ go_test(
     name = "issuerecords_test",
     srcs = ["issuerecords_test.go"],
     embed = [":issuerecords"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

@@ -18,7 +18,7 @@ go_test(
     name = "hnswfreeze_test",
     srcs = ["freeze_test.go"],
     embed = [":hnswfreeze"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/store/storetest",

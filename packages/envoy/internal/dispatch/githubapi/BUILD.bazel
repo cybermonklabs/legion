@@ -36,7 +36,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
     ],
     embed = [":githubapi"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",

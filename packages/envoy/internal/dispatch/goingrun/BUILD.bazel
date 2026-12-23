@@ -24,7 +24,7 @@ go_test(
     name = "goingrun_test",
     srcs = ["goingrun_test.go"],
     embed = [":goingrun"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

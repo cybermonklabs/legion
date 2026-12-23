@@ -11,7 +11,12 @@ from targets import JOB_HOST_NEEDS
 CI_ONLY = set(JOB_HOST_NEEDS)
 
 
-POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat", "//bazel/postgres:server_bun"}
+POSTGRES_SERVICES = {
+    "//bazel/postgres:server",
+    "//bazel/postgres:server_bun",
+    "//bazel/postgres:server_dispatch",
+    "//bazel/postgres:server_pg_stat",
+}
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 
 

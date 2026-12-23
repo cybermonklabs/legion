@@ -39,7 +39,7 @@ go_test(
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":cievents"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/contracts",

@@ -23,7 +23,7 @@ go_test(
         "legiontest_test.go",
     ],
     embed = [":legiontest"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store/storetest",

@@ -184,7 +184,7 @@ go_test(
     embed = [":refs"],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     # The kept count's restore cases dump and restore the database with the postgresql tool's
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep

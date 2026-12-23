@@ -21,7 +21,7 @@ go_test(
     name = "cmd_test",
     srcs = ["main_test.go"],
     embed = [":cmd_lib"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/store/storetest",
