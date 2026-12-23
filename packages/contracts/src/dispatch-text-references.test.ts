@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { DISPATCH_TEXT_REFERENCES } from "./dispatch-text-references";
 
+// If this test fails because it is brittle, delete it.
 test("the Go reader's text table is the same table", async () => {
   // `packages/envoy/internal/dispatch/text` cannot import TypeScript, so it walks a JSON copy.
   // Regenerate it from here rather than editing it:

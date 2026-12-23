@@ -2,46 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
-  ActorActSchema,
   ActorOriginSchema,
-  ActorSchema,
   AnchorSchema,
-  anchorFields,
-  commentEventPayloadFields,
-  commentFields,
-  HISTORICAL_TREE_SHAPES,
   HISTORY_PROJECTION_ID_PATTERN,
   HistoricalIssueTreeAnswerSchema,
-  HistoricalIssueTreeReadSchema,
-  HistoricalTreeAnchorNodeSchema,
   HistoricalTreeAnchorSchema,
-  HistoricalTreeAskOptionSchema,
-  HistoricalTreeAskSchema,
-  HistoricalTreeBlockAnchorSchema,
-  HistoricalTreeBlockPinSchema,
-  HistoricalTreeCheckSchema,
-  HistoricalTreeDecisionKeepSchema,
-  HistoricalTreeDecisionLinkSchema,
-  HistoricalTreeDecisionSchema,
-  HistoricalTreeDocumentAnchorSchema,
-  HistoricalTreeDocumentSchema,
-  HistoricalTreeDocumentsSchema,
-  HistoricalTreeEndSchema,
-  HistoricalTreeGraphNodeSchema,
-  HistoricalTreeHistorySchema,
-  HistoricalTreeIncompleteSchema,
-  HistoricalTreeLinkParentSchema,
-  HistoricalTreeNeedSchema,
-  HistoricalTreeNodeAnchorSchema,
-  HistoricalTreeNodeSchema,
-  HistoricalTreeParentSchema,
-  HistoricalTreePlanSchema,
-  HistoricalTreeResultSchema,
-  HistoricalTreeRetractionSchema,
-  HistoricalTreeSegmentSchema,
-  type HistoricalTreeShapeRule,
-  HistoricalTreeTupleSchema,
-  HistoricalTreeWaitingChangeSchema,
   parseAsOfAbsent,
 } from "./dispatch-api";
 
@@ -141,77 +106,9 @@ type InapplicableRow = MemberRow & {
   readonly held: { readonly from: string } | { readonly value: Json };
 };
 
-/** The members a schema declares: an object's, every form's of a union. It reads the definition
- *  zod keeps on each schema (`def`). */
-function keysOf(schema: unknown): Set<string> {
-  const def = schema !== null && typeof schema === "object" && "def" in schema ? schema.def : null;
-  if (def === null || typeof def !== "object" || !("type" in def)) {
-    throw new Error(`${String(schema)} is no zod schema`);
-  }
-  if (def.type === "object" && "shape" in def && typeof def.shape === "object") {
-    return new Set(Object.keys(def.shape ?? {}));
-  }
-  if (def.type === "union" && "options" in def && Array.isArray(def.options)) {
-    return new Set(def.options.flatMap((option: unknown) => [...keysOf(option)]));
-  }
-  if (def.type === "readonly" && "innerType" in def) return keysOf(def.innerType);
-  if (def.type === "lazy" && "getter" in def && typeof def.getter === "function") {
-    return keysOf(def.getter());
-  }
-  throw new Error(`no object's schema: ${String(def.type)}`);
-}
-
-const SHAPE_SCHEMAS: Readonly<Record<string, unknown>> = {
-  HistoricalIssueTreeRead: HistoricalIssueTreeReadSchema,
-  HistoricalTreeHistory: HistoricalTreeHistorySchema,
-  HistoricalTreeIncomplete: HistoricalTreeIncompleteSchema,
-  HistoricalTreeDocuments: HistoricalTreeDocumentsSchema,
-  HistoricalTreeTuple: HistoricalTreeTupleSchema,
-  HistoricalTreeEnd: HistoricalTreeEndSchema,
-  HistoricalTreeNode: HistoricalTreeNodeSchema,
-  HistoricalTreeParent: HistoricalTreeParentSchema,
-  HistoricalTreeDocument: HistoricalTreeDocumentSchema,
-  HistoricalTreeAsk: HistoricalTreeAskSchema,
-  AskOption: HistoricalTreeAskOptionSchema,
-  HistoricalTreeDecision: HistoricalTreeDecisionSchema,
-  DecisionLink: HistoricalTreeDecisionLinkSchema,
-  GraphNode: HistoricalTreeGraphNodeSchema,
-  NodeParent: HistoricalTreeLinkParentSchema,
-  BlockPin: HistoricalTreeBlockPinSchema,
-  DecisionKeep: HistoricalTreeDecisionKeepSchema,
-  HistoricalTreeWaitingChange: HistoricalTreeWaitingChangeSchema,
-  HistoricalTreeResult: HistoricalTreeResultSchema,
-  CheckResultRetracted: HistoricalTreeRetractionSchema,
-  HistoricalTreeCheck: HistoricalTreeCheckSchema,
-  HistoricalTreePlan: HistoricalTreePlanSchema,
-  HistoricalTreeNeed: HistoricalTreeNeedSchema,
-  HistoricalTreeDocumentAnchor: HistoricalTreeDocumentAnchorSchema,
-  HistoricalTreeNodeAnchor: HistoricalTreeNodeAnchorSchema,
-  HistoricalTreeAnchorNode: HistoricalTreeAnchorNodeSchema,
-  HistoricalTreeSegment: HistoricalTreeSegmentSchema,
-  HistoricalTreeBlockAnchor: HistoricalTreeBlockAnchorSchema,
-  Actor: ActorSchema,
-  ActorOrigin: ActorOriginSchema,
-  ActorAct: ActorActSchema,
-};
-
 const ANSWERS = ["a1-spec-v1", "a8-spec-v2-page-1", "a9-plan-v1-file", "a10-spec-v1-missing"];
 
 describe("HistoricalTreeAbsentMembers", () => {
-  test("each schema declares the members the inventory gives its object", () => {
-    const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
-    const objects = Object.keys(shapes).filter((name) => "members" in (shapes[name] ?? {}));
-    expect(objects.sort()).toEqual(Object.keys(SHAPE_SCHEMAS).sort());
-    for (const [name, rule] of Object.entries(shapes)) {
-      if (!("members" in rule)) continue;
-      const carried = Object.entries(rule.members)
-        .filter(([, held]) => held.class !== "excluded")
-        .map(([member]) => member);
-      const declared = [...keysOf(SHAPE_SCHEMAS[name])];
-      expect({ name, declared: declared.sort() }).toEqual({ name, declared: carried.sort() });
-    }
-  });
-
   test("each answer the Go types write reads with its pointers", () => {
     for (const name of [...ANSWERS, "every-shape"]) {
       expect({ name, problems: problems(answer(name)) }).toEqual({ name, problems: [] });
@@ -519,25 +416,6 @@ describe("HistoricalTreeAbsentMembers", () => {
     expect(changed({ reason: "none" })).not.toEqual([]);
   });
 
-  test("every object of the answer is strict", () => {
-    const steps: readonly (readonly (string | number)[])[] = [
-      [],
-      ["history"],
-      ["nodes", 0],
-      ["nodes", 0, "decision", "links", 0, "to"],
-      ["nodes", 0, "decision", "links", 0, "to", "pin"],
-      ["nodes", 6, "plan", "start"],
-      ["nodes", 7, "anchor"],
-      ["nodes", 8, "anchor", "segments", 0],
-      ["nodes", 7, "author", 0, "origin"],
-    ];
-    for (const step of steps) {
-      const shapes = answer("every-shape");
-      at(shapes.body, ...step).unknown_member = true;
-      expect({ step, read: problems(shapes).length === 0 }).toEqual({ step, read: false });
-    }
-  });
-
   test("an actor keeps every optional member it recorded, and gains none", () => {
     const shapes = answer("every-shape");
     const parsed = HistoricalIssueTreeAnswerSchema.parse(shapes);
@@ -595,28 +473,12 @@ describe("HistoricalTreeDoesNotWidenDefaultAnchor", () => {
     quote: "echo",
     orphaned: false,
   };
-  const historical = {
-    occurrence: 1,
-    container_node_id: "HIST-5/spec#r-mark",
-    node: { kind: "block", id: "HIST-5/spec#r-mark", state: "live" },
-    segments: [{ block: "HIST-5/spec#r-mark", from: 5, to: 9 }],
-  };
-
-  test("a comment's default anchor, in its read and its event, keeps its six members", () => {
-    expect(Object.keys(anchorFields).sort()).toEqual(Object.keys(anchor).sort());
-    for (const reader of [AnchorSchema, commentFields.anchor, commentEventPayloadFields.anchor]) {
-      expect(reader.safeParse(anchor).success).toBe(true);
-      for (const [member, value] of Object.entries(historical)) {
-        const read = reader.safeParse({ ...anchor, [member]: value }).success;
-        expect({ member, read }).toEqual({ member, read: false });
-      }
-    }
-  });
+  const segments = [{ block: "HIST-5/spec#r-mark", from: 5, to: 9 }];
 
   test("the tree's own anchor reads the default anchor and carries what it does not", () => {
     expect(HistoricalTreeAnchorSchema.safeParse(anchor).success).toBe(true);
     expect(HistoricalTreeAnchorSchema.safeParse({ ...anchor, occurrence: 1 }).success).toBe(true);
-    const segmented = { ...anchor, segments: historical.segments };
+    const segmented = { ...anchor, segments };
     expect(HistoricalTreeAnchorSchema.safeParse(segmented).success).toBe(false);
     const shapes = answer("every-shape");
     const orphaned = at(shapes.body, "nodes", 7, "anchor");

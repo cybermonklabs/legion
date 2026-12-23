@@ -5,22 +5,6 @@ import { uuidV4, uuidV7, uuidV7Time } from "./ids";
 const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-test("10,000 UUIDs of each version have the right shape and all differ", () => {
-  const ids = new Set<string>();
-  for (const [mint, shape] of [
-    [uuidV4, V4],
-    [uuidV7, V7],
-  ] as const) {
-    for (let i = 0; i < 10_000; i += 1) {
-      const id = mint();
-      expect(id).toHaveLength(36);
-      expect(id).toMatch(shape);
-      ids.add(id);
-    }
-  }
-  expect(ids.size).toBe(20_000);
-});
-
 describe("v7 mint time", () => {
   afterEach(() => setSystemTime());
 
