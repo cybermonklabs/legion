@@ -5,8 +5,9 @@ body: |-
   default), with `the provider refused <n> turns in a row: <message>`, before the controller's
   notice at six such turns. That ended the provider-error ladder, which sends the task to the same
   session again with no attempt limit. Each refused turn is now judged once, by the HTTP status the
-  provider answered: an error that cannot clear, a 4xx other than 401, 403, 408 and 429, fails the
-  claim at once with cause `provider_error`; any other
+  provider answered, except a refusal with the code `cyber_policy`, which can clear whatever status
+  came with it, a 400 included: otherwise an error that cannot clear, a 4xx other than 401, 403, 408
+  and 429, fails the claim at once with cause `provider_error`; any other
   error, or one with no status, fails nothing, and the project's controller is told once when the
   claim's turns that ended in a provider error reach six in a row, and not again until a turn ends
   with none. A turn the daemon's prompt ran is judged by that prompt's result, and its task goes to
