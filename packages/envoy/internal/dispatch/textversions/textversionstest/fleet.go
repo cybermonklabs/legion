@@ -26,10 +26,11 @@ const holdSigningKey = "spec-vector-hold"
 // version whole in any case. It registers a process with processes.RegisterStatement, the
 // statement processes.Register's admission runs, with this build's document schema numbers
 // (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol),
-// Legion state intake (processes.LegionStateIntake) and rank lock order (processes.RankLockOrder),
-// and so with its excerpt and block spans registration rows: it reads the excerpts a document owes
-// from the document's row (processes.Process.ExcerptsOwedByDocument), with no embedder and no
-// bucket. Its keyword
+// Legion state intake (processes.LegionStateIntake), version forms (processes.VersionForms) and
+// rank lock order (processes.RankLockOrder), and so with its excerpt and block spans registration
+// rows: it reads the excerpts a document owes from the document's row
+// (processes.Process.ExcerptsOwedByDocument), with no embedder, no bucket and no command-bar run
+// shape. Its keyword
 // registration is 0, the one fact that differs from this build's registration, so its keyword
 // reading is 0. Its document schema numbers remain this build's: a row at 0 in those fleet
 // columns would hold every document read-only (processes.Process.PredatesFleetColumns). The row's
@@ -44,7 +45,7 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	instance := uuid.NewString()
 	if _, err := database.Pool.Exec(t.Context(), processes.RegisterStatement,
 		instance, "", "", []string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), "", false,
-		store.OwnerLockProtocol, processes.LegionStateIntake, 0, nil, processes.RankLockOrder); err != nil {
+		store.OwnerLockProtocol, processes.LegionStateIntake, 0, processes.VersionForms, nil, processes.RankLockOrder, 0); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once

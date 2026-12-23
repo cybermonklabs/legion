@@ -77,7 +77,9 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	return l
 }
 
-// start runs the listener and returns once its /healthz answers healthy.
+// start runs the listener and returns once its /healthz answers healthy. It publishes the GitHub
+// lane's CI copies (ENVOY_GITHUB_CI_COPIES), so Dispatch's CI intake reads each check_run delivery
+// a case posts, as a deployment's does once the copies are on.
 func (l *statesListener) start() {
 	t := l.t
 	t.Helper()
@@ -87,6 +89,7 @@ func (l *statesListener) start() {
 		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=check-states-proof",
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		"ENVOY_GITHUB_CI_COPIES=on",
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -154,10 +157,18 @@ func (l *statesListener) end(signal syscall.Signal) {
 	}
 }
 
-// post sends one GitHub webhook delivery of event to the listener's /webhook/github, signed with
-// the run's secret as GitHub signs it, and requires its 200: the route answers once it has
-// recorded a CI delivery in the CI record, or published every other delivery's envelope.
+// post sends one GitHub webhook delivery of event to the listener under a delivery id of its own
+// (postAs).
 func (l *statesListener) post(event string, body map[string]any) {
+	l.t.Helper()
+	l.postAs(event, "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10), body)
+}
+
+// postAs sends one GitHub webhook delivery of event to the listener's /webhook/github under the
+// delivery id delivery, signed with the run's secret as GitHub signs it, and requires its 200: the
+// route answers once it has recorded a CI delivery in the CI record, or published every other
+// delivery's envelope. A row that delivers the same event again names its delivery id here.
+func (l *statesListener) postAs(event, delivery string, body map[string]any) {
 	t := l.t
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -172,16 +183,16 @@ func (l *statesListener) post(event string, body map[string]any) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-GitHub-Delivery", "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10))
+	request.Header.Set("X-GitHub-Delivery", delivery)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
-		t.Fatalf("post the %s delivery to the Envoy listener: %v", event, err)
+		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, delivery, err)
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the Envoy listener answered the %s delivery %d %s, want 200", event, response.StatusCode, answer)
+		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, delivery, response.StatusCode, answer)
 	}
 }
 

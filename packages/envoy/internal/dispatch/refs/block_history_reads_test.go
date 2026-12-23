@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // blockTextsLoseHistory is TestEachBlockTextReadAnswersAsBeforeTheRule's negative control: after
@@ -1231,7 +1232,7 @@ func queueHandVersion(ctx context.Context, tx pgx.Tx, d *blocktexttest.Document,
 	for index, block := range blocks {
 		rendered[index] = model.ArtifactBlock{ID: block.id, Type: "paragraph", From: block.from, To: block.to}
 	}
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, d.ID, number, at, markdown, rendered, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, d.ID, number, at, markdown, rendered, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", number, d.Slug, err)
 	}

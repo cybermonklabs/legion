@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +98,7 @@ func writeMoving(t *testing.T, database *store.Store) {
 		`, moving.ID, number, rendered, at); err != nil {
 			t.Fatalf("write version %d of the moving document: %v", number, err)
 		}
-		if _, won, _, err := refs.IndexBlocks(ctx, tx, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil || !won {
+		if _, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil || !won {
 			t.Fatalf("index version %d of the moving document: won %t, %v", number, won, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -192,7 +193,7 @@ func mainReplayed(rows pgx.Rows, answers sizedAnswers) (replayedParents, error) 
 			continue
 		}
 		done.read++
-		later := placeVersion(*refKey, markdown)
+		later := placeVersion(*refKey, markdown, 0)
 		if later == nil {
 			done.unreadable++
 		}
@@ -261,15 +262,19 @@ func censusSizing(t *testing.T, database *store.Store, report *StoreReport) size
 	if view {
 		relation = blockHistoryView
 	}
-	rows, err := tx.Query(ctx, replayVersionsQuery(blockHistoryRows(relation)))
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the database's version form: %v", err)
+	}
+	rows, err := tx.Query(ctx, replayVersionsQuery(blockHistoryRows(relation), form))
 	if err != nil {
 		t.Fatalf("this build's replay statement: %v", err)
 	}
 	for number := 0; rows.Next(); number++ {
 		var artifactID string
-		var version, part int
+		var version, part, declared int
 		var refKey, markdown, blockID, text, before *string
-		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &blockID, &text, &before); err != nil {
+		if err := rows.Scan(&artifactID, &version, &part, &refKey, &markdown, &declared, &blockID, &text, &before); err != nil {
 			t.Fatalf("this build's replay statement: %v", err)
 		}
 		answers[fmt.Sprintf("replay row %05d", number)] = writtenReplayRow(artifactID, version, part, refKey, markdown, blockID, text, before)
@@ -351,7 +356,7 @@ func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 // of this build's replay statement against main's. The phases are: after the contract migrations;
 // a restore of the subject (storetest.Restore); and a later edit of the typed-blocks document
 // written to both, after C2 on the subject. A further row reads the window on a copy of the
-// oracle's history on a database migrated through the migration before 20261222003000 alone
+// oracle's history on a database migrated through the migration before 20261223021900 alone
 // (openBeforeTheBlockSpans), where document_block_texts alone holds the history.
 //
 // Not parallel: a census with its sizing installs the store's block schema in the process

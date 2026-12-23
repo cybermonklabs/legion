@@ -7,9 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -40,7 +43,7 @@ type SeededDocument struct {
 	ID, RefKey string
 }
 
-// SeedBlockHistory writes into db, with SQL alone, a block-text history large enough that the
+// SeedBlockHistory writes into db a block-text history large enough that the
 // planner reads it through an index, and analyzes it: the documents the constants above describe,
 // in the order it answers them. Every version is indexed, and writes a row for the list and for
 // each item it changes: version 1 every item, each later one a third of them, and the last one a
@@ -83,13 +86,11 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 		t.Fatalf("seed the block history's documents: %v", err)
 	}
 	slices.SortFunc(documents, func(a, b SeededDocument) int { return strings.Compare(a.RefKey, b.RefKey) })
+	if err := seedVersions(ctx, tx, documents); err != nil {
+		t.Fatalf("seed the block history's versions: %v", err)
+	}
 	item := `'item-' || lpad(n::text, 3, '0')`
 	for _, step := range []struct{ what, statement string }{
-		{"the versions", fmt.Sprintf(`
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select a.id, v, 'Version ' || v || ' of ' || a.slug, '[{"kind":"user","id":"alice"}]'
-			from artifacts a cross join generate_series(1, %d) v
-			where a.project_key = '%s'`, SeededVersions, seededProject)},
 		{"the indexed versions", fmt.Sprintf(`
 			insert into document_indexed_versions (artifact_id, version)
 			select a.id, v from artifacts a cross join generate_series(1, %d) v
@@ -145,6 +146,49 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 		t.Fatalf("analyze the seeded block history: %v", err)
 	}
 	return documents
+}
+
+// seededSchemaVersion is the schema version each seeded version records: its text is one
+// paragraph, an element every version of the block manifest reads, for which pmdoc.DocumentSince
+// answers 1.
+const seededSchemaVersion = 1
+
+// seedVersions writes SeededVersions versions of each of documents in tx, each whole and dated at
+// tx's start, version v of a document reading "Version v of <its slug>", through the version
+// accessor's bulk write (versions.Form.CopyVersions), which writes each version's form row beside
+// it.
+func seedVersions(ctx context.Context, tx pgx.Tx, documents []SeededDocument) error {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `select id::text, slug from artifacts where project_key = $1`, seededProject)
+	if err != nil {
+		return err
+	}
+	slugs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		return pair, row.Scan(&pair[0], &pair[1])
+	})
+	if err != nil {
+		return err
+	}
+	slugOf := make(map[string]string, len(slugs))
+	for _, pair := range slugs {
+		slugOf[pair[0]] = pair[1]
+	}
+	copied := make([][]any, 0, len(documents)*SeededVersions)
+	for _, document := range documents {
+		for number := 1; number <= SeededVersions; number++ {
+			row, err := versions.HeadForm.CopyRow(uuid.NewString(), document.ID, number,
+				fmt.Sprintf("Version %d of %s", number, slugOf[document.ID]), `[{"kind":"user","id":"alice"}]`, false, at, seededSchemaVersion)
+			if err != nil {
+				return err
+			}
+			copied = append(copied, row)
+		}
+	}
+	return versions.HeadForm.CopyVersions(ctx, tx, copied)
 }
 
 // The two tables a block-text history is stored in: BlockTextsTable until the contract migrations

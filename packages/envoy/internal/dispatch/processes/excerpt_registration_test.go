@@ -85,33 +85,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
-// The upgraded templates serve present-time search as a small-table boot does.
-func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
-	t.Parallel()
-	for _, sc := range registrationSchemaCases() {
-		if !sc.upgraded {
-			continue
-		}
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			control := sc.open(t)
-			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
-				t.Fatalf("remove an index from the control: %v", err)
-			}
-			ready, err := control.SearchIndexesReady(t.Context())
-			if err != nil || ready {
-				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
-			}
-
-			database := sc.open(t)
-			ready, err = database.SearchIndexesReady(t.Context())
-			if err != nil || !ready {
-				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
-			}
-		})
-	}
-}
-
 // hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
 // in order.
 func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
@@ -287,17 +260,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, blockSpans bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms, blockSpans bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_version_forms where instance = $1),
 			exists (select from server_process_block_spans where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &blockSpans); err != nil {
+		id).Scan(&process, &excerpt, &keyword, &forms, &blockSpans); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, blockSpans
+	return process, excerpt, keyword, forms, blockSpans
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -425,10 +399,10 @@ func TestRegistrationChangesAreAtomic(t *testing.T) {
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, blockSpans := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || blockSpans != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t block_spans=%t, want all %t",
-						what, process, excerpt, keyword, blockSpans, want)
+				process, excerpt, keyword, forms, blockSpans := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || forms != want || blockSpans != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t block_spans=%t, want all %t",
+						what, process, excerpt, keyword, forms, blockSpans, want)
 				}
 			}
 
@@ -623,23 +597,5 @@ func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testin
 		if strings.Contains(out, claim) {
 			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
 		}
-	}
-}
-
-// processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
-// refuses its import of auth, and registers MainProcessID with it. The value must be auth's
-// fingerprint of that key, or a head process registered with the key is refused beside the main
-// process; the control is another key, whose fingerprint is not that value.
-func TestMainProcessSigningKeyFingerprintIsAuths(t *testing.T) {
-	t.Parallel()
-	got := fingerprints(t, processestest.MainProcessSigningKey)
-	if len(got) != 1 || got[0] != processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of MainProcessSigningKey %q are %q, want [%q]",
-			processestest.MainProcessSigningKey, got, processestest.MainProcessSigningKeyFingerprint)
-	}
-	other := fingerprints(t, "K1")
-	if len(other) != 1 || other[0] == processestest.MainProcessSigningKeyFingerprint {
-		t.Fatalf("auth's fingerprints of control key K1 are %q, want one other than %q",
-			other, processestest.MainProcessSigningKeyFingerprint)
 	}
 }

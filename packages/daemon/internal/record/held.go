@@ -19,6 +19,17 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
+	// HeldRootMergeRead is an issue of a tree whose root's request for new work waits for the
+	// daemon's read of its earlier merge (Issue.MergeReadWaits, with the root's status todo, which
+	// the read's apply keys on): the root stands at done, under the linger its close armed, and no
+	// queued root (QueuedRoot), so nothing of its tree opens and none of its members a
+	// re-admission owed their return is started before the read places the root, or, where the
+	// read ended unread or stopped, before a person ends the wait: a link of the merged pull
+	// request on the root, or its backlog and then todo (the merge-unread notice names both). It
+	// stands first, above tree_closed and design_gate, which are also true of such an issue (the
+	// first while the root's linger still runs, the second once it has run out, since the
+	// re-admission cleared the gate) and name neither the read nor the person's act.
+	HeldRootMergeRead HeldReason = "root_merge_read"
 	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
 	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
 	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
@@ -117,6 +128,7 @@ const (
 // words that test requires of the table; a word added there is added here and to
 // `LEGION_HELD_REASONS` in `packages/contracts/src/legion-api.ts`.
 var HeldReasons = []HeldReason{
+	HeldRootMergeRead,
 	HeldTreeClosed,
 	HeldTreeParked,
 	HeldLabelOff,
@@ -327,7 +339,7 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 //
 // Status is the daemon's own status field throughout, never DispatchStatus: it is what
 // OutOfWorkflow reads, and what the linger's hand-over of a closed tree's members reads, so a
-// word that says a tree is closed and a release that acts on it agree. The linger the first word
+// word that says a tree is closed and a release that acts on it agree. The linger tree_closed
 // reads is the one still running at the moment the pass read the record (Lingering,
 // LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
 // park arms one (workflow's beginLinger) and nothing but a re-admission or a request on the root
@@ -339,6 +351,8 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// the two map reads cost nothing for an issue an earlier word answers for, which on a
 	// project of hundreds of records is most of them.
 	switch {
+	case recorded && root.MergeReadWaits && root.Status == "todo":
+		return HeldRootMergeRead, []string{issue.Tree}
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}

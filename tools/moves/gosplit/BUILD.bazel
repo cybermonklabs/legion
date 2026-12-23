@@ -21,6 +21,7 @@ go_test(
     # caches under TEST_TMPDIR; Go needs nothing from the live checkout.
     tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/moves/internal/carry",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",

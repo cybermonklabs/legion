@@ -213,11 +213,11 @@ func requireSameBlocksAtTheCuts(t *testing.T, phase string, read *server, oracle
 	differ, blocks := 0, 0
 	for _, version := range historyCuts(t, oracle) {
 		at := fmt.Sprintf("%s at the cut %s (version %d)", version.slug, version.cut, version.number)
-		markdown, token, texts, err := read.versionAtTheCut(asof.WithCut(ctx, version.cut), version.document, true)
+		stored, token, texts, err := read.versionAtTheCut(asof.WithCut(ctx, version.cut), version.document, true)
 		if err != nil {
 			t.Fatalf("%s: versionAtTheCut of %s: %v", phase, at, err)
 		}
-		got := map[string]string{at: fmt.Sprintf("markdown %s, token %v", markdownDigest(markdown), token)}
+		got := map[string]string{at: fmt.Sprintf("markdown %s, token %v", markdownDigest(stored.Text), token)}
 		want := map[string]string{at: fmt.Sprintf("markdown %s, token %v", version.markdown, (*string)(nil))}
 		for block, body := range texts {
 			got[at+" "+block] = shownBlockText(body)

@@ -10,8 +10,8 @@
 // The rows run this checkout's own commit, built and stamped by scripts/build-dispatch-build.sh,
 // beside the build of main at taskProgressCapturedMain, whose reader counted a box that opens a
 // heading as a task, and no other: each fails a DISPATCH_PREVIOUS_BUILD of another commit and a
-// DISPATCH_CURRENT_BUILD that is not of the commit `git rev-parse HEAD` names. They read the
-// head's task progress worker through its test hook (taskProgressWorkerPath). From
+// DISPATCH_CURRENT_BUILD that is not of the commit `git rev-parse HEAD` names. They drive the
+// head's task progress worker through its test hooks (taskProgressWorkerPath). From
 // packages/envoy:
 //
 //	bash scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/dispatch-pinned"
@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -100,11 +101,32 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, current, instance)
 }
 
-// A real old process writes a late 1/1 during a rollout, after the head's boot round has ended.
-// The head takes no event hint and, in this release, runs no round after its boot round, so the
-// late count stands while both serve: both issue reads answer it, and only the head's read at a
-// cut counts the version again. The head's next start counts it again while the old process still
-// serves, and once the old process has drained and deregistered no drift is left.
+// A real old process writes a late 1/1 during a rollout while the head's worker is paused. The
+// uncounted version the fixture hook stored owed the issue at its commit (task_progress_owed) and
+// notified the head, which takes the notification once it is resumed; a resume runs no round of
+// its own. While the paused worker leaves the late count standing, both present issue reads answer
+// it, and the head's read at a cut counts the version at the cut again: the late count names the
+// latest version, but no stamp vouches for it, since the old build stamps nothing and the stamp
+// the head's create wrote still names version 1. The round the resumed pass runs must correct the
+// old process's count while the old process still serves. That round serves the old process's
+// registration too, so it does not show which wake ran it: the registration's insert into
+// server_processes notified the registry's membership (processes.MembershipChannel, migration
+// 20261222175300) while the worker was paused, and a membership signal earns a round as an owed
+// one does. Once that round has run, a second uncounted version, stored while the worker is paused
+// again and the old process still serves, owes the issue again, and only its owed notification can
+// run the round that counts it: no membership change is pending, and the last round left no drift,
+// so no retry is due. The old process's normal drain and deregistration, which notify the
+// registry's membership, then wake another round with no drift.
+//
+// Control: with the read at a cut trusting every stored count that names the version at the cut
+// (the stamp test left out of api's tasksAtTheCutStatement), that read answers the late 1/1 and
+// this test fails on it.
+//
+// Control: configureWakes leaving the task progress loop's owed wake nil (`var
+// taskProgressOwedWake <-chan struct{}` in startup_wakes.go): the resumed pass still runs the round
+// that corrects the late count, on the old process's registration, but the second version's
+// notification wakes nothing, and the row fails 30 s before the test binary's deadline, waiting for
+// the round that counts that version.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
@@ -115,89 +137,116 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	project := uniqueProjectKey(t, "TPL")
 	current.createProject(t, project, "Late task progress")
 	key, artifact := current.createIssueIn(t, project, "A late captured-main count", "- [ ] ordinary task\n")
-	// The head's create counts and stamps the ordinary issue in its own transaction, whether the
-	// boot round ran before or after the request. The boot round's end is the barrier after which
-	// the head runs no round. Health alone is not that barrier.
 	booted := testwait.Until(t, "the head's boot reconciliation to finish", func() (docs.TaskProgressWorkerState, bool) {
 		state := taskProgressState(t, current)
 		return state, state.BootDone
 	})
-	if booted.Rounds != 1 || booted.LastRound == nil || booted.LastRound.Cause != docs.TaskProgressBoot || booted.LastRound.DriftLeft || booted.Maintenance != "" {
-		t.Fatalf("the head's boot barrier reports %+v, want its one boot round, with no drift and no maintenance period", booted)
-	}
 	requireHeadTaskProgressCount(t, roll.database, key, 0, 1, 1)
+	requireTaskProgressOwed(t, roll.database, key, false)
+	paused := taskProgressControl(t, current, http.MethodPut)
+	if paused.Pause != docs.TaskProgressPaused || !paused.BootDone || paused.LastRound == nil || paused.LastRound.DriftLeft {
+		t.Fatalf("pause acknowledged %+v, want a completed boot and a held, drift-free worker", paused)
+	}
 	headWrites := len(current.logLines(taskProgressRecountLine))
 	source := taskProgressHeadingSource(t, head)
-	body := current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/_test/stored-version",
-		jsonBody(t, map[string]any{"markdown": source, "task_progress": "uncounted"}), http.StatusOK)
-	var seeded struct {
-		Version model.Version `json:"version"`
-	}
-	if err := json.Unmarshal(body, &seeded); err != nil {
-		t.Fatalf("decode the fixture hook: %v: %s", err, body)
-	}
+	seeded := seedUncountedTaskProgress(t, current, artifact, source)
 	before := readTaskProgressVersion(t, roll.database, key)
-	if before.Artifact != artifact || before.Latest != seeded.Version.Number || before.Latest != 2 || before.Markdown != source {
+	if before.Artifact != artifact || before.Latest != seeded || before.Latest != 2 || before.Markdown != source {
 		t.Fatalf("the fixture hook stored %+v, want artifact %s version 2 markdown %q", before, artifact, source)
 	}
 	uncounted := readTaskProgressTuple(t, roll.database, key)
 	if uncounted.Done != -1 || uncounted.Total != -1 || uncounted.Version != -1 || uncounted.Stamped != 1 {
 		t.Fatalf("the uncounted fixture's tuple is %+v, want null count columns and the stale version-1 stamp", uncounted)
 	}
-	t.Logf("seed actor=head hook=POST artifacts/%s/_test/stored-version mode=uncounted boot_barrier=%s tuple=%+v version=%+v", artifact, jsonBody(t, booted), uncounted, before)
+	requireTaskProgressOwed(t, roll.database, key, true)
+	t.Logf("seed actor=head hook=POST artifacts/%s/_test/stored-version mode=uncounted boot_barrier=%s pause_barrier=%s tuple=%+v version=%+v owed=true", artifact, jsonBody(t, booted), jsonBody(t, paused), uncounted, before)
 
 	old := roll.startPrevious(t, nil)
 	oldInstance := taskProgressActor(t, roll.database, old, roll.build.commit)
 	late := awaitOldTaskProgress(t, roll.database, old, key, before.Latest)
-	if state := taskProgressState(t, current); state.Rounds != booted.Rounds || state.LastRound == nil || *state.LastRound != *booted.LastRound {
-		t.Fatalf("the head ran a round after its boot round: %+v, boot barrier was %+v", state, booted)
+	if state := taskProgressState(t, current); state.Pause != docs.TaskProgressPaused || state.Rounds != paused.Rounds {
+		t.Fatalf("the head advanced while paused: %+v, pause was %+v", state, paused)
 	}
 	if writes := len(current.logLines(taskProgressRecountLine)); writes != headWrites {
-		t.Fatalf("the head logged %d recount writes after its boot round, had %d", writes, headWrites)
+		t.Fatalf("the head logged %d recount writes while paused, had %d", writes, headWrites)
 	}
 	requireTaskProgressAPI(t, old, key, "1/1", "")
 	requireTaskProgressAPI(t, current, key, "1/1", "")
 	requireTaskProgressVersion(t, roll.database, key, before)
+	requireTaskProgressOwed(t, roll.database, key, true)
 	var cut time.Time
 	if err := roll.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&cut); err != nil {
 		t.Fatalf("read the database's cut while the late count stands: %v", err)
 	}
 	requireTaskProgressAPI(t, current, key, "null", "?as_of="+url.QueryEscape(cut.UTC().Format(time.RFC3339Nano)))
-	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q head_writes=%d as_of=%s", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine), headWrites, cut.Format(time.RFC3339Nano))
-
-	// The head's next start, with the old process still serving.
-	stopTaskProgressActor(t, roll.database, current, instance)
-	current = roll.startCurrent(t, nil)
-	instance = taskProgressActor(t, roll.database, current, head.commit)
-	restarted := testwait.Until(t, "the restarted head's boot reconciliation to finish", func() (docs.TaskProgressWorkerState, bool) {
-		state := taskProgressState(t, current)
-		return state, state.BootDone
-	})
-	if restarted.LastRound == nil || restarted.LastRound.Cause != docs.TaskProgressBoot || restarted.LastRound.DriftLeft {
-		t.Fatalf("the restarted head's boot barrier reports %+v, want a completed boot round with no drift", restarted)
+	if stands := readTaskProgressTuple(t, roll.database, key); stands != late {
+		t.Fatalf("the stored count is %+v after the read at a cut, want the late count %+v still standing", stands, late)
 	}
+	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q as_of=%s", oldInstance, old.Cmd.Process.Pid, late, old.logLines(taskProgressRecountLine), cut.Format(time.RFC3339Nano))
+
+	resumed := taskProgressControl(t, current, http.MethodDelete)
+	if resumed.Pause != docs.TaskProgressRunning {
+		t.Fatalf("resume answered %+v, want an unpaused worker", resumed)
+	}
+	corrected := awaitTaskProgressOwed(t, current, paused.Rounds)
 	requireHeadTaskProgress(t, roll.database, key, before.Latest)
 	requireTaskProgressVersion(t, roll.database, key, before)
+	requireTaskProgressOwed(t, roll.database, key, false)
 	if got := taskProgressActor(t, roll.database, old, roll.build.commit); got != oldInstance {
 		t.Fatalf("the old process's instance changed from %s to %s during correction", oldInstance, got)
 	}
 	requireTaskProgressAPI(t, current, key, "null", "")
 	requireTaskProgressAPI(t, old, key, "null", "")
-	var listed []model.IssueSummary
+	var listed []displaymodel.IssueSummary
 	list := getJSON(t, current, "/api/v1/issues?project="+url.QueryEscape(project), &listed)
 	if len(listed) != 1 || listed[0].Key != key || listed[0].Progress.Tasks != nil {
-		t.Fatalf("current list after the head's restart: %s, want just %s with progress.tasks null", list, key)
+		t.Fatalf("current list after the correction: %s, want just %s with progress.tasks null", list, key)
 	}
-	t.Logf("correction actor=head boot instance=%s pid=%d boot_barrier=%s tuple=%+v old_still_live=%s list=%s unchanged_version=%+v", instance, current.Cmd.Process.Pid, jsonBody(t, restarted), readTaskProgressTuple(t, roll.database, key), oldInstance, list, before)
+	t.Logf("correction actor=head instance=%s pid=%d owed_barrier=%s tuple=%+v old_still_live=%s list=%s unchanged_version=%+v", instance, current.Cmd.Process.Pid, jsonBody(t, corrected), readTaskProgressTuple(t, roll.database, key), oldInstance, list, before)
 
+	// The round above served the old process's registration, and the old process still serves. A
+	// second uncounted version, stored while the worker is paused again, owes the issue again; with
+	// no membership change pending and no retry due, only that version's owed notification can run
+	// the round that counts it.
+	repaused := taskProgressControl(t, current, http.MethodPut)
+	if repaused.Pause != docs.TaskProgressPaused || repaused.LastRound == nil || repaused.LastRound.DriftLeft {
+		t.Fatalf("the second pause acknowledged %+v, want a held worker whose last round left no drift", repaused)
+	}
+	if number := seedUncountedTaskProgress(t, current, artifact, source); number != before.Latest+1 {
+		t.Fatalf("the fixture hook stored version %d, want version %d", number, before.Latest+1)
+	}
+	second := readTaskProgressVersion(t, roll.database, key)
+	if second.Artifact != artifact || second.Latest != before.Latest+1 || second.Rows != before.Rows+1 || second.Markdown != source {
+		t.Fatalf("the fixture hook stored %+v, want artifact %s version %d of %d rows, markdown %q", second, artifact, before.Latest+1, before.Rows+1, source)
+	}
+	if recount := readTaskProgressTuple(t, roll.database, key); recount.Done != -1 || recount.Total != -1 || recount.Version != -1 || recount.Stamped != before.Latest {
+		t.Fatalf("the second uncounted fixture's tuple is %+v, want null count columns and the head's version-%d stamp", recount, before.Latest)
+	}
+	requireTaskProgressOwed(t, roll.database, key, true)
+	if again := taskProgressControl(t, current, http.MethodDelete); again.Pause != docs.TaskProgressRunning {
+		t.Fatalf("the second resume answered %+v, want an unpaused worker", again)
+	}
+	recounted := awaitTaskProgressOwed(t, current, repaused.Rounds)
+	requireHeadTaskProgress(t, roll.database, key, second.Latest)
+	requireTaskProgressVersion(t, roll.database, key, second)
+	requireTaskProgressOwed(t, roll.database, key, false)
+	if got := taskProgressActor(t, roll.database, old, roll.build.commit); got != oldInstance {
+		t.Fatalf("the old process's instance changed from %s to %s during the owed recount", oldInstance, got)
+	}
+	t.Logf("owed recount actor=head instance=%s pid=%d pause_barrier=%s owed_barrier=%s tuple=%+v version=%+v old_still_live=%s", instance, current.Cmd.Process.Pid, jsonBody(t, repaused), jsonBody(t, recounted), readTaskProgressTuple(t, roll.database, key), second, oldInstance)
+
+	// The round count before the old process's deregistration, which notifies the registry's
+	// membership and so wakes the round the next barrier waits for.
+	last := taskProgressState(t, current)
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
-	requireHeadTaskProgress(t, roll.database, key, before.Latest)
-	requireTaskProgressVersion(t, roll.database, key, before)
+	final := awaitTaskProgressOwed(t, current, last.Rounds)
+	requireHeadTaskProgress(t, roll.database, key, second.Latest)
+	requireTaskProgressVersion(t, roll.database, key, second)
 	var drift bool
 	if err := roll.database.Pool.QueryRow(testwait.Context(t), `select exists(select 1 from issues i where `+docs.TaskProgressDrift+`)`).Scan(&drift); err != nil || drift {
-		t.Fatalf("after the old process drained drift=%t (%v), want none", drift, err)
+		t.Fatalf("after the round the old process's deregistration woke drift=%t (%v), want none", drift, err)
 	}
-	t.Logf("old drained and deregistered instance=%s tuple=%+v unchanged_version=%+v", oldInstance, readTaskProgressTuple(t, roll.database, key), before)
+	t.Logf("old drained and deregistered instance=%s final_head_round=%s tuple=%+v unchanged_version=%+v", oldInstance, jsonBody(t, final), readTaskProgressTuple(t, roll.database, key), second)
 	stopTaskProgressActor(t, roll.database, current, instance)
 }
 
@@ -232,7 +281,7 @@ func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 	current := head.executable()
 	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, old.executable(), current)
 	roll := &twoBuilds{dispatchPair: newPairOn(t, database), build: old, executable: current}
-	requireEarlierBuildFirst(t, roll)
+	requireEarlierBuildFirst(t, roll.database, old.commit)
 	return roll, head
 }
 
@@ -246,6 +295,22 @@ func taskProgressHeadingSource(t *testing.T, head previousBuild) string {
 		t.Fatalf("task-heading-box-atx source is %q, want the captured heading-box bytes", bytes)
 	}
 	return string(bytes)
+}
+
+// seedUncountedTaskProgress stores markdown as a new version of artifact through process's fixture
+// hook, which counts nothing (docs.SeedUncounted), and answers the version's number. The version's
+// insert owes its issue the count at its commit and notifies docs.TaskProgressOwedChannel.
+func seedUncountedTaskProgress(t *testing.T, process *dispatchProcess, artifact, markdown string) int {
+	t.Helper()
+	body := process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/_test/stored-version",
+		jsonBody(t, map[string]any{"markdown": markdown, "task_progress": "uncounted"}), http.StatusOK)
+	var seeded struct {
+		Version model.Version `json:"version"`
+	}
+	if err := json.Unmarshal(body, &seeded); err != nil {
+		t.Fatalf("decode the fixture hook: %v: %s", err, body)
+	}
+	return seeded.Version.Number
 }
 
 // taskProgressActor reads identity, not completion. A successful /healthz must name the stamped
@@ -378,4 +443,38 @@ func taskProgressState(t *testing.T, process *dispatchProcess) docs.TaskProgress
 	var state docs.TaskProgressWorkerState
 	getJSON(t, process, taskProgressWorkerPath, &state)
 	return state
+}
+
+func taskProgressControl(t *testing.T, process *dispatchProcess, method string) docs.TaskProgressWorkerState {
+	t.Helper()
+	body := process.call(t, method, taskProgressWorkerPath+"/pause", "", http.StatusOK)
+	var state docs.TaskProgressWorkerState
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode %s task progress pause: %v: %s", method, err, body)
+	}
+	return state
+}
+
+func awaitTaskProgressOwed(t *testing.T, process *dispatchProcess, after int) docs.TaskProgressWorkerState {
+	t.Helper()
+	state := testwait.Until(t, "the head to complete a woken reconciliation round", func() (docs.TaskProgressWorkerState, bool) {
+		state := taskProgressState(t, process)
+		return state, state.Rounds > after
+	})
+	if state.LastRound == nil || state.LastRound.Cause != docs.TaskProgressOwed || state.LastRound.DriftLeft {
+		t.Fatalf("after round %d the worker completed %+v, require the owed cause and no remaining drift", after, state)
+	}
+	return state
+}
+
+// requireTaskProgressOwed fails unless task_progress_owed holds the issue key exactly when owed.
+func requireTaskProgressOwed(t *testing.T, database *store.Store, key string, owed bool) {
+	t.Helper()
+	var holds bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select exists(select 1 from task_progress_owed where issue_key = $1)`, key).Scan(&holds); err != nil {
+		t.Fatalf("read whether %s is owed its task count: %v", key, err)
+	}
+	if holds != owed {
+		t.Fatalf("task_progress_owed holds %s: %t, want %t", key, holds, owed)
+	}
 }
