@@ -157,6 +157,9 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				return native.InheritedReadAnswer{}, fmt.Errorf("publish the frame of %d on %s: %w", msg.Sequence, live, err)
 			}
 			last = msg.Sequence
+			if gaps[msg.Sequence] || items[msg.Sequence] {
+				s.countReadMiss(ReadMissMailbox, ReadMissTold)
+			}
 			s.hooks.framePublished(ctx, queued, msg.Sequence)
 		}
 		if refused != nil {

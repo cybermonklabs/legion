@@ -261,16 +261,21 @@ type predecessor struct {
 	links    *mailboxChain
 }
 
+// predecessorOf is the walk of row's predecessor from the successor's stored progress through it.
+// Its predecessor check counts no gap as told: the inherited read counts each gap it tells the
+// successor, on a copy's frame or as an item, and none it judges is not the successor's.
 func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
 	progress, err := s.readProgress(ctx, in.conn, in.sid, in.cid, row.Predecessor, in.identity)
 	if err != nil {
 		return nil, err
 	}
+	links := newMailboxChain(in.identity, progress.value.Progress, false)
+	links.tellsLater = true
 	return &predecessor{
 		row:      row,
 		progress: progress,
 		floors:   &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn},
-		links:    newMailboxChain(in.identity, progress.value.Progress, false),
+		links:    links,
 	}, nil
 }
 

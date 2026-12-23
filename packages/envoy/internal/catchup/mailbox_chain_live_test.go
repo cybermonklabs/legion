@@ -921,7 +921,7 @@ func TestARolePredecessorIsExplainedByTheSweepWatermark(t *testing.T) {
 // clock answers 80 hours ahead, so each time a copy names, near its predecessor's storing, is past
 // its expiry at the read and R1's chain rule tells its gap.
 func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.T) {
-	runs := []string{"for", "not_for", "then_for", "not_ours", "past_end", "past_end_zero", "past_end_acked", "live", "below_progress", "at_floor", "between", "between_for"}
+	runs := []string{"for", "not_for", "then_for", "not_ours", "past_end", "past_end_zero", "past_end_acked", "live", "below_progress", "at_floor", "between", "between_for", "marker_for", "marker_not_for"}
 	successors := make([]string, len(runs))
 	for i, run := range runs {
 		successors[i] = "ses_gap_" + run + "_successor"
@@ -1025,7 +1025,9 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
 	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
 	// context's floor; F's missing copy is named at exactly the end plus J and S. C1 and C2 alone
-	// get items.
+	// get items, and envoy_catchup_read_misses_total{reader="mailbox",outcome="told"} counts their
+	// two gaps alone, at the read that tells them: the tail check counts none, nor the gaps of G and
+	// F, which are not N's.
 	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
 		lr := base.on(t)
 		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
@@ -1044,12 +1046,42 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 		naming(lr, p, low, other, fMissing, end.Add(js).UnixMilli())
 		lr.remove(c1Missing, gMissing, c2Missing, fMissing)
 		lr.r.writer.Position(p, high, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: floor})
+		before := mailboxMisses(t, lr.a.service)
 		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
 		answer, frames := lc.c.inherit("", nil)
 		requireInherited(t, answer, frames, c1, c2)
 		requireItem(t, frames[0], p, low, c1)
 		requireItem(t, frames[1], p, low, c2)
+		requireMisses(t, "the tail check and the inherited read of gaps that are not the successor's", lr.a.service, before, linkMisses{told: 2})
 	})
+	// A gap told before a term marker M waits for P's next copy C, which names M: where C is for N
+	// the gap rides on C's frame, and where it is not the item goes in C's place.
+	for _, c := range []struct {
+		name, run, origin string
+	}{
+		{"a_marker_then_a_copy_for_the_successor", "marker_for", ""},
+		{"a_marker_then_a_copy_not_for_the_successor", "marker_not_for", other},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc, p := register(lr, c.run, catchup.PredecessorGone, time.Now().Add(time.Hour))
+			mailbox := newContext()
+			first := lr.linkCopy(p, mailbox, nil)
+			removed := lr.linkCopy(p, mailbox, lr.r.named(first))
+			marker := lr.r.writer.TermMarker(p, mailbox, *lr.r.named(removed))
+			told := naming(lr, p, mailbox, c.origin, marker, lr.r.named(marker).UnixMs)
+			lr.remove(removed)
+			before := mailboxMisses(t, lr.a.service)
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, first, told)
+			if c.origin != "" {
+				requireItem(t, frames[1], p, mailbox, told)
+			} else if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{told}) {
+				t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d, the copy after the marker %d", carried, told, marker)
+			}
+			requireMisses(t, "the inherited read of a gap before a marker", lr.a.service, before, linkMisses{told: 1})
+		})
+	}
 	// Run 3: the link ended 10 minutes ago. F′, a copy of P's stored past the end, names its removed
 	// predecessor B′ at a time before the end, as fan-out names a copy stored before it; at time 0;
 	// or 1 millisecond before the end plus J and S, as it may name a copy stored just before the

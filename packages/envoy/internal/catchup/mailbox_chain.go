@@ -34,6 +34,10 @@ type mailboxChain struct {
 	replaced bool
 	first    uint64
 	last     map[string]uint64
+	// tellsLater says the read counts mailbox told itself, for each gap it tells the successor, as
+	// the inherited read does, which tells only the gaps that are the successor's (successorsGap):
+	// settleLink counts none of its gaps.
+	tellsLater bool
 }
 
 func newMailboxChain(identity string, start uint64, replaced bool) *mailboxChain {
@@ -132,9 +136,9 @@ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxCha
 // settleLink delivers record, which names link, once a re-read at the leader that reached the
 // record has returned every record of its subject after the last delivered one: a predecessor
 // above that one is missing at the leader, and record is delivered only where a rule explains it
-// (explainMissing). It reports whether a retention gap comes before record, counted mailbox told:
-// none for a missing predecessor before the first record a read after stream_replaced returned,
-// which that gap covers.
+// (explainMissing). It reports whether a retention gap comes before record, counted mailbox told
+// unless c.tellsLater: none for a missing predecessor before the first record a read after
+// stream_replaced returned, which that gap covers.
 func (s *Service) settleLink(ctx context.Context, conn *bus.Client, c *mailboxChain, record bus.SubjectMessage, link mailboxLink) (bool, error) {
 	gap := false
 	if link.seq > c.lastOn(record.Subject) {
@@ -144,7 +148,7 @@ func (s *Service) settleLink(ctx context.Context, conn *bus.Client, c *mailboxCh
 		}
 		gap = expired && !(c.replaced && link.seq < c.first)
 	}
-	if gap {
+	if gap && !c.tellsLater {
 		s.countReadMiss(ReadMissMailbox, ReadMissTold)
 	}
 	c.last[record.Subject] = record.Sequence
