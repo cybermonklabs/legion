@@ -294,10 +294,13 @@ Older consumers ignore the field; older listeners send none and drop the extra A
 The optional `verification_updates` object maps each verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
 Every completed copy joins this ordering, with `unmarked: true` for an unmarked copy, even when a legacy record has neither a GitHub observation time nor a recorder stamp.
 For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
+Within one record, a dated copy of the same run replaces an undated copy at the same generation.
 The window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes.
 Recorder time breaks ties, followed by a preference for a non-pass.
 For this ordering, `success`, `neutral` and `skipped` all count as passes because the window's review-mode rule accepts each of them.
 A marked run with only undated copies has no usable conclusion for this read.
+The pinned check cannot use an undated pass, whether its copy is marked or unmarked.
+This does not change the ordinary CI groups.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
 Replaying an unchanged older unmarked result without an update stamp does not add a stamp or restart settlement.
 None of these fields changes the CI snapshot or groups.

@@ -257,8 +257,12 @@ func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	}
 	runs := make([]mergewindow.CheckRun, len(refs))
 	for k, ref := range refs {
-		class := cievidence.Conclusion(ref.Conclusion).Class()
-		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: ref.Conclusion, App: int64(ref.AppID),
+		conclusion := ref.Conclusion
+		if ref.Name == checknames.DispatchVerificationCheck {
+			conclusion = s.VerificationUpdates[ref.ID].PinnedConclusion(conclusion)
+		}
+		class := cievidence.Conclusion(conclusion).Class()
+		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: conclusion, App: int64(ref.AppID),
 			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled}
 	}
 	return runs
@@ -319,7 +323,7 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		}
 		k := source{ref.ID, order.Repo}
 		prior, found := records[k]
-		if !found || cmp.Or(order.CompareRecordGeneration(prior.Order), order.Compare(prior.Order, ref.Conclusion, prior.Run.Conclusion)) > 0 {
+		if !found || order.CompareInRecord(prior.Order, ref.Conclusion, prior.Run.Conclusion) > 0 {
 			records[k] = cistore.VerificationResult{Run: ref, Order: order}
 		}
 	}

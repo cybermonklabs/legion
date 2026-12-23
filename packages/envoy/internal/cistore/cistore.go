@@ -2703,13 +2703,20 @@ func MergeStates(states ...State) State {
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
 	byApp := map[string]map[string]AppRun{}
 	const verification = checknames.DispatchVerificationCheck
-	// Generations compare observations of the same run in the same record. After a
-	// record expires, a newer run ID from the recreated key still takes precedence.
+	// Compare versions of the same run in each physical record before comparing records.
+	// After expiry a newer run ID from the recreated key still takes precedence.
 	type source struct {
 		key string
 		id  checkRunID
 	}
-	var generations map[source]uint64
+	type recordResult struct {
+		order      VerificationUpdate
+		conclusion string
+	}
+	orderOf := func(generation uint64, run AppRun) VerificationUpdate {
+		return VerificationUpdate{Generation: generation, ObservedAt: run.ObservedAt, UpdatedAt: run.VerificationUpdatedAt}
+	}
+	var current map[source]recordResult
 	if len(states) > 1 {
 		for _, st := range states {
 			var key string
@@ -2717,14 +2724,17 @@ func MergeStates(states ...State) State {
 				if !verificationOrderApplies(run) {
 					return
 				}
-				if generations == nil {
-					generations = make(map[source]uint64)
+				if current == nil {
+					current = make(map[source]recordResult)
 				}
 				if key == "" {
 					key = Key(st.Owner, st.Repo, st.Number, st.SHA)
 				}
 				ref := source{key, run.CheckRunID}
-				generations[ref] = max(generations[ref], st.Generation)
+				next := orderOf(st.Generation, run)
+				if prior, found := current[ref]; !found || next.CompareInRecord(prior.order, run.Conclusion, prior.conclusion) > 0 {
+					current[ref] = recordResult{next, run.Conclusion}
+				}
 			}
 			keep(st.Checks[verification].appRun())
 			for _, run := range st.ChecksByApp[verification] {
@@ -2743,19 +2753,19 @@ func MergeStates(states ...State) State {
 	}
 	for _, st := range states {
 		var key string
-		olderVerification := func(id checkRunID) bool {
-			if len(generations) == 0 {
+		olderVerification := func(run AppRun) bool {
+			if len(current) == 0 || !verificationOrderApplies(run) {
 				return false
 			}
 			if key == "" {
 				key = Key(st.Owner, st.Repo, st.Number, st.SHA)
 			}
-			current := VerificationUpdate{Generation: generations[source{key, id}]}
-			return (VerificationUpdate{Generation: st.Generation}).CompareRecordGeneration(current) < 0
+			held, found := current[source{key, run.CheckRunID}]
+			return found && orderOf(st.Generation, run).CompareInRecord(held.order, run.Conclusion, held.conclusion) < 0
 		}
 		for name, check := range st.Checks {
 			if name == verification {
-				if verificationOrderApplies(check.appRun()) && olderVerification(check.CheckRunID) {
+				if olderVerification(check.appRun()) {
 					continue
 				}
 				noteDated(check.appRun())
@@ -2778,7 +2788,7 @@ func MergeStates(states ...State) State {
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
 				if name == verification {
-					if verificationOrderApplies(run) && olderVerification(run.CheckRunID) {
+					if olderVerification(run) {
 						continue
 					}
 					noteDated(run)
@@ -2932,6 +2942,10 @@ func verificationTimeRank(at time.Time, conclusion string) int {
 // and an undated non-pass keeps the check from passing. Recorder time breaks ties.
 func compareVerificationResults(observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
 	at, heldAt := verificationResultTime(observed), verificationResultTime(heldObserved)
+	return compareVerificationResultsAt(at, heldAt, observed, updated, conclusion, heldObserved, heldUpdated, heldConclusion)
+}
+
+func compareVerificationResultsAt(at, heldAt time.Time, observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
 	return cmp.Or(
 		cmp.Compare(verificationTimeRank(at, conclusion), verificationTimeRank(heldAt, heldConclusion)),
 		at.Compare(heldAt),

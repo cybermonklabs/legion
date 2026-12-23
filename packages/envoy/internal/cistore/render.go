@@ -186,10 +186,27 @@ func (u VerificationUpdate) ReadConclusion(conclusion string, hasDatedCopy bool)
 	return conclusion
 }
 
-// CompareRecordGeneration compares generations only within one physical record.
-// Its result is used to choose each record's current observation, not to order records.
-func (u VerificationUpdate) CompareRecordGeneration(v VerificationUpdate) int {
-	return cmp.Compare(u.Generation, v.Generation)
+// CompareInRecord orders copies of the same run from the same physical record. At the same
+// generation a usable GitHub time replaces a missing one, as the recorder accepts the update.
+// Across records use Compare instead; their generations have no common meaning.
+func (u VerificationUpdate) CompareInRecord(v VerificationUpdate, conclusion, heldConclusion string) int {
+	if order := cmp.Compare(u.Generation, v.Generation); order != 0 {
+		return order
+	}
+	at, heldAt := verificationResultTime(u.ObservedAt), verificationResultTime(v.ObservedAt)
+	if order := boolOrder(!at.IsZero(), !heldAt.IsZero()); order != 0 {
+		return order
+	}
+	return compareVerificationResultsAt(at, heldAt, u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
+}
+
+// PinnedConclusion removes an undated pass even if the run was recorded without a mark.
+// The ordinary CI groups and the raw conclusion are not changed.
+func (u VerificationUpdate) PinnedConclusion(conclusion string) string {
+	if u.Repo != "" && !u.Dated() && verificationMayPass(conclusion) {
+		return ""
+	}
+	return conclusion
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
