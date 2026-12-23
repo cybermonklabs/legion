@@ -317,6 +317,31 @@ func wtobV3TestWB75(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB75Answer))
 	}
+	// W's stand-in got 11 runes, 2 tokens; B's the same text in two parts joined by a line feed, 12
+	// runes, 3 tokens. Each side's count is held to its own text.
+	counted := func(in int64, extra map[string]any) map[string]any {
+		out := map[string]any{"input_tokens": wtobFxNum(in)}
+		maps.Copy(out, extra)
+		return out
+	}
+	texts := identifierWToBFixture{ModelTexts: &[2][]string{{"abcdefghijk"}, {"abcdefghij\nk"}}}
+	stood := define(posts, http.MethodPost, call(counted(2, nil)), call(counted(3, timed(0, 40))), texts)
+	wtobFxExpect(t, "each side's count of its own stand-in text", true, wtobFxAnswers(compareWToB, stood, wtobWB75Answer))
+	wtobFxExpect(t, "the counts with no stand-in text read", false, wtobFxAnswers(compareWToB,
+		define(posts, http.MethodPost, call(counted(2, nil)), call(counted(3, timed(0, 40))), identifierWToBFixture{}), wtobWB75Answer))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"B's count of W's text": {define(posts, http.MethodPost, call(counted(2, nil)), call(counted(2, timed(0, 40))), texts),
+			"B's model call 0 counts input_tokens 2, where its stand-in counts 3 of the text it got"},
+		"W's count of B's text": {define(posts, http.MethodPost, call(counted(3, nil)), call(counted(3, timed(0, 40))), texts),
+			"W's model call 0 counts input_tokens 3, where its stand-in counts 2 of the text it got"},
+		"a call its stand-in got no text for": {define(posts, http.MethodPost, call(counted(2, nil)), call(counted(3, timed(0, 40))),
+			identifierWToBFixture{ModelTexts: &[2][]string{{"abcdefghijk"}, {}}}), "B's 1 model calls are not the 0 requests its stand-in got"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB75Answer))
+	}
 }
 
 // wtobV3TestWB73 holds B's claimed_at and holder_epoch to B's record of the answer's role: a lapsed
