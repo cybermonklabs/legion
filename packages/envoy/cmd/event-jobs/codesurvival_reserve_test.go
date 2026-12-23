@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// reserveStandIn is a GitHub that answers each read with the next of its rate limit headers, a
-// clock that a wait moves forward, and a sleeper that records each wait.
 type reserveStandIn struct {
 	t      *testing.T
 	server *httptest.Server
@@ -29,7 +27,6 @@ type reserveStandIn struct {
 
 var reserveT0 = time.Date(2026, 12, 22, 7, 0, 0, 0, time.UTC)
 
-// resetIn is an X-RateLimit-Reset d after reserveT0.
 func resetIn(d time.Duration) string { return strconv.FormatInt(reserveT0.Add(d).Unix(), 10) }
 
 func newReserveStandIn(t *testing.T, reserve int, answers ...map[string]string) *reserveStandIn {
@@ -67,7 +64,6 @@ func newReserveStandIn(t *testing.T, reserve int, answers ...map[string]string) 
 	return s
 }
 
-// read reads once and answers the waits the read made.
 func (s *reserveStandIn) read() []time.Duration {
 	s.t.Helper()
 	s.mu.Lock()
@@ -120,11 +116,12 @@ func TestGitHubClientWaitsForTheResetUnderTheReserve(t *testing.T) {
 // waits, at no call left; an answer without the headers changes nothing, so the count before it
 // holds; a reset over an hour ahead is waited on for an hour; and a reset already past waits not.
 func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		reserve   int
 		answers   []map[string]string
-		wantWaits []time.Duration // the second read's, then the third's
+		wantWaits []time.Duration
 	}{
 		{"at the reserve", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "5000", "X-RateLimit-Reset": resetIn(10 * time.Minute)}}, nil},
@@ -143,6 +140,7 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": resetIn(-time.Minute)}}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			s := newReserveStandIn(t, row.reserve, row.answers...)
 			var waits []time.Duration
 			for range 3 {
@@ -158,6 +156,7 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 // TestGitHubClientReserveWaitEndsWithTheContext: a wait under the reserve ends when the read's
 // context does, and the read fails sending nothing.
 func TestGitHubClientReserveWaitEndsWithTheContext(t *testing.T) {
+	t.Parallel()
 	s := newReserveStandIn(t, 5000, map[string]string{"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": resetIn(30 * time.Minute)})
 	s.read()
 	s.client.reserve.sleep = sleepOrDone
@@ -209,6 +208,7 @@ func TestRateReserveKeepsItsCountThroughAnAnswerWithoutIt(t *testing.T) {
 // would be; the wait runs between the two requests. Control: over the reserve, the redirected
 // request goes at once.
 func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		remaining string
 		want      []string
@@ -217,6 +217,7 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 		{"5000", []string{"GET /start", "GET /moved"}},
 	} {
 		t.Run(row.remaining, func(t *testing.T) {
+			t.Parallel()
 			var mu sync.Mutex
 			var events []string
 			clock := reserveT0

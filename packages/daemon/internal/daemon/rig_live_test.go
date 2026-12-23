@@ -297,8 +297,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// from the working directory.
 		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
 		// proof: a comment's mention kept for a role's first holder waits behind the issue's
-		// earlier events until the outbox has published them (mentionCopyHolder in
-		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
+		// earlier events until the outbox has published them (relayIntentLane in
+		// internal/dispatch/outbox), so an outbox that cannot publish would hold it for good.
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}

@@ -18,7 +18,7 @@ import (
 // scratchTemplate is the database one boot of this process's Dispatch binary migrated, which every
 // scratch Dispatch of that binary takes a file copy of (scratchDispatchClone), because a boot on an
 // empty database runs Dispatch's newest migration baseline and then each migration file the
-// baseline does not name before it serves, but for three optional index migrations, which
+// baseline does not name before it serves, but for six optional index migrations, which
 // Store.MigrateForServing leaves and Store.MigrateDeferredIndexes builds once it serves.
 var scratchTemplate scratchDispatchTemplate
 

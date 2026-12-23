@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -16,9 +17,23 @@ import (
 // global delivery reads read theirs (parseDeliveryWindow).
 type projectDeliveryQuery struct {
 	// From is the window's start, RFC3339; absent it is seven days before To.
-	From string `query:"from"`
+	From *string `query:"from"`
 	// To is the window's end, RFC3339, exclusive; absent it is now.
-	To string `query:"to"`
+	To *string `query:"to"`
+}
+
+// window is the query as parseDeliveryWindow reads a window: each bound the request gave, under
+// its key, so a bound it gave empty is refused, as the global delivery reads refuse it, and not
+// read as absent.
+func (query projectDeliveryQuery) window() url.Values {
+	window := url.Values{}
+	if query.From != nil {
+		window.Set("from", *query.From)
+	}
+	if query.To != nil {
+		window.Set("to", *query.To)
+	}
+	return window
 }
 
 // projectDeliveryResponse is GET /api/v2/projects/{key}/delivery: the project's Delivery tab, each
@@ -49,7 +64,7 @@ func (s *server) getProjectDelivery(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	from, to, err := parseDeliveryWindow(r.URL.Query())
+	from, to, err := parseDeliveryWindow(v2Query[projectDeliveryQuery](r).window())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return

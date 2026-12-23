@@ -100,7 +100,8 @@ import (
 //     first request ended: the single-session send, the broadcast, an issue message and a comment,
 //     whose mentions deliver it. Their first answer shows deliveries the repeat must report as they
 //     stand now. A delivery a dead process owed is made once whether anyone asks again or not: the
-//     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
+//     outbox's relay sends the intent its write committed, or the one its adoption gives an
+//     attempt an older build left, and a repeat only reads it sooner.
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
 //   - A Define keeps its definition's id in its recovery point, bound in the transaction that
@@ -305,10 +306,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of

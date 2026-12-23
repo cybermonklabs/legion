@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# The real exchanges require a cluster issuer and a bound token from each launched pod.
-# Run on amd64 with Docker, Go, Git, kubectl, curl, jq, Bun, openssl, zstd and the head worker image.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -25,10 +23,6 @@ for tool in docker go git kubectl curl jq bun openssl zstd tar; do
 done
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
-# The negative control's Dispatch: the parent of the commit that added DISPATCH_ISSUE_CREATE_SCOPE
-# (git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch), the last build before the
-# setting, whose broker-token reads, proof origins and routes this daemon calls are those the
-# candidate's are.
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267
 project=ICPROBE
 person=kind-proof-operator@example.com
@@ -55,7 +49,6 @@ cleanup() {
   if docker inspect "$pg" >/dev/null 2>&1; then
     docker rm -f -v "$pg" >/dev/null || status=1
   fi
-  # The kind volume and Go module cache contain root-owned or read-only entries.
   if docker run --rm --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
@@ -68,10 +61,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Static binaries run in the worker image's broker pod and driver container.
-# The candidate Dispatch builds from this checkout; the production control builds from the archive.
-# Both use -tags testhooks for DISPATCH_IDENTITY_HEADER_TRUSTED, which lets the driver's
-# person calls prepare and inspect issues without an agent credential.
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||
   fail 'the broker did not build'
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
@@ -112,9 +101,6 @@ kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 
-# The run's PostgreSQL, on the kind network so the broker's pod reaches it: the daemon's store, each
-# arm's Dispatch and the broker's own database. Its password is the run's own and reaches each
-# reader through a file only this user reads.
 (
   umask 077
   printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" >"$work/pg.env"
@@ -202,7 +188,6 @@ if [ "$scope" = false ]; then
   done
   grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"
 fi
-# The proof went through the real broker: the daemon registered roles' sessions there.
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"

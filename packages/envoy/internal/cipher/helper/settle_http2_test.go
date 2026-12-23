@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/settle_http2_test.go
 //go:build linux
 
 package helper
@@ -13,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These two rows hold the paths of requestReach.settle that no HTTP/1 row reaches. Over HTTP/1
-// the client's round trip waits for its write loop before it returns an error, so WroteRequest has
-// fired and `sent` decides the outcome; and Go's HTTP/1 server reads a request body before it
-// answers, so it never answers a body that does not end. These need HTTP/2, where the round trip
-// can return for an ended context while the write of the request body is still going, and where
-// the server can answer before it reads the body. Each points the Broker at an HTTP/2 stand-in
-// whose handler holds a request whose body is still being written (a never-closed pipe,
-// ContentLength -1), so WroteRequest never fires.
-
 // neverEndingBody replaces each request's body with a pipe that writes an opening and is never
 // closed, with ContentLength -1, so the transport's write of the request body never ends:
 // WroteRequest cannot fire, and the only trace facts left are GotConn and, where the server
@@ -31,7 +21,7 @@ type neverEndingBody struct{ base http.RoundTripper }
 func (t neverEndingBody) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	pr, pw := io.Pipe()
-	go func() { _, _ = pw.Write([]byte(`{"runtime_id":"box-1"`)) }() // an opening, never closed
+	go func() { _, _ = pw.Write([]byte(`{"runtime_id":"box-1"`)) }()
 	clone.Body = pr
 	clone.ContentLength = -1
 	clone.GetBody = nil
@@ -84,19 +74,15 @@ func wantHTTP2(t *testing.T, proto <-chan string) {
 func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
-	r.login(t) // log in against the ordinary fake first, then point the Broker at the stand-in
+	r.login(t)
 
 	proto := pointBrokerAtHTTP2(t, r, func(w http.ResponseWriter, req *http.Request) {
-		// Read the body — which never ends — until the client's bound cancels the request and
-		// resets the stream; never answer.
 		_, _ = io.Copy(io.Discard, req.Body)
 	})
 
 	const what = "enroll whose body is still being written at the bound"
 	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	armBrokerCall(t, r.clock, replies, what)
-	// The stand-in has the request, so the transport holds a connection for it when the bound
-	// ends it.
 	wantHTTP2(t, proto)
 	r.clock.Advance(DefaultBrokerCallBound)
 	wantSettled(t, what, replyOf(t, replies, what), CodeEnrollUnknown)
@@ -117,7 +103,6 @@ func TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown(t *testing.T) 
 	r.login(t)
 
 	proto := pointBrokerAtHTTP2(t, r, func(w http.ResponseWriter, req *http.Request) {
-		// Answer at once, without reading the body, with a body that will not decode.
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("{"))
 	})
