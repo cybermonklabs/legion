@@ -31,12 +31,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// relayHeaderWithheld is "true" on an edge relay socket's done answer for a frame it withheld
-// from its session (relaySocket.withhold): the relay acknowledges the frame and sends it no
-// receipt, since the session never received it (settleOwedReceipt). The answer stays the word
-// done, which a relay of an earlier release acknowledges as it always has; a relay socket of an
-// earlier release sets no header, so during a roll a frame such a socket withholds still sends
-// its receipt. It is a header of the answer, not of a relay frame (bus.RelayFrameHeader).
+// relayHeaderWithheld marks an edge socket's answer for a frame it never sent to its session
+// (relaySocket.withhold). Its done owes no delivery receipt, and neither its done nor its nak
+// decides first handling. The header belongs to the answer, not to the relayed frame.
 const relayHeaderWithheld = "Envoy-Relay-Withheld"
 
 const (
@@ -3583,6 +3580,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	withheld := (reply == relayReplyNak || reply == relayReplyDone) && msg.Header.Get(relayHeaderWithheld) == "true"
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -3607,7 +3605,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	frame := m.frames[awaited]
 	if frame == nil {
-		if !isClass && !isSummary {
+		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
 				m.settleProofLocked(sessionID, proofToken)
 			}
@@ -3655,7 +3653,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	if frame.proofReply != "" {
+	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
@@ -3687,7 +3685,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		// done for the frame's notice, which stands for a message the session never receives;
 		// a done for the whole frame owes it, whatever notice was sent under the frame before
 		// or after (noticeReply).
-		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
 		if owesReceipt && !frame.probed {
 			// Counted here for the same reason: a stop waits for the receipt's send.
 			m.lines.Add()

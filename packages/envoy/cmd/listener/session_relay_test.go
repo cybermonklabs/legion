@@ -1238,8 +1238,11 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 		testPausedProbeStaleDoneAfterStreamReplacement(t)
 	})
 	t.Run("direct Send becomes one user turn after a minute", testDelayedDirectSendBecomesOneUserTurn)
+	t.Run("direct Send becomes one user turn after the edge withholds its first copy", func(t *testing.T) {
+		testDelayedDirectSend(t, false, true)
+	})
 	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
-		testDelayedDirectSend(t, true)
+		testDelayedDirectSend(t, true, false)
 	})
 }
 
@@ -1247,15 +1250,18 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 // unanswered frame. A Send made during that pause must not become a card merely because
 // Dispatch opened the attempt more than a minute before the relay first sent its frame.
 func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
-	testDelayedDirectSend(t, false)
+	testDelayedDirectSend(t, false, false)
 }
 
-func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool) {
 	t.Helper()
 	const sessionID = "ses_delayed_direct_send"
 	const body = "Take this as my next turn."
 	database := migratedDispatchDatabase(t)
 	relay, fake := newRelayRigUnownedOnFakeClock(t)
+	if withholdFirstCopy {
+		relay.relays.nakDelay = 20 * time.Millisecond
+	}
 	routes, tokenFile := dispatchsListener(t, relay.deps, relay.mux)
 	publication := make(chan *httptest.ResponseRecorder, 1)
 	settle := make(chan struct{})
@@ -1388,6 +1394,21 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	if frame.item.EventID != envelopeID {
 		t.Fatalf("first Send frame after the pause: envelope %s, want %s", frame.item.EventID, envelopeID)
+	}
+	if withholdFirstCopy {
+		first := frame
+		socket := relaySocket{
+			session: sessionID,
+			sockets: &relaySockets{client: relay.harness.client, logger: relay.relays.logger},
+		}
+		socket.withhold(first.msg, first.msg.Header.Get(bus.RelayHeaderSubject),
+			frameVerdict{action: frameAnswerUnknown}, nil)
+		frame = standIn.receive(t, 1)[0]
+		if frame.item.EventID != envelopeID || frame.msg.Reply == first.msg.Reply ||
+			frame.proofSubject() == "" || frame.proofSubject() != first.proofSubject() {
+			t.Fatalf("want a new transport reply for the same Send and first-handling proof; got %s on %s",
+				frame.item.EventID, frame.msg.Reply)
+		}
 	}
 	var payload struct {
 		Event struct {
