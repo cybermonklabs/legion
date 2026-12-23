@@ -10,6 +10,8 @@ A check run or completed check suite that names no pull request can update recor
 It cannot create or restore a record after expiry.
 A late run can settle a merged head again, and Dispatch keeps the new result when it reads that settlement.
 For a Dispatch verification run it has already kept, Dispatch takes the current result from the listener's records, which can correct an earlier failure for the same run.
+A copy with an older or missing GitHub observation time cannot replace a dated archive result for the same run.
+At the same GitHub instant, the live result can still correct the archived conclusion.
 The listener does not write GitHub's `status` events to its CI record, even when it publishes a CI copy.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
 Two losses past the redelivery window are therefore not repaired.

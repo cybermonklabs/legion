@@ -558,11 +558,22 @@ func TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt(t *testing.T) {
 	newer.Conclusion, newer.ObservedAt = "failure", "2026-12-01T09:28:00Z"
 	undated := older
 	undated.ObservedAt = ""
-	for i, order := range [][2]cistore.Check{{older, newer}, {newer, older}, {newer, undated}} {
+	tied := older
+	tied.ObservedAt = "2026-12-01T10:28:00+01:00"
+	for i, tc := range []struct {
+		order [2]cistore.Check
+		want  cistore.Check
+	}{
+		{[2]cistore.Check{older, newer}, newer},
+		{[2]cistore.Check{newer, older}, newer},
+		{[2]cistore.Check{newer, undated}, newer},
+		{[2]cistore.Check{newer, tied}, tied},
+		{[2]cistore.Check{tied, newer}, newer},
+	} {
 		head := sha(strconv.Itoa(i + 1))
 		storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
 		storeMarksHead(t, ctx, pool, repo, 8, head, "merged", "")
-		for j, check := range order {
+		for j, check := range tc.order {
 			number := j + 7
 			record := cistore.State{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head,
 				Checks: map[string]cistore.Check{name: check}}
@@ -570,8 +581,8 @@ func TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := keptRuns(t, ctx, pool, head)[name]; got.conclusion != newer.Conclusion || got.observedAt != newer.ObservedAt {
-			t.Errorf("after %s then %s: kept %+v, want the newer failure", order[0].ObservedAt, order[1].ObservedAt, got)
+		if got := keptRuns(t, ctx, pool, head)[name]; got.conclusion != tc.want.Conclusion || got.observedAt != tc.want.ObservedAt {
+			t.Errorf("after %+v: kept %+v, want %s at %s", tc.order, got, tc.want.Conclusion, tc.want.ObservedAt)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -77,8 +78,8 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 // back after another writer has kept the corrected result.
 //
 // The live reader has already ordered the physical records of Dispatch verification.
-// Keep its result for the newest run ID without comparing it to the archive's copy, which
-// lacks those records' identities and generations. Other checks retain the ordinary fold.
+// Keep its result for the newest run, but do not let another pull request's older copy
+// replace a newer dated archive result. Other checks keep the ordinary fold.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, records CIRecords, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -112,8 +113,17 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	}
 	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
 	const verification = checknames.DispatchVerificationCheck
-	if live := record.Checks[verification]; live.CheckRunID != 0 && live.CheckRunID >= stored.Checks[verification].CheckRunID {
-		folded.Checks[verification] = live
+	if live := record.Checks[verification]; live.CheckRunID != 0 {
+		held := stored.Checks[verification]
+		switch {
+		case live.CheckRunID > held.CheckRunID:
+			folded.Checks[verification] = live
+		case live.CheckRunID == held.CheckRunID:
+			folded.Checks[verification] = held
+			if archiveVerificationMayReplace(live.ObservedAt, held.ObservedAt) {
+				folded.Checks[verification] = live
+			}
+		}
 	}
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string
 	var ids []int64
@@ -147,6 +157,16 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	return nil
+}
+
+func archiveVerificationMayReplace(live, held string) bool {
+	heldAt, err := time.Parse(time.RFC3339, held)
+	if err != nil {
+		return true
+	}
+	liveAt, err := time.Parse(time.RFC3339, live)
+	// GitHub can correct a conclusion at the same completed_at instant.
+	return err == nil && !liveAt.Before(heldAt)
 }
 
 // MergedHeadCI is the runs ci_merged_head_runs keeps of repo at sha, read under any spelling of
