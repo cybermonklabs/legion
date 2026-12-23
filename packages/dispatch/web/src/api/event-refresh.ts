@@ -16,8 +16,10 @@ import {
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
+  projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
+  projectLabelsQuery,
   projectsQuery,
   userAgentStateQuery,
   userStateQuery,
@@ -781,6 +783,7 @@ function issueWriteTargets(
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -828,6 +831,32 @@ function issueWriteTargets(
     targets.push({ queryKey: projectsKey });
   }
   if (project !== undefined) {
+    if (moved("labels")) {
+      targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
+    } else if (moved("status") || moved("rank")) {
+      const names = payloadStrings(event, "labels");
+      targets.push({
+        exact: true,
+        queryKey: projectLabelsQuery(project).queryKey,
+        when: (data) => {
+          if (!Array.isArray(data)) return true;
+          if (data.length < 2 || names?.length === 0) return false;
+          // A status or rank change matters only when two options tie in the picker.
+          return data.some((label: unknown, index) => {
+            if (typeof label !== "string" || names?.includes(label) === false) return false;
+            const spelling = label.trim();
+            const key = spelling.toLowerCase();
+            return data.some((other: unknown, otherIndex: number) => {
+              if (otherIndex === index || typeof other !== "string") return false;
+              const otherSpelling = other.trim();
+              return (
+                otherSpelling.toLowerCase() === key || spelling.localeCompare(otherSpelling) === 0
+              );
+            });
+          });
+        },
+      });
+    }
     if (moved("status") || moved("parent") || moved("components")) {
       targets.push({ queryKey: ["components", project] }, { queryKey: ["architecture", project] });
     } else if (!created) {
@@ -1249,7 +1278,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+  if (event.type === "project.access_changed") {
+    const project = payloadString(event, "project") ?? event.project;
+    return project === undefined
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+  }
+  if (event.type === "access_group.changed") {
     return [];
   }
   if (event.type === "github_repository.invalidated") {
@@ -1306,6 +1341,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
     { exact: true, queryKey: ["issue", key] },
+    { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
@@ -1594,6 +1630,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
+        { exact: true, queryKey: ["issue", target.id, "full"] },
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

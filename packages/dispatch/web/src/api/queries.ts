@@ -14,6 +14,7 @@ import type { AdvancesListing, IssueListing } from "../features/project/issues-t
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  ApiError,
   api,
   isFinalGitHubProxyError,
   REFERENCE_TARGETS_MAX,
@@ -22,6 +23,7 @@ import {
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
+import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -119,15 +121,24 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-export const issueQuery = (key: string | undefined) =>
+export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
-    queryKey: ["issue", key],
+    queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      return api.getIssue(key, full ? undefined : { artifacts: "documents", versions: "latest" });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
+export const issueArtifactsQuery = (key: string | undefined) =>
+  queryOptions({
+    queryKey: ["artifacts", key],
+    queryFn: () => {
+      if (key === undefined) throw new Error("An artifact list needs the issue's key.");
+      return api.listArtifacts(key, { versions: "latest" });
+    },
   });
 
 export const issueCoverageQuery = (key: string) =>
@@ -302,6 +313,26 @@ export const projectsQuery = () =>
     queryFn: () => api.listProjects(),
   });
 
+export const projectAccessQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-access", project],
+    queryFn: () => api.getProjectAccess(project),
+  });
+
+export const membersQuery = (limit: number, offset = 0) =>
+  queryOptions({
+    queryKey: ["members", limit, offset],
+    queryFn: () => api.listMembers({ limit, offset }),
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
+  });
+
+export const meQuery = () =>
+  queryOptions({
+    queryKey: ["me"],
+    queryFn: () => api.getMe(),
+  });
+
 export const newIssueSettingsQuery = () =>
   queryOptions({
     queryKey: ["new-issue-settings"],
@@ -356,6 +387,12 @@ export const projectDefaultAssigneesQuery = () =>
   queryOptions({
     queryKey: ["project-default-assignees"],
     queryFn: () => api.listProjectDefaultAssignees(),
+  });
+
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
   });
 
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [

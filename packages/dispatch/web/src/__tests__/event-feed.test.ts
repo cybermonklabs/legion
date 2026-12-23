@@ -2083,8 +2083,15 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+test("a project access change refreshes only that project's access panel", () => {
+  const queryClient = new QueryClient();
+  const changed = ["project-access", "PROJ"];
+  const unchanged = ["project-access", "OTHER"];
+  queryClient.setQueryData(changed, { owner: "previous@example.com" });
+  queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
+  expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {

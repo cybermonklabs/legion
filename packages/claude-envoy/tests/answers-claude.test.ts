@@ -13,10 +13,11 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
+import { printToExit } from "./claude-print"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { buildPlugin } from "./plugin-build"
 import {
@@ -38,6 +39,7 @@ import {
   referenceRoutes,
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
+import { collected } from "./row-deadline"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
 function legionBridge(): string | undefined {
@@ -362,28 +364,11 @@ const CLAUDE_FLAGS = [
   "bypassPermissions",
 ]
 
-async function print(
+function print(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
 ): Promise<void> {
-  const run = Bun.spawn([binary(), ...CLAUDE_FLAGS, "-p", "--output-format", "json", ...args], {
-    cwd: setup.work,
-    env: setup.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: WAIT_MS,
-  })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-  ])
-  if (exitCode !== 0) {
-    throw new Error(
-      `claude ${args.join(" ")} exited ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
-    )
-  }
+  return printToExit([binary(), ...CLAUDE_FLAGS], setup, args)
 }
 
 function streamSession(
@@ -425,7 +410,6 @@ function streamSession(
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      timeout: WAIT_MS,
     },
   )
   cleanup.push(async () => {
@@ -462,8 +446,8 @@ function streamSession(
       }
     }
   })()
-  const stderr = new Response(run.stderr).text()
-  const output = async () => `stdout:\n${lines.join("\n")}\nstderr: ${await stderr}`
+  const stderr = collected(run.stderr)
+  const output = () => `stdout:\n${lines.join("\n")}\nstderr: ${stderr.text()}`
   const idle = async () => {
     if (!bridge) throw new Error("idle reads the bridge's agent_start/agent_end frames")
     await until("the bridge's current turn to end", () => {
@@ -501,33 +485,51 @@ function streamSession(
           if (ownResult() !== undefined) settle()
         }
       })
-      const outcome = await Promise.race([
-        done.then(() => "done" as const),
-        run.exited.then(() => "exited" as const),
-      ])
+      let outcome: "done" | "exited"
+      try {
+        outcome = await settled(
+          `Claude's turn for ${JSON.stringify(text)}`,
+          Promise.race([
+            done.then(() => "done" as const),
+            run.exited.then(() => "exited" as const),
+          ]),
+        )
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output()}`, {
+          cause: error,
+        })
+      }
       if (outcome !== "done" && ownResult() === undefined) {
         throw new Error(
-          `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${await output()}`,
+          `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${output()}`,
         )
       }
       if (bridge ? ownResult()?.["error"] !== undefined : ownResult()?.["is_error"] !== false) {
-        throw new Error(`the turn for ${JSON.stringify(text)} failed\n${await output()}`)
+        throw new Error(`the turn for ${JSON.stringify(text)} failed\n${output()}`)
       }
     },
     async end() {
       run.stdin.end()
-      const exitCode = await run.exited
-      await reading
+      let exitCode: number
+      let err: string
+      try {
+        exitCode = await settled("claude's exit after its input ended", run.exited)
+        ;[, err] = await settled("claude stdout and stderr", Promise.all([reading, stderr.ended]))
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output()}`, {
+          cause: error,
+        })
+      }
       if (
         bridge &&
         !bridgeBusy &&
         exitCode === 143 &&
-        (await stderr).includes(
+        err.includes(
           "Claude Code is still running 3s after its input ended: sending SIGTERM to Claude Code",
         )
       )
         return
-      if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${await output()}`)
+      if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${output()}`)
     },
   }
 }
@@ -536,6 +538,7 @@ function streamSession(
 test.skipIf(skipped)(
   "startup: the first Messages request of `claude -p` carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 2)
     const setup = await setUp()
     const items = [answer("ask-1", "STARTUP-ANSWER: take the second way.", 5)]
     setup.standin.list = items
@@ -555,6 +558,7 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "resume: `claude -p --resume <id>` carries the list as it reads at the resume",
   async () => {
+    useRowGuard(WAIT_MS * 3)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the resume.", 30)
     setup.standin.list = [first]
@@ -599,6 +603,7 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "subagent: the subagent's first Messages request carries the list, read for the parent's session",
   async () => {
+    useRowGuard(WAIT_MS * 2)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the subagent.", 30)
     setup.standin.list = [first]

@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { IDEMPOTENCY_LEASE_MS } from "@legion/contracts/dispatch-api-limits";
 
 import { FIRST_BACKOFF_MS, KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
 import { setLiveSessions } from "./agents";
@@ -512,6 +513,43 @@ async function definitions(askId: string): Promise<Fields[]> {
     .map((line) => JSON.parse(line) as Fields);
 }
 
+async function lapseDefinitionLease(
+  login: string,
+  key: string,
+  definitionId: string,
+  timeline: Timeline
+): Promise<void> {
+  const identity = `login = ${sqlLiteral(login)} and idempotency_key = ${sqlLiteral(key)}`;
+  const row = JSON.parse(
+    await sql(`select coalesce((select json_build_object(
+      'method', method, 'path', path, 'status', status, 'committedAt', committed_at,
+      'leasedAt', leased_at, 'definitionId', recovery->>'definition_id')
+      from request_keys where ${identity}), 'null'::json)`)
+  ) as Fields | null;
+  timeline.add("definition-key-before-lease-lapse", { key, login, row });
+  expect(
+    row,
+    `(g) Define key ${key} held a committed definition but no answer after SIGKILL`
+  ).toEqual({
+    committedAt: expect.any(String),
+    definitionId,
+    leasedAt: expect.any(String),
+    method: "POST",
+    path: DEFINITIONS_PATH,
+    status: null,
+  });
+  const leasedAt = await sql(`with lapsed as (
+    update request_keys
+    set leased_at = now() - make_interval(secs => ${IDEMPOTENCY_LEASE_MS / 1_000 + 1})
+    where ${identity} and method = 'POST' and path = '${DEFINITIONS_PATH}'
+      and status is null and committed_at is not null and leased_at is not null
+      and recovery->>'definition_id' = ${sqlLiteral(definitionId)}
+    returning leased_at
+  ) select leased_at from lapsed`);
+  expect(leasedAt, `(g) the pending lease for Define key ${key} was aged`).not.toBe("");
+  timeline.add("definition-key-lease-lapsed", { definitionId, key, leasedAt, login });
+}
+
 function rulesFor(letter: DefineCase, link: string): FakeModelRule[] {
   if (letter === "b" || letter === "c") {
     return [
@@ -684,7 +722,7 @@ export async function checkDefineEnds(
       ) {
         heldBeforeKill = lastFault;
         const committedBeforeKill = await definitions(seeded.askId);
-        const sent = ui.sends.filter(
+        const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH
         );
         const routed = await routedDefines();
@@ -692,9 +730,9 @@ export async function checkDefineEnds(
           committedBeforeKill,
           "(g) A committed the definition before it was killed"
         ).toHaveLength(1);
-        expect(sent.length, "(g) a Define send reached A").toBeGreaterThan(0);
+        if (firstSend?.key === undefined) throw new Error("(g) A's Define send had no key");
         expect(
-          sent[0]?.status,
+          firstSend.status,
           "(g) A has not answered the send that committed the definition"
         ).toBeUndefined();
         expect(routed.length, "(g) the proxy forwarded the Define").toBeGreaterThan(0);
@@ -707,12 +745,17 @@ export async function checkDefineEnds(
           fault: heldBeforeKill,
           routed,
         });
+        const committed = committedBeforeKill[0];
+        if (typeof committed?.person !== "string" || typeof committed.id !== "string") {
+          throw new Error("(g) the committed definition did not name its person and id");
+        }
         liveAtKill = await liveProcesses();
         await killProcess("a");
         killedAt = Date.now();
         killedAtDatabase = await sql("select now()");
         timeline.add("process-killed", { process: "a", signal: "SIGKILL" }, killedAt);
         await fault?.releaseAnswer?.();
+        await lapseDefinitionLease(committed.person, firstSend.key, committed.id, timeline);
       }
       const now = await clock.now();
       const watchUntil = Math.min(
