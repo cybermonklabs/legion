@@ -211,7 +211,9 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 // releasing WaitComplete, until the re-read installs. The test sends a record of the new bucket
 // after the held one; it is applied only once the held record's handling has run, so by then the
 // cache has seen every completion the held record caused, and the held record itself is in the
-// copy, which shows the read reached the record it waited for.
+// copy, which shows the read reached the record it waited for. Its wait for that record ends with
+// it, so past the stale bound ReadErr reports nothing (endWait, which finishWaitedRead calls on a
+// replaced or unread stream).
 func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated(t *testing.T) {
 	t.Parallel()
 	for _, found := range []struct {
@@ -228,6 +230,7 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 			t.Parallel()
 			conn, kv := bucket(t, testnats.URL(t))
 			sentinelApplied := make(chan struct{})
+			clock := newClock()
 			into := newSeen()
 			streams := &probeBesideRead{HeldStreamRead: kvwatchtest.NewHeldStreamRead(t, kv.Streams())}
 			r := startHeldRead(t, kv, heldReadSetup{
@@ -238,6 +241,7 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 					}
 				}},
 				streams: streams,
+				options: []kvwatch.Option{kvwatch.WithNow(clock.Now)},
 			})
 			if r.w.Following() {
 				t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
@@ -268,6 +272,10 @@ func TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated
 			if completed := r.into.completions(); len(completed) != 0 || r.w.Following() || len(r.timers.armed(rereadNow)) != 1 || !r.into.has("written-through") {
 				t.Fatalf("after the held record arrived: %d reads completed (%+v), Following %v, %d re-reads armed, held record applied %v; want none completed, not following, one re-read armed, the held record applied",
 					len(completed), completed, r.w.Following(), len(r.timers.armed(rereadNow)), r.into.has("written-through"))
+			}
+			clock.advance(pastTheBound)
+			if err := r.w.ReadErr(); err != nil {
+				t.Fatalf("ReadErr past the stale bound after the held record arrived = %v, want nil: the read's wait ended with it", err)
 			}
 		})
 	}

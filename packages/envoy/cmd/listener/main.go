@@ -900,9 +900,8 @@ type healthAnswer struct {
 // watch rebuild above. The role claim cache is left out (listenerCache.readsReportedApart): its
 // reads that do not complete leave the view unable to answer or its repair late, each reported
 // below. The known-session store is none of the caches (listenerDeps.known), so neither the
-// self-health monitor nor a probe acts on it. While it is not open (session.KnownSessions.Opened
-// says what a send and a publish then answer), a send by a broker token held to private projects,
-// to a session with no live entry, answers the bus-unavailable 503 instead (stoppedScopes).
+// self-health monitor nor a probe acts on it. While it is not open, session.KnownSessions.Opened
+// and stoppedScopes say what a send and a publish answer.
 //
 // The role claim view is reported too, last of all and as a 200 "degraded" naming it
 // (store.Registry.RoleViewErr): until its watcher's first scan has delivered every claim the view

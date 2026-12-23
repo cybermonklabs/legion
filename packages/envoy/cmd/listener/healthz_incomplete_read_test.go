@@ -211,7 +211,7 @@ func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 // once its scan has ended finds the stream past what the read applied, and the read then reads the
 // newest record of its keys from the stream's leader (kvwatch's completeRead) on a closed
 // connection (kvwatchtest.ClosedLeaderReads), which fails, so no read completes. Its copy keeps
-// nothing. It measures on now, keeps its waits, unfired, on waits, and is named name.
+// nothing. It measures on now and keeps its waits, unfired, on waits.
 func incompleteReadWatcher(t *testing.T, client *bus.Client, name string, now func() time.Time, waits *kvwatchtest.HeldWaits) *kvwatch.Watcher {
 	t.Helper()
 	const bucket = "healthz-incomplete-read"

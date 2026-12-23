@@ -21,7 +21,8 @@ import (
 // test pins. The others are a run whose leader reads fail and that a completed read ends
 // (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), a wait that times out on a stream
 // check that answers and a wait still under way (TestAReadsWaitForItsNewestRecordIsBoundedAndReported),
-// and a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr).
+// a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr), and a waited read that
+// finds its bucket recreated (TestAReadWaitingForItsNewestRecordCompletesNothingOnceItsBucketWasRecreated).
 
 // pastTheBound is how far a test moves the watcher's clock before it reads ReadErr: past the
 // 2-minute stale bound.
@@ -479,37 +480,6 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 				t.Fatalf("%d reads completed, want none", done)
 			}
 		})
-	}
-}
-
-// A read whose consumer delivers the record it waited for once its bucket was deleted and created
-// again completes nothing (finishWaitedRead's stream read), and its wait ends with it: until the
-// re-read it armed runs, ReadErr measures nothing from that wait.
-func TestReadErrEndsTheWaitOfAWaitedReadThatFoundItsBucketRecreated(t *testing.T) {
-	t.Parallel()
-	conn, kv := bucket(t, testnats.URL(t))
-	clock := newClock()
-	sentinelApplied := make(chan struct{})
-	into := newSeen()
-	r := startHeldRead(t, kv, heldReadSetup{
-		into: into,
-		cache: withApply{seen: into, before: func(entry natsgo.KeyValueEntry) {
-			if entry.Key() == "fresh" {
-				close(sentinelApplied)
-			}
-		}},
-		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)},
-	})
-	recreated := recreate(t, conn, "fresh")
-	r.held.deliverLater()
-	offer(t, "the held watch to take the record sent after the held one", r.held.inject, jetStreamEntry(t, wrap(t, conn, recreated), "fresh"))
-	testwait.Receive(t, "the record sent after the held one to be applied", sentinelApplied)
-	if completed := r.into.completions(); len(completed) != 0 || len(r.timers.armed(rereadNow)) != 1 {
-		t.Fatalf("after the held record arrived: %d reads completed, %d re-reads armed; want none completed, one re-read armed", len(completed), len(r.timers.armed(rereadNow)))
-	}
-	clock.advance(pastTheBound)
-	if err := r.w.ReadErr(); err != nil {
-		t.Fatalf("ReadErr past the stale bound after the waited read found its bucket recreated = %v, want nil: the read's wait ended with it", err)
 	}
 }
 
