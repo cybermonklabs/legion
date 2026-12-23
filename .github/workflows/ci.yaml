@@ -215,12 +215,12 @@ jobs:
           if [[ "$base" == CI_COMPARISON_KIND=none ]]; then exit 0; fi
           python3 bazel/stage-change-base.py --fetch-missing-blobs \
             "$base" "$RUNNER_TEMP/ci-targets/change-base"
-          mode=head
+          mode="head"
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]] ||
              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] ||
              [[ "$GITHUB_EVENT_NAME" == push && "$(<"$RUNNER_TEMP/route")" == group &&
                 "$GITHUB_REF" == refs/heads/automation/merge-bot/* ]]; then
-            mode=merged-range
+            mode="merged-range"
           fi
           python3 tools/moves/registry/stage-inputs.py \
             "$base" "$GITHUB_SHA" "$mode" "$RUNNER_TEMP/ci-targets/registry-inputs.tar"
