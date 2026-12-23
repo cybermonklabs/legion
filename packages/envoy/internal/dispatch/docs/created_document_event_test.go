@@ -38,8 +38,6 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// A project's own document owns its event. Queue the append after the
-		// artifact insert so the append can read that owner.
 		if err := ledgerFrom(ctx).Queue(func(b *store.WriteBatch) error {
 			return f.service.events.QueueAppend(b, model.Event{
 				ArtifactID: &artifact.ID, Type: "artifact.created", Actor: row.CreatedBy,

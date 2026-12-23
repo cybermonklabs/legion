@@ -9,28 +9,12 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// The reading of shell text in its run order. It reads the forms that the browser targets' scripts
-// use: an assignment takes its value where the run reaches it, with the arguments of that point; a
-// test of [ ], test or [[ ]] with =, ==, !=, -z, -n or -gt, a case and a || or && list take their
-// one branch where the walk knows their words; a for loop over words the walk knows, and a while
-// loop whose condition it knows, run once for each pass, with continue; printf '%s' | sed
-// 's/…/…/', mktemp -d <template>, ${v//x/y}, $#, env -u, $'…', and an indexed array's a[i]=v,
-// ${a[i]} and ${!a[@]} give their values; a run that a command's own script makes is read through
-// that script's text, and a run found in the command's arguments stands only where that text does
-// not make it. Any other form, and a form whose words the walk does not know, is read abstractly:
-// each branch once, each variable with every value its assignments give. ${#v}, ${!v}, an array
-// an element assignment by key or past its end changed, a parameter left as written such as $2,
-// and a $'…' escape other than \n, \t, \\ and \' are not read.
-
-// result is a command's exit status, where the walk knows it.
 type result struct{ ok, known bool }
 
 var unknown result
 
 func (s *shell) decided() bool { return s.abstract == 0 }
 
-// pending says whether every assignment of a variable lies at or after the statement the run is at,
-// so that the run has set none of them yet.
 func (s *shell) pending(name string) bool {
 	srcs := s.assigns[name]
 	for _, src := range srcs {
@@ -41,7 +25,6 @@ func (s *shell) pending(name string) bool {
 	return len(srcs) > 0
 }
 
-// run walks one statement in run order and gives its status.
 func (s *shell) run(st *syntax.Stmt) result {
 	s.at = int(st.Pos().Offset())
 	var r result
@@ -65,7 +48,6 @@ func (s *shell) run(st *syntax.Stmt) result {
 	case *syntax.DeclClause:
 		s.declare(c)
 	case *syntax.FuncDecl:
-		// command reads the body where a call reaches it, with that call's arguments.
 	default:
 		s.once(st)
 	}
@@ -75,8 +57,6 @@ func (s *shell) run(st *syntax.Stmt) result {
 	return r
 }
 
-// once reads statements abstractly: every branch once, no variable of the run set, and each
-// variable they assign, or a for loop takes, read with every value its assignments give.
 func (s *shell) once(list ...*syntax.Stmt) {
 	for _, st := range list {
 		syntax.Walk(st, func(n syntax.Node) bool {
@@ -166,8 +146,6 @@ func (s *shell) caseClause(c *syntax.CaseClause) {
 	}
 }
 
-// match reads a case pattern against a word: literal text, quoted text, * and ?. A pattern with
-// another form, or a value the walk does not know, is not read.
 func (s *shell) match(p *syntax.Word, word string) (matched, ok bool) {
 	var b strings.Builder
 	b.WriteString(`^(?s:`)
@@ -241,7 +219,6 @@ func (s *shell) whileLoop(st *syntax.Stmt, c *syntax.WhileClause) {
 	}
 }
 
-// runs says whether statements run the named builtin anywhere.
 func runs(list []*syntax.Stmt, name string) bool {
 	found := false
 	for _, st := range list {
@@ -255,7 +232,6 @@ func runs(list []*syntax.Stmt, name string) bool {
 	return found
 }
 
-// globbed says whether a word holds an unquoted *, ? or [, which the shell expands to file names.
 func globbed(words []*syntax.Word) bool {
 	for _, w := range words {
 		for _, p := range w.Parts {
@@ -267,7 +243,6 @@ func globbed(words []*syntax.Word) bool {
 	return false
 }
 
-// assign runs an assignment where the run reaches it, and gives each value of a scalar.
 func (s *shell) assign(a *syntax.Assign) []string {
 	if a.Name == nil {
 		return nil
@@ -333,15 +308,11 @@ func (s *shell) set(name string, vals [][]string) {
 	s.memo = map[string]*value{}
 }
 
-// unset leaves a variable unread from here on.
 func (s *shell) unset(name string) {
 	s.vals[name] = &value{}
 	s.memo = map[string]*value{}
 }
 
-// setElement runs a[i]=v: with i a number up to the length of an array the walk knows and v one
-// value, it sets that element or appends it; any other, as an associative array's a[key]=v, leaves
-// the array unread.
 func (s *shell) setElement(a *syntax.Assign) {
 	name := a.Name.Value
 	elems, ok := s.elements(name)
@@ -374,7 +345,6 @@ func (s *shell) declare(c *syntax.DeclClause) {
 	}
 }
 
-// value is a word's one value, where the walk knows it.
 func (s *shell) value(w *syntax.Word) (string, bool) {
 	alts := s.wordVariants(w)
 	if len(alts) != 1 || !s.fixed(alts[0]) {
@@ -383,12 +353,8 @@ func (s *shell) value(w *syntax.Word) (string, bool) {
 	return alts[0], true
 }
 
-// unread matches what the walk does not know in a value: a variable, a hole, or a parameter
-// the walk left as written: a positional one such as $2, or $?, $$ or $!. The walk always reads $@,
-// $* and $#, so where their text stays in a value it is literal text, as in a sed expression.
 var unread = regexp.MustCompile(variable.String() + `|\$[0-9?$!]`)
 
-// fixed says whether the walk knows a value.
 func (s *shell) fixed(v string) bool {
 	return !unread.MatchString(v)
 }
@@ -402,7 +368,6 @@ func (s *shell) allFixed(vs []string) bool {
 	return true
 }
 
-// test reads the words of [ ] and test.
 func (s *shell) test(args []string) result {
 	if !s.allFixed(args) {
 		return unknown
@@ -426,7 +391,6 @@ func (s *shell) test(args []string) result {
 	return unknown
 }
 
-// testClause reads [[ ]] with -z, -n, and ==, = or != against a word with no pattern character.
 func (s *shell) testClause(x syntax.TestExpr) result {
 	switch x := x.(type) {
 	case *syntax.UnaryTest:
@@ -453,7 +417,6 @@ func (s *shell) testClause(x syntax.TestExpr) result {
 	return unknown
 }
 
-// unANSIC reads $'…' with \n, \t, \\ and \'; any other escape is not read.
 func unANSIC(v string) string {
 	var b strings.Builder
 	for i := 0; i < len(v); i++ {
@@ -479,9 +442,6 @@ func unANSIC(v string) string {
 	return b.String()
 }
 
-// decidedParam reads $#, ${v/x/y} and ${v//x/y} with a pattern of no pattern character, an indexed
-// array's ${!a[@]} and its element ${a[i]}; ${#v}, ${!v} and an element the walk does not know are
-// not read.
 func (s *shell) decidedParam(p *syntax.ParamExp) (string, bool) {
 	switch {
 	case p.Excl && p.Index != nil && whole(p):
@@ -513,13 +473,11 @@ func (s *shell) decidedParam(p *syntax.ParamExp) (string, bool) {
 	return "", false
 }
 
-// whole says whether an array read takes every element: ${a[@]} or ${a[*]}.
 func whole(p *syntax.ParamExp) bool {
 	w, ok := p.Index.(*syntax.Word)
 	return ok && (w.Lit() == "@" || w.Lit() == "*")
 }
 
-// elements gives the elements of an array the walk knows; a variable the run has not set has none.
 func (s *shell) elements(name string) ([]string, bool) {
 	v := s.lookup(name)
 	switch {
@@ -531,7 +489,6 @@ func (s *shell) elements(name string) ([]string, bool) {
 	return v.variants[0], true
 }
 
-// keys gives the indices of an array the walk knows.
 func (s *shell) keys(name string) ([]string, bool) {
 	elems, ok := s.elements(name)
 	if !ok {
@@ -544,7 +501,6 @@ func (s *shell) keys(name string) ([]string, bool) {
 	return keys, true
 }
 
-// element reads ${a[i]} of an array the walk knows.
 func (s *shell) element(p *syntax.ParamExp) string {
 	elems, ok := s.elements(p.Param.Value)
 	i, iok := s.index(p.Index)
@@ -560,7 +516,6 @@ func (s *shell) element(p *syntax.ParamExp) string {
 	return elems[i]
 }
 
-// index reads a subscript: a number, or a variable that holds one.
 func (s *shell) index(x syntax.ArithmExpr) (int, bool) {
 	w, ok := x.(*syntax.Word)
 	if !ok {
@@ -578,7 +533,6 @@ func (s *shell) index(x syntax.ArithmExpr) (int, bool) {
 	return i, err == nil
 }
 
-// text is an expansion as the text writes it, the value of one the walk does not read.
 func (s *shell) text(p *syntax.ParamExp) string {
 	start, end := int(p.Pos().Offset()), int(p.End().Offset())
 	if start < end && end <= len(s.src) {
@@ -589,8 +543,6 @@ func (s *shell) text(p *syntax.ParamExp) string {
 
 var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// decidedSubst reads mktemp -d <template>, a fresh directory the walk names by its template, and
-// printf '%s' <word> | sed 's/<expression>/<replacement>/[g]'.
 func (s *shell) decidedSubst(st *syntax.Stmt) (string, bool) {
 	words := func(c syntax.Command) []string {
 		call, ok := c.(*syntax.CallExpr)
@@ -621,8 +573,6 @@ func (s *shell) decidedSubst(st *syntax.Stmt) (string, bool) {
 	return sedSubstitute(sed[1], printf[2])
 }
 
-// sedSubstitute runs one sed s command whose expression holds literal characters and bracket
-// expressions, and whose replacement holds &, \& and \\.
 func sedSubstitute(script, input string) (string, bool) {
 	if len(script) < 4 || script[0] != 's' {
 		return "", false
@@ -688,8 +638,6 @@ func sedSubstitute(script, input string) (string, bool) {
 	return input, true
 }
 
-// sedExpression writes a basic regular expression of literal characters and bracket expressions
-// as a Go one.
 func sedExpression(e string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(e); i++ {
