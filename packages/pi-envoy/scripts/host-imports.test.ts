@@ -3,12 +3,10 @@ import { bundleImports, hostImportFailures, recordedHosts } from "./host-imports
 
 const UPSTREAM = "upstream Oh My Pi (can1357/oh-my-pi v19.8.2)";
 
-/** The failures of a bundle whose code is `code`, against the recorded hosts. */
 function failures(code: string): string[] {
   return hostImportFailures(bundleImports(code), recordedHosts);
 }
 
-/** The names each static import of `code` binds, by module, in the order they appear. */
 function bound(code: string): [string, string[]][] {
   return [...bundleImports(code).bound].map(([module, names]) => [module, [...names]]);
 }
@@ -44,7 +42,6 @@ describe("host-imports.ts", () => {
     expect(failures(code)).toEqual([]);
   });
 
-  // Upstream resolves a dynamic pi-tui subpath while it loads the extension.
   test("fails a dynamic import of a pi-tui subpath upstream's record lacks, naming the host", () => {
     const code = [
       'import { logger } from "@oh-my-pi/pi-utils";',
