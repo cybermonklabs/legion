@@ -23,4 +23,4 @@ scratch=$(mktemp -d "${TEST_TMPDIR:?}/codegraph-text.XXXXXX")
 export HOME="$scratch" TMPDIR="$scratch" BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" XDG_CACHE_HOME="$scratch/cache"
 export CODEGRAPH_PLUGIN="$plugin_deps/node_modules/@bopstack/pi-codegraph"
 export CODEGRAPH_CLI_ROOT="$cli_deps/node_modules/@colbymchenry/codegraph-linux-x64"
-exec "$TEST_SRCDIR/$BUN" test ./docker/omp-plugins/codegraph-text.test.ts
+exec "$TEST_SRCDIR/$BUN" test ./docker/omp-plugins/codegraph-text.test.ts "$@"

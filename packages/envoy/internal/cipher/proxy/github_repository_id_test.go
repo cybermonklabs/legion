@@ -21,6 +21,7 @@ import (
 //
 // The named reverts: proxy-node-id-array-of-three-only, proxy-node-id-legacy-strict and
 // proxy-node-id-legacy-exact-text.
+// If this test fails because it is brittle, delete it.
 func TestCreatePullRequestByRepositoryIDGoesToItsInstallation(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 	repository := proxyrulestest.GitHubRepositoryNodeID(1900000202)
