@@ -1903,11 +1903,7 @@ test("in a pane whose bridge takes receipts, a Send whose line's connection ende
  *  then leaves the Send unknown, and the recovery pass once `advance` has moved the turn state's
  *  clock past its bound posts its cannot-tell reply. The bridge answers each line taken from then
  *  on. Answers the bridge's line of the Send. */
-async function cannotTellAtBound(
-  session: Pane,
-  inbox: Bridge,
-  advance: () => void,
-): Promise<Line> {
+async function cannotTellAtBound(session: Pane, inbox: Bridge, advance: () => void): Promise<Line> {
   session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
   await session.nats.settled("_INBOX.send")
   const sent = inbox.send()
@@ -1925,13 +1921,14 @@ async function cannotTellAtBound(
 }
 
 // A Send the bridge may have written on a line whose connection ended before it answered, which a
-// Stop left unknown, gets the cannot-tell reply at its bound. Claude Code's row of it under its
-// line's own id then comes: that row is the Send's own, so it shows the Send written and
-// supersedes the reply. This process syncs no row beside a bridge that takes receipts, so the
-// write receipt waits for the bridge's durable take, which a line marked row_seen asks for and
-// which hands Claude Code nothing. The receipt posts once, after the reply, and the row's event
-// again and a later pass post nothing more. Controls: the live supersede only where records are
-// kept (`supersede-records-only`); a written save that leaves the reply supersedable
+// Stop left unknown, gets the cannot-tell reply at its bound. A row under the message's tag alone,
+// which can be any attempt's, supersedes nothing. Claude Code's row of the Send under its line's
+// own id then comes: that row is the Send's own, so it shows the Send written and supersedes the
+// reply. This process syncs no row beside a bridge that takes receipts, so the write receipt waits
+// for the bridge's durable take, which a line marked row_seen asks for and which hands Claude
+// Code nothing. The receipt posts once, after the reply, and the row's event again and a later
+// pass post nothing more. Controls: the live supersede only where records are kept
+// (`supersede-records-only`); a written save that leaves the reply supersedable
 // (`supersede-posts-twice`).
 test("beside a bridge that takes receipts, a Send a Stop left unknown whose cannot-tell reply posted at its bound gets one write receipt when its own row then comes, which supersedes that reply", async () => {
   const directory = scratch()
@@ -1942,6 +1939,11 @@ test("beside a bridge that takes receipts, a Send a Stop left unknown whose cann
     const sent = await cannotTellAtBound(session, inbox, () => {
       clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
     })
+    session.router().observe(liveRow(inboxUserUUID(MESSAGE)))
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(inbox.sends()).toEqual([sent])
     session.router().observe(liveRow(sent.uuid))
     await until("the write receipt", () => session.posts.some(([kind]) => kind === "written"))
     await actOnAttempt(KEY, () => undefined)

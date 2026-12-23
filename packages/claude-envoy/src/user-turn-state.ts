@@ -3234,9 +3234,7 @@ function receiptTurnState(
     const receipt = receipts.get(key)
     return (
       takePending.has(key) &&
-      (receipt === "reserved" ||
-        receipt === "written" ||
-        (receipt === "confirmed" && ownRowAnswers.has(key)))
+      (receipt === "reserved" || receipt === "written" || ownRowAnswers.has(key))
     )
   }
   /** Whether the reservation `key` names still stands: reserved, or written and unconfirmed. */
@@ -3353,7 +3351,6 @@ function receiptTurnState(
       const receipt = receipts.get(key)
       return receipt === "reserved" || receipt === "written"
     })
-    const answersOnOwnRow = [...ownRowAnswers].filter((key) => receipts.get(key) === "confirmed")
     const lateAccepted = [...lateAccepts].filter(([key]) => standing(key))
     const owedHandoffs = [...handoffsOwed].filter(standing)
     const heldRows = [...heldLinks].flatMap(([row, keys]) =>
@@ -3400,7 +3397,7 @@ function receiptTurnState(
       ...(owedHandoffs.length === 0 ? {} : { handoff_pending: owedHandoffs }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
-      ...(answersOnOwnRow.length === 0 ? {} : { cannot_tell_own_row: answersOnOwnRow }),
+      ...(ownRowAnswers.size === 0 ? {} : { cannot_tell_own_row: [...ownRowAnswers] }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
