@@ -57,11 +57,12 @@ theorem prematureTimeoutBreaksReadyService {rules : Rules} {r : Runner rules} {b
     (kept : ∀ k, arrival ≤ k → k ≤ timeout → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) :
     ¬ SessionRecovery r b := by
   intro recovers
-  have served := recovers.2.2.1 send arrival id ticket written sent causal ready timely unsettled current
-    timeout afterArrival (fun k fromArrival before => kept k fromArrival (Nat.le_of_lt before))
-  rcases served with cancelled | ⟨_, notTimeout, _, _⟩
-  · exact (kept timeout afterArrival (Nat.le_refl _)).2 cancelled
-  · exact notTimeout expired
+  obtain ⟨settled, after, outcome, protected⟩ :=
+    recovers.2.2.1 send arrival id ticket written sent causal ready timely unsettled current
+  by_cases before : settled ≤ timeout
+  · obtain ⟨notConnected, notCancelled⟩ := kept settled after before
+    exact outcome.elim notConnected notCancelled
+  · exact (protected timeout afterArrival (by omega)).1.1 expired
 
 theorem fleetOnlyFault (variant : Audit.Variant) (notOriginal : variant ≠ .original) :
     SingleFault { fleet := variant } := by
@@ -82,13 +83,14 @@ theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} 
     (resumed : (fleet (r.state (n + 1))).release = .ready episode)
     (pending : PendingStart (r.state (n + 1)) id ticket)
     (owed : ¬ StartNoLongerOwed r b (n + 1) id ticket.key)
+    (available : JointLaunchAvailability r b (.send id ticket))
     (beforePause : ∃ k > n, (fleet (r.state k)).release ≠ .ready episode ∧
       ∀ m, n < m → m < k → ¬ StartSent r m id ticket.key ∧ ¬ StartNoLongerOwed r b m id ticket.key) :
     ¬ ReleaseProgress r b := by
   intro progress
   obtain ⟨k, later, paused, waited⟩ := beforePause
   obtain ⟨m, ⟨afterFinish, inGap⟩, result⟩ :=
-    (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed
+    (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed available
   have before : m < k := by
     by_cases early : m < k
     · exact early

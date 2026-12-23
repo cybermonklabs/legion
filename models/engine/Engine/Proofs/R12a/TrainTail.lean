@@ -62,7 +62,7 @@ theorem Frame.tick (f : Frame) (rules : Rules) :
   have step : RuleRunner.Step rules s .daemon (.fleet .tick)
       { s with fleet := t.fleet, native := s.native.captureFleet s.fleet .tick t.fleet } :=
     .fleet _ (.native (.tick _)) (by intro _ missing; cases missing) rfl trivial
-      (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) ⟨trivial, trivial⟩ allowed
+      (Or.inr (by cases rules.parent <;> trivial)) ⟨trivial, trivial⟩ allowed
   have same : s.native.captureFleet s.fleet .tick t.fleet = t.native := by
     simp [s, t, Frame.state, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
       NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, NativeChoice.observesFleet]
@@ -89,7 +89,7 @@ def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
 private def DemandedBase : Fleet.Action → Prop
   | .admission (.reserve _) | .admission (.release _) | .admission (.reply _)
   | .work (.enqueue ..) | .work (.answer _) | .terminal (.answer _)
-  | .engine (.enqueue _) | .engine (.commit _) | .engine (.refuseStaleDuty _)
+  | .engine (.enqueue _) | .engine (.commit _) | .engine (.refuseStaleDuty _) | .engine (.rearmDuty _)
   | .engine (.commitParentChoice _) | .engine (.commitParentEffect _) | .engine (.cancelParentChoice _)
   | .engine (.stopForChild _) | .engine (.engine (.wakePersonWait _))
   | .engine (.engine (.nudgeArchitect _)) | .engine (.engine (.commitAsk _)) => True
@@ -125,7 +125,7 @@ private theorem baseNeverDemanded {s : Frame} {p e next}
       cases ‹DispatchDuty›
       · obtain ⟨_, _, absent, _⟩ := ready
         cases absent
-      · obtain ⟨_, _, _, _, _, _, _, _, absent, _⟩ := ready
+      · obtain ⟨_, _, _, _, _, _, absent, _⟩ := ready
         cases absent
     all_goals contradiction
   case terminal =>
