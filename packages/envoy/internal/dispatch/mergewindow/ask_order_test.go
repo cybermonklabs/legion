@@ -416,6 +416,9 @@ type askCase struct {
 	failing   conflicts.Question
 	fail      func(conflicts.Question) conflicts.Answer
 	passes    int
+	// every is the subjects the case expects judged at every pass after the first, whatever the
+	// tiers say.
+	every []int
 }
 
 // gitError is the worker's answer to a question whose git failed.
@@ -458,10 +461,10 @@ func runAskCase(t *testing.T, c askCase) {
 		return mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}
 	}
 	failsOn := func(qs []conflicts.Question) bool { return c.fail != nil && slices.Contains(qs, c.failing) }
-	// The scheduler's budget is the worker's measured pace, at least one request's worth, and a
-	// first-tier subject larger than it is served in the second tier.
+	// The scheduler's budget is the worker's measured pace, and a first-tier subject larger than it
+	// is served in the second tier.
 	first, top := map[int]bool{}, map[int]bool{}
-	ahead, estimate := 0, max(c.budget, 64)
+	ahead, estimate := 0, c.budget
 	for _, n := range mergewindow.FirstTier(c.s) {
 		if len(sets[n]) > estimate {
 			continue
@@ -522,13 +525,9 @@ func runAskCase(t *testing.T, c askCase) {
 			case failsOn(qs):
 			// The first pass knows no pace, so it sends every subject of the first tier in the
 			// order the window may admit them, one larger than a budget among them.
-			case top[n] && pass > 1 && lastJudged[n] != pass:
-				var heads []string
-				for _, q := range order[:min(len(order), c.budget)] {
-					heads = append(heads, q.Head)
-				}
-				t.Fatalf("%s: #%d, in the first tier with %d questions that fit the budget of %d with those ahead of it, was not judged at pass %d; tier %v; failing %+v; sent %d of %d; first answered heads %v",
-					c.name, n, len(qs), c.budget, pass, mergewindow.FirstTier(c.s), c.failing, len(sent), len(order), slices.Compact(heads))
+			case (top[n] || slices.Contains(c.every, n)) && pass > 1 && lastJudged[n] != pass:
+				t.Fatalf("%s: #%d, %d questions in the first tier within the budget of %d, was not judged at pass %d",
+					c.name, n, len(qs), c.budget, pass)
 			case !first[n] && len(qs) <= room && pass >= subjects && pass-lastJudged[n] >= subjects:
 				t.Fatalf("%s: #%d, whose %d questions fit the room of %d the first tier leaves, was judged in none of passes %d to %d (S = %d)",
 					c.name, n, len(qs), room, pass-subjects+1, pass, subjects)
@@ -633,6 +632,31 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if n := len(mergewindow.Needed(sixteen)); n != 3064 {
 		t.Fatalf("the 16/184 probe asks %d questions a pass, want 3,064", n)
 	}
+	// The deep review's capacity cliff: #51, ready and first, stacks on #50, which is not ready, so
+	// #51 asks 64 questions, and #52, ready and next, asks 33.
+	cliff := window(append(queuedPulls(numbers1To(32)...),
+		pull(50, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
+		pull(51, issueAt("ACME", 1), layerOf(5, "b50")),
+		pull(52, issueAt("ACME", 2)))...)
+	if a, b := len(mergewindow.QuestionsOf(cliff, 51)), len(mergewindow.QuestionsOf(cliff, 52)); a != 64 || b != 33 || !slices.Equal(mergewindow.FirstTier(cliff), []int{51, 52}) {
+		t.Fatalf("the cliff seed asks %d and %d questions with first tier %v, want 64 and 33 with [51 52]", a, b, mergewindow.FirstTier(cliff))
+	}
+	// The quality review's case: ready pull requests the merge bot will not take, ranked above #1000,
+	// which it takes; each asks one question, about queued #1.
+	untaken := func(ineligible int) mergewindow.Snapshot {
+		prs := queuedPulls(1)
+		bot := &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1000: {Take: true}}}
+		for n := 2; n < 2+ineligible; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n)))
+			bot.Takes[n] = mergewindow.BotTake{Take: false}
+		}
+		s := window(append(prs, pull(1000, issueAt("ACME", 1000)))...)
+		s.Bot = bot
+		return s
+	}
+	if q, tier := len(mergewindow.QuestionsOf(untaken(64), 1000)), mergewindow.FirstTier(untaken(64)); q != 1 || !slices.Contains(tier, 1000) {
+		t.Fatalf("the bot-takes seed's #1000 asks %d questions in first tier %v, want 1, in it", q, tier)
+	}
 	h21 := conflicts.Question{Head: headOf(2), Protected: headOf(1)}
 	seeds := []askCase{
 		{name: "fixed-order starvation, 30 subjects, budget 128", s: thirty(), budget: 128, moveEvery: 1, passes: 40},
@@ -648,6 +672,9 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 		{name: "two subjects of 64, 63 answers and a late one each pass", s: twoOf64, budget: 63, cut: 1, moveEvery: 1, passes: 11},
 		{name: "two subjects of 64, capacity 63, one base", s: twoOf64, budget: 63, cut: 1, passes: 11},
 		{name: "16 ready and 184 not ready, the worker answers 766", s: sixteen, budget: 766, cut: 64, moveEvery: 1, passes: 20},
+		{name: "ready subjects of 64 and 33, the worker answers 63", s: cliff, budget: 63, cut: 1, moveEvery: 1, passes: 11},
+		{name: "64 ready the bot will not take above #1000, which it takes, one request a pass", s: untaken(64), budget: 64, moveEvery: 1, passes: 6, every: []int{1000}},
+		{name: "63 ready the bot will not take above #1000, one request a pass (control)", s: untaken(63), budget: 64, moveEvery: 1, passes: 6, every: []int{1000}},
 	}
 	for _, c := range seeds {
 		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })

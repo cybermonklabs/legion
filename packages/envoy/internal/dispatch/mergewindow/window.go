@@ -809,7 +809,8 @@ func (w *window) needed() []conflicts.Question {
 }
 
 // subjectQuestions is the conflict questions of one subject, numbered number, and whether it is in
-// the pass's first tier (first): a member of a group in flight, or a ready pull request.
+// the pass's first tier (first): a member of a group in flight, or a ready pull request the merge bot
+// would take (botTakes, every ready one where the repository has no bot).
 type subjectQuestions struct {
 	number    int
 	first     bool
@@ -835,7 +836,7 @@ func (w *window) subjectSets() []subjectQuestions {
 func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
 	var groups []subjectQuestions
 	for _, i := range w.askOrder() {
-		g := subjectQuestions{number: w.prs[i].Number, first: w.inFlight(i) || w.readiness[i].Ready}
+		g := subjectQuestions{number: w.prs[i].Number, first: w.inFlight(i) || w.readiness[i].Ready && w.botTakes(i)}
 		own := seen
 		if own == nil {
 			own = map[conflicts.Question]bool{}
