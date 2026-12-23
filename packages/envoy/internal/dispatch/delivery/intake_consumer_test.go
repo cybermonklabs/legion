@@ -758,6 +758,42 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
+	// The events durable also names GitHub's Event Streams merge_conflict, of the stream kind a
+	// reader gets only by naming it, for the merge window, which owes the pull request it names one
+	// read (dispatch://INFRA-7964, t-window-events).
+	4: {
+		bus.DispatchDeliveryDurable: {
+			filterSubjects: strings.Join([]string{
+				"notifications.github.*.*.comment", "notifications.github.*.*.comment.>",
+				"notifications.github.*.*.default_branch", "notifications.github.*.*.default_branch.>",
+				"notifications.github.*.*.github_app_authorization", "notifications.github.*.*.github_app_authorization.>",
+				"notifications.github.*.*.installation", "notifications.github.*.*.installation.>",
+				"notifications.github.*.*.installation_repositories", "notifications.github.*.*.installation_repositories.>",
+				"notifications.github.*.*.issue", "notifications.github.*.*.issue.>",
+				"notifications.github.*.*.job", "notifications.github.*.*.job.>",
+				"notifications.github.*.*.mention", "notifications.github.*.*.mention.>",
+				"notifications.github.*.*.merge_group", "notifications.github.*.*.merge_group.>",
+				"notifications.github.*.*.pr", "notifications.github.*.*.pr.>",
+				"notifications.github.*.*.push", "notifications.github.*.*.push.>",
+				"notifications.github.*.*.repository", "notifications.github.*.*.repository.>",
+				"notifications.github.*.*.review", "notifications.github.*.*.review.>",
+				"notifications.github.*.*.sub_issue", "notifications.github.*.*.sub_issue.>",
+				"notifications.github.*.*.workflow", "notifications.github.*.*.workflow.>",
+				"notifications.github.*.*.stream.*.merge_conflict",
+			}, ","),
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       5 * time.Minute,
+			maxAckPending: 4,
+		},
+		bus.DispatchJobDurable: {
+			filterSubject: "notifications.github.*.*.job.>",
+			deliverPolicy: natsgo.DeliverNewPolicy,
+			ackPolicy:     natsgo.AckExplicitPolicy,
+			ackWait:       30 * time.Second,
+			maxAckPending: 64,
+		},
+	},
 }
 
 // If this test fails because it is brittle, delete it.

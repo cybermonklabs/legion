@@ -45,6 +45,12 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 			return
 		}
 		plan = createStart(d.recorded.start, ends)
+		if d.recorded.start == 0 && d.createdAtTip != nil {
+			if err := d.createdAtTip(ctx); err != nil {
+				d.tuning.log.Error("dispatch delivery: record that the durable is created at the stream's next message", "name", name, "error", err)
+				return
+			}
+		}
 		create = startingAt(wanted, plan.start)
 	case err != nil:
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", name, "error", err)

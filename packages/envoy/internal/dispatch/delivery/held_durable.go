@@ -111,6 +111,8 @@ type heldDurable struct {
 	handle         func(delivery *intakeDelivery, message intakeMessage)
 	beforeTakeOver func(ctx context.Context) error
 	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdAtTip   func(ctx context.Context) error
+	missed         func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool

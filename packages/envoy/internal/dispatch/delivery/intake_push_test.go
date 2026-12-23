@@ -173,63 +173,100 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		alter table merge_window_base_force_pushes add check (base_ref <> 'blocked');
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'blocked', 'before', '{}', clock_timestamp())`); err != nil {
-		t.Fatal(err)
-	}
-	redeliverHeadWritesSoon(t)
-	ackWaitPastTheRun(t)
-	capHeadWriteDeliveriesAt(t, 2)
-	natsClient := intakeTestClient(t)
-	pushes := &recordingPushes{}
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.pushes = pushes
-	intake.windowRepos = []string{"acme/widgets"}
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
+	for _, row := range []struct {
+		name    string
+		blocked bool
+	}{
+		{name: "first_try"},
+		{name: "past_the_cap", blocked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _ := windowRepairTestRig(t)
+			pool, ctx := r.pool, t.Context()
+			if row.blocked {
+				if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'main')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			redeliverHeadWritesSoon(t)
+			ackWaitPastTheRun(t)
+			capHeadWriteDeliveriesAt(t, 2)
+			natsClient := intakeTestClient(t)
+			pushes := &recordingPushes{}
+			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+				loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.pushes = pushes
+			intake.windowRepos = []string{"acme/widgets"}
+			startIntake(t, intake)
+			awaitBoundDurable(t, natsClient)
 
-	forced := pushEnvelope(t, "acme", "widgets", "refs/heads/blocked")
-	var payload map[string]string
-	if err := json.Unmarshal([]byte(forced.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
-	payload["forced"] = "true"
-	payload["before"], payload["after"] = "before", "after"
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forced.Payload = string(raw)
-	if err := natsClient.Publish(forced); err != nil {
-		t.Fatal(err)
-	}
-	if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return len(pushes.recorded()) >= 3 }, func() string {
-		return fmt.Sprintf("pushes = %+v; want one retry and the ordinary push", pushes.recorded())
-	})
-	awaitAcknowledged(t, natsClient)
-	counts := map[string]int{}
-	for _, p := range pushes.recorded() {
-		counts[p.branch]++
-	}
-	if counts["blocked"] != 2 || counts["ordinary"] != 1 {
-		t.Fatalf("push handoffs = %v; want two refused force pushes and one ordinary push", counts)
-	}
-	var sha string
-	var journalled int
-	if err := pool.QueryRow(ctx, `
-		select base_sha, (select count(*) from merge_window_events
-			where repo = 'acme/widgets' and kind = 'main_push' and head = 'after')
-		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &journalled); err != nil {
-		t.Fatal(err)
-	}
-	if sha != "after" || journalled != 1 {
-		t.Fatalf("after exhausting the invalidation retry: default base = %q, push journal entries = %d; want 'after' and one", sha, journalled)
+			forced := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(forced.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["forced"] = "true"
+			payload["before"], payload["after"] = "base", "after"
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forced.Payload = string(raw)
+			if err := natsClient.Publish(forced); err != nil {
+				t.Fatal(err)
+			}
+			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
+				t.Fatal(err)
+			}
+			deliveries := 1
+			if row.blocked {
+				deliveries = 2
+			}
+			waitFor(t, func() bool { return len(pushes.recorded()) >= deliveries+1 }, func() string {
+				return fmt.Sprintf("pushes = %+v; want %d deliveries of the force push and the ordinary push", pushes.recorded(), deliveries)
+			})
+			awaitAcknowledged(t, natsClient)
+			counts := map[string]int{}
+			for _, p := range pushes.recorded() {
+				counts[p.branch]++
+			}
+			if counts["main"] != deliveries || counts["ordinary"] != 1 {
+				t.Fatalf("push handoffs = %v; want %d of the force push and one ordinary push", counts, deliveries)
+			}
+			state := func() (sha string, journalled, marked, gaps int) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `
+					select base_sha,
+						(select count(*) from merge_window_events where repo = 'acme/widgets' and kind = 'main_push' and head = 'after'),
+						(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'),
+						(select count(*) from merge_window_event_gaps where repo = 'acme/widgets')
+					from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &journalled, &marked, &gaps); err != nil {
+					t.Fatal(err)
+				}
+				return sha, journalled, marked, gaps
+			}
+			if !row.blocked {
+				if sha, journalled, marked, _ := state(); sha != "after" || journalled != 1 || marked != 1 {
+					t.Fatalf("after the force push's first delivery: base = %q, journal rows = %d, force-push records = %d; want 'after', one and one", sha, journalled, marked)
+				}
+				return
+			}
+			if sha, journalled, marked, gaps := state(); sha != "base" || journalled != 0 || marked != 0 || gaps != 1 {
+				t.Fatalf("after the cap parked the force push: base = %q, journal rows = %d, force-push records = %d, gaps = %d; want the base unmoved, nothing written and one gap of acme/widgets", sha, journalled, marked, gaps)
+			}
+			if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.base = "after"
+			fake.mu.Unlock()
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass after the park: %v", err)
+			}
+			if sha, _, marked, _ := state(); sha != "after" || marked != 1 {
+				t.Fatalf("after the first repair pass: base = %q, force-push records = %d; want 'after' and the force push's record, which the repair writes", sha, marked)
+			}
+		})
 	}
 }
