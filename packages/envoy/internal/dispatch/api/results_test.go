@@ -4333,8 +4333,9 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		atHead := record("k1", headCommit)
 		atMerge := record("k4", baseMergeCommit)
 		onIntegration := record("k4", integrationCommit)
+		onDefault := record("k4", mergeCommit)
 		onTrunk := record("k5", mergeCommit)
-		// The landing proves the default_branch check, but is not an attributed merge of the issue.
+		// The landing brings the issue's work to main even though the landing PR is not attributed to it.
 		landingMerge := strings.Repeat("f1", 20)
 		landingAt := time.Date(2026, time.November, 6, 7, 15, 8, 0, time.UTC)
 		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
@@ -4350,7 +4351,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		`, mergeCommit, landingMerge, landingAt); err != nil {
 			t.Fatalf("store the fixture's commit-history facts: %v", err)
 		}
-		// The new row's final head counts for k1; the side merge does not count for k4.
+		// The discovered merge supplies the before-merge head and the proof for following the landing.
 		github.answersPulls(func(repo, sha string) string {
 			if sha != headCommit {
 				return `[]`
@@ -4370,20 +4371,27 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
-			compareAsks: 1,
-			stored:      storedRows{heads: 1, branches: 2, events: 1},
+			compareAsks: 3, // Main lacks two side commits; both branch checks share the positive answer.
+			stored:      storedRows{heads: 1, branches: 4, events: 1},
 		})
 		for _, answered := range []struct {
 			who  string
 			read issueResults
 		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			comparedNothing(t, answered.read, "k4", model.ReasonNotMerged, model.PassStandsNo)
+			compared := checkOf(t, answered.read, "k4").ComparedWith
+			if len(compared) != 1 || compared[0].Branch != "main" || compared[0].MergeCommit != landingMerge {
+				t.Fatalf("%s compares after_merge with %+v, want main at %s", answered.who, compared, landingMerge)
+			}
 			stands := standsAt(t, answered.read, "k1", atHead, answered.who+" of the merged head", model.CommitAtBasis, false)
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
 				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
 			}
 			standsAt(t, answered.read, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
 			standsAt(t, answered.read, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
+			after := standsAt(t, answered.read, "k4", onDefault, answered.who+" at a commit of main", model.CommitAtBasis, false)
+			if after.Basis == nil || after.Basis.Branch != "main" || after.Basis.MergeCommit != landingMerge {
+				t.Fatalf("%s stands the after_merge result at %+v, want main at %s", answered.who, after.Basis, landingMerge)
+			}
 			placed := standsAt(t, answered.read, "k5", onTrunk, answered.who+" at a commit of main", model.CommitAtBasis, false)
 			if placed.Basis == nil || placed.Basis.Branch != "main" {
 				t.Fatalf("%s stands the result at %+v, want branch main", answered.who, placed.Basis)
