@@ -111,6 +111,7 @@ go_test(
         "cut_test.go",
         "cutcontext_test.go",
         "daemon_handlers_test.go",
+        "decode_check_state_gap_test.go",
         "decode_check_state_test.go",
         "decode_merged_test.go",
         "decode_result_test.go",
