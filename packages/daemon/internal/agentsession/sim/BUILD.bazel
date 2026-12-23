@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags simparts
+
 # keep
 QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
 
@@ -69,7 +71,7 @@ go_test(
         "model_test.go",
         "random_test.go",
         "replay_test.go",
-        "sim_native_test.go",
+        "sim_native_test.go",  # keep
         "sim_parts_test.go",
         "sim_test.go",
         "world_test.go",
