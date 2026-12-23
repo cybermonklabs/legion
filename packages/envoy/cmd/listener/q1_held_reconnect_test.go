@@ -85,16 +85,23 @@ const (
 // that it could not read the session's interests, not that it lost its connection, so the first
 // trial fails at step 3 while the hub is still cut.
 //
-//nolint:paralleltest // the held reconnect, nats.go's one-second reconnect wait, must end within sendRequestBudget's 3.5 s of each registration's arrival.
+//nolint:paralleltest // Keep the measured reconnect separate from unrelated cases. The three runs below each own a broker, listener and hold.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	began := time.Now()
-	failed := 0
-	for run := range heldReconnectRuns {
-		var runFailed int
-		if !t.Run(fmt.Sprintf("run%d", run+1), func(t *testing.T) { runFailed = heldReconnectRun(t, run) }) {
-			t.Fatalf("run %d did not make its %d trials", run+1, heldReconnectTrials)
+	var failures [heldReconnectRuns]int
+	if !t.Run("runs", func(t *testing.T) {
+		for run := range heldReconnectRuns {
+			t.Run(fmt.Sprintf("run%d", run+1), func(t *testing.T) {
+				t.Parallel()
+				failures[run] = heldReconnectRun(t, run)
+			})
 		}
-		failed += runFailed
+	}) {
+		t.Fatal("a listener did not complete its held-reconnect trials")
+	}
+	failed := 0
+	for _, count := range failures {
+		failed += count
 	}
 	t.Logf("%d runs of %d trials, each with %d sessions, took %s", heldReconnectRuns, heldReconnectTrials, heldReconnectSessions, time.Since(began))
 	fmt.Printf("q1: first registrations that did not answer 200: %d\n", failed)
@@ -126,7 +133,10 @@ type heldRegistration struct {
 // heldReconnectRun makes the run-th run's trials on a listener of its own, and returns how many of
 // their first registrations answered other than 200.
 func heldReconnectRun(t *testing.T, run int) int {
-	rig, hold, _, client := heldReplyListener(t)
+	// Registration setup and recovery write real JetStream files. Disk syncs
+	// under unrelated builds are not part of the reconnect bound.
+	_, url := testnats.StartOnMemoryFilesystem(t)
+	rig, hold, _, client := heldReplyListenerOn(t, url)
 	// The routes stay on the rig's held clock (holdRouteBounds): the one span the verdict times,
 	// the held reconnect, is timed by the trial on the machine's clock.
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
