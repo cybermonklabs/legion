@@ -12,6 +12,8 @@ import {
   type RoleLeaseHolder,
 } from "./envoy-native-roles";
 import { roleMailboxSubject } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 // fixtures/envoy-native/role-receipt-request.json and role-lease-read.json, which the Go twins run
 // too (packages/envoy/listenerwire/native: role_receipt_request_vectors_test.go and
@@ -23,6 +25,7 @@ interface Vector {
   mailbox_subject?: string;
   decoded?: Record<string, unknown>;
   refused?: true;
+  splice?: VectorSplice;
 }
 
 const { requests } = JSON.parse(
@@ -44,21 +47,22 @@ function plain(value: object): Record<string, unknown> {
 }
 
 test("the shared role vectors hold their rows", () => {
-  expect(requests.length).toBeGreaterThanOrEqual(66);
-  expect(readRequests.length).toBeGreaterThanOrEqual(25);
-  expect(reads.length).toBeGreaterThanOrEqual(63);
+  expect(requests.length).toBeGreaterThanOrEqual(67);
+  expect(readRequests.length).toBeGreaterThanOrEqual(26);
+  expect(reads.length).toBeGreaterThanOrEqual(64);
 });
 
 describe("decodeRoleReceiptRequest", () => {
   for (const vector of requests) {
     test(`${vector.name} is ${vector.refused ? "refused" : "taken"}`, () => {
-      const request = decodeRoleReceiptRequest(vector.request);
+      const request = decodeRoleReceiptRequest(vectorBody(vector.request, vector.splice));
       if (vector.refused) {
         expect(request).toBeUndefined();
         return;
       }
       expect(request).toBeDefined();
       if (request === undefined) return;
+      expect(decodeRoleReceiptRequest(textBytes(vector.request))).toEqual(request);
       expect(plain(request)).toEqual(vector.decoded as Record<string, unknown>);
       expect(roleMailboxSubject(request.project, request.role)).toBe(
         vector.mailbox_subject as string
@@ -95,13 +99,14 @@ describe("decodeRoleReceiptRequest", () => {
 describe("decodeRoleLeaseReadRequest", () => {
   for (const vector of readRequests) {
     test(`${vector.name} is ${vector.refused ? "refused" : "taken"}`, () => {
-      const request = decodeRoleLeaseReadRequest(vector.request);
+      const request = decodeRoleLeaseReadRequest(vectorBody(vector.request, vector.splice));
       if (vector.refused) {
         expect(request).toBeUndefined();
         return;
       }
       expect(request).toBeDefined();
       if (request === undefined) return;
+      expect(decodeRoleLeaseReadRequest(textBytes(vector.request))).toEqual(request);
       expect(plain(request)).toEqual(vector.decoded as Record<string, unknown>);
       expect(roleMailboxSubject(request.project, request.role)).toBe(
         vector.mailbox_subject as string
@@ -123,31 +128,33 @@ describe("decodeRoleLeaseReadRequest", () => {
 describe("decodeRoleLeaseRead", () => {
   for (const vector of reads) {
     test(`${vector.name} is ${vector.refused ? "refused" : "taken"}`, () => {
-      const read = decodeRoleLeaseRead(vector.read);
+      const read = decodeRoleLeaseRead(vectorBody(vector.read, vector.splice));
       if (vector.refused) {
         expect(read).toBeUndefined();
         return;
       }
       expect(read).toBeDefined();
       if (read === undefined) return;
+      expect(decodeRoleLeaseRead(textBytes(vector.read))).toEqual(read);
       expect(plain(read)).toEqual(vector.decoded as Record<string, unknown>);
       expect(encodeRoleLeaseRead(read)).toBe(vector.read);
     });
   }
 
+  const holder: RoleLeaseHolder = {
+    session: "ses_a",
+    client_instance_id: "",
+    holder_state: "live",
+  };
+  const lease = {
+    result: "lease",
+    holder,
+    holder_generation: 2n,
+    holder_epoch: 7n,
+    serving_side: "role_service",
+  } as const;
+
   test("the encoder refuses a read the decoder refuses", () => {
-    const holder: RoleLeaseHolder = {
-      session: "ses_a",
-      client_instance_id: "",
-      holder_state: "live",
-    };
-    const lease = {
-      result: "lease",
-      holder,
-      holder_generation: 2n,
-      holder_epoch: 7n,
-      serving_side: "role_service",
-    } as const;
     expect(encodeRoleLeaseRead(lease)).toBe(
       '{"protocol":1,"result":"lease","holder":{"session":"ses_a","client_instance_id":"","holder_state":"live"},"holder_generation":2,"holder_epoch":7,"serving_side":"role_service"}'
     );
@@ -160,5 +167,19 @@ describe("decodeRoleLeaseRead", () => {
     expect(() => encodeRoleLeaseRead({ ...lease, holder: null, holder_epoch: 2n ** 53n })).toThrow(
       TypeError
     );
+  });
+
+  // As Go's EncodeRoleLeaseRead refuses them: TypeScript compiles each, and the text would drop
+  // the lease's fields.
+  test("the encoder refuses a no_lease read that carries a holder, an epoch pair or a side", () => {
+    expect(encodeRoleLeaseRead({ result: "no_lease" })).toBe('{"protocol":1,"result":"no_lease"}');
+    const carrying = [
+      { ...lease, result: "no_lease" },
+      { result: "no_lease", holder },
+      { result: "no_lease", holder: null },
+      { result: "no_lease", holder_generation: 2n, holder_epoch: 8n },
+      { result: "no_lease", serving_side: "role_service" },
+    ] as const;
+    for (const read of carrying) expect(() => encodeRoleLeaseRead(read)).toThrow(TypeError);
   });
 });
