@@ -23,16 +23,22 @@ private theorem idleMetadataEdit (f : TimedFleet.State) (issue : Nat) (before af
     · subst i
       have equals := Option.some.inj (known.symm.trans found)
       subst x
-      exact ⟨after, by simp [t, editIssue, put], same⟩
-    · exact ⟨x, by simpa [t, editIssue, put, scope] using found, rfl⟩
+      refine ⟨after, ?_, same⟩
+      change put (NativeDrain.world f).dispatch.issues issue (some after) issue = some after
+      simp [put]
+    · refine ⟨x, ?_, rfl⟩
+      change put (NativeDrain.world f).dispatch.issues issue (some after) i = some x
+      rwa [put, ite_eq_right scope]
   have backward i y (found : (NativeDrain.world t).dispatch.issues i = some y) :
       ∃ x, (NativeDrain.world f).dispatch.issues i = some x ∧ x.row = y.row := by
+    change put (NativeDrain.world f).dispatch.issues issue (some after) i = some y at found
     by_cases scope : i = issue
     · subst i
-      have equals : after = y := Option.some.inj (by simpa [t, editIssue, put] using found)
+      have equals : after = y := Option.some.inj (by simpa [put] using found)
       subst y
       exact ⟨before, known, same.symm⟩
-    · exact ⟨y, by simpa [t, editIssue, put, scope] using found, rfl⟩
+    · rw [put, ite_eq_right scope] at found
+      exact ⟨y, found, rfl⟩
   have forwardCurrent key (current : f.current key) : t.current key := by
     obtain ⟨x, found, keyed, active⟩ := current
     obtain ⟨y, stored, operational⟩ := forward key.issue x found

@@ -116,6 +116,9 @@ private theorem coreMarkers {s t : World} {p e} (step : Move s p e t) : Preserve
     change key.issue = i at scope
     subst i
     exact stopFamilyKeepsOlder current epoch
+  case reparent =>
+    expose_names
+    exact knownEdit found rfl rfl rfl (Nat.le_refl _)
   all_goals refine knownEdit (before := ‹Issue›) ?_ rfl ?_ ?_ ?_
   all_goals first | assumption | rfl | exact Nat.le_refl _
 
