@@ -1,0 +1,120 @@
+{
+  "table_version": 1,
+  "vectors": [
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.dispatch.issue.INFRA.INFRA-12.updated",
+      "allowed": true
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.dispatch.agent.INFRA.ses_a",
+      "allowed": true
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "envoy.roles.v1.send.dispatch.dispatch-a",
+      "allowed": true
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.github.acme.widget.push",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.ci.acme.widget.workflow_job",
+      "allowed": false
+    },
+    { "source": "dispatch", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": false },
+    { "source": "dispatch", "origin_subject": "notifications.agent.ses_a", "allowed": false },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.role.INFRA.reviewer",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "envoy.roles.v1.send.session.ses_a",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "envoy.roles.v1.send.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "notifications.dispatcher.issue.INFRA.INFRA-12.updated",
+      "allowed": false
+    },
+    {
+      "source": "github",
+      "origin_subject": "notifications.github.acme.widget.push",
+      "allowed": true
+    },
+    {
+      "source": "github",
+      "origin_subject": "notifications.ci.acme.widget.workflow_job",
+      "allowed": true
+    },
+    {
+      "source": "github",
+      "origin_subject": "notifications.dispatch.issue.INFRA.INFRA-12.updated",
+      "allowed": false
+    },
+    {
+      "source": "github",
+      "origin_subject": "envoy.roles.v1.send.dispatch.dispatch-a",
+      "allowed": false
+    },
+    { "source": "github", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": false },
+    { "source": "github", "origin_subject": "notifications.role.INFRA.reviewer", "allowed": false },
+    { "source": "github", "origin_subject": "envoy.roles.v1.send.session.ses_a", "allowed": false },
+    {
+      "source": "agent",
+      "origin_subject": "notifications.dispatch.issue.INFRA.INFRA-12.updated",
+      "allowed": true
+    },
+    {
+      "source": "agent",
+      "origin_subject": "envoy.roles.v1.send.dispatch.dispatch-a",
+      "allowed": true
+    },
+    {
+      "source": "agent",
+      "origin_subject": "notifications.github.acme.widget.push",
+      "allowed": true
+    },
+    {
+      "source": "agent",
+      "origin_subject": "notifications.ci.acme.widget.workflow_job",
+      "allowed": true
+    },
+    { "source": "agent", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": true },
+    { "source": "agent", "origin_subject": "notifications.role.INFRA.reviewer", "allowed": true },
+    { "source": "agent", "origin_subject": "envoy.roles.v1.send.session.ses_a", "allowed": true },
+    {
+      "source": "",
+      "origin_subject": "notifications.dispatch.issue.INFRA.INFRA-12.updated",
+      "allowed": true
+    },
+    { "source": "", "origin_subject": "envoy.roles.v1.send.dispatch.dispatch-a", "allowed": true },
+    { "source": "", "origin_subject": "notifications.github.acme.widget.push", "allowed": true },
+    {
+      "source": "",
+      "origin_subject": "notifications.ci.acme.widget.workflow_job",
+      "allowed": true
+    },
+    { "source": "", "origin_subject": "notifications.agent.INFRA.ses_a", "allowed": true },
+    { "source": "", "origin_subject": "notifications.role.INFRA.reviewer", "allowed": true },
+    { "source": "", "origin_subject": "envoy.roles.v1.send.session.ses_a", "allowed": true },
+    { "source": "envoy", "origin_subject": "notifications.agent._.ses_a", "allowed": false },
+    { "source": "slack", "origin_subject": "notifications.slack.T1.C1.message", "allowed": false },
+    {
+      "source": "constructor",
+      "origin_subject": "notifications.agent.INFRA.ses_a",
+      "allowed": false
+    }
+  ]
+}

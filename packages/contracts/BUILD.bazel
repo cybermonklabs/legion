@@ -513,6 +513,7 @@ exports_files(
         "fixtures/envoy-native/inherited-read.json",
         "fixtures/envoy-native/position.json",
         "fixtures/envoy-native/presence.json",
+        "fixtures/envoy-native/publisher-source.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/subjects.json",
