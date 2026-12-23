@@ -34,7 +34,7 @@ type twinned struct {
 // watchHandleFor is the jetstream handle to install beside kv in place of inner, the one installed
 // now: kv's twin over inner when kv has one, and inner otherwise. A twin an earlier swap installed
 // is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts the
-// bucket's own legacy handle back (delayRoleBucketCalls) would otherwise keep the earlier wrapper's
+// bucket's own legacy handle back (countRoleBucketCalls) would otherwise keep the earlier wrapper's
 // fault on the jetstream handle.
 func watchHandleFor(kv nats.KeyValue, inner jetstream.KeyValue) jetstream.KeyValue {
 	if earlier, ok := inner.(twinned); ok {
@@ -87,10 +87,8 @@ func (kv *sweepRouteRoleKV) watching(inner jetstream.KeyValue) jetstream.KeyValu
 	return &sweepRouteRoleJS{KeyValue: inner, kv: kv}
 }
 
-// sweepRouteRoleJS is sweepRouteRoleKV's jetstream twin: its deletes count with the wrapper's and
-// take the wrapper's own delay (sweepRouteRoleKV.deleting), which stands in for the round trip a
-// deployed bucket's call pays and an in-process server does not: what a request costs the bucket
-// is the sweep rows' subject.
+// sweepRouteRoleJS is sweepRouteRoleKV's jetstream twin: its deletes count with the wrapper's
+// (sweepRouteRoleKV.deleting), since what a request costs the bucket is the sweep rows' subject.
 type sweepRouteRoleJS struct {
 	jetstream.KeyValue
 	kv *sweepRouteRoleKV
