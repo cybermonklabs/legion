@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The delivery reconcile reads no jobs of a completed run whose jobs a listing stored after that
   attempt of the run ended, using the new `delivery_runs.jobs_final_attempt` and
-  `delivery_runs.jobs_final_digest` columns that migration `20261223010000` adds as the proof: the
+  `delivery_runs.jobs_final_digest` columns that migration `20261223215101` adds as the proof: the
   attempt, and a digest of the run's stored jobs as that listing left them. `jobs_complete` and
   `jobs_complete_attempt` cannot prove it, since a jobs write sets them from a listing made while
   the run ran too and neither holds a digest. Only a whole listing records the proof, one whose
@@ -23,7 +23,7 @@ body: |-
   The backfills keep their progress under the workflow alone, so a deploy resumes them. A pass whose
   production settings were replaced after it read them records no deploys; the next pass does. It
   logs `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and
-  `jobs_skipped`. The by-hand script `20261223010000_delivery_runs_jobs_final_attempt.down.sql` puts
+  `jobs_skipped`. The by-hand script `20261223215101_delivery_runs_jobs_final_attempt.down.sql` puts
   back `delivery_runs_changed` as it stood before the migration, drops both proof columns and
   deletes its version row in one statement, so a failed version delete under psql autocommit
   preserves the function, both columns and the version row.

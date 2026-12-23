@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const jobsFinalProofVersion = 20261223010000
+const jobsFinalProofVersion = 20261223215101
 
 func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261223010000_delivery_runs_jobs_final_attempt.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261223215101_delivery_runs_jobs_final_attempt.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
