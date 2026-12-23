@@ -4,11 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// envoy-session-delivery.sh's compare_issue_order is the run's only judgement of the order the
-// followed issue's comments reach each session. These rows run the script's own function against
-// the transcripts a run can produce, so a comparison that holds nothing, falls short or skips a
-// comment it cannot find fails the run instead of printing the order as held.
-
 const script = join(import.meta.dir, "..", "envoy-session-delivery.sh");
 const fn = scriptFunctions(script);
 
@@ -17,11 +12,6 @@ interface Case {
   readonly published: readonly string[];
   readonly unstored?: readonly string[];
   readonly lines: Readonly<Record<"pi" | "cc", Readonly<Record<string, number>>>>;
-  /**
-   * The run's event record (events.jsonl) as the file's own text, which the function reads to
-   * tell a run that publishes no comment from one whose comments went missing. Left out, `events`
-   * stays unset, as it is for a harness with no run behind it.
-   */
   readonly record?: string;
   readonly disruptions?: string;
 }
@@ -34,8 +24,6 @@ function compare(run: Case): {
   const dir = mkdtempSync(join(tmpdir(), "session-delivery-order-compare."));
   const record = run.record === undefined ? "" : join(dir, "events.jsonl");
   if (run.record !== undefined) writeFileSync(record, run.record);
-  // A harness with no run behind it sets neither, as the function's contract has it: each is
-  // read with a default, and the row that gives one says so.
   const environment = [
     record === "" ? "" : `events=${JSON.stringify(record)}`,
     run.disruptions === undefined ? "" : `disruptions=${JSON.stringify(run.disruptions)}`,

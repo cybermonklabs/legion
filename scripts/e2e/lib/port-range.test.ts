@@ -7,10 +7,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 const library = join(import.meta.dir, "port-range.sh");
 const work = temporaryDirectory("port-range");
 
-// run calls FUNCTION LABEL PORT... in a bash that sources the library, with
-// E2E_EPHEMERAL_RANGE_FILE naming a file that holds RANGE (the format of
-// /proc/sys/net/ipv4/ip_local_port_range: two numbers, tab-separated), or naming no file when RANGE
-// is null.
 function run(fn: string, range: string | null, label: string, ...ports: string[]) {
   const file = join(work, `range-${Math.random().toString(16).slice(2)}`);
   if (range !== null) writeFileSync(file, range);
@@ -26,9 +22,6 @@ const guard = (range: string | null, label: string, ...ports: string[]) =>
 const given = (range: string | null, ...ports: string[]) =>
   run("given_ports_problem", range, "a proof", ...ports);
 
-// freePorts takes N ports the kernel reports free, by binding port 0 and closing, so no case
-// depends on a fixed port nothing else holds. A range file of "65536 65536", above every port,
-// puts them below the ephemeral range whatever port they got.
 async function freePorts(n: number): Promise<string[]> {
   const servers = Array.from({ length: n }, () => createServer().listen(0, "127.0.0.1"));
   await Promise.all(

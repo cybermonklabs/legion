@@ -7,15 +7,6 @@ import { executeDispatchTool } from "../../../packages/envoy-client/src/dispatch
 import { fakeDispatchFetch } from "../../../packages/envoy-client/test/fake-dispatch";
 import { fakeDispatchRead } from "./fake-dispatch-command";
 
-// plan-ratings-read.sh (the read of a deployed issue's plan and ratings after the merge) against
-// the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH. The whole answer below is
-// what `dispatch plans --since 1970-01-01T00:00:00Z` (packages/envoy-client/src/dispatch-commands/plans.ts),
-// the read the script runs, prints of typed finished issues, rendered by that command itself, so a
-// line the command prints and the script cannot read fails here: a header, then one finished issue
-// per line, newest close first, the line of an issue in an experiment's group ending with
-// ` variant <experiment>/<variant>`. Bun
-// drops the answer's types when it runs this file, so the typecheck of scripts/e2e/lib, whose
-// tsconfig.json includes it, holds the answer to the contract's types.
 const script = join(import.meta.dir, "..", "plan-ratings-read.sh");
 const dir = temporaryDirectory("plan-ratings-read-test");
 
@@ -24,19 +15,11 @@ const key = "INFRA-42";
 const defaultSteps = ["planner", "implementer", "tester", "reviewer", "acceptance:owner"];
 const plan = `plan default (1 tasks: ${defaultSteps.join(" ")})`;
 
-/**
- * The id of a thing of issue in the form Dispatch takes for a plan, a plan's document and a step
- * record, a uuid (here of version 5): the issue's number and which thing it is (1 the plan, 2 its
- * document, 10 and up its retros) in the last group, so no two things of the answer share one.
- */
 function uuidOf(issue: string, which: number): string {
   const number = Number(issue.split("-")[1]);
   return `00000000-0000-5000-8000-${String(number * 100 + which).padStart(12, "0")}`;
 }
 
-/** The plan of issue's first run: its owner's, of these tasks' steps, or the default one. Each task
- *  needs none and no step attests it, as this release's daemon writes a plan of one task whose
- *  run takes no task attestations. */
 function planOf(issue: string, tasks?: string[][]): PlanRecord {
   const id = uuidOf(issue, 1);
   return tasks === undefined
@@ -65,13 +48,6 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
       };
 }
 
-/**
- * A finished issue as Dispatch lists it: what the script reads of it, and the rest an answer
- * Dispatch can give. Its records end a minute before its close and start seconds before that
- * (duration_seconds is the whole seconds from started_at to ended_at, as Dispatch reckons it), and
- * each retro ends inside that span, a minute after the one before. An issue of unknown time
- * (seconds null) has no start and no end. counts are its records counted against their set model.
- */
 function finished(
   issue: string,
   closed: string,
@@ -106,10 +82,6 @@ function finished(
   };
 }
 
-// A whole answer: an issue its owner planned in two tasks, rated once; an issue rated twice whose
-// second reason holds a quotation mark and a line break; the issue rated once, whose CI checks
-// two fixes fixed; an issue its owner planned in one task, unrated; and an issue Legion never ran,
-// or ran before the release that records each step, which lists no plan, no rating and no time.
 const answer: ProjectPlans = {
   project,
   issues: [
@@ -159,9 +131,6 @@ const answer: ProjectPlans = {
   ],
 };
 
-// The same answer with the issue judged and INFRA-44 drawn into the experiment planning's group,
-// at its variants b and a, so `dispatch plans` ends the line of each with
-// ` variant planning/<variant>`; the other three are in no experiment's group.
 const drawn = new Map([
   [key, "b"],
   ["INFRA-44", "a"],
@@ -174,9 +143,6 @@ const groupedAnswer: ProjectPlans = {
   }),
 };
 
-// The answers of older Dispatch servers, which the contract's type does not admit, so each is cast
-// to it, as plans.ts reads such an answer: a Dispatch before the count of fixes sends no `fixes`,
-// and one before the counts against the set model sends no `set_model_steps` either.
 function beforeFixes(plans: ProjectPlans): ProjectPlans {
   return {
     ...plans,

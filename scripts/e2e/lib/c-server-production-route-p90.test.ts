@@ -5,19 +5,12 @@ import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "./script-functions";
 
-// c-server-production-route-p90.py, the production check's read of Dispatch's request log, run as
-// the real script under python3 with a stand-in gcloud first on PATH. For each route's query the
-// stand-in prints the entries the row gives that route, picked by the route's text at the end of
-// the query, and writes each argument vector it was given, so a row reads what the script
-// printed, its exit status and what it asked gcloud for. No row reads a real log.
-
 const script = join(import.meta.dir, "..", "c-server-production-route-p90.py");
 const scratch = temporaryDirectories("route-p90-test");
 const project = "example-logging-project";
 const start = "2026-12-01T00:00:00Z";
 const end = "2026-12-02T00:00:00Z";
 
-/** The script's six routes, in its order: label, method, route, and whether the cohort is the web app's. */
 const routes = [
   ["open an ask", "GET", "/api/v1/asks/{id}", true],
   ["answer an ask", "POST", "/api/v1/asks/{id}/answer", true],
@@ -27,14 +20,11 @@ const routes = [
   ["open an ask, all callers", "GET", "/api/v1/asks/{id}", false],
 ] as const;
 
-// The line formats a reading keeps for a route whose lines carry every key, so a reading compares
-// with earlier readings; a row builds its expected lines from these, never from the script.
 const windowFormat = "window %s to %s (end exclusive)";
 const pendingFormat = "%-26s %-11s %s %s: n=%d, fewer than 20: pending";
 const routeFormat =
   "%-26s %-11s %s %s: n=%d p50=%d p90=%d p99=%d | db_ms p90=%d db_wait_ms p90=%d db_calls p90=%d | over 100 ms: %d";
 
-/** printf's %s, %d and %-<width>s, which the formats above use. */
 function printf(format: string, ...values: readonly (string | number)[]): string {
   let next = 0;
   return format.replace(/%(-?)(\d*)[sd]/g, (_, left: string, width: string) => {
@@ -43,18 +33,15 @@ function printf(format: string, ...values: readonly (string | number)[]): string
   });
 }
 
-/** The label, cohort, method and route that open the line of routes[index]. */
 function fields(index: number): readonly [string, string, string, string] {
   const [label, method, route, web] = routes[index];
   return [label, web ? "web app" : "all callers", method, route];
 }
 
-/** The line of routes[index] up to its colon. */
 function head(index: number): string {
   return printf("%-26s %-11s %s %s:", ...fields(index));
 }
 
-/** A request-log entry of routes[index] that carries only the keys given. */
 function entry(index: number, keys: Record<string, number | string>): string {
   const [, method, route, web] = routes[index];
   const words = [`method=${method}`, `route=${route}`, "status=200"];
@@ -63,13 +50,8 @@ function entry(index: number, keys: Record<string, number | string>): string {
   return words.join(" ");
 }
 
-/** Every key the script reads. */
 const every = { elapsed_ms: 50, db_ms: 1, db_wait_ms: 0, db_calls: 1 };
 
-// The interpreter python3 reports as sys.executable, resolved once with the caller's environment
-// and run directly, as held-port.test.ts runs it: the first python3 on PATH can be a version
-// manager's shim, which runs the script with a PATH of its own, without the stand-in gcloud. Without
-// python3 a row fails naming it (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
   if (resolvedPython !== undefined) return resolvedPython;
@@ -85,16 +67,8 @@ function python(): string {
   return path;
 }
 
-/** What the stand-in gcloud does for one route's query: print these entries, or fail with this error. */
 type Read = readonly string[] | { readonly error: string };
 
-/**
- * Runs the script for the fixture's window and environment. The stand-in gcloud is first on PATH
- * and prints `entries[i]` for the query of routes[i] (prints nothing
- * for a route `entries` does not hold) and writes each argument vector it was given, each argument
- * on a line and a blank line after it. Answers the exit status, the printed lines, the error output
- * and those argument vectors.
- */
 function run(
   entries: Record<number, Read>,
   environment: Record<string, string> = { LOGGING_PROJECT: project }
@@ -136,7 +110,6 @@ function run(
 }
 
 test("a read that reaches the 200000-entry limit prints its route incomplete, and the script exits 2 after every route", () => {
-  // The limit counts every entry gcloud printed, the ones without elapsed_ms among them.
   const timed = Array<string>(30).fill(entry(0, every));
   const r = run({
     0: [...timed, ...Array<string>(200000 - timed.length).fill(entry(0, {}))],
@@ -173,7 +146,6 @@ test("a gcloud read that fails prints its route with gcloud's error on one line,
 });
 
 test("a gcloud that cannot start leaves every route not read, and the script exits 2", () => {
-  // PATH holds an empty directory, so no gcloud is found; python3 runs by its absolute path.
   const r = run({}, { LOGGING_PROJECT: project, PATH: scratch() });
   expect(r.err).toBe("");
   expect(r.out[0]).toBe(printf(windowFormat, start, end));
@@ -185,9 +157,6 @@ test("a gcloud that cannot start leaves every route not read, and the script exi
 });
 
 test("each percentile is the value at rank ceil(p × n) of the n values in ascending order", () => {
-  // The press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh read a percentile by
-  // nearest rank. At these sizes index round(p × (n − 1)) picks another value: one rank low for the
-  // 90th of 26, 28 and 29 values and the 99th of 70, and one rank high for the 50th of 28.
   const values = (index: number, n: number) => {
     const lines = [];
     for (let i = n; i >= 1; i--)
@@ -212,7 +181,6 @@ test("a database column takes its 90th percentile by nearest rank over the lines
   for (let i = 0; i < 4; i++) lines.push(entry(0, { elapsed_ms: 50, db_wait_ms: 0, db_calls: 1 }));
   const r = run({ 0: lines });
   expect(r.err).toBe("");
-  // Rank ceil(0.9 × 26) = 24 of the 26 present values.
   expect(r.out[1]).toBe(
     `${head(0)} n=30 p50=50 p90=50 p99=50 | db_ms p90=24 (4 left out) db_wait_ms p90=0 db_calls p90=1 | over 100 ms: 0`
   );

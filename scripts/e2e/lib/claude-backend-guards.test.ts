@@ -6,9 +6,6 @@ import { ownGroup } from "./own-group";
 import { rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
-// The Claude Code backend proof's credential guard, taken from lib/tmux-deployment.sh, the
-// deployment claude-backend-tmux.sh sources, and run against live processes this suite starts, with
-// lib/rig.sh sourced as the script sources it.
 const fn = scriptFunctions(
   join(import.meta.dir, "..", "claude-backend-tmux.sh"),
   join(import.meta.dir, "tmux-deployment.sh")
@@ -19,7 +16,6 @@ const guards = ["read_environ", "endpoint_mismatch"].map(fn).join("\n");
 const dir = temporaryDirectory("claude-backend-guards-test");
 const host = hostGate({ programs: ["bash", "sleep", "perl"] });
 
-// Every process spawn starts is stopped, with its descendants, when the row ends.
 function run(body: string, vars: Record<string, string> = {}) {
   const prelude = `set -Eeuo pipefail
 root=${JSON.stringify(root)} evidence=$SCRATCH timeout_hook=
@@ -39,9 +35,6 @@ spawn() {
   started+=("$pid")
 }
 `;
-  // The harness shell, and so every process it spawns, runs in a process group of its own
-  // (ownGroup): its EXIT trap stops each tree, and a stopped member of the test runner's own group
-  // hangs the runner up where that group is orphaned, as in a Legion pod.
   const result = Bun.spawnSync(ownGroup(["bash", "-c", `${prelude}\n${body}`]), {
     cwd: dir,
     env: { PATH: process.env.PATH ?? "", SCRATCH: dir, BUN: process.execPath, ...vars },
@@ -59,9 +52,6 @@ host.describe("endpoint_mismatch", () => {
     "ENVOY_URL=http://127.0.0.1:2",
     "ENVOY_NATS_URL=nats://127.9.9.9:3",
   ];
-  // agent ENV… starts an agent stand-in, the Bun running this file under env -i with exactly ENV,
-  // alive until the run kills it, and checks it once its environment is the one it was given,
-  // failing the run when it never is.
   const agent = (env: string[]) => `
 spawn env -i ${env.join(" ")} "$BUN" -e 'setTimeout(() => {}, 600_000)'
 ready=
@@ -93,13 +83,6 @@ printf 'status %s: %s\\n' "$status" "$found"`;
   test(
     "reports an environment it cannot read as not checked, never clean, while the agent still runs with a credential variable in it",
     () => {
-      // A process that makes itself non-dumpable (prctl PR_SET_DUMPABLE 0) has its /proc entries
-      // owned by root, so its own user can no longer read its environment. The stand-in writes its
-      // ready file only once prctl succeeded and PR_GET_DUMPABLE reads 0, and keeps its stderr; the
-      // run asserts it is still running, not a zombie, on both sides of the check.
-      // It runs the interpreter python3 reports as sys.executable, resolved here with the caller's
-      // environment and passed as data, not the first python3 on PATH: under `env -i` a version
-      // manager's shim there (mise's, with no python selected) has no version and starts nothing.
       requireHostTools("python3");
       const resolved = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"]);
       const python = resolved.stdout.toString().trim();

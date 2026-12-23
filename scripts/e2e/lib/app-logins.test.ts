@@ -15,22 +15,12 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-// lib/app-logins.ts run as the stage proofs run it, against the stand-in GitHub of
-// stand-in-github-fixtures.ts, which answers GraphQL's viewer and GET /apps/<slug> under an
-// installation token of one of its Apps, and the two App-JWT routes a key-configured App is
-// proved through to a request signed with that App's own key; it refuses every other request,
-// GET /app among them.
 const { url: standIn, seen, verified, mintBodies, dir } = standInGitHub("app-logins-test");
 const script = join(import.meta.dir, "app-logins.ts");
-// The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
 
 const releaseIDs = [101, 202, 303, 404, 505];
-// The stand-in Apps whose own key a row puts behind a private_key_command.
 const keyIDs = [101, 202, 404, 505];
-// The home, the releases and the keys this file's children read, staged before the first row:
-// `dir` is reserved where `standInGitHub` was called and made by the hook that reservation
-// registered, so a run that selects no row of this file stages nothing and leaves nothing behind.
 beforeAll(() => {
   mkdirSync(home);
   for (const id of releaseIDs) {
@@ -52,16 +42,9 @@ function config(implement: string, review: string): string {
 }
 const app = (id: string, command = `cat ${shellQuote(join(dir, `release-${id}.json`))}`) =>
   `    app_id: "${id}"\n    token_command: ${JSON.stringify(command)}`;
-/** The `github_apps` entry of an App proved from its key: its id and a private_key_command that
- * reads that App's PEM out of a file of this test's own, the `cat --` shape
- * lib/github-apps.sh writes under --key-dir. */
 const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.pem`))}`) =>
   `    app_id: "${id}"\n    private_key_command: ${JSON.stringify(command)}`;
 
-// The run is asynchronous: the stand-in GitHub answers from this test's own event loop. The child
-// gets PATH, a home of the test's own and `env`, never the caller's whole environment. The helper
-// is given stdin, so a token command that inherited it would read `stdin-leak` where the
-// closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}) {
   const child = Bun.spawn([process.execPath, script, path, standIn], {
     env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
@@ -77,7 +60,6 @@ async function run(path: string, env: Record<string, string> = {}) {
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
-// A failure names the App it could not read by its role and app id, on one line of stderr.
 const namesApp = (role: string, id: string) => new RegExp(`\\b${role} App\\b.*\\bapp_id ${id}\\b`);
 
 describe("app-logins.ts", () => {
@@ -90,7 +72,6 @@ describe("app-logins.ts", () => {
       implement: "example-implement[bot]",
       review: "example-review[bot]",
     });
-    // No JWT route is asked: the proof holds no key.
     expect(seen).toEqual([
       "POST /graphql",
       "GET /apps/example-implement",
@@ -134,7 +115,6 @@ describe("app-logins.ts", () => {
       config(app("101", `echo ${tokenOf(101)}; echo grant denied >&2; exit 3`), app("202"))
     );
     expect(code).toBe(1);
-    // The stderr reaches the operator as it is written, then again in the failure.
     expect(stderr).toBe(
       "grant denied\napp-logins: the implement App (app_id 101): github_apps.implement.token_command failed (exit 3): grant denied"
     );
@@ -142,11 +122,6 @@ describe("app-logins.ts", () => {
   });
 
   test("a token command runs as the daemon runs it: no NATS seed, stdin closed, owner and read-only set empty, and no inherited LEGION_GITHUB_ value", async () => {
-    // An unset variable prints `unset`, so a set-empty owner and read-only flag each print
-    // nothing. The third name is any name under the LEGION_GITHUB_ prefix that no mint sets: the
-    // runner drops what it inherited there, as the daemon does, so a command never reads a
-    // narrowing value no mint gave it. The name this change deleted is one such name, and it is
-    // written nowhere in this tree (INFRA-2543 R7), which is why this row writes another.
     const probe =
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
       'printf "%s|%s|%s|%s|%s|%s|%s" "$NATS_NKEY_SEED" "$NATS_DAEMON_NKEY_SEED" "$NATS_NKEY_SEED_FILE" "${LEGION_GITHUB_OWNER-unset}" "${LEGION_GITHUB_READ_ONLY-unset}" "${LEGION_GITHUB_INHERITED-unset}" "$(cat)" >&2; exit 4';
@@ -179,12 +154,6 @@ describe("app-logins.ts", () => {
     }
   });
 
-  // As the daemon's own reader is proved (internal/appauth,
-  // TestTokenModeReleaseKeysAreGitHubLogins): a managed user's login, which ends in
-  // `_<shortcode>`, is read like any other, up to GitHub's 39 characters, and so is one that merely
-  // opens like a token while holding no token form. What no login can be is refused by the one
-  // message that names no key, a token form shorter than a real token among them, which the
-  // underscore a login holds would otherwise let through, so no refusal quotes what may be a token.
   test("a release keyed by a managed user's login is read, and a key no login can be is refused without naming it", () => {
     const field = "github_apps.implement.token_command";
     const now = new Date("2026-11-16T12:00:00Z");
@@ -240,7 +209,6 @@ describe("app-logins.ts", () => {
     expect(stderr).toContain("both github_apps roles are the App example-review[bot]");
   });
 
-  // Both roles can use the same App when the configuration enables that mode.
   test("two roles on one App are taken where github_apps sets one_app_for_both_roles: true, and refused where it does not", async () => {
     const oneApp = (setting: string) => {
       const path = join(dir, `legion-${++configs}.yaml`);
@@ -268,10 +236,6 @@ describe("app-logins.ts", () => {
     }
   });
 
-  // The daemon reads a block that turns one_app_for_both_roles on and leaves the review role out
-  // as the review role working as the implement App (internal/config, readGitHubApps), so the
-  // proof does too: it proves that App for both roles, each against its own role's permission.
-  // Without the setting the review role is required, as the daemon requires it.
   test("a block that leaves the review role out under one_app_for_both_roles proves the implement App for both roles", async () => {
     const leftOut = (setting: string) => {
       const path = join(dir, `legion-${++configs}.yaml`);
@@ -292,9 +256,6 @@ describe("app-logins.ts", () => {
     expect(refused.stderr).toContain("github_apps.review.app_id is not set");
   });
 
-  // The key path, which lib/github-apps.sh writes for the review role: the App's own key behind
-  // a private_key_command, out of which this mints the App's installation token and then proves
-  // exactly what the token path proves.
   test("an App proved from its key prints its bot login, its two JWT routes asked before the viewer", async () => {
     seen.length = 0;
     mintBodies.length = 0;
@@ -305,9 +266,6 @@ describe("app-logins.ts", () => {
       implement: "example-implement[bot]",
       review: "example-review[bot]",
     });
-    // The token path's two reads, then the key path's four: the App JWT lists the App's
-    // installations and mints that installation's token, each asked once for that role, and the
-    // viewer and GET /apps/<slug> follow under the token it minted.
     expect(seen).toEqual([
       "POST /graphql",
       "GET /apps/example-implement",
@@ -327,7 +285,6 @@ describe("app-logins.ts", () => {
     expect(stdout).toBe("");
     expect(stderr).toMatch(namesApp("review", "404"));
     expect(stderr).toContain("answered App id 405, want 404");
-    // The field the credential was read from is the one the message names.
     expect(stderr).toContain(
       "github_apps.review.private_key_command's key minted another App's token"
     );
@@ -336,7 +293,6 @@ describe("app-logins.ts", () => {
   });
 
   test("an App without its role's write permission is refused from its key", async () => {
-    // The review role uses an App without pull request write.
     const { code, stdout, stderr } = await run(config(app("202"), keyApp("505")));
     expect(code).toBe(1);
     expect(stdout).toBe("");
@@ -347,7 +303,6 @@ describe("app-logins.ts", () => {
   });
 
   test("a key command that fails is named by its field, exit code and stderr, its key never quoted", async () => {
-    // It prints the key on stdout before it fails, so the row says what becomes of that too.
     const failing = `cat -- ${shellQuote(join(dir, "key-202.pem"))}; echo 'the key command refused' >&2; exit 5`;
     const { code, stderr } = await run(config(app("101"), keyApp("202", failing)));
     expect(code).toBe(1);
@@ -369,8 +324,6 @@ describe("app-logins.ts", () => {
   });
 
   test("a key command runs as the daemon runs it: no NATS seed, stdin closed, owner and read-only untouched", async () => {
-    // The daemon sets neither narrowing variable for a key command, so each reaches it with the
-    // value the caller set, where the token command's row above reads them empty.
     const probe =
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
       'printf "%s|%s|%s|%s|%s|%s" "$NATS_NKEY_SEED" "$NATS_DAEMON_NKEY_SEED" "$NATS_NKEY_SEED_FILE" "${LEGION_GITHUB_OWNER-unset}" "${LEGION_GITHUB_READ_ONLY-unset}" "$(cat)" >&2; exit 4';
@@ -387,33 +340,18 @@ describe("app-logins.ts", () => {
     );
   });
 
-  // The clock the App JWT is signed from is read after the key command returns, not before it:
-  // a command may wait 35 minutes on a person where the JWT it signs lives nine, so a reading
-  // taken before a slow command would sign a JWT that expired while that command waited, and
-  // GitHub's 401 would stand in for the run's real cause. The row drives appLogin directly,
-  // since the clock is that function's parameter, and hands it a clock that runs twenty minutes
-  // behind until the key command has written its marker: a reading taken before the command is
-  // stale by those twenty minutes, and one taken after it is the real time. What it reads back
-  // is the `exp` of the JWT the stand-in verified, which the stand-in hands over in `verified`,
-  // so the assertion is about what that server accepted rather than about a JWT derived again
-  // here.
   test("the App JWT is signed from a clock read after the key command, so a command that waits mints no expired JWT", async () => {
     const marker = join(dir, "key-command-ran");
     rmSync(marker, { force: true });
     const staleBy = 20 * 60 * 1000;
-    // The marker is written before the key is printed, so every reading of this clock after the
-    // command returns sees it and every reading before the command runs does not.
     const command = `touch -- ${shellQuote(marker)}; cat -- ${shellQuote(join(dir, "key-202.pem"))}`;
     const source: AppCredentialSource = { appId: "202", kind: "private_key_command", command };
     const now = () => new Date(existsSync(marker) ? Date.now() : Date.now() - staleBy);
     verified.length = 0;
     const login = await appLogin("review", source, standIn, now);
-    // Every answer the stand-in gave came before this instant, so a JWT still live now was live
-    // for each of them.
     const answered = Date.now();
     expect(login).toBe("example-review[bot]");
     expect(existsSync(marker)).toBe(true);
-    // The one JWT, verified by both of the App-JWT routes the key path asks.
     expect(verified.length).toBe(2);
     for (const claims of verified) {
       const expires = Number(claims.exp) * 1000;

@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sortQueryParameters } from "./url-query";
 
-// Two texts normalize equal when they name the same URLs, each with the same query parameters in
-// any order, and differ in anything else. The first group is the defect the rule exists for; the
-// edge group is where a hand-split query string went wrong (a review of cybermonklabs/legion#10727):
-// each case there failed on the sorter of 02a5355b.
 const same = (a: string, b: string) => expect(sortQueryParameters(a)).toBe(sortQueryParameters(b));
 const differ = (a: string, b: string) =>
   expect(sortQueryParameters(a)).not.toBe(sortQueryParameters(b));

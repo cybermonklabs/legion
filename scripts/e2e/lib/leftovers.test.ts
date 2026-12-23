@@ -8,16 +8,10 @@ import { procRootOf } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import { shellQuote } from "./script-functions";
 
-// refuse_leftovers (lib/leftovers.sh) is a stage driver's check that no earlier run of its stage left
-// a process running whose driver is gone: a process names its run by <dir>/<PREFIX>.<driver pid>. in
-// its command line, its environment or its working directory. It reads the processes of
-// `${proc_root:-/proc}`; each row points proc_root at a proc root of its own processes
-// (lib/proc-root.ts), so its time is its own and not the host's process count.
 const leftovers = join(import.meta.dir, "leftovers.sh");
 const dir = temporaryDirectory("leftovers-test");
 const host = hostGate({ programs: ["perl", "sleep", "find"] });
 const prefix = "legion-e2e-leftovers-test";
-// sleeper waits for what it started to run its program, a wait that ends 20 s before the row's bound.
 const waits = rowWaits(libRowBoundMs);
 
 const started: number[] = [];
@@ -41,16 +35,10 @@ async function sleeper(
   await untilRunning(child.pid, options.argv?.[0] ?? "sleep", waits.end());
   return child.pid;
 }
-// A pid no process holds now: a process this row started and reaped, the driver of a run that is
-// gone.
 function goneDriver(): number {
   const gone = Bun.spawnSync(["true"]);
   return gone.pid;
 }
-// The rows read processes, not containers: refuse_leftovers asks `docker ps` for an earlier run's
-// containers first wherever docker is on PATH, so each row puts a docker first on PATH that lists
-// none. It keeps the rows off the host's containers, and every row on one listing, whether or not
-// the host has a docker of its own (a Legion pod has none, and refuse_leftovers lists nothing there).
 let noContainers = "";
 function dockerListingNone(): string {
   if (noContainers === "") {
@@ -59,9 +47,6 @@ function dockerListingNone(): string {
   }
   return noContainers;
 }
-// check runs refuse_leftovers PREFIX over ROOT, with PATH's front directory BIN when given, and
-// answers its status and what its `fail` said (a driver's fail, here one that prints and returns).
-// With IN_EXIT_TRAP the call runs in an EXIT trap after `exit 0`, as a passing run's teardown runs.
 function check(root: string, bin = "", inExitTrap = false) {
   const call = `refuse_leftovers ${prefix}; echo "status $?"`;
   const ran = Bun.spawnSync(
@@ -89,7 +74,6 @@ host.test(
     const runDir = mkdtempSync(`/tmp/${prefix}.${gone}.`);
     const liveDir = mkdtempSync(`/tmp/${prefix}.${process.pid}.`);
     try {
-      // A bash whose last argument is the run's directory, which it keeps in its command line.
       const byArgs = await sleeper({ argv: ["bash", "-c", "sleep 60; :", "bash", runDir] });
       const byEnv = await sleeper({ env: { RUN: `${runDir}/state` } });
       const byCwd = await sleeper({ cwd: runDir });
@@ -140,8 +124,6 @@ host.test(
 host.test(
   "starts no program for each process it reads: the working directories it needs are read by one find",
   async () => {
-    // A tr, a readlink and a cat that record each call and then run the real one: a walk that ran
-    // one for each process says so, once a process, in the log.
     const bin = mkdtempSync(join(dir, "bin-"));
     const calls = join(bin, "calls");
     writeFileSync(calls, "");
@@ -171,11 +153,6 @@ host.test("a proc root that lists no process is reported, and found no leftover"
   );
 });
 
-// The working directories are read by one find, and a find that read nothing is no answer: one too
-// old for -files0-from (findutils before 4.9, which says so and exits 1) and one a signal ends are
-// each reported, naming the find's status and its complaint, with 2. The control is the find every
-// walk of a busy machine runs: it exits 1 for an entry of another user's process, which is no
-// complaint, so the check still answers.
 function findStub(body: string) {
   const bin = mkdtempSync(join(dir, "find-"));
   writeFileSync(join(bin, "find"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -210,9 +187,6 @@ host.test(
 host.test(
   "a find that a signal ends is reported with 2 from an EXIT trap after a passing run too",
   async () => {
-    // Inside an EXIT trap a bare `exit` exits with the status from before the trap, not the last
-    // command's. The walk's substitution exited through one when its find failed, so after `exit 0`
-    // a find a signal ended read 0, and a walk that read nothing found no leftover.
     const root = procRootOf(dir, [await sleeper()]);
     expect(check(root, findStub("kill -KILL $$"), true)).toEqual({
       out: `refuse_leftovers: find exited 137 reading the working directories under ${root}: find ended with status 137 and printed nothing\nstatus 2\n`,

@@ -4,17 +4,10 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
-// multi-task-release.sh's stand-in for GitHub's webhook delivery (github_relay), run alone against
-// a stand-in gh, which answers the run's pull request list with an ETag and the pull request whole
-// from files a row writes, and a stand-in listener, which answers each delivery with the next
-// status of a row's list and records what it got. The stand-in gh also tells the listener of each
-// read of the list, whether it answered 304, and each single read of the pull request, so a row
-// waits on the relay's own reads, never on a guessed duration.
 const script = join(import.meta.dir, "..", "multi-task-release.sh");
 const relay = ["relay_sign", "relay_post", "github_relay"].map(scriptFunctions(script)).join("\n");
 const dir = temporaryDirectory("multi-task-relay-test");
 
-// A delivery id the relay makes: a random (version 4) UUID, so each change's id is new.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 interface Delivery {
@@ -37,7 +30,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-// The pull request of the run's project as GitHub's single read answers it.
 function detail({ state, merged, head = "abc" }: State): Record<string, unknown> {
   return {
     number: 7,
@@ -50,20 +42,11 @@ function detail({ state, merged, head = "abc" }: State): Record<string, unknown>
   };
 }
 
-// The same pull request as GitHub's list answers it: a list item carries merged_at and no merged
-// or merged_by.
 function listed(at: State): Record<string, unknown> {
   const { merged: _merged, merged_by: _mergedBy, ...item } = detail(at);
   return item;
 }
 
-// run serves the listener, answering `statuses` in turn (200 once they run out), and returns its
-// records: the deliveries (`got`), the list reads answered 304 (`unchanged()`) and the single reads
-// (`reads()`); show(), which makes gh answer the pull request in a new state under a new ETag;
-// showList() and showDetail(), which change only the list (under a new ETag) or only the single
-// read; touch(), which gives the list a new ETag with the pull request as it was; start(), which
-// starts the relay; when(), which resolves once a condition on the records holds; and settled(),
-// which waits for two more reads of the list.
 function run(statuses: number[]) {
   const row = join(dir, `row-${crypto.randomUUID()}`);
   const bin = join(row, "bin");
@@ -76,10 +59,7 @@ function run(statuses: number[]) {
   writeFileSync(join(work, "github-webhook-secret"), "row-secret\n");
   const got: Delivery[] = [];
   let lists = 0;
-  // unchanged counts the reads of the list the stand-in answered 304: the relay asked with the
-  // list's current ETag.
   let unchanged = 0;
-  // reads counts the relay's single reads of the pull request.
   let reads = 0;
   const waiters: (() => void)[] = [];
   const changed = () => {
@@ -184,8 +164,6 @@ github_relay`,
       await promise;
     }
   };
-  // settled waits for two more reads of the list, so whatever the relay would send for what it
-  // shows has been sent.
   const settled = async () => {
     const read = lists;
     await when(() => lists >= read + 2);
@@ -209,7 +187,6 @@ test("a change the listener does not answer 2xx is sent again under the same del
   r.show({ state: "closed", merged: false });
   r.start();
   await r.when(() => r.got.length >= 2);
-  // The list read whole again, under a new ETag, sends nothing more: the pull request is seen.
   r.touch();
   await r.settled();
   expect(r.got).toHaveLength(2);
@@ -226,7 +203,6 @@ test("a merge at the head of an unmerged close the listener took but did not ans
   r.show({ state: "closed", merged: false });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // Reopened and merged at the same head before the next poll: the list shows closed again.
   r.show({ state: "closed", merged: true });
   await r.when(() => r.got.some((each) => each.merged));
   const merged = r.got.find((each) => each.merged);
@@ -241,7 +217,6 @@ test("a merge at the head of an unmerged close the listener answered 2xx is sent
   r.show({ state: "closed", merged: false });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // Reopened and merged at the same head before the next poll: the list shows closed again.
   r.show({ state: "closed", merged: true });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.merged])).toEqual([
@@ -259,7 +234,6 @@ test("a reopen after a close the listener took but did not answer 2xx is sent as
   await r.when(() => r.got.length >= 1);
   r.show({ state: "closed", merged: false });
   await r.when(() => r.got.length >= 2);
-  // Reopened before the next poll: the list shows the pull request as it was first delivered.
   r.show({ state: "open", merged: false });
   await r.settled();
   expect(r.got.map((each) => each.action)).toEqual(["opened", "closed", "reopened"]);
@@ -272,12 +246,9 @@ test("a change is judged, sent and recorded as the single read answers it, when 
   r.show({ state: "open", merged: false, head: "a1" });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // The list shows the pull request open at a head of its own while the single read already
-  // answers its merge at another.
   r.showDetail({ state: "closed", merged: true, head: "c3" });
   r.showList({ state: "open", merged: false, head: "b2" });
   await r.when(() => r.got.length >= 2);
-  // The list catches up: the merge it now shows is the one already sent.
   r.showList({ state: "closed", merged: true, head: "c3" });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.merged, each.head])).toEqual([
@@ -291,14 +262,10 @@ test("a change the list shows before the single read answers it is sent once the
   r.show({ state: "open", merged: false, head: "a1" });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // The list already shows the merge while the single read still answers the open pull request
-  // the listener has.
   r.showList({ state: "closed", merged: true, head: "c3" });
   await r.settled();
-  // The single read catches up; the list, and so its ETag, stays as it was.
   r.showDetail({ state: "closed", merged: true, head: "c3" });
   await r.when(() => r.got.length >= 2);
-  // Both reads agree now, so the relay asks with the list's ETag again.
   const before = r.unchanged();
   await r.settled();
   expect(r.unchanged()).toBeGreaterThan(before);
@@ -320,10 +287,8 @@ for (const [field, broken] of [
     const read = r.reads();
     r.showDetail(broken);
     r.showList({ state: "closed", merged: false, head: "c3" });
-    // The relay has read the broken answer, and the poll that read it has ended.
     await r.when(() => r.reads() > read);
     await r.settled();
-    // Nothing went out for the broken answer.
     expect(r.got).toHaveLength(1);
     r.showDetail({ state: "closed", merged: false, head: "c3" });
     await r.when(() => r.got.length >= 2);
@@ -340,11 +305,9 @@ test("a list ahead of a single read at a middle state sends the middle state and
   r.show({ state: "open", merged: false, head: "a1" });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // The list shows the merge while the single read answers an unmerged close.
   r.showDetail({ state: "closed", merged: false, head: "a1" });
   r.showList({ state: "closed", merged: true, head: "a1" });
   await r.when(() => r.got.length >= 2);
-  // The single read catches up; the list stays as it was.
   r.showDetail({ state: "closed", merged: true, head: "a1" });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.merged])).toEqual([
@@ -361,8 +324,6 @@ test("a synchronize names as before the head the relay last sent, answered 2xx o
   await r.when(() => r.got.length >= 1);
   r.show({ state: "open", merged: false, head: "b2" });
   await r.when(() => r.got.length >= 2);
-  // A new head before the next poll: the listener may have taken b2's delivery though it did not
-  // answer 2xx, so the next delivery goes from b2, under an id of its own.
   r.show({ state: "open", merged: false, head: "c3" });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.before, each.after])).toEqual([
@@ -378,8 +339,6 @@ test("a closed pull request seen at a new head is sent as closed", async () => {
   r.show({ state: "closed", merged: false, head: "a1" });
   r.start();
   await r.when(() => r.got.length >= 1);
-  // Reopened, pushed to and closed again before the next poll: GitHub moves a closed pull
-  // request's head only through a reopen, so the listener must hear of the close at the new head.
   r.show({ state: "closed", merged: false, head: "b2" });
   await r.settled();
   expect(r.got.map((each) => [each.action, each.before])).toEqual([

@@ -3,13 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-// Read omp_setup_wizard_off's output as Oh My Pi does: one YAML document. A wizard left open
-// otherwise shows only in a live rig, as a pane that sits on "Setup step 1 of 5". The model-route
-// libraries' own tests read the config.yml each one writes.
 const lib = import.meta.dir;
 const dir = temporaryDirectory("omp-home-test");
 
-// sourced runs BODY in bash with lib/omp-home.sh sourced, under PATH alone.
 function sourced(body: string) {
   const result = Bun.spawnSync(
     ["bash", "-c", `set -euo pipefail\n. ${JSON.stringify(join(lib, "omp-home.sh"))}\n${body}`],
@@ -33,13 +29,6 @@ describe("omp_setup_wizard_off", () => {
   });
 });
 
-// omp_natives_dir prints the natives directory the operator's own Oh My Pi reads when none of
-// PI_NATIVES_DIR, OMP_DOWNLOAD_ROOT, OMP_CONFIG_ROOT and PI_CONFIG_DIR is set (getNativesDir,
-// @oh-my-pi/pi-natives' native/natives-dir.js): $XDG_CACHE_HOME/omp/natives when XDG_CACHE_HOME is
-// set and $XDG_CACHE_HOME/omp exists, else $HOME/.omp/natives. An unset XDG_CACHE_HOME is no
-// ~/.cache to that rule, and $XDG_DATA_HOME/omp, which Oh My Pi 18.18.6-sami.20261119-162325 read in
-// its place, is nothing to it. make_omp_home and the four e2e scripts that link a home of their own
-// link .omp/natives to what it prints.
 describe("omp_natives_dir", () => {
   const cases = [
     { name: "an existing $XDG_CACHE_HOME/omp", cache: "set", made: ["cache"], to: "cache" },

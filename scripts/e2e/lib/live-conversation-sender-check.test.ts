@@ -95,8 +95,6 @@ function row(id: string, body: string, dispatchMessageId?: string): Row {
   };
 }
 
-// The rollout row a native Codex terminal writes for typed input: its UserMessage with Codex's
-// own client id. Other cases select a row with no such id.
 const typedRow = {
   line: 1,
   type: "event_msg",
@@ -158,7 +156,6 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
     expect(result.count).toBe(1);
   }
 
-  // Two native messages claiming one stored Send are not two legitimate equal-text deliveries.
   const duplicated = inspect(
     first,
     [frame("native-a", body, "send-a"), frame("native-b", body, "send-a")],
@@ -167,21 +164,16 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   expect(problems(duplicated, "shown")).toContain("duplicate wire identities");
   expect(duplicated.count).toBe(2);
 
-  // One native message rendered twice also fails, even though its wire identity is unique.
   const twoRows = inspect(first, [frames[0] as Fields], [rows[0] as Row, rows[0] as Row]);
   expect(problems(twoRows, "shown")).toContain("2 matching rendered rows, expected one");
 
-  // An unrelated message with the same words cannot stand in for the missing identified Send.
   expect(problems(inspect(first, [frames[1] as Fields], [rows[1] as Row]), "shown")).not.toEqual(
     []
   );
-  // DOM whitespace is not a reason to accept different raw frame words.
   expect(
     problems(inspect(first, [frame("native-a", `${body} `, "send-a")], [rows[0] as Row]), "shown")
   ).not.toEqual([]);
 
-  // A known Send with no native id is still joined by its Dispatch message alone: an untagged
-  // row of the same words beside it is another input, not a second row of this Send.
   const unidentified: Check = { ...first, id: undefined };
   const beside = inspect(
     unidentified,
@@ -191,7 +183,6 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   expect(problems(beside, "shown")).toEqual([]);
   expect(beside.wireKeys).toEqual(["native-a"]);
   expect(beside.count).toBe(1);
-  // An omission guard still counts that untagged row of the Send's words.
   const omitted = inspect(
     unidentified,
     [frame("untagged-copy", body)],
@@ -236,7 +227,6 @@ test("Literal terminal tags stay in their own native row and reject other tags, 
   expect(problems(inspect(check, [native], [row("terminal-a", body)], typedRow), "shown")).toEqual(
     []
   );
-  // A Dispatch row of the same words is another input, not a second row of the typed one.
   const besideSend = inspect(
     check,
     [native, frame("dispatch-copy", body, "send-x")],
@@ -246,7 +236,6 @@ test("Literal terminal tags stay in their own native row and reject other tags, 
   expect(problems(besideSend, "shown")).toEqual([]);
   expect(besideSend.wireKeys).toEqual(["terminal-a"]);
 
-  // The actual bad input: another row leaks exactly the declared person's literal tags.
   expect(literalTagsExposed(inputs, { ...observation, id: "unrelated-row" })).toBe(true);
   expect(
     literalTagsExposed(inputs, {
@@ -264,7 +253,6 @@ test("Literal terminal tags stay in their own native row and reject other tags, 
     })
   ).toBe(true);
   expect(literalTagsExposed(inputs, { id: "terminal-a", value: extra, dom: true })).toBe(true);
-  // Nor may the same identified envelope hide a second copy in another field.
   expect(
     literalTagsExposed(inputs, {
       ...observation,
@@ -308,8 +296,6 @@ test("A baseline still detects an expected-missing event drawn under its legacy 
     source,
     testId: "agent-message-user",
   };
-  // The old view's frame has another id and opens with the source heading, as `main` drew it;
-  // its rendered row shows more than the heading, so only the frame's heading can join it.
   const legacy = frame("u-legacy-1", `${source}:`);
   const result = inspect(
     check,
@@ -337,7 +323,6 @@ test("A frame's own literal words are its body part where it is a card that name
       dispatchMessageId: text(message.dispatchMessageId) || undefined,
       body: frameBody(message),
     });
-  // The card a Send was taken as: its heading, the Send's words, then a note of the card's.
   const card: Fields = {
     ...fields(
       frame("c1796614355037:send-a", "Envoy message from person@example.test:", "send-a").message
@@ -351,20 +336,17 @@ test("A frame's own literal words are its body part where it is a card that name
   };
   expect(frameBody(card)).toBe(body);
   expect(exposed(card)).toBe(false);
-  // Another part of the card holding the tags is still exposure.
   const noted: Fields = {
     ...card,
     parts: [...blocks(card.parts), { type: "text", text: "<local-command-stdout>x" }],
   };
   expect(exposed(noted)).toBe(true);
-  // A card whose first part is not its sender's heading has no body part.
   expect(
     frameBody({
       ...card,
       parts: [{ type: "text", text: "Envoy message:" }, ...blocks(card.parts).slice(1)],
     })
   ).toBeUndefined();
-  // A frame that names no sender: its one text part, and none where it holds two.
   const own = fields(frame("native-a", body, "send-a").message);
   expect(frameBody(own)).toBe(body);
   expect(exposed(own)).toBe(false);
@@ -385,25 +367,20 @@ test("A stored Send's restored dispatch:<id> row keeps only its own literal word
     { body, nativeId: "native-a", dispatchMessageId: "send-a" },
     { body: "Send b's own words.", dispatchMessageId: "send-b" },
   ];
-  // A reload draws a stored Send under its message's key, with no `data-dispatch-turn`.
   const restored = { id: "dispatch:send-a", value: body.replaceAll("\n", " "), dom: true };
   expect(literalTagsExposed(inputs, restored)).toBe(false);
-  // The same words drawn as another Send's row, or as a stored message no case declared.
   expect(literalTagsExposed(inputs, { ...restored, id: "dispatch:send-b" })).toBe(true);
   expect(literalTagsExposed(inputs, { ...restored, id: "dispatch:send-c" })).toBe(true);
-  // A row's `data-dispatch-turn` names its message, whatever its own key.
   expect(literalTagsExposed(inputs, { ...restored, dispatchMessageId: "send-b" })).toBe(true);
   expect(
     literalTagsExposed(inputs, { ...restored, id: "send:local-key", dispatchMessageId: "send-a" })
   ).toBe(false);
-  // Its own row still refuses a tag the Send did not hold.
   expect(
     literalTagsExposed(inputs, {
       ...restored,
       value: `${restored.value}<local-command-stderr>not sent</local-command-stderr>`,
     })
   ).toBe(true);
-  // A frame's own id never names a stored message: the view draws such a raw id under another key.
   const claimed = frame("dispatch:send-a", body);
   expect(
     literalTagsExposed(inputs, {
@@ -412,8 +389,6 @@ test("A stored Send's restored dispatch:<id> row keeps only its own literal word
       body,
     })
   ).toBe(true);
-  // The Send's own native id under another stored message is that message's row, as a frame and
-  // as a drawn row: the stored message decides, not the native id.
   const elsewhere = frame("native-a", body, "send-b");
   expect(
     literalTagsExposed(inputs, {
@@ -426,7 +401,6 @@ test("A stored Send's restored dispatch:<id> row keeps only its own literal word
   expect(
     literalTagsExposed(inputs, { ...restored, id: "native-a", dispatchMessageId: "send-b" })
   ).toBe(true);
-  // Under its own stored message the frame keeps its exact words once, and no undeclared tag.
   const taken = frame("native-a", body, "send-a");
   expect(
     literalTagsExposed(inputs, {
@@ -446,7 +420,6 @@ test("A stored Send's restored dispatch:<id> row keeps only its own literal word
     })
   ).toBe(true);
 
-  // The assessor joins the restored row to its own Send alone.
   const send: Check = {
     baseline: "missing",
     dispatch: { id: "send-a", body },
@@ -462,21 +435,15 @@ test("A stored Send's restored dispatch:<id> row keeps only its own literal word
   );
 });
 
-// One observation of an earlier-turns phase as the native matrix draws it: a person's row, then
-// Sends a and b, which the journal wrote before the replay window, a reply after each, then the
-// replay, which holds Send c. Dispatch draws its own copy of each stored Send under the message's
-// key, and the opening draws those of Sends a and b above the replay's rows.
 const olderWords = "CONVERSATION-OLDER-PERSON-ROW: typed before either Send.";
 const wordsA = "Dispatch Send a: the person's first pasted words.";
 const wordsB = "Dispatch Send b: the person's next pasted words.";
 const wordsC = "Dispatch Send c: new enough for the replay.";
 
-/** The row the thread draws of the session's reply `id`. */
 function reply(id: string): Row {
   return { ...row(id, `The session's reply ${id}.`), testId: "agent-message-assistant" };
 }
 
-/** The session's reply `id` as its stream carries it. */
 function said(id: string): Fields {
   const sent = frame(id, `The session's reply ${id}.`);
   return { ...sent, message: { ...fields(sent.message), role: "assistant" } };
@@ -487,12 +454,10 @@ const sendA = row("dispatch:send-a", wordsA);
 const sendB = row("dispatch:send-b", wordsB);
 const sendC = row("dispatch:send-c", wordsC);
 const [p1, p2, p3, r1, r2] = ["p1", "p2", "p3", "r1", "r2"].map(reply);
-// The replay the view opened on, and the rows it drew before any press of Load earlier turns.
 const replayWires = [said("r1"), frame("native-c", wordsC, "send-c"), said("r2")].map(
   (value): Wire => ({ frame: value, mode: "replay" })
 );
 const opening = [sendA, sendB, r1, sendC, r2];
-// The frames of the history pages the presses read, then those of the replay.
 const historyFrames = [
   frame("native-older", olderWords),
   said("p1"),
@@ -505,8 +470,6 @@ const historyFrames = [
 const historyMessages: ReadonlyMap<string, Fields> = new Map(
   historyFrames.map((value) => [String(fields(value.message).id), value])
 );
-// The journal line of each native row, by the id of the frame that carries it, as a runtime's
-// `journalLine` answers it: the replies too, which no case checks.
 const nativeLines: Record<string, number> = {
   "native-older": 10,
   p1: 15,
@@ -527,7 +490,6 @@ const sendCase: Check = {
   role: "user",
   testId: "agent-message-user",
 };
-// Each case, with the journal line of its native row.
 const historyCases: { check: Check; line: number }[] = [
   {
     check: {
@@ -554,12 +516,6 @@ const historyCases: { check: Check; line: number }[] = [
   },
 ];
 
-/**
- * What the checker judges of the thread once the pages are in, drawn top to bottom as `settled`:
- * each case's problems, the cases below the first row the opening replay drew, each pair of cases
- * drawn out of journal order, by kind, and each Send out of its place among all the rows, by its
- * kind and the row it stands on the wrong side of.
- */
 function judgeHistory(settled: Row[]) {
   const results = historyCases.map(({ check, line }) =>
     inspect(check, historyFrames, settled, { line, type: "event_msg" })
@@ -595,9 +551,7 @@ function judgeHistory(settled: Row[]) {
 }
 
 test("Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row", () => {
-  // The replay drew its replies and Send c; Sends a and b are Dispatch's copies alone.
   expect(replayedRowIds(opening, replayWires)).toEqual(["r1", "dispatch:send-c", "r2"]);
-  // Once the pages are in, each row stands at its place in the journal, above the replay.
   expect(judgeHistory([older, p1, sendA, p2, sendB, p3, r1, sendC, r2])).toEqual({
     failures: [[], [], []],
     below: [],
@@ -605,12 +559,10 @@ test("Load earlier turns bounds the pages by the replay's own rows and refuses a
     misplaced: [],
   });
 
-  // The person's row drawn after a Send the journal wrote later.
   const swapped = judgeHistory([p1, sendA, older, p2, sendB, p3, r1, sendC, r2]);
   expect(swapped.below).toEqual([]);
   expect(swapped.reversed).toEqual([["older person row", "Dispatch Send a"]]);
   expect(swapped.misplaced).toEqual([["Dispatch Send a", "native-older"]]);
-  // The person's row drawn among the replay's rows.
   const replayed = judgeHistory([p1, sendA, p2, sendB, p3, r1, older, sendC, r2]);
   expect(replayed.below).toEqual([0]);
   expect(replayed.reversed).toEqual([
@@ -624,14 +576,11 @@ test("Load earlier turns bounds the pages by the replay's own rows and refuses a
 });
 
 test("Load earlier turns refuses a stored Send left above paged rows older than it", () => {
-  // Send a's copy stayed where the opening drew it, above the rows the journal wrote before it.
-  // It stands above every replayed row, so its place in the journal is what refuses it.
   const stayed = judgeHistory([sendA, older, p1, p2, sendB, p3, r1, sendC, r2]);
   expect(stayed.failures).toEqual([[], [], []]);
   expect(stayed.below).toEqual([]);
   expect(stayed.reversed).toEqual([["older person row", "Dispatch Send a"]]);
   expect(stayed.misplaced).toEqual([["Dispatch Send a", "native-older"]]);
-  // Both copies left where the opening drew them.
   const both = judgeHistory([sendA, sendB, older, p1, p2, p3, r1, sendC, r2]);
   expect(both.reversed).toEqual([
     ["older person row", "Dispatch Send a"],
@@ -641,14 +590,11 @@ test("Load earlier turns refuses a stored Send left above paged rows older than 
     ["Dispatch Send a", "native-older"],
     ["Dispatch Send b", "native-older"],
   ]);
-  // Send a above a reply the journal wrote before it, which no case checks, while every case
-  // stands in journal order and above the replay.
   const aboveReply = judgeHistory([older, sendA, p1, p2, sendB, p3, r1, sendC, r2]);
   expect(aboveReply.failures).toEqual([[], [], []]);
   expect(aboveReply.below).toEqual([]);
   expect(aboveReply.reversed).toEqual([]);
   expect(aboveReply.misplaced).toEqual([["Dispatch Send a", "p1"]]);
-  // A Send's row that no frame of its native row draws has no place to stand at.
   const untaken = drawnLines([sendA], new Map(), (id) => nativeLines[id]);
   expect(untaken).toEqual([undefined]);
   expect(misplacedAmongRows([{ line: 20, index: 1, shown: 0 }], [sendA.id], untaken)).toEqual([
@@ -657,7 +603,6 @@ test("Load earlier turns refuses a stored Send left above paged rows older than 
 });
 
 test("Transcript order compares every pair of cases, and a bundle's items on their one line by their place in it", () => {
-  // Case A on line 10, the items 0 and 1 of one bundled entry on line 20, case B on line 30.
   const cases = [
     { row: { line: 10 }, id: "e:msg-a" },
     { row: { line: 20 }, id: "e:msg-bundle:0" },
@@ -671,20 +616,16 @@ test("Transcript order compares every pair of cases, and a bundle's items on the
       shown.map((index) => ({ index }))
     ).map(({ previous, current }) => [names[previous.index], names[current.index]]);
   expect(reversed(0, 1, 2, 3)).toEqual([]);
-  // Item 0 drawn below case B, which a comparison of neighbours alone never makes.
   expect(reversed(0, 3, 1, 2)).toEqual([
     ["I0", "I1"],
     ["I0", "B"],
   ]);
-  // The bundle's items drawn in each other's place.
   expect(reversed(0, 2, 1, 3)).toEqual([["I0", "I1"]]);
-  // Case A drawn last stands out of place against every case after it.
   expect(reversed(3, 0, 1, 2)).toEqual([
     ["A", "I0"],
     ["A", "I1"],
     ["A", "B"],
   ]);
-  // Two cases of one line that name no item of it have no order between them.
   expect(
     journalOrderInversions(
       [{ row: { line: 10 }, id: "e:card" }, { row: { line: 10 } }],
@@ -693,10 +634,6 @@ test("Transcript order compares every pair of cases, and a bundle's items on the
   ).toEqual([]);
 });
 
-/**
- * Whether the checker presses "Load earlier turns" again for `check`, whose native row the journal
- * wrote at `line`, while the thread draws `drawn` from the frames `sent`.
- */
 function pressesAgain(check: Check, line: number, sent: Fields[], drawn: Row[]) {
   return stillUndrawn(
     check,
@@ -715,13 +652,10 @@ function pressesAgain(check: Check, line: number, sent: Fields[], drawn: Row[]) 
 
 test("Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is", () => {
   const replayed = replayWires.map(({ frame }) => frame);
-  // The opening draws Send a's copy above the replay's rows, and the assessor counts that copy as
-  // the Send's row, but no frame of the session's row of it has come: its page is still unread.
   const copy = inspect(sendCase, replayed, opening, { line: 20, type: "event_msg" });
   expect(copy.count).toBe(1);
   expect(copy.transport).toBe(false);
   expect(pressesAgain(sendCase, 20, replayed, opening)).toBe(true);
-  // The page that holds the session's row of Send a is in, and the thread draws that row.
   const paged = [older, p1, sendA, p2, sendB, p3, r1, sendC, r2];
   expect(pressesAgain(sendCase, 20, historyFrames, paged)).toBe(false);
 });
@@ -732,11 +666,9 @@ test("Load earlier turns requires the session's replay rows of a baseline that a
     presses,
     start: false,
   });
-  // A baseline view that drew Dispatch's own copy of a Send and none of the session's replay.
   expect(
     earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false, true)
   ).toEqual(["opening replay: the thread drew no row of the session's replay"]);
-  // One that drew the replay and read no page: only the pages are missing.
   expect(
     earlierTurnsProblems(
       "opening replay",
@@ -748,16 +680,11 @@ test("Load earlier turns requires the session's replay rows of a baseline that a
   expect(
     earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false, true)
   ).toEqual(["reload replay: a press of Load earlier turns read a page"]);
-  // The head, which offers pages, is held to the replay as before.
   expect(
     earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2), true, false)
   ).toEqual(["reload replay: the thread drew no row of the session's replay"]);
 });
 
-/**
- * The problems of `check` drawn as `drawn` from the frame `sent`, which the head's plugin sent or,
- * with `baseline`, an old one, on the web under test, older than event rows with `olderWeb`.
- */
 function styleProblems(
   check: Check,
   body: string[],
@@ -796,7 +723,6 @@ test("A legacy Oh My Pi Envoy card takes the style of the web under test, not of
     source,
     testId: "agent-message-user",
   };
-  // A Pi Envoy card's one part: its sender's heading, a blank line, then its words.
   const sent = frame(id, `${source}:\n\n${words}`);
   const asEvent: Row = {
     ...row(id, words),
@@ -806,13 +732,10 @@ test("A legacy Oh My Pi Envoy card takes the style of the web under test, not of
   const asPerson = row(id, `${source}:\n\n${words}`);
   const judge = (drawn: Row, olderWeb: boolean) =>
     styleProblems(card, [words], sent, drawn, { baseline: true, olderWeb });
-  // The head's web draws the old plugin's card as an event naming its sender, never as the
-  // person's row, and not under another sender.
   const otherSender: Row = { ...asEvent, event: { ...asEvent.event, source: "Envoy message:" } };
   expect(judge(asEvent, false)).toEqual([]);
   expect(judge(asPerson, false)).toContain(wrongShape);
   expect(judge(otherSender, false)).toContain(wrongShape);
-  // The older web's own style is the person's row, and an event row there is no baseline of it.
   expect(judge(asPerson, true)).toEqual([]);
   expect(judge(asEvent, true)).toContain(wrongShape);
 });
@@ -830,11 +753,9 @@ test("A head event on an older web is its exact frame's row, heading first", () 
     source,
     testId: "agent-message-user",
   };
-  // The head's event frame: its source heading, then each part of its body.
   const heading = frame(id, `${source}:`);
   const parts = [`${source}:`, ...body].map((part) => ({ type: "text", text: part }));
   const sent = { ...heading, message: { ...fields(heading.message), parts } };
-  // The older web draws each part as a block of its own.
   const legacy: Row = { ...row(id, ""), text: [`${source}:`, ...body] };
   const asEvent: Row = {
     ...row(id, ""),
@@ -843,20 +764,15 @@ test("A head event on an older web is its exact frame's row, heading first", () 
   };
   const judge = (drawn: Row, olderWeb: boolean, frameSent: Fields = sent) =>
     styleProblems(mention, body, frameSent, drawn, { baseline: false, olderWeb });
-  // The older web draws it as the person's row, its source heading first.
   expect(judge(legacy, true)).toEqual([]);
-  // That web renders the words as markdown, so they are not compared with the frame's raw words.
   const rendered: Row = { ...legacy, text: [`${source}:`, "./conversation-mention.txt"] };
   expect(judge(rendered, true)).toEqual([]);
-  // A row whose first line is not the heading, or in the other web's style, is refused.
   expect(judge({ ...legacy, text: body }, true)).toContain(wrongShape);
   expect(judge({ ...legacy, text: [...body, `${source}:`] }, true)).toContain(wrongShape);
   expect(judge({ ...legacy, text: [`${source}: ${body[0]}`] }, true)).toContain(wrongShape);
   expect(judge(asEvent, true)).toContain(wrongShape);
-  // The frame itself must still be the head's exact one, its source heading among its parts.
   const unsourced = { ...sent, message: { ...fields(sent.message), parts: parts.slice(1) } };
   expect(judge(legacy, true, unsourced)).toContain(wrongShape);
-  // The head's web draws it as an event naming its source, never as the person's row.
   expect(judge(asEvent, false)).toEqual([]);
   expect(judge(legacy, false)).toContain(wrongShape);
 });
@@ -885,7 +801,6 @@ test("An older web's exact-frame comparison reads 1,000,000 characters within 1,
       ],
     },
   };
-  // A frame whose last word is not the session's own is no exact frame of it.
   const changed = {
     ...event,
     message: {
@@ -925,10 +840,8 @@ test("A person's input quoted by a separate event, which an older web draws as a
   expect(problems(once, "shown")).toEqual([]);
   expect(once.count).toBe(1);
   expect(once.wireKeys).toEqual(["u1796812881680"]);
-  // The input's own row drawn twice is two rows of it still.
   const twice = onOlderWeb(frames, [own, quote, own]);
   expect(problems(twice, "shown")).toContain("2 matching rendered rows, expected one");
-  // So is a second native person row of its words: another identity, not a quote.
   const doubled = onOlderWeb(
     [...frames, frame("u-copy", words)],
     [own, quote, row("u-copy", words)]
@@ -937,8 +850,6 @@ test("A person's input quoted by a separate event, which an older web draws as a
   expect(problems(doubled, "shown")).toContain("duplicate wire identities");
 });
 
-/** The record that bound a pending Send to its stored message `to`, by a record of its own
- *  element, while the thread drew rows keyed `ids`, top to bottom. */
 function bindingRecord(ids: string[], to: string): NonNullable<SendOrder["turn"]> {
   return {
     record: 3,
@@ -953,13 +864,11 @@ function bindingRecord(ids: string[], to: string): NonNullable<SendOrder["turn"]
   };
 }
 
-/** A Send watch's order of a Send pressed after the thread drew rows keyed `shown`, drawn last. */
 function watchedOrder(shown: string[], turn: SendOrder["turn"]): SendOrder {
   const drawn = { record: 0, batch: 0, index: shown.length, rows: shown.length + 1 };
   return { records: 4, batches: 3, shown, drawn, turn };
 }
 
-// The first poll that found the Send bound: the same element, with the focus kept.
 const polled: SendBinding = {
   sendId: "send:pressed",
   sameElement: true,
@@ -968,12 +877,6 @@ const polled: SendBinding = {
   focusKept: true,
   held: true,
 };
-// Oh My Pi's case 3 as a live run drew it. Ten rows were drawn before the press, the earlier case's
-// Aside and Send among them, which the session took at journal lines 19 and 27, and the Send was
-// drawn last, at index 10 of 11. As the session took it, it wrote a context row
-// (`envoy-answers-sent`, line 33) before the Send's own message (line 34). The view drew that row
-// above the pending Send in a batch of its own, and the Send bound at index 11 of 12, the same
-// element. The session's reply is line 38, and its next input line 50.
 const firstShown = "e:omp:dispatch-first";
 const piShown = [
   firstShown,
@@ -1000,9 +903,6 @@ const piLines: Record<string, number> = {
 const piLine = (key: string) => piLines[key];
 const piTake: SendTake = { line: 34, next: 50, journalAtBinding: 34 };
 const piBound = bindingRecord([...piShown, "e:omp:530a95f5", piSend], piSend);
-// Claude Code's case 3 where the Send's own turn came before the record that bound it: the held
-// turn's reply (line 30) above it, its own message (line 32), then that message's hook context and
-// its reply (lines 33 and 35) below it, and the next input the session took at line 40.
 const ccShown = ["u:held-prompt", "a:held-turn:0"];
 const ccSend = "dispatch:cc-case3-send";
 const ccLines: Record<string, number> = {
@@ -1019,7 +919,6 @@ const ccTake: SendTake = { line: 32, next: 40, journalAtBinding: 36 };
 test("A pending Send binds below the rows taken before it and above its own turn's rows", () => {
   expect(piBound.index).toBe(11);
   expect(bindingProblems(polled, watchedOrder(piShown, piBound), piTake, piLine)).toEqual([]);
-  // The Send's reply, written after the take and before the next input, below it.
   const reply = bindingRecord([...piShown, "e:omp:530a95f5", piSend, "a1796822133639"], piSend);
   expect(bindingProblems(polled, watchedOrder(piShown, reply), piTake, piLine)).toEqual([]);
   const own = bindingRecord(
@@ -1027,7 +926,6 @@ test("A pending Send binds below the rows taken before it and above its own turn
     ccSend
   );
   expect(bindingProblems(polled, watchedOrder(ccShown, own), ccTake, ccLine)).toEqual([]);
-  // A Send the session never took, drawn below every row it drew, as case 4's.
   const never: SendTake = { line: null, next: null, journalAtBinding: 40 };
   expect(bindingProblems(polled, watchedOrder(piShown, piBound), never, piLine)).toEqual([]);
 });
@@ -1035,24 +933,20 @@ test("A pending Send binds below the rows taken before it and above its own turn
 test("A binding refuses a replaced Send, a later turn above it and an older row below it", () => {
   const order = watchedOrder(piShown, piBound);
   const replaced = "another element stood for the Send before it bound";
-  // Another element under the Send's id bound in its place, or stood for it at the poll.
   const other = watchedOrder(piShown, { ...piBound, sameElement: false });
   expect(bindingProblems(polled, other, piTake, piLine)).toEqual([replaced]);
   expect(bindingProblems({ ...polled, sameElement: false }, order, piTake, piLine)).toEqual([
     replaced,
   ]);
-  // A replacement drawn already bound leaves no record of the Send's own element binding it.
   const unbound = watchedOrder(piShown, null);
   expect(bindingProblems({ ...polled, sameElement: false }, unbound, piTake, piLine)).toEqual([
     replaced,
     "no record of the Send's own element bound it to its stored message",
   ]);
-  // A row of a later turn, written after the session took the Send, above it.
   const later = bindingRecord([...piShown, "e:omp:530a95f5", "a1796822300000", piSend], piSend);
   expect(bindingProblems(polled, watchedOrder(piShown, later), piTake, piLine)).toEqual([
     "a1796822300000, written at line 52 after the Send's take, stood above it when it bound",
   ]);
-  // Rows older than the Send below it: one written before its take, one drawn before its press.
   const older = bindingRecord([...piShown, piSend, "e:omp:530a95f5"], piSend);
   expect(bindingProblems(polled, watchedOrder(piShown, older), piTake, piLine)).toEqual([
     "e:omp:530a95f5, written at line 33 before the Send's take, stood below it when it bound",
@@ -1061,18 +955,15 @@ test("A binding refuses a replaced Send, a later turn above it and an older row 
   expect(bindingProblems(polled, watchedOrder(piShown, pressed), piTake, piLine)).toEqual([
     "e:omp:dispatch-first, drawn before the press, stood below the Send when it bound",
   ]);
-  // A row of the turn after the Send's own, below it.
   const next = bindingRecord([...ccShown, "a:held-turn:1", ccSend, "a:next-turn:0"], ccSend);
   expect(bindingProblems(polled, watchedOrder(ccShown, next), ccTake, ccLine)).toEqual([
     "a:next-turn:0, written at line 42 in a later turn, stood below the Send when it bound",
   ]);
-  // Any row below a Send the session never took.
   const never: SendTake = { line: null, next: null, journalAtBinding: 40 };
   const reply = bindingRecord([...piShown, piSend, "a1796822133639"], piSend);
   expect(bindingProblems(polled, watchedOrder(piShown, reply), never, piLine)).toEqual([
     "a1796822133639 stood below the Send, which the session never took, when it bound",
   ]);
-  // A row whose key names no row of the session's journal, and the Send's own take drawn again.
   const unknown = bindingRecord([...piShown, "t:call-1", piSend], piSend);
   expect(bindingProblems(polled, watchedOrder(piShown, unknown), piTake, piLine)).toEqual([
     "t:call-1 stood above the Send when it bound, and names no row of the session's journal",
@@ -1087,8 +978,6 @@ test("A binding refuses a replaced Send, a later turn above it and an older row 
 });
 
 test("A waiting Send stands above a pending Send only if both wait and it was drawn first", () => {
-  // Oh My Pi's case 1: the earlier Send, bound and waiting behind the steer, is drawn above the
-  // Aside when the Aside binds; the session takes the Aside (line 19) before the Send (line 27).
   const shown = ["u1796822005956", "a1796822006126", "dispatch:case1-send"];
   const aside = "dispatch:case1-aside";
   const lines: Record<string, number> = { "dispatch:case1-send": 27, [aside]: 19 };
@@ -1098,7 +987,6 @@ test("A waiting Send stands above a pending Send only if both wait and it was dr
   expect(bindingProblems(polled, watchedOrder(shown, turn), waited, lineOf)).toEqual([]);
   const above =
     "dispatch:case1-send, a Send the session had not taken, stood above the Send when it bound";
-  // The Aside taken by the time its binding was found, or the Send not drawn before its press.
   const taken: SendTake = { ...waited, journalAtBinding: 20 };
   expect(bindingProblems(polled, watchedOrder(shown, turn), taken, lineOf)).toEqual([above]);
   const late = watchedOrder(shown.slice(0, 2), turn);
@@ -1107,7 +995,6 @@ test("A waiting Send stands above a pending Send only if both wait and it was dr
   expect(bindingProblems(polled, watchedOrder(shown, below), waited, lineOf)).toEqual([
     "dispatch:case1-send, a Send the session had not taken, stood below the Send when it bound",
   ]);
-  // A Send of this view whose stored message the page had not named waits as well.
   const unnamed = watchedOrder(["send:earlier"], bindingRecord(["send:earlier", aside], aside));
   expect(bindingProblems(polled, unnamed, waited, lineOf)).toEqual([]);
   expect(bindingProblems(polled, unnamed, taken, lineOf)).toEqual([
@@ -1116,9 +1003,6 @@ test("A waiting Send stands above a pending Send only if both wait and it was dr
 });
 
 test("A reloaded Send stands below each row the session wrote before its take and above each later row", () => {
-  // Oh My Pi's case 3 once the pages are in, top to bottom: the held call, the steer and the second
-  // held call, which the session wrote before it took the Send, then the Send at its take, its
-  // reply and the padding.
   const earlier = [
     ["the held call", [0]],
     ["the steer", [1]],
@@ -1129,8 +1013,6 @@ test("A reloaded Send stands below each row the session wrote before its take an
     ["a padding row", [5, 6, 7]],
   ] as const;
   expect(takePlaceInversions(3, earlier, later)).toEqual({ aboveEarlier: [], belowLater: [] });
-  // At its stored time, its press, the Send stands above the rows the session wrote between the
-  // press and the take, though below the held call it was pressed after.
   const pressed = [
     ["the held call", [0]],
     ["the steer", [2]],
@@ -1140,7 +1022,6 @@ test("A reloaded Send stands below each row the session wrote before its take an
     aboveEarlier: ["the steer", "the second held call"],
     belowLater: [],
   });
-  // A Send that waits again stands below every later row.
   const waited = [
     ["its reply", [3]],
     ["a padding row", [4, 5, 6]],
@@ -1149,8 +1030,6 @@ test("A reloaded Send stands below each row the session wrote before its take an
     aboveEarlier: [],
     belowLater: ["its reply", "a padding row"],
   });
-  // The replay after the reload holds no earlier row and no reply, so the padding alone places
-  // the Send there, and one padding row above it refuses it.
   const replayed = [
     ["its reply", []],
     ["a padding row", [1, 2]],
@@ -1163,14 +1042,9 @@ test("A reloaded Send stands below each row the session wrote before its take an
     aboveEarlier: [],
     belowLater: ["a padding row"],
   });
-  // A Send the observation does not draw stands on neither side of any row.
   expect(takePlaceInversions(-1, pressed, waited)).toEqual({ aboveEarlier: [], belowLater: [] });
 });
 
-/**
- * What `assess` finds of `check`, its event body `body`, drawn as `drawn` from the frames `sent`
- * on the web under test, older than event rows with `olderWeb`, from an old plugin with `baseline`.
- */
 function drawnFrom(
   check: Check,
   sent: Fields[],
@@ -1191,7 +1065,6 @@ function drawnFrom(
     olderWeb
   );
 }
-// `main`'s plugins on its own web, the reference, and on the head's (c-old-clients step 1).
 const onMain = { baseline: true, olderWeb: true };
 const onHead = { baseline: true, olderWeb: false };
 const sameStyle = { restyled: false, modelWords: false };
@@ -1199,8 +1072,6 @@ const otherWords = "drawn in other words than main's web draws";
 
 test("Against main's drawing, a case is drawn once in main's style and words", () => {
   const prompt = "CONVERSATION-CC-FG: run the held Bash call, then reply.";
-  // The bridge prompt as `main`'s plugin sends it: the person's row of the native words, under a
-  // `u:` id that the case's baseline expectation does not name, so that expectation fails both.
   const bridge: Check = {
     baseline: "wrong source",
     eventBody: () => [prompt],
@@ -1215,7 +1086,6 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
   expect(problems(recorded, "wrong source")).toContain(
     "expected the exact native text under the old user attribution"
   );
-  // Another run gives the row another id: the case, not the id, joins the two.
   const own = row("u:run-b", prompt);
   const judge = (drawn: Row[]) => {
     const observed = drawnFrom(bridge, [frame("u:run-b", prompt)], drawn, onHead);
@@ -1224,12 +1094,10 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
   expect(judge([own])).toEqual([]);
   expect(judge([])).toContain("0 matching rendered rows, expected one");
   expect(judge([own, own])).toContain("2 matching rendered rows, expected one");
-  // A row not the person's that neither decided change covers keeps main's words and style.
   expect(judge([row("u:run-b", prompt.slice(0, -7))])).toContain(otherWords);
   expect(judge([{ ...own, testId: "agent-message-other" }])).toContain(
     "drawn as agent-message-other, where main's web draws agent-message-user"
   );
-  // A case main drew no row of must have none, and no frame where main's stack carried none.
   const none = drawnFrom(bridge, [], [], onMain);
   expect(referenceProblems(drawnFrom(bridge, [], [], onHead), none, sameStyle)).toEqual([]);
   const added = drawnFrom(bridge, [frame("u:run-b", prompt)], [own], onHead);
@@ -1238,8 +1106,6 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
     "a frame of this row crossed the transport, where main's stack carried none",
   ]);
 
-  // Words that differ from run to run, as a task's id, make the frames differ: the head's row must
-  // then hold its own frame's words wherever main's row held its own.
   const task: Check = {
     baseline: "shown",
     kind: "task notification",
@@ -1289,11 +1155,8 @@ test("Against main's drawing, a row not the person's may be an event row", () =>
     const observed = drawnFrom(card, [sent], [drawn], { ...onHead, body: [words] });
     return referenceProblems(observed, recorded, { restyled, modelWords: false });
   };
-  // The head's web draws the old plugin's card as an event row naming its sender on purpose, and
-  // that web's own event check judges the row.
   expect(judge(asEvent, true)).toEqual([]);
   expect(judge(asPerson, true)).toContain(wrongShape);
-  // Where no decided change restyles a row, an event row is a style main's web does not draw.
   expect(judge(asEvent, false)).toContain(
     "drawn as agent-message-event, where main's web draws agent-message-user"
   );
@@ -1328,9 +1191,7 @@ test("A reference of another run, or one lacking a case, is refused", () => {
     cases: [
       recordedCase(bridge.kind, drawn),
       recordedCase(bridge.kind, drawn),
-      // A drawn row without the style it was drawn in, as a report from before that record.
       recordedCase(tool.kind, { ...drawn, style: undefined }),
-      // A report the phase adds after its cases is no case.
       {
         baseline: "shown",
         failures: ["the live observation did not settle"],
@@ -1346,7 +1207,6 @@ test("A reference of another run, or one lacking a case, is refused", () => {
   const noCase = "the reference run recorded no such case";
   const reference = new MainReference(path, report);
   expect(reference.revision).toBe(revision);
-  // Each case of a phase is taken by its kind and operation, in the order the cases come.
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
   expect(reference.untaken()).toBe(2);
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
@@ -1382,7 +1242,6 @@ test("On main's web, a head event is drawn once under its id, heading first", ()
   const parts = [`${source}:`, ...body].map((part) => ({ type: "text", text: part }));
   const heading = frame(id, `${source}:`);
   const sent = { ...heading, message: { ...fields(heading.message), parts } };
-  // `main`'s web renders each part as markdown: the heading, then the words without their marks.
   const rendered: Row = {
     ...row(id, ""),
     text: [`${source}:`, "Goal: keep the fixture running.", "step one"],
@@ -1392,13 +1251,11 @@ test("On main's web, a head event is drawn once under its id, heading first", ()
     problems(drawnFrom(summary, frames, drawn, stepTwo), "shown");
   expect(judge([rendered])).toEqual([]);
   expect(judge([rendered, rendered])).toContain("2 matching rendered rows, expected one");
-  // A frame under another id is no frame of the event, and a row under another id no row of it.
   const elsewhere = { ...sent, message: { ...fields(sent.message), id: "e:omp:another" } };
   const movedRow: Row = { ...rendered, id: "e:omp:another" };
   expect(judge([movedRow], [elsewhere])).toContain("no matching frame");
   const personRow: Row = { ...rendered, id: "u1796818829283" };
   expect(judge([personRow])).toContain("0 matching rendered rows, expected one");
-  // The row's first line must be the source heading, alone.
   expect(judge([{ ...rendered, text: rendered.text.slice(1) }])).toContain(wrongShape);
   const runOn: Row = { ...rendered, text: [`${source}: Goal: keep the fixture running.`] };
   expect(judge([runOn])).toContain(wrongShape);
@@ -1443,7 +1300,6 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
     200
   );
   const probe = `http://127.0.0.1:41000/api/v1/agents/${session}/stream/history?before=probe`;
-  // The merge base's web logs the probe's 409 as a console error at the probe's address.
   const refused: HistoryProbeRecord = {
     session,
     errors: ["browser console error"],
@@ -1458,10 +1314,8 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
     historyProbeResponses: [],
     historyProbeFailures: [],
   };
-  // Dispatch logs a refusal at INFO, which the head run refuses as dispatchLogRefusals does.
   expect(oldPluginRefusals([answered, frames].join("\n"), false, quiet)).toEqual([frames]);
   expect(oldPluginRefusals(probeAnswer, false, refused)).toEqual([probeAnswer]);
-  // A reference run excuses as many of its session's history 409s as the page saw probe 409s.
   expect(oldPluginRefusals([answered, probeAnswer].join("\n"), true, refused)).toEqual([]);
   expect(oldPluginRefusals([probeAnswer, probeAnswer].join("\n"), true, refused)).toEqual([
     probeAnswer,
@@ -1469,7 +1323,6 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   expect(oldPluginRefusals([probeAnswer, frames].join("\n"), true, refused)).toEqual([frames]);
   const elsewhere = request(history, "/api/v1/agents/another-session/stream/history", 409);
   expect(oldPluginRefusals(elsewhere, true, refused)).toEqual([elsewhere]);
-  // No answer is excused where the browser's errors are not all the probe's 409s.
   for (const page of [
     { ...refused, errors: [...refused.errors, "pageerror"] },
     {
@@ -1491,11 +1344,7 @@ test("The older Codex host's step reads Dispatch's log only once the page record
   const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
   const line = (status: number) =>
     `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
-  // A probe a reload abandoned, which Dispatch logged 200, and the reloaded page's probe, answered
-  // 409.
   const log = [line(200), line(409)].join("\n");
-  // A page whose record of its one probe gains, at each of the step's reads of what it owes, the
-  // next of `arrivals`: the probe's answer, then its console error.
   const page = (arrivals: ("answer" | "console error")[]) => {
     const inFlight = [probe];
     const record = {
@@ -1522,13 +1371,10 @@ test("The older Codex host's step reads Dispatch's log only once the page record
     return { record, arrive };
   };
   const signal = new AbortController().signal;
-  // The 409 line is there before the page records the probe's answer and, after it, its console
-  // error: the step reads the log once both are recorded.
   const early = page(["answer", "console error"]);
   expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
     { refused: [], owed: [] }
   );
-  // The page recorded both before the step reads the log.
   const late = page([]);
   late.arrive("answer");
   late.arrive("console error");
@@ -1536,8 +1382,6 @@ test("The older Codex host's step reads Dispatch's log only once the page record
     refused: [],
     owed: [],
   });
-  // At the bound, here one already past, the step names a probe still unanswered and counts the
-  // answers whose console error never came; each fails it, and the 409 it would excuse stays refused.
   const silent = page([]);
   expect(await settledOldPluginRefusals(async () => log, true, silent.record, 0, signal)).toEqual({
     refused: [line(409)],
@@ -1558,7 +1402,6 @@ test("The older Codex host's step counts frames named by their host's time, whic
     mode,
   });
   const host = { revision: mergeBase, mergeBase };
-  // The merge base's host hands its publisher no row id, so each frame takes the row's time.
   const older = oldHostWitness(
     [wire("a1796614355037"), wire("u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c")],
     [wire("u1796614355001", "replay")],
@@ -1569,7 +1412,6 @@ test("The older Codex host's step counts frames named by their host's time, whic
     live: ["a1796614355037", "u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c"],
     replay: ["u1796614355001"],
   });
-  // The head's host names each row by the rollout's own id, so a run on it fails the step.
   const head = oldHostWitness(
     [wire("msg_0a1b2c"), wire("e:msg_0a1b2c:0")],
     [wire("019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", "replay")],
@@ -1578,7 +1420,6 @@ test("The older Codex host's step counts frames named by their host's time, whic
   expect(head.failures).toEqual([
     `no frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE}) crossed the transport`,
   ]);
-  // So does a host the stack built from another revision.
   const other = "bc78528942a7c1f03e2d5b6a4c8e9f0d1a2b3c4d";
   expect(
     oldHostWitness([wire("a1796614355037")], [], { revision: other, mergeBase }).failures
@@ -1621,8 +1462,6 @@ test("The copied-row watch refuses a copy drawn beside its original, and a watch
   ]);
 });
 
-/** A git command in HOME's own environment (versionControlEnvironment(home)), which throws on
- *  failure. */
 function git(home: string, args: readonly string[], input?: string): string {
   const result = Bun.spawnSync(["git", ...args], {
     env: {
@@ -1642,12 +1481,10 @@ function git(home: string, args: readonly string[], input?: string): string {
   return result.stdout.toString().trim();
 }
 
-/** The environment git runs in under HOME: none of the pod's git, jj or credential settings. */
 function gitEnvironment(home: string): Record<string, string> {
   return { PATH: process.env.PATH ?? "", ...versionControlEnvironment(home) };
 }
 
-/** A commit of `repository` holding `words`, made with git's plumbing, on `parent`. */
 function commit(home: string, repository: string, words: string, parent?: string): string {
   const blob = git(home, ["-C", repository, "hash-object", "-w", "--stdin"], words);
   const tree = git(home, ["-C", repository, "mktree"], `100644 blob ${blob}\tREADME\n`);
@@ -1666,7 +1503,6 @@ test("The Codex host's revision is the checkout's merge base with origin/main, w
   const directory = temporary();
   const home = join(directory, "home");
   mkdirSync(home);
-  // main moved on past the commit the issue branch started from.
   const origin = join(directory, "origin");
   git(home, ["init", "--quiet", "--initial-branch=main", origin]);
   const start = commit(home, origin, "the branch's start\n");
@@ -1680,8 +1516,6 @@ test("The Codex host's revision is the checkout's merge base with origin/main, w
 
   expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(start);
   expect(git(home, ["-C", clone, "rev-parse", "refs/remotes/origin/main"])).toBe(main);
-  // A checkout with no origin to fetch main from says the merge base comes from main, and why the
-  // fetch failed.
   const alone = join(directory, "alone");
   git(home, ["init", "--quiet", "--initial-branch=main", alone]);
   const refused = codexMergeBase(alone, gitEnvironment(home));
@@ -1699,11 +1533,9 @@ test("The driver derives the merge base for the older Codex host and an unnamed 
   git(home, ["init", "--quiet", "--initial-branch=main", alone]);
   const env = gitEnvironment(home);
   const run = { oldPlugin: false, baseline: true, codexHistory: true };
-  // --plugins-from still skips the fetch for a c-codex-history baseline, so its failure names it.
   await expect(driverMergeBase(run, alone, env)).rejects.toThrow(
     "--plugins-from names the plugins' revision instead and skips the fetch"
   );
-  // The older Codex host derives it whatever --plugins-from names.
   const older = driverMergeBase({ ...run, oldPlugin: true, pluginsFrom: "main" }, alone, env);
   await expect(older).rejects.toThrow("the merge base is derived from origin's main");
   await expect(
@@ -1712,8 +1544,6 @@ test("The driver derives the merge base for the older Codex host and an unnamed 
   expect(await driverMergeBase({ ...run, pluginsFrom: "main" }, alone, env)).toBeUndefined();
   expect(await driverMergeBase({ ...run, baseline: false }, alone, env)).toBeUndefined();
   expect(await driverMergeBase({ ...run, codexHistory: false }, alone, env)).toBeUndefined();
-  // Where the fetch succeeds and origin's main shares no history with HEAD, merge-base refuses, and
-  // on the same path the refusal names --plugins-from.
   const origin = join(directory, "origin");
   git(home, ["init", "--quiet", "--initial-branch=main", origin]);
   git(home, ["-C", origin, "update-ref", "refs/heads/main", commit(home, origin, "main\n")]);
@@ -1744,7 +1574,6 @@ test("The Codex host's revision is the merge base with origin's main of now, not
   git(home, ["-C", origin, "update-ref", "refs/heads/main", older]);
   const clone = join(directory, "clone");
   git(home, ["clone", "--quiet", origin, clone]);
-  // main then moved on, and the issue branch started from its newer commit.
   const main = commit(home, origin, "main now\n", older);
   const head = commit(home, origin, "the branch's head\n", main);
   git(home, ["-C", origin, "update-ref", "refs/heads/main", main]);
@@ -1770,20 +1599,15 @@ test("A pasted card's case reads the pane's row written after the Send, never th
   });
   const cardRow = userRow(4, "card-row", card);
   const pasted = userRow(9, "pasted-row", card);
-  // The journal held 6 lines when the person sent the card's words.
   const select = (rows: TranscriptRow[]) =>
     rows.find((row) => paneSendRow(row, card, 6, "card-row"));
-  // Before the pane writes the paste, the case has no native witness.
   expect(select([cardRow])).toBeUndefined();
   expect(select([cardRow, pasted])).toBe(pasted);
-  // A row of those words written before the Send, or the card's own row however late, is no row
-  // of the Send.
   expect(select([userRow(5, "earlier-row", card)])).toBeUndefined();
   expect(select([userRow(8, "card-row", card)])).toBeUndefined();
   expect(select([userRow(8, "other-words", `${card} and more`)])).toBeUndefined();
 });
 
-// A pane Send of a Claude Code block, which main's bridge redelivers, and its two transcript rows.
 const paneSend = {
   id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
   body: "<local-command-stdout>CONVERSATION-ORIGIN-COMMAND-1a2b3c4d: the person pasted this block. Reply OK only and call no tools.</local-command-stdout>",
@@ -1795,7 +1619,6 @@ const paneRow = (line: number, uuid: string, extra: Fields = {}): TranscriptRow 
   message: { role: "user", content: [{ type: "text", text: paneSend.body }] },
   ...extra,
 });
-// The journal held 5 lines when the person pressed Send; a meta row of the words is no delivery.
 const paneCarriers = [
   paneRow(3, "before-press"),
   paneRow(7, "first-delivery"),
@@ -1805,8 +1628,6 @@ const paneCarriers = [
 
 test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
   const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
-  // The launch before the restart started a turn with the Send, and the one after it got the Send
-  // again during a turn.
   const bridge = [
     `${line(paneSend.id, "starts a turn")}\n${line("019b2c4e-0000-7000-8000-000000000001", "starts a turn")}\n`,
     `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
@@ -1828,7 +1649,6 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     ],
     transcriptRows: 2,
   });
-  // A card records no accepts.
   expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
     deliveryId: "evt-card",
     bridgeDeliveries: 1,
@@ -1845,7 +1665,6 @@ test("Each transcript row that carries a pane Send is drawn by one row of its ow
     role: "user",
     testId: "agent-message-user",
   };
-  // The session names the Send's stored message on each row that carries it.
   const sent = ["u:first-delivery", "u:second-delivery"].map(
     (id) => [id, frame(id, paneSend.body, paneSend.id)] as const
   );
@@ -1865,27 +1684,21 @@ test("Each transcript row that carries a pane Send is drawn by one row of its ow
     );
   const first = row("u:first-delivery", paneSend.body, paneSend.id);
   const second = row("u:second-delivery", paneSend.body, paneSend.id);
-  // Two rows carry the Send, and each is drawn once, as the person's own row.
   expect(judge([first, second])).toEqual([]);
-  // The Send's own row, under the view's key, draws the first row the session named it on.
   expect(judge([row("send-local-key", paneSend.body, paneSend.id), second])).toEqual([]);
-  // A row that carries the Send and is drawn nowhere.
   expect(judge([first])).toContain(
     "a transcript row that carries the Send is not drawn: second-delivery"
   );
-  // One carrier drawn by two rows, and one drawn beside Dispatch's own copy of the Send.
   expect(judge([first, second, second])).toContain(
     "a transcript row that carries the Send is drawn twice: second-delivery (u:second-delivery, u:second-delivery)"
   );
   expect(judge([row(`dispatch:${paneSend.id}`, paneSend.body), first, second])).toContain(
     `a transcript row that carries the Send is drawn beside Dispatch's own copy: first-delivery (dispatch:${paneSend.id})`
   );
-  // Dispatch's own copy stands in for no carrier but the first that names the Send.
   expect(judge([first, row(`dispatch:${paneSend.id}`, paneSend.body)])).toEqual([
     "a transcript row that carries the Send is drawn beside Dispatch's own copy: first-delivery (dispatch:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c)",
     "a transcript row that carries the Send is not drawn: second-delivery",
   ]);
-  // A carrier drawn as an event row is not the person's own.
   const event: Row = {
     ...row("e:second-delivery", paneSend.body),
     testId: "agent-message-event",
@@ -1923,7 +1736,6 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
   expect(busyPaneFailure("prompt refused (session_busy)", deliveries)).toBe(
     `the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): pasted Claude Code command-output block (${paneSend.id}): 7 bridge deliveries, 2 accepts, 7 transcript rows`
   );
-  // Where the bridge redelivered nothing, every delivery's counts are named.
   expect(busyPaneFailure("prompt refused (session_busy)", deliveries.slice(1))).toBe(
     "the Claude Code pane stayed busy after the bridge's deliveries (prompt refused (session_busy)): typed Dispatch item header inside a message (019b2c4e-0000-7000-8000-000000000002): 1 bridge deliveries, 1 accepts, 1 transcript rows"
   );
@@ -1968,7 +1780,6 @@ test("Case 4 counts a card that delivers the withdrawn Send as the Send entering
   expect(enteredConversation(pi, piCard, stored)).toBe(true);
   expect(enteredConversation(pi, piCardWords, stored)).toBe(true);
   expect(enteredConversation(cc, paneCard, stored)).toBe(true);
-  // The later turn's prompt, another Send's card and the handled attempt are none of the Send.
   const later: TranscriptRow = {
     line: 34,
     type: "user",
@@ -1993,8 +1804,6 @@ test("Case 4 counts a card that delivers the withdrawn Send as the Send entering
   expect(enteredConversation(pi, attempt, stored)).toBe(false);
 });
 
-/** Case 2's drawn rows on Oh My Pi: the held turn's prompt, the peer's card, the Send, the model's
- *  reply to the turn that took the card, and the card the driver writes after that turn. */
 function caseTwoRows() {
   const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
   const peer = "CONVERSATION-PI-ORDER-CASE2-PEER";
@@ -2014,9 +1823,6 @@ function caseTwoRows() {
     "c1796614356001:019b2c4e-0000-7000-8000-00000000cafe",
     "CONVERSATION-PI-ORDER-CASE2-AFTER-1"
   );
-  // The journal lines `nativeLines` gives the drawn rows: the card that took the Send at line 284,
-  // and the model's reply at 293. The cards Oh My Pi's extension shows have none, and the peer's,
-  // at line 283, is known by its marker.
   const lines = new Map([
     ["u1797413000270", 270],
     [`dispatch:${stored.id}`, 284],
@@ -2040,9 +1846,7 @@ function caseTwoRows() {
 
 test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
   const { held, card, send, answer, after, judge } = caseTwoRows();
-  // The Send at its card, which the session took after the peer's message.
   expect(judge("after a reload", [held, card, send, answer, after]).failures).toEqual([]);
-  // A Send drawn at its press time stands above the peer's message.
   expect(judge("after a reload", [held, send, card, answer, after]).failures).toEqual([
     "after a reload: the Send is drawn above the peer's Envoy message",
   ]);
@@ -2051,17 +1855,13 @@ test("After a reload, case 2's Send stands below the peer's Envoy message, at it
 test("Case 2's Send stands above the first row the session wrote after its card, live and after a reload", () => {
   const { held, card, send, answer, after, judge } = caseTwoRows();
   for (const when of ["live", "after a reload"]) {
-    // A Send drawn below the reply to the card's turn is below the card's place, though above the
-    // row the driver wrote after that turn.
     expect(judge(when, [held, card, answer, send, after]).failures).toEqual([
       `${when}: the first row the session wrote after the card is drawn above the Send`,
     ]);
-    // A Send that still waits stays the last row.
     expect(judge(when, [held, card, answer, after, send]).failures).toEqual([
       `${when}: the first row the session wrote after the card is drawn above the Send`,
     ]);
   }
-  // Live, where the peer's landing did not pass, the list holds no peer row.
   expect(judge("live", [held, send, card, answer, after], false).failures).toEqual([]);
   expect(judge("live", [held, answer, send, after], false).failures).toEqual([
     "live: the first row the session wrote after the card is drawn above the Send",
@@ -2070,7 +1870,6 @@ test("Case 2's Send stands above the first row the session wrote after its card,
 
 test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
   const { held, card, send, after, lines } = caseTwoRows();
-  // Claude Code's /effort echo has a journal line, and the session wrote no drawn row before it.
   const withAfter = new Map([...lines, [after.id, 300]]);
   withAfter.delete("a1797413000293");
   const named = cardTakeOrder(
@@ -2089,9 +1888,6 @@ test("Where the driver's row is the first the session wrote after the card, case
   ).toEqual(["live: the row written after the card is drawn above the Send"]);
 });
 
-/** Case 2's drawn rows on Claude Code's pane: the held turn's prompt, the peer's card at line 718,
- *  two event rows and the reply to the peer before the card at 730, the Send, the reply to the
- *  card's turn, and the driver's `/effort` echo, with the journal lines `nativeLines` gives them. */
 function paneCaseTwoRows() {
   const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
   const peer = "CONVERSATION-CC-ORDER-CASE2-PEER";
@@ -2135,7 +1931,6 @@ test("Case 2's Send stands below the last row the session wrote before its card,
     expect(judge(when, [held, peerRow, first, second, peerReply, send, cardReply, after])).toEqual(
       []
     );
-    // Drawn just below the peer's message, the Send is at neither its press time nor its card.
     expect(judge(when, [held, peerRow, send, first, second, peerReply, cardReply, after])).toEqual([
       `${when}: the Send is drawn above the last row the session wrote before the card`,
     ]);
@@ -2148,8 +1943,6 @@ test("Case 2 fails where the thread draws a row near the card that no journal li
   const cannot = (when: string) =>
     `${when}: the thread draws ${unknown.id} between the held turn's prompt and the row written after the card under an id no journal line names, so the Send's place at its card cannot be told`;
   for (const when of ["live", "after a reload"]) {
-    // The reply to the card's turn under an id `nativeLines` does not give: no lower bound is
-    // left but the driver's row, so a Send drawn below that reply would pass on order alone.
     expect(judge(when, [held, peerRow, first, second, peerReply, send, unknown, after])).toEqual([
       cannot(when),
     ]);
@@ -2160,7 +1953,6 @@ test("Case 2 fails where the thread draws a row near the card that no journal li
 });
 
 test("Case 2's peer message must land in the journal between the press and the card, or the run is invalid", () => {
-  // The press came after line 10, and the card that took the Send is line 15.
   expect(peerLanding(12, 10, 15)).toEqual([]);
   expect(peerLanding(16, 10, 15)).toEqual([
     "the peer's Envoy message landed at journal line 16, after the card at line 15, so the reload cannot tell the card's place from the press time",
@@ -2184,8 +1976,6 @@ test("Case 2 reads the Send's take from its card in the journal and waits on no 
     display: true,
     details,
   });
-  // After the restart (line 280), Oh My Pi takes the peer's message and the Send's card together,
-  // wakes itself to read them, and the model answers only the peer's message.
   const peerCard = card(283, `Envoy message from conversation-driver:\n\nReply ${peer}-ACK.`, {});
   const sendCard = card(284, `Envoy message from a person in Dispatch:\n\n${stored.body}`, {
     dispatchMessageId: stored.id,
@@ -2208,7 +1998,6 @@ test("Case 2 reads the Send's take from its card in the journal and waits on no 
     card: sendCard,
     peer: peerCard,
   });
-  // Until the session writes the Send's card after the restart, the case has no take to judge.
   expect(cardTakeJournal("pi", [peerCard, wake, peerAck], stored, peer, 280)).toBeUndefined();
   expect(cardTakeJournal("pi", journal, stored, peer, 284)).toBeUndefined();
 });
@@ -2231,8 +2020,6 @@ test("Each reply a held turn asked for and the session never gave is owed before
     { line: 10, reply: "CONVERSATION-PI-ORDER-CASE1-FIRST-ACK" },
     { line: 40, reply: "CONVERSATION-PI-ORDER-CASE3-HELD-ACK" },
   ];
-  // Case 1's held turn replied to its Send but never gave its own reply; the prompt that asked for
-  // it holds the words too, and is no reply.
   const rows = [
     prompt,
     assistantText(5, "CONVERSATION-PI-ORDER-CASE1-FIRST-ACK"),
@@ -2267,21 +2054,14 @@ test("Claude Code's pane holds case 2's Send once Dispatch has its accept, while
       `stop ddd547e4-98cc-4f07-ac2c-7e3ae5c494ea of turn 20125ec68ecd2a205394c86cc59361cd: stopped in 40 ms, withdrew [${earlier[3]}]`
     ),
   ].join("");
-  // The pane's log once the Send was pressed and accepted: claude-envoy hands the bridge one
-  // delivery at a time, so the Send waits behind the peer's card, which the held call keeps
-  // untaken, and the bridge has logged no line of the Send.
   const pressed = beforePeer + waits(peer);
   const accepted = { accepted_as: "user_turn", accepted_at: "2026-12-16T09:28:56.235Z" };
   expect(paneHolds(pressed, peer, accepted)).toEqual({
     ...accepted,
     bridgeWaiting: [...earlier, peer],
   });
-  // Until Dispatch has the accept, or while the peer's card does not wait ahead of the Send, the
-  // pane holds nothing the case can restart on.
   expect(paneHolds(pressed, peer, { accepted_as: null })).toBeUndefined();
   expect(paneHolds(beforePeer, peer, accepted)).toBeUndefined();
-  // Once the held call ends, Claude Code takes the peer's card and the bridge logs the Send after
-  // it; a turn the bridge starts and a line of Claude Code's own stderr name no waiting delivery.
   const ended = [
     pressed,
     waits(sent),
@@ -2305,8 +2085,6 @@ test("The task reminder case takes the queued turn's reminder, else the phase's 
     });
   const tokens = (line: number, uuid: string) =>
     row(line, uuid, { type: "attachment", attachment: { type: "total_tokens_reminder" } });
-  // A journal whose reminders follow an envoy_send result and the compaction, with none between the
-  // queued turn's Bash result (173) and its queued input (188).
   const first = reminder(155, "58ce1cd7-f1ab-40fe-aed1-4608d53072d3");
   const compacted = reminder(287, "807694c1-4eae-4c88-ad9b-5f3e035fba3a");
   const journal = [
@@ -2326,7 +2104,6 @@ test("The task reminder case takes the queued turn's reminder, else the phase's 
     taken: "the phase's first",
     queuedTurn: {},
   });
-  // A reminder inside the window is the one taken.
   const inside = reminder(180, "35b7ece4-e983-4d7e-ad69-e8c100a15507");
   expect(taskReminder([...journal, inside], 173, 188)).toEqual({
     row: inside,
@@ -2343,7 +2120,6 @@ test("The driver's own live socket names a page build, as Dispatch requires of a
   expect(personLiveSocket("https://dispatch.internal.example").href).toBe(
     "wss://dispatch.internal.example/ws/live?web_build=dev"
   );
-  // An agent's bearer names no build.
   expect(liveSocketURL("http://127.0.0.1:41000", undefined).href).toBe(
     "ws://127.0.0.1:41000/ws/live"
   );

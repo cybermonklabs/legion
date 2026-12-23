@@ -7,8 +7,6 @@ const script = join(import.meta.dir, "..", "envoy-session-delivery.sh");
 const work = temporaryDirectory("session-delivery-omp");
 const binary = join(work, "fakeomp");
 
-// Run the script's own selection block, not a copy of its implementation. A function and a file
-// share the override's name; the block must select the file before the script invokes it.
 function select(value: string, path = work, prelude = "") {
   writeFileSync(binary, '#!/usr/bin/env bash\nprintf "binary %s\\n" "$1"\n', { mode: 0o755 });
   const source = readFileSync(script, "utf8");

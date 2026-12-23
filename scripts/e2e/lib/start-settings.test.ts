@@ -1,30 +1,3 @@
-/** A setting an e2e script gives a service must reach it through the environment, never through
- *  any process's arguments: /proc/<pid>/cmdline is world-readable for as long as the process runs
- *  (`ps` prints it), and /proc/<pid>/environ is its own user's and root's. A start written
- *  `start_process NAME env -i DATABASE_URL=… server` puts the URL's password in env's arguments
- *  until env execs, and one written `start_held … -- env -i DATABASE_URL=… server` puts it in
- *  held-port.py's python3 arguments too, for the whole of its listen, port write and exec.
- *
- *  Three groups of rows. The first drives the starts through lib/rig.sh with a sentinel password
- *  and reads, for each, the chain's argument vectors and the service's own environment:
- *  `start_with_settings`, and `start_held` with `--setting`, must give the service exactly its
- *  settings, and no process an argument holding one, against the same starts written with
- *  `env -i NAME=value` in their arguments, which are the controls that the reader sees a leak when
- *  there is one. The second reads every e2e script, and every file one sources, for a start that
- *  writes a secret in its arguments and names the file and line of each. The third plants trees of
- *  its own and holds that scan to the shapes it must find and the ones it must leave alone.
- *
- *  What the first group reads, and so what it can see. A `python3` and an `env` first on the
- *  driver's PATH each append their own /proc/self/cmdline to a file and then exec the real program
- *  (`exec -a`), so the real helper and the real env still run and what each was given is kept; and
- *  the service's own /proc/<pid>/cmdline, and that of every process under it, is read while it
- *  runs. That is every program these starts run, but not every program a start could run: a
- *  start that handed its settings to some other program's arguments, a long-lived `bash -c`
- *  among them, would leak where these rows do not look. The second group reads that leak: it reads
- *  every simple command of the scanned files, and every command string one runs, as
- *  docs/lib/source-scan.md ("The start scan") says.
- */
-
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -55,35 +28,23 @@ import {
 
 rowWaits(libRowBoundMs);
 
-// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
-// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
 beforeAll(() => fetchShfmtIn(shfmtHome));
 afterAll(() => fetchShfmtIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
-/** The password no setting of this repository holds, so a hit is this row's own leak. */
 const sentinel = "not-a-secret-7Qp2xV9mKd4LsTw8";
-/** The entry the service's environment holds for `database_url`, which the driver sets. */
 const databaseEntry = `DATABASE_URL=postgres://dispatch:${sentinel}@127.0.0.1:5999/dispatch`;
 
-/** A program first on PATH that appends its own arguments to `record` and then execs the real
- *  `name`, so the chain runs as it would and what each step was given is kept. A held start with
- *  settings runs the interpreter `python3` reports as sys.executable (lib/rig.sh), which under
- *  `exec -a "$0"` is this recorder's own path, so the recorder still reads held-port.py's
- *  arguments. */
 function recorder(bin: string, name: string, real: string, record: string): void {
   const path = join(bin, name);
   writeFileSync(
     path,
-    // `cat /proc/self/cmdline` reads cat's own, so the shell reads its own by pid.
     `#!/bin/bash\ncat "/proc/$$/cmdline" >>${JSON.stringify(record)}\nprintf '\\n' >>${JSON.stringify(record)}\nexec -a "$0" ${JSON.stringify(real)} "$@"\n`
   );
   chmodSync(path, 0o755);
 }
 
-/** Every argument vector of `pid` and of each process under it, as /proc holds them now. */
 function cmdlines(pid: number): string[] {
   const of = (each: number): string => {
     try {
@@ -111,18 +72,11 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
-/** What the recorders run, read before any row puts a directory of its own first on PATH
- *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
 const realPython = hostTool("python3");
 const realEnv = hostTool("env");
 
-/** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
-/** Runs `body` under bash in a directory of its own and answers what the chain was given: every
- *  recorded argument vector, every live one of the service and its children, the service's own
- *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
- *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
   if (realPython === null || realEnv === null) {
     throw new Error("a drive runs only where hostGate found python3 and env");
@@ -135,11 +89,6 @@ function drive(label: string, body: string): { argv: string[]; environ: string[]
   writeFileSync(record, "");
   recorder(bin, "python3", realPython, record);
   recorder(bin, "env", realEnv, record);
-  // Under the recorder's `exec -a "$0"`, CPython takes the recorder's path for its own and looks for
-  // its libraries from there. A standalone CPython 3.10 finds none and stops; 3.11 and later warn.
-  // A pyvenv.cfg beside the recorder's directory names the interpreter's own directory as its home,
-  // where CPython then finds them, as it does for a virtual environment, and sys.executable stays
-  // the recorder's path.
   writeFileSync(join(dir, "pyvenv.cfg"), `home = ${dirname(realpathSync(realPython))}\n`);
   const driver = join(dir, "driver.sh");
   writeFileSync(
@@ -188,9 +137,7 @@ ${body}
   let pid = 0;
   try {
     pid = Number(readFileSync(join(dir, "pid"), "utf8").trim());
-  } catch {
-    // The driver failed before the service wrote its pid; `out` says why.
-  }
+  } catch {}
   const live = Number.isFinite(pid) && pid > 0 ? cmdlines(pid) : [];
   let environ: string[] = [];
   try {
@@ -198,27 +145,18 @@ ${body}
       environ = readFileSync(`/proc/${pid}/environ`, "utf8")
         .split("\0")
         .filter((entry) => entry !== "");
-  } catch {
-    // The service ended before it was read; the rows below then find no setting.
-  }
+  } catch {}
   const recorded = readFileSync(record, "utf8")
     .split("\n")
     .map((line) => line.replaceAll("\0", " "))
     .filter((line) => line !== "");
   try {
     if (pid > 0) process.kill(pid, "SIGKILL");
-  } catch {
-    // It ended on its own; nothing to stop.
-  }
-  // The driver's shell is gone but what it started is not: whatever still holds the run's directory
-  // in its arguments is stopped with the rest.
+  } catch {}
   spawnSync("pkill", ["-f", dir], { timeout: 10_000 });
   return { argv: [...recorded, ...live], environ, out };
 }
 
-// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env, sleep and
-// mkfifo. A host without them skips the rows outside CI, naming what it lacks, and fails each by name
-// under GITHUB_ACTIONS (hostGate).
 const host = hostGate({
   programs: ["bash", "python3", "env", "sleep", "mkfifo"],
   reason:
@@ -228,9 +166,6 @@ const host = hostGate({
 });
 
 host.describe("a setting an e2e script gives a service is in no process's arguments", () => {
-  // A start that writes its settings as `env -i NAME=value` arguments, which is the control:
-  // `env -i NAME=value… command` puts each value in env's own arguments, where the reader must find
-  // the sentinel. Without this the row's clean readings below would say nothing about the reader.
   test("control: a start that writes its settings as arguments leaks them, and the reader sees it", () => {
     const { argv, out } = drive(
       "control",
@@ -242,8 +177,6 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
     });
   });
 
-  // A start that gives its settings through the environment, and no setting it was not given: the
-  // service's own environment holds DATABASE_URL with the sentinel, and not the driver's HOME.
   test("a plain start gives its settings through the environment alone", () => {
     const { argv, environ, out } = drive(
       "plain",
@@ -259,8 +192,6 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
     }).toMatchObject({ leaked: [], read: true, given: true, inherited: [] });
   });
 
-  // The held shape, through the real held-port.py: the helper holds the port, writes it and execs
-  // the service, and the setting is its environment, named to it alone (--pass).
   const heldStart = (label: string) => {
     const { argv, environ, out } = drive(
       label,
@@ -287,9 +218,6 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
   test("a held start gives its settings through the environment alone, naming them to held-port.py", () =>
     heldStart("held"));
 
-  // The same start where this process's first python3 on PATH is a version manager's shim. Under a
-  // HOME with none of its configuration, as the driver's is, such a shim looks python3 up on PATH
-  // again, where the recorder is first, and stops that recursion, as mise's does.
   describe("with a version manager's shim first on this process's PATH", () => {
     restoreEnvironment(["PATH"]);
     test("a held start gives its settings the same way", () => {
@@ -308,9 +236,6 @@ exec python3 "$@"
     });
   });
 
-  // The control for the held shape: the same start written with `env -i NAME=value` after its --,
-  // which the reader must find in held-port.py's own arguments, where it stays until the helper
-  // execs.
   test("control: a held start that writes its settings after -- leaks them into held-port.py's arguments", () => {
     const { argv, out } = drive(
       "held-control",
@@ -325,7 +250,6 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
   });
 });
 
-/** A name whose expanded value is a credential; a name that ends in _FILE names a path instead. */
 const secretName = /(?:DATABASE_URL|DSN|TOKEN|PASSWORD|SECRET|PEM|PEM_B64|SEED|_KEY)$/;
 const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
   (node?.[key] as ShellNode[] | undefined) ?? [];
@@ -338,12 +262,6 @@ const sourceOf = (text: Buffer, node: ShellNode): string =>
     .subarray(child(node, "Pos")?.Offset as number, child(node, "End")?.Offset as number)
     .toString();
 
-/** The commands that put nothing in any process's arguments, and so are passed over: `echo`,
- *  `read`, `printf -v`, and `printf` written as the bare command word, builtins whose words stay
- *  in the shell (`command printf`, `env printf` and a path to a printf stay read). An assignment
- *  before a command (`NAME=v cmd`) and a declaration (`export`, `local`, `declare`, `typeset`,
- *  `readonly`) are no simple command in the syntax tree. Every other simple command is read, a
- *  function call, a builtin and `exec` included. */
 function passedOver(
   command: string | undefined,
   option: string | undefined,
@@ -356,16 +274,6 @@ function passedOver(
   );
 }
 
-/** The settings channels: the words a start gives a service's environment alone, never a
- *  process's arguments (docs/lib/source-scan.md lists them), each with the one file whose
- *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
- *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
- *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:801-811, the export at :808) and `isolated K=V… --`
- *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
- *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
- *  exports the word after each `--setting` before their first `--` (:238-247) through
- *  exec_with_env (:267). */
 const channels: Readonly<Record<string, string>> = {
   setting_flags: "scripts/e2e/lib/rig.sh",
   start_with_settings: "scripts/e2e/lib/rig.sh",
@@ -376,17 +284,6 @@ const channels: Readonly<Record<string, string>> = {
   isolated: "scripts/e2e/nats-callout-sessions.sh",
 };
 
-/** The words of a command that a settings channel gives the service's environment. A command is
- *  a channel only where `cited` says the scan's one definition of its name is in the file
- *  `channels` cites. Its leading operands (the service's name, port and descriptor, or
- *  isolated_exec's KEEP) are taken by position, so one that may be no word or many (oneWord)
- *  leaves no channel. The channel ends at the command's first literal `--`, or before it at the
- *  first word that may be no word, many words or `--`, a `--setting` value included: the
- *  wrapper's settings may end there, so that word and each after it is read as any other. An
- *  exporting wrapper's word must be a setting with a literal name (literalSetting). A splice of
- *  an array is a word of the channel only where `shapeOf` says every write of the array the
- *  reader sees can put no `--` there: a list of settings for the exporting wrappers, `--setting`
- *  pairs for start_held and start_kept. */
 function channelOf(
   args: readonly ShellNode[],
   literals: readonly (string | undefined)[],
@@ -431,9 +328,6 @@ function channelOf(
   return words;
 }
 
-/** Whether bash gives a word as exactly one word: no expansion outside quotes, which splits, no
- *  expansion that gives a word of its own for each value even in quotes (manyWords), no glob
- *  character outside quotes, and no brace expansion. */
 function oneWord(word: ShellNode): boolean {
   const found = tokens(word);
   if (found.some((token) => "expansion" in token && !token.quoted)) return false;
@@ -443,10 +337,6 @@ function oneWord(word: ShellNode): boolean {
   return braces(found)?.length === 1;
 }
 
-/** Whether an expansion gives a word of its own for each value even in quotes, and so may give
- *  no word or many: `"$@"` and `"${a[@]}"` with any operator, the keys `"${!a[@]}"`, the names
- *  `"${!prefix@}"`, and an indirect `"${!x}"`, which is `"${a[@]}"` where x holds `a[@]`. A
- *  count (`"${#a[@]}"`), a `*` join and the last argument (`"${!#}"`) are one word. */
 function manyWords(part: ShellNode): boolean {
   if (part.Type !== "ParamExp" || part.Length) return false;
   const name = value(child(part, "Param"));
@@ -456,13 +346,9 @@ function manyWords(part: ShellNode): boolean {
   return name === "@" || index === "@";
 }
 
-/** The channel shapes of an array, as a mask: a list of settings, or of `--setting` pairs. */
 const settingsShape = 1;
 const pairsShape = 2;
 
-/** The shapes the words of one array assignment have. A list of settings is one whose every
- *  word is a setting with a literal name (literalSetting); a list of pairs is `--setting` and
- *  such a setting in turn. In neither can a word be `--` once bash expands it. */
 function shapeOfWords(words: readonly ShellNode[]): number {
   let shape = 0;
   if (words.every(literalSetting)) shape |= settingsShape;
@@ -476,8 +362,6 @@ function shapeOfWords(words: readonly ShellNode[]): number {
   return shape;
 }
 
-/** Whether a word may be `--` once bash expands it: one that holds an expansion before any text
- *  other than `-`. */
 function mayBeDashes(word: ShellNode): boolean {
   for (const token of tokens(word)) {
     if ("expansion" in token) return true;
@@ -486,7 +370,6 @@ function mayBeDashes(word: ShellNode): boolean {
   return literalWord(word) === "--";
 }
 
-/** The array a word splices whole and quoted (`"${name[@]}"`), or undefined. */
 function wholeSplice(word: ShellNode): string | undefined {
   const parts = nodes(word, "Parts");
   const quoted =
@@ -499,13 +382,10 @@ function wholeSplice(word: ShellNode): string | undefined {
   return value(child(part, "Param"));
 }
 
-/** One character of a word's text, or one expansion, each with whether a quote or a backslash
- *  keeps it from being read as shell syntax. */
 type Token =
   | { readonly char: string; readonly quoted: boolean }
   | { readonly expansion: ShellNode; readonly quoted: boolean };
 
-/** The text bash makes of a `$'…'` quote. */
 function ansiC(text: string): string {
   const named: Record<string, string> = {
     a: "\x07",
@@ -535,7 +415,6 @@ function ansiC(text: string): string {
   );
 }
 
-/** The tokens of `word` before expansion. */
 function tokens(word: ShellNode, quoted = false): Token[] {
   return nodes(word, "Parts").flatMap((part): Token[] => {
     if (part.Type === "Lit") {
@@ -561,13 +440,10 @@ function tokens(word: ShellNode, quoted = false): Token[] {
   });
 }
 
-/** The most texts one word is read as; past it, the word is refused. */
 const mostTexts = 64;
 const bare = (token: Token | undefined, char: string): boolean =>
   token !== undefined && "char" in token && !token.quoted && token.char === char;
 
-/** The texts bash makes of `text` by brace expansion (`{a,b}`, `{1..3}`), or undefined past
- *  mostTexts. A brace that is no expansion stays as it is. */
 function braces(text: readonly Token[]): Token[][] | undefined {
   for (let open = 0; open < text.length; open++) {
     if (!bare(text[open], "{")) continue;
@@ -619,8 +495,6 @@ function braces(text: readonly Token[]): Token[][] | undefined {
   return [[...text]];
 }
 
-/** Whether a word, or the word of a `${x…word}` in it, holds an `=` that is text: brace
- *  expansion makes no `=`, so a word without one gives no setting in any text it makes. */
 function holdsEquals(word: ShellNode): boolean {
   return tokens(word).some((token) => {
     if ("char" in token) return token.char === "=";
@@ -629,9 +503,6 @@ function holdsEquals(word: ShellNode): boolean {
   });
 }
 
-/** The texts a word can make, as bash makes them: each `${x…word}` as the variable or as its
- *  word, and each brace expansion expanded. Undefined past mostTexts. A word that holds no `=`
- *  (holdsEquals) is its one unexpanded text, as it gives no setting in any text. */
 function texts(word: ShellNode, quoted = false): Token[][] | undefined {
   if (!holdsEquals(word)) return [tokens(word, quoted)];
   let made: Token[][] = [[]];
@@ -655,7 +526,6 @@ function texts(word: ShellNode, quoted = false): Token[][] | undefined {
   return expanded;
 }
 
-/** The literal text of a word that holds no expansion, or undefined. */
 function literalWord(word: ShellNode | undefined): string | undefined {
   if (word === undefined) return undefined;
   const found = tokens(word);
@@ -667,15 +537,6 @@ function literalWord(word: ShellNode | undefined): string | undefined {
 const identifierChar = (token: Token | undefined): boolean =>
   token !== undefined && "char" in token && /[A-Za-z0-9_]/.test(token.char);
 
-/** The settings one text of a word gives: each secret-named `NAME=` whose name is literal text
- *  and whose value expands (a value written whole is in the repository already), and whether an
- *  `=` follows a name that an expansion builds, which may be any name at run time. An option's
- *  letters glued before the name (`-eNAME=`) are not part of it. In a value (`dangling`), a
- *  `NAME=` that ends the text counts too, since a later join gives it its value; and a
- *  secret-named name that an expansion follows before any `=` is `joined`, since that
- *  expansion may supply the `=`. A name that is secret-named only once upper-cased is `cased`,
- *  which `${x^^}` makes a setting, and a secret-named name that stands before such an `=` with
- *  other text between is `near`, which a replacement (`${x/ /}`) may join to it. */
 function settingsOf(
   text: readonly Token[],
   dangling = false
@@ -728,12 +589,6 @@ function settingsOf(
   return { secrets, cased, near, built, joined };
 }
 
-/** What a variable, an array or a function's arguments may hold: the secret-named settings, the
- *  names that upper-casing makes secret-named (`cased`), the secret-named names that end a word
- *  or stand before a later `=` (`tails`), which a join or a replacement may make a setting, the
- *  words the reader cannot read, and whether a word of it names a program that runs text as shell
- *  (`runs`: bash, sh, eval, trap, mapfile, xargs), so that a command whose command word expands
- *  it may run text the reader cannot read. */
 interface Taint {
   names: Set<string>;
   cased: Set<string>;
@@ -751,7 +606,6 @@ const clean = (): Taint => ({
 const tainted = (taint: Taint): boolean =>
   taint.names.size > 0 || taint.cased.size > 0 || taint.tails.size > 0 || taint.unread.size > 0;
 
-/** Adds `from` to `into`; answers whether `into` changed. */
 function absorb(into: Taint, from: Taint): boolean {
   const sizes = (taint: Taint): number =>
     taint.names.size + taint.cased.size + taint.tails.size + taint.unread.size;
@@ -766,28 +620,20 @@ function absorb(into: Taint, from: Taint): boolean {
   return changed;
 }
 
-/** The programs that run text as shell, by the name a command word gives them. */
 const shells = /^(?:.*\/)?(?:bash|sh|dash|zsh|ksh|mksh)$/;
 const runsText = (name: string): boolean =>
   shells.test(name) || ["eval", "trap", "mapfile", "readarray", "xargs"].includes(name);
 
-/** One piece of shell text the reader reads: a scanned file, or a command string that a command
- *  of one hands the shell, with the line its text starts on. */
 interface Unit {
   file: string;
   text: Buffer;
   tree: ShellNode;
   line: number;
-  /** The function whose arguments `$@` is at the unit's top: a script's own, or a `-c` string's. */
   scope: string;
 }
 
-/** A source of standard input that encloses a command: a statement whose redirects reach it, or
- *  the left side of a pipe that it stands on the right of. */
 type Input = { readonly redirects?: ShellNode; readonly pipe?: ShellNode };
 
-/** Each node of a unit with the function it stands in (the unit's scope at its top) and the
- *  inputs that enclose it. A function's body is walked with none: its callers give its input. */
 function commandsOf(
   unit: Unit,
   visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
@@ -819,61 +665,36 @@ function commandsOf(
   walk(unit.tree, unit.scope, []);
 }
 
-/** What the reader knows of every variable, array and argument list of a scan, read over all
- *  its files together, as one namespace: bash has one, and a library's function writes its
- *  caller's variables. A variable a function declares `local` is that function's own. */
 interface Reading {
   variables: Map<string, Taint>;
-  /** A nameref with a literal target is that target; one without is unread. */
   aliases: Map<string, string | undefined>;
-  /** Every definition of each function, with its file; repeated definitions stay repeated. */
   functions: Map<string, string[]>;
   locals: Map<string, Set<string>>;
-  /** The channel shapes (channelOf) every write of an array that the reader sees leaves it. */
   shapes: Map<string, number>;
-  /** For each command name, each simple command that runs it by that literal word: the
-   *  variable name each of its arguments gives as literal text, by position from `$1`, and
-   *  undefined for one that is not, or that stands past a word that may make no word or many. */
   calls: Map<string, (string | undefined)[][]>;
-  /** The functions (by scope) that move their own arguments, by `shift` or `set`. */
   moved: Set<string>;
-  /** The literal text of every word of a scanned unit but the command word of a simple
-   *  command: a function named there may run with arguments the reader does not see. */
   mentioned: Set<string>;
   refused: Map<string, string[]>;
 }
 
-/** The shapes of `array` as `scope` reads it (Reading.shapes); none for an array the reader sees
- *  no write of, or a nameref whose target it cannot name. */
 function shapeOf(reading: Reading, array: string, scope: string): number {
   const key = resolved(reading, array, scope);
   return key === undefined ? 0 : (reading.shapes.get(key) ?? 0);
 }
 
-/** Whether `command` is a settings channel here: the scan's one definition of the name is in the
- *  file that `channels` cites, so a scanned function of the same name elsewhere ends it. */
 function citedChannel(reading: Reading, command: string): boolean {
   const files = reading.functions.get(command);
   return files?.length === 1 && files[0] === channels[command];
 }
 
-/** Whether a word is one setting with a literal name, however bash expands it: `NAME=` in text
- *  first, and one word (oneWord), which no split, glob, brace or quoted `@` splice makes into
- *  none or many. */
 function literalSetting(word: ShellNode): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*=/.test(leadingText(word)) && oneWord(word);
 }
 
-/** The key of a variable as `scope` reads it: a function's own for a local, else the global
- *  name. An argument list (`function f`, `script file`, `string file:line`) is its own key, and so
- *  is each position of a function's arguments (`function f#2`, and `function f#*` for a word no
- *  call places; positionsRead). */
 function keyOf(reading: Reading, name: string, scope: string): string {
   return reading.locals.get(scope)?.has(name) ? `${scope}:${name}` : name;
 }
 
-/** The key a name reaches through its namerefs, or undefined through one whose target the
- *  reader cannot name. */
 function resolved(reading: Reading, name: string, scope: string): string | undefined {
   let target: string | undefined = / /.test(name) ? name : keyOf(reading, name, scope);
   for (let hops = 0; hops < 8 && target !== undefined && reading.aliases.has(target); hops++)
@@ -881,7 +702,6 @@ function resolved(reading: Reading, name: string, scope: string): string | undef
   return target;
 }
 
-/** A variable's taint, through its nameref. */
 function taintOf(reading: Reading, name: string, scope = ""): Taint {
   const target = resolved(reading, name, scope);
   if (target === undefined) return { ...clean(), unread: new Set([`$${name}`]) };
@@ -892,12 +712,6 @@ function taintOf(reading: Reading, name: string, scope = ""): Taint {
   return found;
 }
 
-/** The variable an expansion reads: its name, `scope` for an argument (`${!#}`, the last one,
- *  included), or undefined where it names none by itself: an indirect `${!x}` (readsOf names the
- *  one a function's own argument holds where every call names it), `$_`, which every command
- *  writes, and BASH_REMATCH, which the last `[[ … =~ … ]]` the shell ran wrote, in whichever
- *  function that was. Null for one that reads no value: a count, the names of keys, the attributes
- *  (`@a`), or `${x:+word}`, whose word is read as a text of its own. */
 function expanded(part: ShellNode, scope: string): string | null | undefined {
   if (part.Type !== "ParamExp") return null;
   const name = value(child(part, "Param"));
@@ -914,11 +728,6 @@ function expanded(part: ShellNode, scope: string): string | null | undefined {
   return name;
 }
 
-/** What a word gives a process's arguments, or a variable it is written to: each secret-named
- *  setting, with the expansion that carries it (`through`), the secret-named names that end one
- *  of its texts (`tails`), and each piece the reader cannot read, with why. A piece is the whole
- *  word (`whole`), named after its command, or one expansion of it; one that a variable or a
- *  substitution brings names the words it brings (`from`). */
 interface WordReading {
   found: { name: string; through?: string }[];
   cased: string[];
@@ -927,11 +736,6 @@ interface WordReading {
   runs: boolean;
 }
 
-/** The variables an expansion reads (expanded): one by its name; a function's own arguments by
- *  the positions it reads, where the reader places them (positionsRead); or, for an indirect
- *  expansion of a function's own argument (`${!1}`), the variable each call of that function
- *  names there (namedByCalls). Null for one that reads no value; undefined where the reader
- *  cannot name it. */
 function readsOf(reading: Reading, part: ShellNode, scope: string): string[] | null | undefined {
   const name = expanded(part, scope);
   if (name === null) return null;
@@ -942,12 +746,6 @@ function readsOf(reading: Reading, part: ShellNode, scope: string): string[] | n
     : undefined;
 }
 
-/** The arguments an expansion of a function's own arguments reads, by position, as the keys a
- *  call writes them under (writes): `$N` reads the words the calls place at N, and `${@:K}` or
- *  `${*:K}` those they place at K or past it; each also reads every word a call could not place
- *  (`#*`), one at or past a word that may make no word or many. Undefined, so that the expansion
- *  reads every argument as one, for `$@`, `$*`, the last argument (`${!#}`), a slice whose offset
- *  is no literal number above 0, and a function that moves its arguments (`shift`, `set`). */
 function positionsRead(reading: Reading, part: ShellNode, scope: string): string[] | undefined {
   if (!scope.startsWith("function ") || reading.moved.has(scope) || part.Excl) return undefined;
   const param = value(child(part, "Param"));
@@ -962,14 +760,6 @@ function positionsRead(reading: Reading, part: ShellNode, scope: string): string
   return keys;
 }
 
-/** The variable a function's argument `position` names, where bash names the same one at every
- *  call the reader sees, so that `${!N}` reads it: each call that runs the function by its name
- *  gives that argument as a variable's name in literal text, and no word before it may make no
- *  word or many; the function moves no argument (`shift`, `set`); and the function's name is no
- *  other word of the scan, so no command the reader cannot place (`"$@"`, a variable command
- *  word, a trap's text) runs it with other arguments. The answer is the names the calls give,
- *  read as `$NAME` is, so a setting or an unread word that one of them carries is named through
- *  `${!N}`. Undefined where any of this fails, or where no call is seen. */
 function namedByCalls(reading: Reading, position: string, scope: string): string[] | undefined {
   if (!/^[1-9]\d*$/.test(position)) return undefined;
   if (!scope.startsWith("function ") || reading.moved.has(scope)) return undefined;
@@ -985,7 +775,6 @@ function namedByCalls(reading: Reading, position: string, scope: string): string
   return [...names];
 }
 
-/** The taint of each variable `names` holds, as one: the variable's own for one name. */
 function taintOfNames(reading: Reading, names: readonly string[], scope: string): Taint {
   if (names.length === 1) return taintOf(reading, names[0] as string, scope);
   const taint = clean();
@@ -993,25 +782,12 @@ function taintOfNames(reading: Reading, names: readonly string[], scope: string)
   return taint;
 }
 
-/** A variable's taint where an expansion reads one the reader can name, else undefined. */
 function taintAt(reading: Reading, token: Token | undefined, scope: string): Taint | undefined {
   if (token === undefined || !("expansion" in token)) return undefined;
   const names = readsOf(reading, token.expansion, scope);
   return names ? taintOfNames(reading, names, scope) : undefined;
 }
 
-/** The one word reader: what each text of a word gives (settingsOf), what each expansion it
- *  holds reads, and what the commands of a substitution in it print, which the reader takes as
- *  their words. Both a command's arguments (readCommand) and every write read words here. An
- *  operator that rewrites a value is read where the rewrite is known: lower-casing (`,,`, `@L`)
- *  and `@Q`, `@K`, `@k` keep the variable's settings, upper-casing (`^^`, `@U`, `@u`) adds the
- *  names it makes secret-named, `@A` gives a secret-named variable's own `NAME=`, and a
- *  replacement's word is read as a word. `@P`, which runs its text as eval does, `@E`, which
- *  decodes escapes, and a replacement whose text holds an `=` are refused. A secret-named name
- *  that ends a variable's words, or stands before a later `=` (`tails`), is refused where another
- *  expansion follows it, where a `[*]` or `$*` joins those words with IFS's first character, or
- *  where a replacement rewrites them, since each may supply or join its `=`. `inValue` reads the
- *  word as a value that a later join may extend (settingsOf). */
 function readWord(
   reading: Reading,
   unit: Unit,
@@ -1055,7 +831,6 @@ function readWord(
       if ("expansion" in token && before !== undefined)
         for (const name of before.tails) joinedAt(name);
     });
-    // The name that ends this text: literal, or the last expansion's own.
     let start = text.length;
     while (start > 0 && identifierChar(text[start - 1])) start--;
     const tail = text
@@ -1082,7 +857,6 @@ function readWord(
     if (part.Type === "CmdSubst" || part.Type === "ProcSubst") {
       const inner = clean();
       for (const each of wordsOf(part)) absorb(inner, taintOfWord(reading, unit, each, scope));
-      // What a substitution prints is not its words, so they name no program it gives.
       carried(
         { ...inner, runs: false },
         spliced,
@@ -1128,7 +902,6 @@ function readWord(
       });
       continue;
     }
-    // `${NAME@A}` is the assignment `NAME='value'`: a secret-named NAME gives that setting.
     if (letter === "A")
       for (const name of names)
         if (secretName.test(name)) result.found.push({ name, through: spliced });
@@ -1151,7 +924,6 @@ function readWord(
   return result;
 }
 
-/** A word as a value: what readWord finds, as one taint. */
 function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: string): Taint {
   const read = readWord(reading, unit, word, scope, true);
   return {
@@ -1163,8 +935,6 @@ function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: strin
   };
 }
 
-/** Each expansion of a word, those in quotes and in a `${x…word}`'s word included, but not those
- *  in the commands of a substitution, which are words of their own. */
 function expansionsIn(word: ShellNode): ShellNode[] {
   return nodes(word, "Parts").flatMap((part): ShellNode[] => {
     if (part.Type === "Lit" || part.Type === "SglQuoted") return [];
@@ -1174,7 +944,6 @@ function expansionsIn(word: ShellNode): ShellNode[] {
   });
 }
 
-/** Every word of the simple commands and assignments under `node`. */
 function wordsOf(node: ShellNode): ShellNode[] {
   const found: ShellNode[] = [];
   const walk = (each: unknown): void => {
@@ -1189,7 +958,6 @@ function wordsOf(node: ShellNode): ShellNode[] {
   return found;
 }
 
-/** The words of an array assignment, as one taint. */
 function taintOfArray(
   reading: Reading,
   unit: Unit,
@@ -1201,9 +969,6 @@ function taintOfArray(
   return taint;
 }
 
-/** The names a builtin's operands write, read as bash's getopts reads its options: `takes` are
- *  the letters that take an argument, `flags` those that take none, and `array` the letter whose
- *  argument is an array to fill. Undefined for a word it cannot read, which may be any option. */
 function operandsOf(
   words: readonly ShellNode[],
   takes: string,
@@ -1238,10 +1003,6 @@ function operandsOf(
   return { targets: [...targets, ...words.slice(at)], callback };
 }
 
-/** What feeds a command's standard input that the reader sees: its own redirects and those of
- *  each statement that encloses it (a here-string, a heredoc, a file or a process substitution),
- *  the words of the commands on the left of each pipe that it stands on the right of, and, in a
- *  function, what the function's callers feed it (`stdin function NAME`, written by writes). */
 function inputOf(
   reading: Reading,
   unit: Unit,
@@ -1273,11 +1034,8 @@ function inputOf(
 
 const validTarget = /^([A-Za-z_][A-Za-z0-9_]*)(\[.*\])?$/;
 
-/** A declaration's quoted word that bash reads as an assignment (`declare 'NAME+=(…)'`), and
- *  its name: bash parses its text again, so the reader reads that text as a unit (unitsOf). */
 const declaredAssignment = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=/;
 
-/** The text of a word before its first expansion. */
 function leadingText(word: ShellNode): string {
   let lead = "";
   for (const token of tokens(word)) {
@@ -1287,8 +1045,6 @@ function leadingText(word: ShellNode): string {
   return lead;
 }
 
-/** The index of the word a simple command runs, past `builtin`, `command` and `command`'s `-p`
- *  and `--`; undefined for `command -v` or `-V`, which only look a name up. */
 function commandAt(literals: readonly (string | undefined)[]): number | undefined {
   let first = 0;
   for (;;) {
@@ -1302,10 +1058,6 @@ function commandAt(literals: readonly (string | undefined)[]): number | undefine
   }
 }
 
-/** The commands that run the command their arguments name, with the options each reads before
- *  it, as getopts reads them: the letters that take an argument and those that take none, the
- *  long options that take one and those that take none, and the operands before the command
- *  (timeout's duration). env also takes `NAME=value` words before its command. */
 const runners: Readonly<
   Record<
     string,
@@ -1340,9 +1092,6 @@ const runners: Readonly<
   },
 };
 
-/** The index of the command a runner at `at` runs: past its options, its operands and, for env,
- *  its settings. `split` where env's literal option prefix names string splitting (`-S`), even
- *  with an expanded value; otherwise undefined for a word that is not literal text. */
 function runnerCommand(
   args: readonly ShellNode[],
   literals: readonly (string | undefined)[],
@@ -1405,12 +1154,6 @@ function runnerCommand(
   return next;
 }
 
-/** A program a simple command runs that the reader reads as text, or refuses: a `-c` string
- *  of a shell with the words after it as its arguments (`own`), `trap`'s text, or `mapfile -C`'s
- *  or `readarray -C`'s callback (`string`); a shell that reads its program from standard input
- *  (`stdin`); `xargs`, which makes its input into arguments; env's `-S`, which splits a string
- *  into words (`split`); and a command word that is not literal text (`word`), which may name a
- *  shell. */
 type Program =
   | { kind: "string"; command: string; text: ShellNode; args: readonly ShellNode[]; own: boolean }
   | { kind: "stdin"; command: string }
@@ -1418,10 +1161,6 @@ type Program =
   | { kind: "split"; command: string }
   | { kind: "word"; word: ShellNode };
 
-/** Each program a simple command may run (Program), found at its command word and at the
- *  command of each runner before it (runners). Where a runner's options cannot be read, each
- *  later word may be the command it runs, including one whose writes identify a shell and a
- *  shell that reads its program from standard input. */
 function programsOf(args: readonly ShellNode[]): Program[] {
   const literals = args.map(literalWord);
   const first = commandAt(literals);
@@ -1444,7 +1183,6 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     if (skip === undefined) break;
     at = next + skip;
   }
-  // A shell's program: its `-c` text and the words after it, or its standard input.
   const shellAt = (at: number): void => {
     let next = at + 1;
     let string = false;
@@ -1475,7 +1213,6 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     const name = (literals[at] ?? "").replace(/^.*\//, "");
     if (literals[at] === undefined) {
       found.push({ kind: "word", word });
-      // A command word the reader cannot read may be a shell: a `-c` after it gives its text.
       if (/^-[A-Za-z]*c/.test(literals[at + 1] ?? "")) shellAt(at);
       continue;
     }
@@ -1499,7 +1236,6 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     }
     if (shells.test(name)) shellAt(at);
   }
-  // A shell named among another command's arguments with a `-c` (a wrapper's `"$@"` runs it).
   for (let at = first + 1; at < args.length; at++)
     if (
       !candidates.includes(at) &&
@@ -1510,16 +1246,6 @@ function programsOf(args: readonly ShellNode[]): Program[] {
   return found;
 }
 
-/** Every write of one statement that the reader sees, into `reading`: an assignment, before a
- *  command or in a declaration; a nameref; a `for` variable; `${x:=word}` and `${x=word}`;
- *  `printf -v`, `read`, `mapfile` and `readarray` from their input (inputOf); `setting_flags`;
- *  `set --`; and the arguments and the input a call gives a function of the scan. A write whose
- *  target name the reader cannot read, of a tainted value, is refused by name, and so is a
- *  coproc of a simple command, which shfmt reads with its settings as assignments before its
- *  command. Each write also leaves its array the shapes its words have (shapeOfWords): a call of
- *  the cited `setting_flags` gives that array `--setting` pairs, and stands for the writes of its
- *  own body; every other write but a literal array assignment gives it none. Answers whether a
- *  taint or a shape changed. */
 function writes(
   reading: Reading,
   unit: Unit,
@@ -1572,9 +1298,6 @@ function writes(
     const flags = nodes(node, "Args").flatMap((arg) =>
       arg.Name === undefined ? [literalWord(child(arg, "Value")) ?? ""] : []
     );
-    // `-n` makes a nameref only for declare, local and typeset: `export -n` takes the export away.
-    // An option word the reader cannot read may be `-n`, so each name it declares may be a
-    // nameref whose target the reader cannot name.
     const declares = ["declare", "local", "typeset"].includes(value(child(node, "Variant")));
     const nameref = declares && flags.some((flag) => /^-[A-Za-z]*n/.test(flag));
     const maybeNameref =
@@ -1606,7 +1329,6 @@ function writes(
             `${sourceOf(unit.text, arg)}: a declaration whose name this reader cannot read, of a tainted value`
           );
         const named = declared === undefined ? undefined : literalWord(declared);
-        // A quoted `NAME=…` is an assignment to bash, read as a unit of its own (unitsOf).
         const assigned = declaredAssignment.exec(named ?? "")?.[1] ?? named;
         const key =
           assigned === undefined || !/^[A-Za-z_]\w*$/.test(assigned)
@@ -1621,7 +1343,6 @@ function writes(
         const target = literal === undefined ? undefined : validTarget.exec(literal)?.[1];
         const key = keyOf(reading, name, scope);
         const reaches = target === undefined ? undefined : keyOf(reading, target, scope);
-        // Two namerefs of one name with different targets make its target unknown.
         const known = reading.aliases.has(key) ? reading.aliases.get(key) : reaches;
         const now = known === reaches ? reaches : undefined;
         if (!reading.aliases.has(key) || reading.aliases.get(key) !== now) {
@@ -1667,7 +1388,6 @@ function writes(
   };
   const lead = rest[0] === undefined ? "" : leadingText(rest[0]);
   if (name === "printf" && lead.startsWith("-v")) {
-    // `-v` glued to a word the reader cannot read names a target it cannot read either.
     const option = literalWord(rest[0]);
     const target =
       option === "-v"
@@ -1714,15 +1434,11 @@ function writes(
       (array) => shapeOf(reading, array, scope),
       (each) => citedChannel(reading, each)
     );
-    // Each argument is written as one of all the call's arguments (`$@`), and under its position
-    // (positionsRead): `#N` where the words before it each make one word, else `#*`.
     const taint = clean();
     let placed = true;
     rest.forEach((word, index) => {
       if (!oneWord(word)) placed = false;
       if (channel.has(index + 1)) return;
-      // A function may reorder its arguments, so a shell beside `-c` still marks a possible
-      // unread program even though programsOf reads the text where it stands in this call.
       const own = taintOfWord(reading, unit, word, scope);
       absorb(taint, own);
       write(`function ${name}#${placed ? index + 1 : "*"}`, own);
@@ -1733,8 +1449,6 @@ function writes(
   return changed;
 }
 
-/** The text a statement hands the shell to parse: each `string` program of a simple command
- *  (programsOf), and each quoted `NAME=…` of a declaration (declaredAssignment). */
 function stringsOf(
   node: ShellNode
 ): { command: string; text: ShellNode; args: readonly ShellNode[]; own: boolean }[] {
@@ -1753,8 +1467,6 @@ function stringsOf(
   });
 }
 
-/** The syntax tree of a string's literal text, or why there is none: it holds an expansion, so
- *  its text is known only at run time, or it does not parse. */
 function parsedString(unit: Unit, text: ShellNode): ShellNode | string {
   const literal = literalWord(text);
   if (literal === undefined)
@@ -1768,8 +1480,6 @@ function parsedString(unit: Unit, text: ShellNode): ShellNode | string {
     : parsed.tree;
 }
 
-/** The units of a scan: each file, and each literal string of a unit that parses as shell
- *  (stringsOf). A string the reader cannot parse is refused where it is read (readCommand). */
 function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }[]): Unit[] {
   const units: Unit[] = files.map(({ file, text, tree }) => ({
     file,
@@ -1798,9 +1508,6 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
   return units;
 }
 
-/** Reads every write of every unit until no taint, shape or nameref changes. Taints only grow,
- *  shapes only shrink and a nameref changes at most twice, so the reading settles; one that does
- *  not within the rounds below throws rather than answer from a partial reading. */
 function readWrites(units: readonly Unit[]): Reading {
   const reading: Reading = {
     variables: new Map(),
@@ -1827,7 +1534,6 @@ function readWrites(units: readonly Unit[]): Reading {
         if (args[0] !== undefined) commandWords.add(args[0]);
         const command = literals[0];
         if (command !== undefined) {
-          // Past a word that may make no word or many, no argument's position is known.
           let placed = true;
           const named = args.slice(1).map((word, at) => {
             const literal = placed ? literals[at + 1] : undefined;
@@ -1838,7 +1544,6 @@ function readWrites(units: readonly Unit[]): Reading {
         }
         const first = commandAt(literals);
         const runs = first === undefined ? undefined : literals[first];
-        // `set` moves the arguments with any word but an option (`-e`, `+x`) or `-o`'s name.
         const rest = first === undefined ? [] : literals.slice(first + 1);
         let sets = false;
         for (let at = 0; at < rest.length && !sets; at++) {
@@ -1878,7 +1583,6 @@ function readWrites(units: readonly Unit[]): Reading {
     for (const unit of units)
       commandsOf(unit, (node, scope, input) => {
         if (writes(reading, unit, node, scope, input)) changed = true;
-        // A `-c` string's arguments are the words after its text.
         for (const string of stringsOf(node)) {
           if (!string.own) continue;
           const taint = clean();
@@ -1894,9 +1598,6 @@ function readWrites(units: readonly Unit[]): Reading {
 
 type CommandReading = { names: string[]; refused: string[] };
 
-/** One simple command, read: each secret-named setting its words give a process's arguments,
- *  directly or through a variable (readWord), each word the reader cannot read, and each
- *  program it runs that the reader cannot read (programsOf), refused by name. */
 function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: string): CommandReading {
   const names: string[] = [];
   const refused: string[] = [];
@@ -1959,23 +1660,12 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
   return { names: [...new Set(names)], refused: [...new Set(refused)] };
 }
 
-/** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
- *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. */
 const assumptions = { programs: ["LEGION_E2E_KIND"] } as const;
 
-/** The source scan of `tree` (`./source-scan`), once per tree: every script of its scripts/e2e and
- *  scripts/e2e/lib, and every file a source in one of them reaches, wherever in the tree, read as
- *  the shell reads it. A start that leaks lives as readily in a sourced library as in the script,
- *  so the scan reads what the scripts reach and not only the scripts. The tree is the checkout
- *  unless a control names one of its own. */
 const scans = new Map<string, SourceScan>();
 function scanOf(tree: string): SourceScan {
   let found = scans.get(tree);
   if (found === undefined) {
-    // The files that are there, not the tracked ones: a script added and not yet committed runs
-    // like any other, so the scan reads it too. They are read in the order of their names, which
-    // is the same on every machine, and not in the order the file system lists them.
     const scripts = [join(tree, "scripts", "e2e"), join(tree, "scripts", "e2e", "lib")]
       .flatMap((dir) =>
         readdirSync(dir)
@@ -1989,20 +1679,14 @@ function scanOf(tree: string): SourceScan {
   return found;
 }
 
-/** Every file the scan read. */
 function scanned(tree: string = repoRoot): string[] {
   return scanOf(tree).read;
 }
 
-/** Every source command of a scanned file whose file the scan cannot name, with why, in the
- *  order of their text. Such a file is never read, so a start that leaks inside it is unseen: the
- *  scan refuses these rather than passing over them. */
 function unreadable(tree: string = repoRoot): string[] {
   return [...scanOf(tree).refused].sort();
 }
 
-/** The reading of every simple command of every scanned file, and of every command string one
- *  runs, at its file and line, with the writes the reader refuses; kept per tree. */
 const commandReadings = new Map<string, { at: string; reading: CommandReading }[]>();
 function scannedCommands(tree: string): { at: string; reading: CommandReading }[] {
   const known = commandReadings.get(tree);
@@ -2030,7 +1714,6 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
   return found;
 }
 
-/** Every command whose arguments carry a secret-named setting, as `file:line: NAMES`. */
 function startsWithSecretArguments(tree: string = repoRoot): string[] {
   const byLine = new Map<string, string[]>();
   for (const { at, reading } of scannedCommands(tree))
@@ -2039,7 +1722,6 @@ function startsWithSecretArguments(tree: string = repoRoot): string[] {
   return [...byLine].map(([at, names]) => `${at}: ${names.join(" ")}`);
 }
 
-/** Every word, write or program the reader refuses, by file and line. */
 function unreadableStarts(tree: string = repoRoot): string[] {
   return [
     ...new Set(
@@ -2050,8 +1732,6 @@ function unreadableStarts(tree: string = repoRoot): string[] {
   ].sort();
 }
 
-/** Each finding the scan makes in a process's arguments, as `file:line: FINDING`, with the
- *  expansion that carries it (`NAME (through $x)`) where one does. */
 function secretSettingsFound(tree: string = repoRoot): string[] {
   const found = new Set<string>();
   for (const { at, reading } of scannedCommands(tree))
@@ -2059,11 +1739,8 @@ function secretSettingsFound(tree: string = repoRoot): string[] {
   return [...found];
 }
 
-/** The heading of the doc's list of settings whose name matches secretName and whose value is no
- *  credential, each a table row `| \`file:line\` | \`FINDING\` | reason |`. */
 const noCredentialHeading = "Secret-named settings whose value is no credential";
 
-/** The doc's no-credential list, as `file:line: FINDING`. */
 function noCredentialSettings(): string[] {
   const doc = readFileSync(
     join(repoRoot, "scripts", "e2e", "docs", "lib", "source-scan.md"),
@@ -2075,28 +1752,12 @@ function noCredentialSettings(): string[] {
   ].map(([, at, finding]) => `${at}: ${finding}`);
 }
 
-/** Each of `entries` without its line, sorted: `file:line: rest` becomes `file:: rest`, every
- *  other byte kept, and an entry with no line (`path: why`, a file the scan cannot parse) stays
- *  as it is. A row that holds the checkout to a list compares these on both sides, so a line
- *  another change adds above a listed site fails nothing, while a new word, finding or reason in
- *  any file still adds an entry. Each entry maps to one key and none is dropped or merged: the
- *  same word at two lines is two keys, and both sorted lists must hold each key as many times. */
 function withoutLines(entries: readonly string[]): string[] {
   return entries.map((entry) => entry.replace(/^([^:]*:)\d+(?=: )/, "$1")).sort();
 }
 
-/** The text of an array refusal that comes before the words that reach the array, as
- *  readCommand writes it: `"$x": an array whose words come at run time, from "$a" "${!b}"`. */
 const arrayOrigins = ": an array whose words come at run time, from ";
 
-/** `entry` with the words its array refusal names after `from` (arrayOrigins) sorted, and every
- *  other byte kept; an entry with no such list stays as it is. The reader keeps those words in a
- *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
- *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
- *  drops only that order: a word added or removed, or named a second time, still changes the
- *  entry. The list is read as the arguments of `:`, each one shell word as shfmt parses it, and a
- *  list that is not those words joined by one space each throws, naming the entry, rather than
- *  lose a word. */
 function withOriginsSorted(entry: string): string {
   const at = entry.indexOf(arrayOrigins);
   if (at === -1) return entry;
@@ -2117,18 +1778,10 @@ function withOriginsSorted(entry: string): string {
   return `${head}${origins.sort().join(" ")}`;
 }
 
-/** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
- *  is read by every scan of it that runs beside it on another worker, as a script of the tree: the
- *  rows above would report its planted leak or its refused source as real ones, or fail on a file
- *  removed between their listing and their read. A name of this run alone does not keep a
- *  directory scan from reading it. */
 const controlTree = temporaryDirectories("start-settings-scan");
 
-/** The checkout, as a script in scripts/e2e binds it. */
 const bindRoot = 'root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)';
 
-/** The settings channels' definitions, each in the file the doc cites (channels), for a control
- *  whose start uses one: a command is a channel only where the scan reads its definition there. */
 const channelLibraries: readonly { readonly path: string; readonly text: string }[] = [
   {
     path: "scripts/e2e/lib/rig.sh",
@@ -2142,9 +1795,6 @@ const channelLibraries: readonly { readonly path: string; readonly text: string 
   { path: "scripts/e2e/nats-callout-sessions.sh", text: "isolated() { :; }" },
 ];
 
-/** Writes `files`, each a path under a fresh tree and the text of a script, with the mark every
- *  plant carries, and runs `body` on that tree. A file directly in scripts/e2e is a script that
- *  runs, as the tree's are; any other is a library. A file's text starts on its second line. */
 function inTree(
   files: readonly { readonly path: string; readonly text: string }[],
   body: (tree: string) => void
@@ -2161,10 +1811,6 @@ function inTree(
 }
 
 describe("every start of an e2e script keeps its secrets out of its arguments", () => {
-  // A scan that enumerated nothing answers "no start leaks" exactly as a clean tree does, so what
-  // it read is checked before what it found: the files it must have reached, by name, and a floor
-  // under the count. Without this a wrong directory, a filter that selects nothing or a walk that
-  // ends at the first file all read green.
   test("the scan reads the scripts and the libraries they reach", () => {
     const read = scanned().map((path) => relative(repoRoot, path));
     for (const name of [
@@ -2179,10 +1825,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     expect(read.length).toBeGreaterThan(80);
   });
 
-  // Each control writes its scripts in a tree of its own and marks every one, so a marked file in
-  // the checkout is a plant: one a killed run left behind, or one a later test wrote there. It is
-  // named here as a plant, rather than read as a script of the tree whose start or source the rows
-  // below then report as real.
   test("no file the scan reads in the checkout is a test's planted control", () => {
     expect(
       scanned()
@@ -2191,25 +1833,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     ).toEqual([]);
   });
 
-  // A setting whose name matches secretName but whose value is no credential is listed, with its
-  // reason, in the doc's "Secret-named settings whose value is no credential". The row holds the
-  // scan to that list exactly: a listed site the scan no longer finds fails it, and so does a
-  // secret-named setting in a process's arguments that the list does not name.
-  // A site matches by its file and complete finding, not by its line (withoutLines).
   test("no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list", () => {
     const listed = noCredentialSettings();
     expect(listed.length).toBeGreaterThan(0);
     expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
   });
 
-  // Each refusal is a named exception with a checked reason: either no secret-named setting
-  // reaches a process's arguments, or the value is outside the NAME= rule (a DSN given to psql).
-  // A new refusal, or an exception no longer refused, fails this row. All files share one
-  // namespace, so each group names where its unread words originate.
-  // A refusal matches by its file, word and reason (withoutLines): a line written below says
-  // where it was found when it was named, and the row does not check it. In an array's refusal,
-  // the words named after `from` match in any order, each as many times as it is named
-  // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
@@ -2701,16 +2330,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // The scan cannot read these lines:
-  // plan-pointer-drive.sh evals arg.txt, the composer's whole --append-system-prompt argument
-  // as shell text, to split it into words.
-  // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
-  // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
-  // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
-  // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
-  // there to name that path by.
-  // multi-task-release.sh's scenario runs the one check function each of its calls names, after
-  // `--`; every call names a function of that script, and none names `source` or `.`.
   test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
@@ -2722,8 +2341,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // The first direction: a library sourced by a path the scan resolves is read, so a start that
-  // leaks inside it is named.
   test("a start in a sourced library of another package is scanned and named", () => {
     inTree(
       [
@@ -2745,10 +2362,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // The second direction, and the one that would have caught a workaround: a library sourced
-  // through a variable is read through what the variable holds at the source, and where that is
-  // not known the line is a refusal naming the file and line, never a silent skip. The leak
-  // planted behind an unknown variable is unseen, which is why the line itself must fail.
   test("a library sourced through a variable is read through its binding, or fails the scan by name", () => {
     const library = {
       path: "packages/envoy/scripts/lib/pg-url.sh",
@@ -2780,9 +2393,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A path that reaches a directory is not a file the scan read. Taken for one, the walk queued
-  // the directory and its read threw, so each of the scan's rows failed on that throw and none
-  // named the line. It is refused by name, and the scan reads on past it.
   test("a library sourced as a directory is refused by name, and the scan reads on", () => {
     inTree(
       [
@@ -2811,10 +2421,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A --setting an array holds is decided where the array is spliced, as one written on the line
-  // is, at every splice of the start: among a wrapper's own options its value goes through the
-  // environment, and after the wrapper's first standalone -- it is the service's own argument. An
-  // array no scanned file writes carries nothing (the doc's limit), so its splice is clean.
   test("control: a --setting array spliced after a wrapper's -- is named, and one spliced among its options is not", () => {
     inTree(
       [
@@ -2840,9 +2446,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // lib/rig.sh's setting_flags fills the array setting_flags with a --setting for each word it is
-  // given, so a call of it is read as that assignment, and a splice of setting_flags after a
-  // wrapper's -- gives the service each setting of the array the call was given.
   test("control: a setting_flags array spliced after a wrapper's -- is named, and one spliced among its options is not", () => {
     inTree(
       [
@@ -2866,10 +2469,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // An array copied from another is read through that one, and one filled from a command
-  // substitution or a mapfile is read through the words of the commands that fill it, so each
-  // that a secret-named setting fills is named. One filled from words with none, or from an array
-  // no scanned file writes, carries nothing.
   test("control: an array copied from a written-out one is read through it, and one filled at run time is read through its fill", () => {
     inTree(
       [
@@ -2904,9 +2503,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // An env's words are read wherever they stand. An array a file writes, a variable a file
-  // assigns, and a setting given only where a variable is set are read through what is written
-  // there; an array or a variable no scanned file writes carries nothing.
   test("control: an env that splices a written-out array is named, and one no file writes is clean", () => {
     inTree(
       [
@@ -2937,8 +2533,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // An array holding a setting whose name is a variable has words known only at run time, so each
-  // splice is refused by name, with the word that makes it unreadable.
   test("control: an array holding a setting whose name is a variable is refused at every splice", () => {
     inTree(
       [
@@ -2961,8 +2555,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // An env reads on after a setting whose name is a variable, refusing each one by name and
-  // retaining any secret-named setting it can read.
   test("control: an env setting whose name is a variable is refused by name, and env reads on", () => {
     inTree(
       [
@@ -2989,8 +2581,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A --setting among a wrapper's own options gives its value through the environment, even
-  // where its name is a variable.
   test("control: a wrapper's own --setting whose name is a variable is not refused", () => {
     inTree(
       [
@@ -3010,8 +2600,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // A settings array spliced into a start gives the start every setting it holds as arguments,
-  // though the start's own line names none of them.
   test("a start that splices a settings array holding a secret is named, and one of names alone is not", () => {
     inTree(
       [
@@ -3036,9 +2624,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 });
 
-// Each planted tree checks findings, refused words and source-scan refusals independently.
-// Settings in process arguments, writes that carry them, settings channels and named limits
-// all use the same reader as the real-tree rows.
 describe("start settings controls", () => {
   const secret = ["DISPATCH", "TOKEN"].join("_");
   const variableName = "a setting whose name is a variable, known only at run time";
@@ -3103,8 +2688,6 @@ describe("start settings controls", () => {
       lines: [line],
       names: [`2: ${name}`],
       refused: [],
-      // A start_held or start_kept row plants the channels' definitions, so its setting is found
-      // where a real channel leaves it to the arguments.
       withChannels: line.startsWith("start_held ") || line.startsWith("start_kept "),
     })),
     ...[
@@ -3165,7 +2748,6 @@ describe("start settings controls", () => {
       names: [2, 3, 4].map((line) => `${line}: ${secret}`),
       refused: [],
     },
-    // Docker's options and a wrapper's are read from the whole word.
     {
       title: "an option read from the whole word: docker -e with a quoted setting",
       lines: [`payload="${secret}=$token"`, `docker run -e"${secret}=$token" image`],
@@ -3185,7 +2767,6 @@ describe("start settings controls", () => {
       refused: [],
     },
     {
-      // `""-S` is env's -S: the string it splits is still read, and the split is refused.
       title: "an option read from the whole word: env -S after an empty quote",
       lines: [`payload="${secret}=$token true"`, 'env ""-S "$payload"'],
       names: [`3: ${secret} (through $payload)`],
@@ -3204,7 +2785,6 @@ describe("start settings controls", () => {
       names: [],
       refused: [],
     },
-    // Docker's global options are no grammar the reader needs: every word of the command is read.
     ...["--unread-prefix argument", "--host endpoint", "-H endpoint", "--context context"].map(
       (prefix) => ({
         title: `a setting after the Docker global option ${prefix} is named`,
@@ -3230,7 +2810,6 @@ describe("start settings controls", () => {
         'some_tool "${a[@]}"',
         'f() { some_tool "$1"; }',
         `f "${secret}=$t"`,
-        // Loop and nameref writes, trap and mapfile text, defaults and quoted target names.
         `for settings in "${secret}=$t"; do env "\${settings[@]}" true; done`,
         `other=("${secret}=$t")`,
         'g() { local -n named=other; env "${named[@]}" true; }',
@@ -3287,8 +2866,6 @@ describe("start settings controls", () => {
       ],
     },
     {
-      // Bash parses quoted declaration text as an assignment; command -p still runs printf.
-      // A computed declaration option may be -n, and -v glued to an expansion names a target.
       title:
         "a quoted declaration, command -p, a glued printf -v and a computed declare option are read",
       lines: [
@@ -3330,9 +2907,6 @@ describe("start settings controls", () => {
       refused: [],
     },
     {
-      // A quoted splice may be no word or many, so no word after it has a known place: at a
-      // --setting value or an option the channel ends, at a leading operand there is none, and
-      // the setting after it is read as an argument.
       title: "a channel word that a quoted splice may make no word or many ends the channel",
       withChannels: true,
       lines: [
@@ -3354,8 +2928,6 @@ describe("start settings controls", () => {
       refused: [`6: "\${!n}": ${unnamed}`],
     },
     {
-      // A scalar, a count, a `*` join and the last argument are one word in quotes, so the
-      // channel reads on past them.
       title: "a channel word that bash gives as one word in quotes stays in the channel",
       withChannels: true,
       lines: [
@@ -3406,7 +2978,6 @@ describe("start settings controls", () => {
       ],
     },
     {
-      // The glued -S's letter is read into the name: the word holds the setting either way.
       title: "env string-splitting options are refused while their visible settings are named",
       lines: [
         'x="DISPATCH_TOKEN=$t cmd"',
@@ -3634,9 +3205,6 @@ describe("start settings controls", () => {
       ],
     },
     {
-      // A runner word the reader cannot place may leave any later word the command, so a shell
-      // there that may read its program from standard input is refused, and one with an operand
-      // is not.
       title: "a shell program: a stdin shell behind a runner word the reader cannot place",
       lines: [
         'env "X=${a[@]}" bash <<<"env DATABASE_URL=$t true"',
@@ -4003,7 +3571,6 @@ describe("start settings controls", () => {
       refused: ['2: "${!2}": an expansion whose variable this reader cannot name'],
     },
     {
-      // The call's own words are a command's arguments too, so the call line names the setting.
       title: "a function's argument by position: another position's setting",
       lines: ['f() { env "$2" true; }', 'f "DATABASE_URL=$t" x'],
       names: ["3: DATABASE_URL"],
@@ -4094,7 +3661,6 @@ describe("start settings controls", () => {
       refused: ['3: "${s@E}": an escape decoding, which may write an `=` into the value'],
     },
     {
-      // 64 texts are read and a 65th refuses the word, by one brace sequence or by two.
       title: "a word with more texts than this reader reads is refused just past the limit",
       lines: [
         'env DISPATCH_TOKEN="$t"{1..64} true',
@@ -4127,7 +3693,6 @@ describe("start settings controls", () => {
     });
   }
 
-  // A sourced library's writes are read with the script's own, as bash reads them in one shell.
   test("control: an array a sourced library writes is read at the script's splice", () => {
     inTree(
       [
@@ -4147,9 +3712,6 @@ describe("start settings controls", () => {
     );
   });
 
-  // The commands bash runs itself, and the wrappers that export their settings, put nothing in a
-  // process's arguments, so a secret-named setting there is clean; `command printf` and `env
-  // printf` are read above.
   test("control: a settings channel and the passed-over builtins read as clean", () => {
     inTree(
       [
@@ -4179,8 +3741,6 @@ describe("start settings controls", () => {
     );
   });
 
-  // One planted shape for each entry of the doc's no-credential list: the scan must find each,
-  // or the list's row could hold a site the scan no longer reads.
   const listShapes: { title: string; lines: string[]; names: string[] }[] = [
     {
       title: "a wrapper script's text that names GH_TOKEN (lib/tmux-deployment.sh:207)",
@@ -4297,7 +3857,6 @@ describe("start settings controls", () => {
         {
           path: "scripts/e2e/clean-literals.sh",
           text: [
-            // The name is joined so that this file holds no line shaped like a credential assignment.
             `settings=(PATH="$PATH" LC_ALL=C ${["DISPATCH", "TOKEN"].join("_")}=already-in-the-script)`,
             'env -i "${settings[@]}" true',
             'env -i PATH="$PATH" LC_ALL=C true',

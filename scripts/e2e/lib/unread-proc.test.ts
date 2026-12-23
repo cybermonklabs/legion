@@ -8,22 +8,11 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 import { heldPort, hostPidMaxMoved, pidMaxPerNamespace, probe, walks } from "./unread-proc-fixture";
 
-// Each wait of a row, its shell's (until_true) and the TypeScript side's (untilRunning), ends on the
-// event it waits for, and is bounded only by the row's bound, 20 s before it (lib/row-waits.ts),
-// never by the wait's own seconds: on a loaded host the kernel's end of a signalled process can
-// take longer than a proof's bound. The file sets its rows' bound itself (rowWaits), first, so
-// every row and every runner reads it, whatever its command line; Bun ends a row at its bound and
-// kills what the row's shell left running, so a wait must give up first to name what it waited for.
 const waits = rowWaits(libRowBoundMs);
 
-// A proc root that lists no process must fail rather than report an empty result.
-// stop_pid and signal_group (lib/process-tree.sh) hold a process to its recorded start time.
 const e2e = join(import.meta.dir, "..");
 const root = join(e2e, "..", "..");
 const dir = temporaryDirectory("unread-proc-test");
-// perl: three rows start a process in a group of its own through ownGroup (lib/own-group.ts); a
-// host without perl skips them by name outside CI and fails them by name under GITHUB_ACTIONS
-// (hostGate).
 const perl = hostGate({ programs: ["perl"] });
 
 const killed: number[] = [];
@@ -79,11 +68,6 @@ perl.test(
   }
 );
 
-// A pid recorded with its start (record_start) is signalled only while the start reads the same: a
-// recorded start that is not the process's own stands in for a daemon that ended and whose pid
-// another process took since. stop_pid and signal_group send that process nothing. The shell sources
-// lib/rig.sh as a proof does, so the row reads the stop_pid a proof calls, and its waits end with
-// the row's (rowWaits), read as the shell starts.
 const rigPrelude = () => `root=${JSON.stringify(root)} work=$(mktemp -d) timeout_hook=
 evidence=$work
 note() { :; }
@@ -156,8 +140,6 @@ test("pidMaxPerNamespace takes a kernel from 6.14 on for one with a per-namespac
   });
 });
 
-// The restore is the one backstop for a write that reached the host, so a restore that failed must
-// say so: it is planted here, since on a kernel that keeps pid_max per namespace no write moves it.
 test("hostPidMaxMoved answers null while the host's pid_max holds, and once it moved names the restore's exit status, its stderr and the value read again", () => {
   const reads =
     (...values: string[]) =>
@@ -192,15 +174,6 @@ const pidsIn = (out: string) => (out.match(/\b\d{2,}\b/g) ?? []).map(Number);
 const goneOrRunning = `gone() { [ -z "$(proc_start "$1")" ]; }
 state() { if gone "$1"; then echo gone; else echo running; fi; }`;
 
-// start_process starts each service under job control, so the job leads a process group of its
-// own and its pid is that group's leader: signal_group then stop_pid, the broker walkthrough rig's
-// stop, end it with what it started. A setsid in front, as the rig had, forks, since the job already
-// leads its group: the recorded pid is a setsid that exits at once, and the stop reaches neither the
-// service nor its child. Whether that setsid has exited when start_process reads its start is the
-// machine's (on a loaded gVisor pod it often has): start_process records its start or `gone`, and
-// either way the stop reaches neither and says nothing. Each row also waits for the recorded setsid
-// to end and says so, so a pid the stop leaves alone is a process that is gone, never one still
-// running unsignalled. The next row forces the second.
 test("start_process starts a service that leads its own group, and signal_group then stop_pid end it with its child; with setsid in front they reach neither", async () => {
   const r = run(`${goneOrRunning}
 start_process svc bash -c 'sleep 300 & echo $! >"$0"; wait' "$work/child"
@@ -228,10 +201,6 @@ echo "with setsid: recorded $(state "$svc2_pid"), service $(state "$leader2"), c
   );
 });
 
-// The same setsid start, forced to the shape a loaded machine gives at random: the setsid has exited
-// before start_process reads its start (proc_start answers nothing for that one read). It is
-// recorded `gone`, and signal_group and stop_pid of it send nothing and say nothing, while the
-// service and its child run on; the setsid recorded `gone` has in fact ended.
 test("with setsid in front and the setsid gone when start_process reads its start, signal_group then stop_pid reach neither and say nothing", async () => {
   const r = run(`${goneOrRunning}
 eval "real_$(declare -f proc_start)"
@@ -253,10 +222,6 @@ echo "with setsid gone at the read: recorded $(state "$svc3_pid"), service $(sta
   );
 });
 
-// A service that has exited before start_process reads its start is recorded `gone`. start_process
-// still succeeds under a driver's `set -e`, so await_start, not the shell's exit, names its log,
-// and stop_pid and signal_group of it say nothing. proc_start answers nothing in the row, as it
-// does for a service already gone or a zombie, since how fast a service exits is the machine's.
 test("start_process of a service that is gone when its start is read succeeds, stop_pid and signal_group of it say nothing, and await_start names the service's log", () => {
   const r = run(`set -euo pipefail
 proc_start() { :; }
@@ -278,11 +243,6 @@ test("the broker walkthrough rig starts no service through setsid", () => {
   expect(rig.split("\n").filter((line) => /\bstart_process \S+ setsid\b/.test(line))).toEqual([]);
 });
 
-// The broker walkthrough rig's helper writes its own pid and start before it runs (record_pid_sh),
-// and the rig reads both (record_pid_file), at its start and in a cleanup that runs before that
-// read. The row runs the rig's own cleanup: a pid the kernel has given to another process since is
-// held to the helper's start, so the stranger is left running; the helper's own start lets the
-// cleanup end it.
 const broker = scriptFunctions(join(root, "docs/site/media/broker/rig.sh"));
 perl.test(
   "the broker rig holds a helper pid it reads late to the start the helper wrote, so a stranger given that pid is left running",
@@ -305,7 +265,6 @@ printf '%s %s\\n' ${stranger.pid} ${start} >"$work/agent/helper.pid"
 (cleanup)
 until_true 10 "the helper to end" gone ${stranger.pid}
 echo "cleanup, the helper itself: $(state ${stranger.pid})"`);
-    // stderr first: a wait that gave up names what it waited for there.
     expect(r.err).toBe("");
     expect(r.out).toBe(
       "cleanup, a stranger given the helper's pid: running\ncleanup, the helper itself: gone\n"
@@ -318,19 +277,8 @@ echo "cleanup, the helper itself: $(state ${stranger.pid})"`);
   }
 );
 
-// stop_agent (envoy-session-states.sh and clean-session-stop-tmux.sh) ends an agent by its group's
-// TERM and its own stop_pid; a member of the group that outlives the TERM cannot be reached
-// through the group once its leader has gone. The Envoy session-states stop_agent, which Claude
-// Code's mid-run stop calls before a `--resume` of the same session id, reads the agent's
-// descendants while it holds the agent stopped and ends each that outlives the TERM by its start.
-// The clean-session-stop one runs only in its cleanup, whose sweep ends that member: it carries the
-// run's mark, as every agent does. Both cleanups run the sweep. The sweep reads a proc root of the
-// row's two processes (proc-root.ts's, made in the shell), so its time is the row's and not the
-// host's process count.
 const states = scriptFunctions(join(e2e, "envoy-session-states.sh"));
 const cleanStop = scriptFunctions(join(e2e, "clean-session-stop-tmux.sh"));
-// memberRig starts an agent as the rigs do (own_session, agent_pid) whose child ignores TERM, gives
-// the walks a proc root of the two, runs STOP_AGENT's stop_agent, and then THEN.
 const memberRig = (stopAgent: string, then: string) => `${goneOrRunning}
 export LEGION_E2E_RUN=$work
 ${states("own_session")}
@@ -385,10 +333,6 @@ echo "after the sweep: member $(state "$member")"`
   }
 });
 
-// A process of the run that runs nothing any more is passed by the walk, though the kernel gives its
-// environment to root: a zombie, here a child its parent never reaps (a bash that execs sleep after
-// it started the child), and one that is exiting. The walk's proc root holds the zombie and its
-// holder, which carries the run's mark, so the walk names the holder and passes the zombie.
 test("procs_naming passes a zombie of the run, whose environment the kernel gives to root, and names its holder", () => {
   const r = run(`export LEGION_E2E_RUN=$work
 bash -c 'sleep 0.3 & echo $! >"$1"; exec sleep 300' holder "$work/zombie.pid" &
@@ -415,17 +359,6 @@ kill "$holder"`);
   );
 });
 
-// A killed process frees its memory before it becomes a zombie: for that while (about 1.2 s at
-// 3 GiB on a loaded devbox) its state reads R, its size (field 23 of its stat) reads 0 and the
-// kernel gives its environment to root, as a zombie's. A walk that met one there took it for a live
-// process of the run it could not read and failed with 2 (T37 of controller-p0-run.test.ts, at
-// a Dispatch the capture had just killed). The row kills a child of 512 MiB, waits for that
-// window, and asks the walk's two judgments of an unreadable environment, unread_may_carry and
-// run_descendant, inside it: the child's line reaches this shell, so only its exit passes it. Each
-// attempt counts only when the child is still inside the window after both answers; the whole
-// walk takes longer than the window on a loaded host, its judgments a few milliseconds. A kernel
-// that shows no sizes (field 23 reads 0 for this process too) cannot tell an exiting process, so
-// there the row is skipped outside CI and failed under GITHUB_ACTIONS, naming why (hostGate).
 const ownSize = Number(
   readFileSync("/proc/self/stat", "utf8")
     .replace(/^[\s\S]*\) /, "")

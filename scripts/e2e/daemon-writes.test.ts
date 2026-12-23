@@ -27,7 +27,6 @@ function audit(op: AuditRow["op"], at: string, id: number, kind: string, extra =
     },
   };
 }
-// A row the runner leased, ran and deleted, as finishLease leaves it.
 function ran(id: number, kind: string, from: string, to: string, payload = {}): AuditRow[] {
   return [audit("INSERT", from, id, kind, { payload }), audit("DELETE", to, id, kind, { payload })];
 }
@@ -252,7 +251,6 @@ describe("judge", () => {
   });
 
   test("a task_branch row of a task whose branch is named by a slug other than its id counts on that branch", () => {
-    // A task the plan names `join`, a word no slug may be, holds a branch of another name.
     const branch = `legion/${issue}.t-0123456789ab`;
     const v = judge(
       input({
@@ -326,7 +324,6 @@ describe("readGitHub", () => {
     user: { login: "legion-implementer[bot]" },
     head: { ref: `legion/${issue}.left`, sha: "c".repeat(40) },
   };
-  // The pull request's events on two pages, the close on the second alone.
   const pages: Record<string, GitHubPage<unknown>> = {
     [`repos/${repo}/activity?direction=desc&per_page=100`]: { body: [], next: "" },
     [`repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`]: {

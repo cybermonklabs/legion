@@ -7,8 +7,6 @@ import type { Server } from "bun";
 import { keyedLayer } from "../../../packages/envoy-client/test/keyed-layer.ts";
 import { routeAnswer } from "../../../packages/envoy-client/test/route-answers.ts";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const check = join(import.meta.dir, "dispatch-keyed-comment.ts");
@@ -48,14 +46,10 @@ async function run(...args: string[]): Promise<{ code: number; stderr: string; l
 
 interface StandIn {
   readonly url: string;
-  /** Every comment POST it took: its key and whether it made a comment. */
   readonly posts: { key: string | null; made: boolean }[];
   readonly comments: { id: string; body: string }[];
 }
 
-/** A Dispatch that keys comments as the real one does (`keyed`), behind the keyed layer that names
- *  each 2xx's key back (`keyedLayer`), or one with no keyed layer, which ignores the header, makes
- *  every POST it gets and names no key back; its `/healthz` answers `health`. */
 function standIn(options: {
   keyed: boolean;
   health: { status: number; body: Record<string, unknown> };
@@ -170,8 +164,6 @@ test("a /healthz without idempotency_keys fails the check before any write", asy
   ]);
 });
 
-// A Dispatch whose database or NATS is down answers /healthz 503, and its body still says it
-// judges the key: the field is a fact of the build, not of its health.
 test("a 503 /healthz that reports idempotency_keys is read by its body", async () => {
   const dispatch = standIn({
     health: { body: { db: false, idempotency_keys: true, ok: false }, status: 503 },
@@ -189,7 +181,6 @@ test("a 503 /healthz that reports idempotency_keys is read by its body", async (
   expect(lines[0]).toEqual({ healthz: { idempotency_keys: true, status: 503 } });
 });
 
-// The command's own retry: the proxy loses its first answer, and it asks again under that key.
 test("--cli runs dispatch comment through a proxy that loses its first answer, and it lands once", async () => {
   const dispatch = standIn({ health: healthy, keyed: true });
   const { code, lines } = await run(

@@ -3,14 +3,6 @@ import { copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-// scripts/e2e/tar-pin.sh's verdict, lib/tar-pin-verdict.sh: one test for each row of the report's
-// state table, on fixtures of the reads the script makes (testdata/tar-pin/, each with a header
-// line that says how it was made). Each row writes the files the script would leave in its
-// evidence directory and runs tar_pin_verdict on them, sourced as the script sources it. No row
-// runs docker or dpkg: the newest version of a pocket is the answer dpkg --compare-versions
-// printed in the Ubuntu container (newest-*.txt). The tests of the shared shapes read the real
-// worker.Dockerfile's pin, and read the lines a newer version prints back as a pin.
-
 const root = join(import.meta.dir, "..", "..", "..");
 const lib = join(import.meta.dir, "tar-pin-verdict.sh");
 const testdata = join(import.meta.dir, "testdata", "tar-pin");
@@ -19,7 +11,6 @@ const scratch = temporaryDirectories("tar-pin-verdict");
 
 type Run = { code: number; stdout: string; stderr: string };
 
-/** The lib's function FN, sourced as tar-pin.sh sources it, called with ARGS. */
 function call(fn: string, ...args: string[]): Run {
   const result = Bun.spawnSync(
     ["bash", "-c", `set -euo pipefail\n. ${JSON.stringify(lib)}\n${fn} "$@"`, "bash", ...args],
@@ -35,38 +26,31 @@ function call(fn: string, ...args: string[]): Run {
 type Pin = { version: string; orig: string; debian: string };
 
 const orig = "9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8";
-// The pin the fixtures were read against.
 const pinned: Pin = {
   version: "1.35+dfsg-4ubuntu0.4",
   orig,
   debian: "25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d",
 };
-// The pin before it: Ubuntu's 1.35+dfsg-4ubuntu0.3, whose debian.tar.xz Launchpad serves with this
-// SHA-256.
 const older: Pin = {
   version: "1.35+dfsg-4ubuntu0.3",
   orig,
   debian: "b6ec2e049b1babb3b12c8e923e6dcb68107be8032a4607e3fc6b374e9bd75cb1",
 };
-// The made-up 1.35+dfsg-4ubuntu0.5 of sources-tar-two.txt.
 const newer: Pin = {
   version: "1.35+dfsg-4ubuntu0.5",
   orig,
   debian: "f248dac2f4414d9dbaa8477e060e6ff5a36fdf63cf75b63b073c5d28edf8a481",
 };
 
-/** PIN's three ARG lines, as worker.Dockerfile holds them. */
 const argLines = (pin: Pin) =>
   `ARG TAR_VERSION=${pin.version}\nARG TAR_ORIG_SHA256=${pin.orig}\nARG TAR_DEBIAN_SHA256=${pin.debian}\n`;
 
-/** tar_pin_parse's answer for PIN. */
 const parsed = (pin: Pin): Run => ({
   code: 0,
   stdout: `${pin.version} ${pin.orig} ${pin.debian}\n`,
   stderr: "",
 });
 
-/** tar_pin_parse on a file holding TEXT. */
 function parse(text: string): Run {
   const file = join(scratch(), "pin");
   writeFileSync(file, text);
@@ -80,11 +64,6 @@ type RunName =
   | "debian-kernel"
   | "debian-enosys";
 
-/**
- * What one verdict reads: the pin, and, for each file of the evidence directory, the fixture it
- * is a copy of, a run's with the run's exit status. A file left out is absent; `written` writes a
- * file of the given text.
- */
 type Inputs = {
   pin: Pin;
   indextargets?: string;
@@ -95,7 +74,6 @@ type Inputs = {
   written?: Record<string, string>;
 };
 
-// The controls in the shapes that make the custom tar needed.
 const expectedRuns: Inputs["runs"] = {
   "ubuntu-imports": ["ubuntu-imports.txt", 1],
   "ubuntu-kernel": ["ubuntu-kernel.txt", 0],
@@ -103,7 +81,6 @@ const expectedRuns: Inputs["runs"] = {
   "debian-kernel": ["debian-kernel.txt", 1],
   "debian-enosys": ["debian-enosys.txt", 1],
 };
-// Debian 13's or Ubuntu 26.04's stock tar passing as the tar stage's tar does.
 const passingDebian = {
   "debian-kernel": ["tar-stage-kernel.txt", 0],
   "debian-enosys": ["tar-stage-enosys.txt", 0],
@@ -114,8 +91,6 @@ const passingUbuntu = {
   "ubuntu-enosys": ["tar-stage-enosys.txt", 0],
 } as const;
 
-// The reads at the fixtures' pin. resolute-updates held 1.35+dfsg-4ubuntu0.4 too
-// (apt-cache madison in the same container), so its answer is the security pocket's.
 const current: Inputs = {
   pin: pinned,
   indextargets: "indextargets.txt",
@@ -124,7 +99,6 @@ const current: Inputs = {
   updates: "newest-equal.txt",
   runs: expectedRuns,
 };
-// The same reads at the older pin, as the dpkg answer gives them for it.
 const behind: Inputs = {
   ...current,
   pin: older,
@@ -132,7 +106,6 @@ const behind: Inputs = {
   updates: "newest-newer.txt",
 };
 
-/** tar_pin_verdict on the evidence directory INPUTS make. */
 function verdict(inputs: Inputs): Run {
   const pinFile = join(scratch(), "worker.Dockerfile");
   writeFileSync(pinFile, argLines(inputs.pin));
@@ -158,10 +131,6 @@ function verdict(inputs: Inputs): Run {
 
 const annotation = "::error title=tar pin::";
 
-/**
- * The message of each `::error title=tar pin::` annotation a run printed, its escapes undone,
- * once each is seen printed as plain lines right before its annotation.
- */
 function failures(run: Run): string[] {
   const messages = run.stdout
     .split("\n")
@@ -218,7 +187,6 @@ describe("the pin, worker.Dockerfile's three ARG TAR_ lines", () => {
 });
 
 describe("the fixtures of the controls", () => {
-  // When a new run's lines replace a fixture, these say whether its shape moved.
   test.each([
     ["debian-kernel.txt", "1", "escapes"],
     ["debian-enosys.txt", "1", "escapes"],
@@ -267,7 +235,6 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict(behind);
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(pinned, older)]);
-    // The parts that hold are judged and printed too.
     expect(got.stdout.split("\n").filter((line) => line.startsWith("tar pin: "))).toEqual([
       "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, newer than the pin 1.35+dfsg-4ubuntu0.3 (a fact: only resolute-security moves the pin)",
       debianHolds,
@@ -378,8 +345,6 @@ describe("the report's verdict, one test for each row of its state table", () =>
   });
 
   test("row 12: another shape of Ubuntu's control fails as a changed control", () => {
-    // Ubuntu's tar with a fallback for ENOSYS, whose --imports is still refused: R2 passes, and
-    // the control is no longer the one the report knows.
     const got = verdict({
       ...current,
       runs: { ...expectedRuns, "ubuntu-enosys": passingUbuntu["ubuntu-enosys"] },

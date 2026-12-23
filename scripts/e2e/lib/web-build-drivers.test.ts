@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions, shellQuote } from "./script-functions";
 
-// Exercise the commands read from the drivers against a pre-change package script. The Vite
-// stand-in has Vite's real Node shebang; Playwright must retain that shebang's Node runtime.
 const temporary = temporaryDirectories("web-build-drivers");
 const driver = (name: string) => join(import.meta.dir, "..", name);
 function fixture() {
@@ -101,9 +99,6 @@ test.each(["dispatch-doc-links.sh", "whole-text-input-production.sh"])(
   }
 );
 
-// The stand-in manager records the scope request and executes its command, so this checks the
-// real web() call path, not a second copy of its intended command. Real 1G/3G OOM controls and
-// byte-identical 4G/8G builds are recorded in INFRA-9315's PR review evidence.
 function liveStop(manager: boolean, containerLimit: string, exit = 0) {
   const { root } = fixture();
   const bin = join(root, "bin");

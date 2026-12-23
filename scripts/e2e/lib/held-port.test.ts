@@ -7,12 +7,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 const helper = join(import.meta.dir, "held-port.py");
 const work = temporaryDirectory("held-port");
 
-// The interpreter python3 reports as sys.executable, resolved once with the caller's environment
-// and run directly, as claude-backend-guards.test.ts's unreadable-environment row runs it: the
-// first python3 on PATH can be a version manager's shim (mise's), which runs the helper with a
-// PATH of its own, so the --pass row read the shim's PATH back from env(1), not the one it gave,
-// and passed or failed by which python3 the machine put first. Without python3 a row fails naming
-// it (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
   if (resolvedPython !== undefined) return resolvedPython;
@@ -28,8 +22,6 @@ function python(): string {
   return path;
 }
 
-// --pass needs neither /proc nor the listener: the command is env(1), which prints the environment
-// it was executed with and exits.
 describe("held-port.py exec --pass", () => {
   function passExec(label: string, names: string[], environment: Record<string, string>) {
     const portFile = join(work, `${label}.port`);

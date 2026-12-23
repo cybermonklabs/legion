@@ -15,14 +15,10 @@ import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { operatorDispatch } from "./operator-dispatch";
 
-// The programs themselves, never a mise shim, which fails under the rows' own HOME: this Bun for
-// every run, and bash and jq for the shell helper's.
 const bun = process.execPath;
 const bash = hostTool("bash");
 const jq = hostTool("jq");
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const dir = temporaryDirectory("operator-dispatch-test");
@@ -56,9 +52,6 @@ beforeAll(() => {
   );
 });
 
-// A session whose Dispatch credential is the secrets broker's: DISPATCH_TOKEN_BROKER says this
-// machine's own identity is the credential, so no bearer is read from any file or variable and
-// what resolves is a DPoP-bound access token this command can hand on nothing of.
 const brokerEnv = {
   HOME: home,
   DISPATCH_TOKEN_BROKER: "1",
@@ -110,13 +103,8 @@ describe("operatorDispatch", () => {
   });
 });
 
-/** The budget of a case, or a hook, that starts `bun` `starts` times, rather than Bun's 5 s per
- *  case (`BUN_START_MS`). */
 const startsBudget = (starts: number): number => starts * BUN_START_MS;
 
-// The bearer never reaches stdout, where an agent running the command would put it in its
-// transcript: it goes to a 0600 file whose path the caller passes, and lib/operator-dispatch.sh
-// reads it from there.
 describe("bun lib/operator-dispatch.ts <bearer file>", () => {
   const cli = (args: readonly string[], env: Record<string, string>) =>
     Bun.spawnSync([bun, join(import.meta.dir, "operator-dispatch.ts"), ...args], {
@@ -196,7 +184,6 @@ describe("operator_dispatch", () => {
 . "$1"
 operator_dispatch
 printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$operator_dispatch_token" "$operator_dispatch_notice"`;
-  // The helper runs `bun` and `jq` by name, so their own directories go first on its PATH.
   const helperPath = [dirname(jq ?? "jq"), dirname(bun), process.env.PATH ?? ""].join(delimiter);
   const run = (
     directory: string,
@@ -211,8 +198,6 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
         stderr: "pipe",
       }
     );
-  // The three runs and the old checkout they read are made in a hook, not in this body: the
-  // directories they run in are made by the file's own `beforeAll`, which Bun runs first.
   let on: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
   let refused: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
   let inOldCheckout: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
@@ -231,7 +216,6 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
     }
     on = run(cwd);
     refused = run(cwd, { DISPATCH_URL: "https://other.internal.example" });
-    // A checkout holding only the OpenCode-era file, which names another server and bearer.
     mkdirSync(join(oldCheckout, ".opencode"), { recursive: true });
     writeFileSync(
       old,

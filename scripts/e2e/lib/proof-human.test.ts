@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { workflowHarness } from "./workflow-harness";
 
-// require_proof_human (lib/workflow.sh) under workflow-harness.ts, against a fake gh: it prints
-// FAKE_GH_LOGIN for the viewer query, writes FAKE_GH_STDERR to stderr, exits FAKE_GH_EXIT, and logs
-// each call with the GH_REPO it was given.
 const harness = workflowHarness(
   "proof-human-test",
   `#!/usr/bin/env bash
@@ -14,7 +11,6 @@ exit "\${FAKE_GH_EXIT:-0}"
 `
 );
 
-// The driver runs require_proof_human in its prerequisites check, which its refusal names.
 function run(script: string, fake: { login?: string; stderr?: string; exit?: number } = {}) {
   return harness(`check=prerequisites\n${script}`, {
     FAKE_GH_LOGIN: fake.login ?? "",
@@ -23,8 +19,6 @@ function run(script: string, fake: { login?: string; stderr?: string; exit?: num
   });
 }
 
-// The refusal names the account it found right before the smoke repository; the proof human's own
-// name and the repository appear on every refusal, so only that position tells the two apart.
 const refusedAs = (login: string) =>
   new RegExp(
     `^FAIL prerequisites: .* ${login.replace(/[[\]]/g, "\\$&")} for sjawhar/legion-smoke\\b`
@@ -38,8 +32,6 @@ describe("require_proof_human", () => {
     expect(r.calls[0]).toStartWith("GH_REPO=sjawhar/legion-smoke api graphql ");
   });
 
-  // A Legion pane's gh acts as its role's App, whatever GitHub names that App: the logins below are
-  // stand-ins for the two, and are refused as any account but the proof human is.
   test("refuses every other account in one line naming it", () => {
     for (const login of [
       "sjawhar",
@@ -61,8 +53,6 @@ describe("require_proof_human", () => {
     expect(r.stderr).toMatch(refusedAs("no account"));
   });
 
-  // An agent session that inherited a personal GH_TOKEN still reaches the user's account; the
-  // devbox shim says so on stderr, which is the operator's only clue.
   test("a refusal carries what gh said on stderr, joined into its one line", () => {
     const said =
       "gh shim: GH_TOKEN inherited from the environment (ghp_…, a PERSONAL token); not routing";
@@ -81,9 +71,6 @@ describe("require_proof_human", () => {
     expect(r.stderr).toContain(reason);
   });
 
-  // Three ways reach a wrong account, and gh can fail outright: a plain shell (the user's login),
-  // a Legion pane (its own App), an agent session with a personal GH_TOKEN (the token's owner). The
-  // gh-failure reason is one no requirement word appears in, so the words below are the refusal's.
   test("every refusal states the requirement for both routes, whatever reached the wrong account", () => {
     const causes = [
       { login: "sjawhar" },

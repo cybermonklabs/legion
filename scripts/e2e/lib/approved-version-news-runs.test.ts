@@ -27,18 +27,12 @@ import {
 import { liveDaemonStandIns } from "./live-daemon-proof-fixture";
 import { scriptAssignments, sourcedLibraries } from "./script-functions";
 
-// The whole script uses stand-ins so the test sees the script's own last line and exit status.
-
 const assignment = scriptAssignments(script);
 const scratch = temporaryDirectories("approved-version-news-run-test");
-// Read once, at module scope: a host without setsid, or without git and tar, skips the rows that
-// need them naming what it lacks, and under GITHUB_ACTIONS fails each by its own name (hostGate).
 const setsidHost = hostGate({ programs: ["setsid"] });
 const gitHost = hostGate({ programs: ["git", "tar"] });
 const gitProgram = hostTool("git");
 
-// Part one's steps and the checks each makes, read from the script's own part_one_checks, so the
-// stand-in driver below prints what the script counts.
 const partOneChecks = assignment("part_one_checks")
   .slice("part_one_checks=(".length, -")".length)
   .trim()
@@ -48,7 +42,6 @@ const partOneChecks = assignment("part_one_checks")
     return { step, checks: Number(checks) };
   });
 const expectedChecks = partOneChecks.reduce((sum, { checks }) => sum + checks, 0);
-// What part one's driver prints when every step held: each step's checks and its ok line.
 const partOneDriver = [
   `=== RUN   ${driverTest}`,
   ...partOneChecks.flatMap(({ step, checks }) => [
@@ -71,29 +64,17 @@ setsidHost.describe("the script's run of part one", () => {
 });
 
 const sessionsTest = "TestRealSessionsTellAndAnswerANewVersionLive";
-// The model key the run's key file holds: its first 8 characters are in nothing the run prints.
 const modelKey = "Kq81mvXz-a-model-key-of-the-fixture";
-// The seconds a token has left when the script's refresher mints the next one, read from the
-// script, so the stand-in `curl` below mints tokens the refresher replaces a few seconds on.
 const keepSeconds = Number(assignment("gateway_keep_seconds").split("=")[1]);
-// The header of every identity token the stand-in `curl` mints, base64url as a JWT's is.
 const tokenHeader = Buffer.from(
   JSON.stringify({ alg: "RS256", kid: "fixture-signing-key", typ: "JWT" })
 ).toString("base64url");
-// An identity token the stand-in `curl` minted: its header, a payload and a signature naming the
-// mint's number in the run.
 const mintedToken = new RegExp(`^${tokenHeader}\\.[A-Za-z0-9_-]+\\.fixtureSignatureOfMint(\\d+)$`);
 
-// The value the script assigns to NAME, to the end of its line.
 const scriptValue = (name: string) => assignment(name).slice(`${name}=`.length);
 const repoRoot = join(dirname(script), "..", "..");
-// The prompts part two's base arm takes from the base, at the path the script reads them at.
 const promptsDir = scriptValue("prompts_dir");
-// Part one's driver files, which the control copies from the checkout into the base tree.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
-// The Go of each seam the control copies into the base tree where the base defines none, or of
-// each function it points the copied files' calls at where the base lacks a seam of another
-// package (control_compat), at the path the script copies it from.
 const controlSeamFiles = [
   "transact",
   "task",
@@ -106,17 +87,11 @@ const controlSeamFiles = [
   "architect",
   "serve",
 ].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
-// The same path in the scratch checkout.
 const scriptPath = relative(repoRoot, script);
-// The two prompt files part two's base arm takes in the scratch checkout, inputs owned by this
-// harness and not text read from production prompts: each holds basePrompt at the base, and a
-// change writes changedPrompt into the second.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const commonPrompt = join(promptsDir, "roles", "common.md");
 const basePrompt = "the base's prompt\n";
 const changedPrompt = `${basePrompt}the change's own sentence\n`;
-// The caller's variables a scratch run drops: a pick of part two's runs or an audience would
-// change the run under test, and git's own would point git away from the scratch checkout.
 const callerVariables = [
   "APPROVED_VERSION_NEWS_STEP",
   "APPROVED_VERSION_NEWS_ARM",
@@ -150,23 +125,14 @@ function git(checkout: string, ...args: string[]): string {
   return run.stdout.toString().trim();
 }
 
-/**
- * What a History builds with: the scratch checkout's path, git in it, and `commit`, which writes
- * FILES (each a path under the checkout and its text) and commits every change as MESSAGE, and
- * answers the commit.
- */
 type Scratch = {
   checkout: string;
   git: (...args: string[]) => string;
   commit: (message: string, files?: Record<string, string>) => string;
 };
 
-/** Builds the history of a scratch checkout on its first commit, BASE, leaves HEAD where the run
- * starts, and answers each commit a test names, by name. */
 type History = (scratch: Scratch, base: string) => Record<string, string>;
 
-/** Commits the scratch copy of the script with its news_change naming CHANGE in place of
- * realChange, which no scratch history holds, and answers the commit. */
 function nameChange({ checkout, commit }: Scratch, change: string): string {
   const text = readFileSync(join(checkout, scriptPath), "utf8");
   const named = text.replace(`\n${assignment("news_change")}\n`, `\nnews_change=${change}\n`);
@@ -174,20 +140,11 @@ function nameChange({ checkout, commit }: Scratch, change: string): string {
   return commit(`the script names ${change} as the change`, { [scriptPath]: named });
 }
 
-/** The base, the change, which writes changedPrompt, and HEAD, whose script names the change. */
 const changed: History = (scratch, base) => {
   const change = scratch.commit("the change", { [commonPrompt]: changedPrompt });
   return { base, change, head: nameChange(scratch, change) };
 };
 
-/**
- * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, part one's three driver files and the Go of each of the
- * control's seams (controlSeamFiles), each at the path it has here, a placeholder of
- * packages/envoy, which the control's base must hold, and the two prompt files part two's base arm
- * takes, each holding basePrompt. HISTORY builds the rest on that commit, each commit of it a
- * change of the tree.
- */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
   const place = (path: string) => {
@@ -224,16 +181,6 @@ function scratchCheckout(dir: string, history: History) {
   return { checkout, commits: history(scratch, base) };
 }
 
-/**
- * Where a run of both parts takes part two's model key from (bothPartsRun's KEY): the key file
- * that holds `modelKey` unless `keyFile` is false, which names a file that does not exist; the
- * audience in APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE when `audience` names one; with `leak`,
- * a stand-in driver that writes the key it was given into the daemon's log in the evidence
- * directory; with `dropKey`, a stand-in driver that removes the key file once it has read it, so
- * the key-leak check after part two finds none; and, with `xtrace`, the script run under
- * `bash -x`, which traces each command of the script's own shell, its subshells' among them,
- * into the run's output.
- */
 type KeyRun = {
   keyFile?: boolean;
   audience?: string;
@@ -242,23 +189,6 @@ type KeyRun = {
   xtrace?: boolean;
 };
 
-/**
- * Runs the script, both parts, with the variables PICK sets, over lib/live-daemon-proof-fixture.ts's
- * stand-ins, from a scratch checkout whose first commit is the base. The stand-in driver prints part one's
- * output for part one's test; under -part-two-plan it prints PLANS.full when the run picks nothing
- * and PLANS.pick when it picks; and for part two's test it prints PART_TWO's run lines, the count
- * of model calls and the test's ENDED, a FAIL for a driver that stopped at a head run, with that
- * run's status. Part two's test also keeps in `seen/` of the run's directory what it was given as
- * its key file: the file's path, its mode and its text as the test starts, and, for a run that
- * mints the pod's identity token, its text once the script's refresher has written another token
- * into it; and what it was given as the base: the commit (`base-commit`) and a copy of the base's
- * prompt files (`base-prompts`). The stand-in `curl` answers the metadata server's identity route
- * with a token whose `exp` claim is `keepSeconds` and 4 seconds on, lists each call's arguments in
- * `curl-calls` and each token it answered in `tokens`, one a line. KEY says where the run takes
- * its model key from (KeyRun). Every line, its stderr's included, is in `out`, the script's own
- * last line is `last`, `dir` is the run's directory, `dsn` is the LEGION_TEST_PG_DSN the run was
- * given, `checkout` is the scratch checkout, and `commits` are the ones HISTORY named.
- */
 function bothPartsRun(
   pick: Record<string, string>,
   plans: { full: string; pick?: string },
@@ -349,7 +279,6 @@ printf '%s' "$token"
     APPROVED_VERSION_NEWS_EVIDENCE_DIR: join(dir, "evidence"),
   });
   if (key.audience !== undefined) env.APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE = key.audience;
-  // A run that mints the token waits in part two's test for the refresher's next one.
   if (key.keyFile === false && key.audience !== undefined) env.STAND_IN_AWAIT_REFRESH = "1";
   if (key.leak) env.STAND_IN_LEAK = "1";
   if (key.dropKey) env.STAND_IN_DROP_KEY = "1";
@@ -375,7 +304,6 @@ printf '%s' "$token"
 const a4Head = retired[0].headOnly;
 const answersHead = retired[1].headOnly;
 const noControl = "(no control: the base arm passed every run that reached its assertion)";
-// The driver's plan of each pick below, as pickSessions makes it from the plan of a full run.
 const basePlan = plan(
   [
     ["a4", a4, "base"],
@@ -393,15 +321,6 @@ const onePlan = plan(
   1
 );
 
-// The script's run of both parts, driven whole over stand-ins: its plan check builds the one
-// driver both parts run and reads the stand-in driver's plan, part one's and part two's runs are
-// lib/live-daemon-proof.sh's, and the script's own finish and the real lib print the last line. A
-// full run reads PASS. A run that sets any of
-// APPROVED_VERSION_NEWS_ARM, APPROVED_VERSION_NEWS_STEP and APPROVED_VERSION_NEWS_RUNS is a
-// measurement: its last line reads MEASURED, never PASS, names the pick, each step and arm of the
-// full run's plan it left out and its count of runs where it is not three, and exits 0; a head run
-// of the pick that did not pass still reads FAIL. The counts and the checks follow the driver's
-// plan, and a pick the driver refuses is refused in its words.
 gitHost.describe("the script's run of both parts", () => {
   test("reads PASS for a full run, which picks nothing", () => {
     const run = bothPartsRun({}, { full: fullPlan }, [
@@ -415,7 +334,6 @@ gitHost.describe("the script's run of both parts", () => {
     expect(run.last).toEndWith(
       `(assertions: ${expectedChecks}/${expectedChecks}; part two: a4 head 3/3 ${a4Head}; off head 3/3, base 0/3 (control bites); answers head 3/3 ${answersHead}; model calls: 12)`
     );
-    // The plan check's build is the run's one: each part's driver check takes it and builds none.
     expect(run.out.match(/^ {3}built .+\.test from /gm)).toHaveLength(1);
     expect(run.out.match(/^ {3}the caller built .+; this check builds nothing$/gm)).toHaveLength(2);
   }, 60_000);
@@ -483,9 +401,6 @@ gitHost.describe("the script's run of both parts", () => {
     );
   }, 60_000);
 
-  // The script keeps no table of part two's steps: a step the driver's plan adds is counted in
-  // each arm the plan makes it in, and a plan that gives a4 its base arm back, while head_only
-  // still holds the measurement that retired it, fails the run at the plan check, naming a4.
   test("counts each arm of a step the driver's plan adds", () => {
     const extra = "extra-a-step-the-driver-added";
     const withExtra = plan(
@@ -548,27 +463,14 @@ gitHost.describe("the script's run of both parts", () => {
   }, 60_000);
 });
 
-// A full run's part two: every head run passes, and off's base runs fail at their assertion.
 const fullRun = [
   ...runsOf(a4, "head", passed, passed, passed),
   ...runsOf(off, "head", passed, passed, passed),
   ...runsOf(off, "base", failed, failed, failed),
   ...runsOf(answers, "head", passed, passed, passed),
 ];
-/** What part two's stand-in driver kept as NAME in `seen/` of the run's directory DIR. */
 const seen = (dir: string, name: string) => readFileSync(join(dir, "seen", name), "utf8");
 
-// A full run of both parts again, for where part two takes its model key from. Where the key file
-// holds a key, the run takes it, an audience named beside it or not, and mints nothing. Where it
-// holds none and APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names an audience, the run mints the
-// pod's identity token from the stand-in `curl` as from the metadata server, into a key file of
-// its own scratch, mode 600, which the driver is pointed at, which the refresher writes a later
-// token into while part two runs, and which the run removes; no token is printed, and the
-// key-leak check reads each token's header. A key file the key-leak check can no longer read fails
-// the run there. A run under `bash -x` traces no part of the key file's key or of a token the run
-// minted, since each function that holds one turns xtrace off for itself, and no part of
-// LEGION_TEST_PG_DSN, which the run reads by its name. With neither, the run is refused before
-// anything is built.
 gitHost.describe("part two's model key", () => {
   const identityRoute =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=model-gateway.example.com&format=full";
@@ -603,12 +505,10 @@ gitHost.describe("part two's model key", () => {
     for (const call of calls) {
       expect(call).toBe(`-sSf --retry 3 -H Metadata-Flavor: Google ${identityRoute}`);
     }
-    // The driver is pointed at a key file of the run's own scratch, mode 600, which the run removes.
     const path = seen(run.dir, "path").trimEnd();
     expect(path).toStartWith(join(run.dir, "tmp", "legion-e2e-approved-version-news-gateway."));
     expect(seen(run.dir, "mode")).toBe("600\n");
     expect(existsSync(dirname(path))).toBe(false);
-    // The file holds a minted token as part two's driver starts, and a later one while it runs.
     const first = seen(run.dir, "first").match(mintedToken);
     const later = seen(run.dir, "later").match(mintedToken);
     expect(first).not.toBeNull();
@@ -639,22 +539,12 @@ gitHost.describe("part two's model key", () => {
     expect(run.out).not.toContain("fixtureSignatureOfMint");
   }, 60_000);
 
-  // Under `bash -x` the script's shell traces each command it runs, the assignment of a variable
-  // and a builtin's arguments among them. mint_gateway_token and jwt_exp hold the token in their
-  // variables and arguments, and turn the trace off for themselves, so no part of any token the run
-  // minted, at the gateway-token check or in the refresher's subshell, is in the run's output or
-  // its stderr: not its header, not its payload and not its signature. The trace is off for those
-  // functions alone: the script's own next command after the first mint is traced again.
   test("traces no part of a token the run minted under bash -x", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {
       keyFile: false,
       audience: "model-gateway.example.com",
       xtrace: true,
     });
-    // The run is traced, the trace comes back on after the mint, and the driver read a minted
-    // token and a later one. The assignment of the refresher's pid after the mint
-    // (`gateway_refresher=$!`) traces with digits, while the empty one at the script's top traces
-    // as `+ gateway_refresher=` long before the mint.
     expect(run.out).toMatch(/^\+ mint_gateway_token$/m);
     expect(run.out).toMatch(/^\+ gateway_refresher=\d+$/m);
     expect(seen(run.dir, "first")).toMatch(mintedToken);
@@ -668,19 +558,12 @@ gitHost.describe("part two's model key", () => {
         expect(run.out).not.toContain(part);
       }
     }
-    // Trace lines follow the run's last line, so the PASS line is matched where it stands.
     expect(run.code).toBe(0);
     expect(run.out).toMatch(/^approved version news e2e: PASS in \d+s \(/m);
   }, 60_000);
 
-  // On a key file's key, a run under `bash -x` traces neither the key nor LEGION_TEST_PG_DSN. The
-  // key-leak check reads the key into a variable of lib/live-daemon-proof.sh's key_leaks alone,
-  // which turns the trace off for itself. The arguments check and the lib's prerequisites read the
-  // DSN by its name (lib/loopback-dsn.sh's require_loopback_env) and test it for a value without
-  // expanding it.
   test("traces no part of the key file's key and no LEGION_TEST_PG_DSN under bash -x", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", { xtrace: true });
-    // The run is traced from its arguments check through its key-leak check.
     expect(run.out).toMatch(/^\+ begin arguments$/m);
     expect(run.out).toMatch(/^\+ require_loopback_env db_host LEGION_TEST_PG_DSN /m);
     expect(run.out).toMatch(/^\+ begin key-leak$/m);
@@ -694,9 +577,6 @@ gitHost.describe("part two's model key", () => {
     expect(run.out).toMatch(/^approved version news e2e: PASS in \d+s \(/m);
   }, 60_000);
 
-  // The key-leak check counts the key file's key in the evidence directory, so a key file it
-  // cannot read leaves it nothing to count: the run fails there, naming the file, rather than
-  // counting an empty key's characters and passing.
   test("fails at key-leak where the model key file can no longer be read", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", { dropKey: true });
     expect(run.code).toBe(1);

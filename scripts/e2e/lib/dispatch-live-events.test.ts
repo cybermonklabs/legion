@@ -6,8 +6,6 @@ import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { Server } from "bun";
 import { fixtureSecret } from "../../../packages/test-fixtures/src/fixture-secret";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const probe = join(import.meta.dir, "dispatch-live-events.ts");
@@ -39,8 +37,6 @@ async function run(...args: string[]): Promise<{ code: number; stderr: string; s
   return { code, stderr, stdout };
 }
 
-// A whoami refusal can echo the cookie back, so the probe must redact it and
-// name the refusal in one line rather than quote the whole body.
 test("--from-whoami names a refusal that echoes the cookie in one line, the cookie redacted", async () => {
   const directory = scratch();
   const cookieFile = join(directory, "cookie");

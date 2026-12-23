@@ -14,45 +14,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import { scriptAssignments } from "./script-functions";
 
-// scripts/e2e/review-clone-refs-job.sh reads back what its Job wrote to Cloud Storage with the
-// Job's own credential: the result's bytes, the result's metadata, the log's metadata and the
-// log's bytes, in that order. Code under test writes those objects and can make them any size, so
-// the script reads each through a byte cap: R for the result, M for each metadata answer and L for
-// the log, below. An object longer than its cap ends the run with exit 2 and one line that names
-// the object and the cap, prints none of the object and leaves at most the cap and one byte of it
-// on disk. An object at or below its cap, and a read that fails, keep the routes they always had:
-// the result's unreadable ending (exit 2, or 3 where the Job's deadline ended it), a metadata read
-// that prints no line, or the log's failed-read line with the verdict after it.
-//
-// Each row is one row of that decision table, and runs the whole script with its normal arguments
-// against three python3 stand-ins first on its PATH:
-//   - curl answers the metadata server's token and the four reads from the row's plan, writes in
-//     chunks of 64 KiB and counts what its output accepted, exits 23 when the pipe it writes to
-//     closes, and records each call. In one row it runs the host's real curl on a file:// URL.
-//   - kubectl answers the gate, the create, the wait and the cleanup's delete, and at that delete
-//     records the size of each file in the script's work directory, before the trap removes it.
-//   - head runs the host's real head and records the size of the file its read left on disk; in
-//     the rows that say so it then exits 1, a cap stage that failed after it copied the object.
-// A row checks the exit status and the lines that name each object, by the object and the cap
-// they hold, never by their words; the largest size each read left on disk; the bytes of each
-// object that reached stdout or stderr, counted by a random unit of 16 hex characters each object
-// is built from; the reads in order, the token on each, the cleanup's delete and the last line.
-//
-// REVIEW_CLONE_REFS_JOB_SCRIPT names another copy of the script to run, such as an older commit's.
-// REVIEW_CLONE_REFS_READBACK_RECORD names a file each row appends one JSON line of what it saw to,
-// before its checks, so a row that fails still leaves its line. The script's cleanup runs setsid;
-// the rows run the host's own, as they run its jq, od, awk and mktemp.
 const script =
   process.env.REVIEW_CLONE_REFS_JOB_SCRIPT ||
   join(import.meta.dir, "..", "review-clone-refs-job.sh");
 const recordFile = process.env.REVIEW_CLONE_REFS_READBACK_RECORD;
 const scratch = temporaryDirectories("review-clone-refs-readback");
-// Each row's one bound is the directory's (lib/row-waits.ts): a row's run of the script is killed
-// at the end of the row's waits, 20 s before that bound, so a run that hangs fails with its output.
 const waits = rowWaits(libRowBoundMs);
-// Read once, at module scope, before any row's stand-ins go first on a PATH. A host without one of
-// these programs skips the rows outside CI, naming it, and under GITHUB_ACTIONS fails each by its
-// own name (hostGate).
 const host = hostGate({ programs: ["bash", "python3", "jq", "curl", "setsid", "head"] });
 const bash = hostTool("bash") ?? "bash";
 const python = hostTool("python3") ?? "python3";
@@ -60,7 +27,6 @@ const realHead = hostTool("head") ?? "head";
 const realCurl = hostTool("curl") ?? "curl";
 const realJq = hostTool("jq");
 
-/** The caps, in bytes: the result's, each metadata answer's and the log's. */
 const R = 1_048_576;
 const M = 1_048_576;
 const L = 4_194_304;
@@ -90,7 +56,6 @@ const args = [
   "--out",
   "gs://example-bucket/readback-test",
 ];
-// The token the stand-in metadata server gives, and the header each storage read must carry.
 const standInToken = "stand-in-token";
 const token = `Authorization: Bearer ${standInToken}`;
 
@@ -99,12 +64,6 @@ const writeFailed = "curl: (23) Failure writing output to destination";
 const notFound = "curl: (22) The requested URL returned error: 404";
 const forbidden = "curl: (22) The requested URL returned error: 403";
 
-// The stand-in curl. It takes the arguments the script gives (-sS, -f, -o <file or ->,
-// -H <header or @file> and one URL) and refuses any other argument or URL, recording the refusal.
-// A storage read is served from the row's plan for its key: the body with each RUNID000 made the
-// run's own id (the same length), the bytes to write (all by default), the exit status and a line
-// on stderr. It creates an -o file once it writes a byte, or when the answer succeeds with none,
-// as curl does for an empty answer; an error with no byte written leaves no file.
 const curlDouble = String.raw`#!${python}
 import json
 import os
@@ -236,10 +195,6 @@ record()
 sys.exit(status)
 `;
 
-// The stand-in kubectl. It answers the five calls the script makes in a run and refuses any other,
-// recording the refusal: the gate's two `auth can-i`, the create (whose manifest's run label it
-// records), the wait's `get job` (a started Job that holds the row's condition) and the cleanup's
-// delete, at which it records the size of every file under the script's work directory.
 const kubectlDouble = String.raw`#!${python}
 import json
 import os
@@ -301,10 +256,6 @@ else:
     refuse()
 `;
 
-// The stand-in head. It runs the host's real head with the script's arguments on the same stdin and
-// stdout, then records the size of its stdout's file: what that read left on disk, before a later
-// read can empty it. Its ordinal keys the read (1 the result, 2 the result's metadata, 3 the log's
-// metadata, 4 the log); for the row's headFails key it exits 1, else with the real head's status.
 const headDouble = String.raw`#!${python}
 import fcntl
 import json
@@ -338,18 +289,15 @@ with open(os.path.join(RECORDS, "head.jsonl"), "a") as handle:
 sys.exit(status)
 `;
 
-/** What the stand-in curl serves for one read: the body, then how the answer ends. */
 type Body =
   | { kind: "result" | "metadata" | "log"; size: number }
   | { kind: "empty" }
   | { kind: "not json" };
 interface Serve {
   body?: Body;
-  /** Bytes of the body written before the answer ends; all of it when absent. */
   write?: number;
   exit?: number;
   stderr?: string;
-  /** Run the host's real curl on a file:// URL of the body. */
   realCurl?: true;
 }
 
@@ -360,20 +308,15 @@ const defaults: Record<Key, Body> = {
   log: { kind: "log", size: 2048 },
 };
 
-/** What the head outcome of a row is, as the decision table's column says. */
 interface Outcome {
   exit: number;
   requests: Key[];
-  /** The one cap line, by the object it names, its cap and whether it names the metadata. */
   cap?: { object: "result" | "log"; cap: number; metadata: boolean };
   judged: boolean;
   unreadableResult?: true;
   failedLog?: true;
-  /** The objects whose `#<generation>` line is printed. */
   generations: ("result" | "log")[];
-  /** Whether the log is printed whole. */
   logWhole: boolean;
-  /** The read whose stand-in output accepted fewer bytes than twice its cap. */
   acceptedBelowTwice?: Key;
   stderrNotEmpty?: true;
 }
@@ -633,17 +576,11 @@ const rows: ScriptRow[] = [
   },
 ];
 
-/** `pattern` repeated and cut at `length` characters. */
 function fill(pattern: string, length: number): string {
   if (length < 0) throw new Error(`no body of ${length} characters`);
   return pattern.repeat(Math.ceil(length / pattern.length)).slice(0, length);
 }
 
-/**
- * A metadata answer of exactly `size` bytes, in the shape Cloud Storage answers (its 18 keys),
- * for the object `ext` names, holding RUNID000 where the run's id goes, and a filler key padded
- * with `unit` to the size.
- */
 function metadataText(
   size: number,
   ext: "json" | "log",
@@ -679,7 +616,6 @@ function metadataText(
   return JSON.stringify(fields, null, 2);
 }
 
-/** The text of the read `key` serves, from the row's bodies, of exactly the size its body names. */
 function bodyText(key: Key, bodies: Record<Key, Body>, unit: string, generation: string): string {
   const body = bodies[key];
   switch (body.kind) {
@@ -702,7 +638,6 @@ function bodyText(key: Key, bodies: Record<Key, Body>, unit: string, generation:
   }
 }
 
-/** The occurrences of `unit` in `text`, none overlapping. */
 function count(text: string, unit: string): number {
   let found = 0;
   for (let at = text.indexOf(unit); at !== -1; at = text.indexOf(unit, at + unit.length)) found++;
@@ -802,9 +737,6 @@ function runRow(row: ScriptRow): void {
     },
     stdout: "pipe",
     stderr: "pipe",
-    // The end is SIGKILL: the script traps TERM (`trap 'exit 143' TERM`), and bash runs that trap
-    // only once its foreground command ends, so a TERM would wait out a command that hangs.
-    // spawnSync takes whole milliseconds, and reads 0 as no bound at all.
     timeout: Math.max(1, Math.floor(waits.end() - performance.now())),
     killSignal: "SIGKILL",
   });
@@ -818,7 +750,6 @@ function runRow(row: ScriptRow): void {
   const storage = curls.filter((call) => call.key !== undefined);
   const requests = storage.map((call) => call.key);
 
-  // The lines about a read, by the object and the cap they name.
   const json = `gs://example-bucket/readback-test/${runId}.json`;
   const log = `gs://example-bucket/readback-test/${runId}.log`;
   const capsIn = (line: string) =>
@@ -843,8 +774,6 @@ function runRow(row: ScriptRow): void {
         !line.startsWith(`${object}#`)
     ).length;
 
-  // The bytes each read left on disk: the largest size the head stand-in, curl's -o file and the
-  // cleanup's snapshot of the work directory recorded for it.
   const disk: Partial<Record<Key, number>> = {};
   const onDisk = (key: Key, size: number) => {
     disk[key] = Math.max(disk[key] ?? 0, size);
@@ -887,8 +816,6 @@ function runRow(row: ScriptRow): void {
     );
   }
 
-  // The harness itself: the script ended inside its bound, no stand-in met a call it does not
-  // answer, and the create named the run.
   expect({
     ended: run.exitCode === null ? `no end by the row's end (${run.signalCode}): ${stderr}` : true,
     refused: [...curls, ...kubectls].filter((call) => call.refused !== undefined),
@@ -965,7 +892,6 @@ function runRow(row: ScriptRow): void {
   });
 }
 
-/** Row b25: the caps, read from the script it runs and evaluated by bash. */
 function capsRow(): void {
   const assigned = scriptAssignments(script);
   const value = (name: string): number | string => {

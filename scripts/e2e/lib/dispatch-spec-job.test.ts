@@ -29,18 +29,9 @@ import {
   threeFailed,
 } from "./dispatch-spec-job-rig";
 
-// The options, refusals and manifest of scripts/e2e/dispatch-spec-job.sh, through whole runs of the
-// script against the rig's stand-ins (dispatch-spec-job-rig.ts), and the commands of the Job's
-// container. Row j1 runs the Job's own command, read from the manifest a dry run prints, with its
-// scratch directory moved under the row's and stand-ins for git, curl, unzip, bun, go, node and ls,
-// so it checks the commands the Job's container runs rather than the manifest's words.
 const { scratch, waits, runScript } = specJobRig("dispatch-spec-job");
 const host = hostGate({ programs: hostPrograms });
 
-// Stand-ins for the programs the Job's command runs that would reach the network or build: each
-// records its arguments and working directory as one JSON line, through python3, since jq reads an
-// option such as --version among its positional arguments. bun's build:web writes the dist's
-// index.html where it runs, and the Job's bunx is bun under that name.
 const record = (file: string) =>
   `${python} -c 'import json, os, sys; print(json.dumps({"name": os.path.basename(sys.argv[1]), "argv": sys.argv[2:], "cwd": os.path.realpath("."), "webDist": os.environ.get("DISPATCH_E2E_SERVER_WEB_DIST")}))' "$0" "$@" >> "$SPEC_TEST_RECORDS/${file}"`;
 const bunDouble = `#!${bash}
@@ -170,7 +161,6 @@ interface Container {
   env: { name: string; value: string }[];
 }
 
-/** The Job's container in the manifest a dry run of the script prints with EXTRA. */
 function dryRunContainer(id: string, extra: string[]): Container {
   const run = runScript(id, ["--dry-run", ...extra]);
   const heading = "== the manifest, rendered and not created\n";
@@ -189,8 +179,6 @@ function dryRunContainer(id: string, extra: string[]): Container {
   return container;
 }
 
-/** TEXT as Kubernetes hands it to a container whose environment is ENV: each $$ made one $, and
- *  each $(NAME) of ENV made its value. */
 function expanded(text: string, env: Record<string, string>): string {
   return text.replace(/\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (found, name: string | undefined) =>
     found === "$$" ? "$" : name !== undefined && name in env ? (env[name] as string) : found
@@ -204,9 +192,6 @@ interface BunCall {
   webDist: string | null;
 }
 
-/** CONTAINER's command run with its environment, its scratch directory moved under the row's, and
- *  the stand-ins first on its PATH, each tree it checks out a copy of a small tree that holds the
- *  spec and the pins the tools step reads. */
 function runJob(id: string, container: Container) {
   const dir = scratch(id);
   const bin = join(dir, "bin");

@@ -26,9 +26,6 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// The verdict checks read output in the driver's format. A run that never reaches its assertion
-// cannot make the base control bite or satisfy a required head run.
-
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
 const lib = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"));
@@ -39,14 +36,12 @@ const dir = temporaryDirectory("approved-version-news-verdicts-test");
 const scratch = temporaryDirectories("approved-version-news-verdicts-control");
 
 let files = 0;
-/** A driver output file holding LINES, one a line; null writes no file at all. */
 function proofLog(lines: string[] | null): string {
   const path = join(dir, `proof-${++files}.log`);
   if (lines !== null) writeFileSync(path, lines.map((line) => `${line}\n`).join(""));
   return path;
 }
 
-/** Runs BODY with the script's control and plan helpers, starting with a full run's plan. */
 function controls(body: string) {
   const result = Bun.spawnSync([
     "bash",
@@ -80,8 +75,6 @@ ${body}`,
 }
 
 const a2 = "a2-the-reviewer-is-told-the-changed-sections";
-// The base run's output up to A2's one-approval check: the driver's notes, then the step's five
-// setup checks, each printed as it held.
 const setup = (checks = 5) => [
   `=== RUN   ${driverTest}`,
   "   Dispatch http://127.0.0.1:41871 built from /tmp/base, its events on nats://127.0.0.1:40111",
@@ -102,7 +95,6 @@ const goFailure = [
   "FAIL",
 ];
 
-/** control_verdict over PROOF and STATUS: whether it bit, what it counted and what it said. */
 function controlVerdict(proof: string, status: number) {
   const run =
     controls(`if control_verdict ${JSON.stringify(proof)} ${status}; then echo bites; else echo "no control"; fi
@@ -114,8 +106,6 @@ printf 'counted=%s\\nsaid=%s\\n' "$counted" "$control_said"`);
 
 describe("part one's negative control", () => {
   test("does not bite on the line the driver prints when its harness fails at that check", () => {
-    // The base daemon died during the wait: the harness's read of the claim failed the test, and
-    // the driver's run named the step in words of no check.
     const harness = `FAIL ${a2}: the step stopped on the failure the test log above names`;
     const control = controlVerdict(
       proofLog([
@@ -185,9 +175,7 @@ describe("part one's negative control", () => {
   });
 });
 
-/** TEXT as one single-quoted word of bash. */
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
-// The driver's plan of a pick of the head arm.
 const headPlan = plan(
   [
     ["a4", a4, "head"],
@@ -200,9 +188,6 @@ const setupFailed =
   "SETUP: the reviewer of AS1-2 did not end its start turn within the run's bound";
 const harnessFailed = "HARNESS: the harness failed; its log is above";
 
-/** part_two_step over the lines LINES of the step named WORD on the last line, after PICK, the
- * plan and the pick the script's plan check and arguments check leave ("" for a full run's): the
- * step's part of the last line, the head runs that missed, and the notes it printed. */
 function partTwoStep(word: string, lines: string[], pick = "") {
   const proof = proofLog([`=== RUN   TestRealSessionsTellAndAnswerANewVersionLive`, ...lines]);
   const run = controls(`${pick}
@@ -242,7 +227,6 @@ describe("part two's count of each arm", () => {
   });
 
   test("names a head run that stopped at its setup, which is no pass", () => {
-    // The driver stops at the first head run that does not pass, so the base arm never runs.
     const step = partTwoStep("off", [
       runLine(off, "head", 1, passed),
       runLine(off, "head", 2, setupFailed),
@@ -254,9 +238,6 @@ describe("part two's count of each arm", () => {
   });
 
   for (const { step: retiredStep, word, headOnly } of retired) {
-    // A run with no arm picked makes the step in the head arm alone: the last line names the
-    // measurement that retired its base arm, and a base line the driver printed for it is not
-    // counted, so a base FAIL there would not make a control bite that the full run no longer has.
     test(`counts the head arm of ${word} alone in a full run, and names why its base arm is retired`, () => {
       const step = partTwoStep(word, [
         ...runsOf(retiredStep, "head", passed, passed, passed),
@@ -280,8 +261,6 @@ describe("part two's count of each arm", () => {
   }
 });
 
-/** check_plan over the driver's plan of a full run PLAN: its exit status and what it printed on
- * stderr. */
 function checkPlan(text: string) {
   const run = controls(`full_plan=${quoted(text)}
 check_plan`);
@@ -313,9 +292,6 @@ describe("the plan check", () => {
 
 const keyScratch = temporaryDirectories("approved-version-news-verdicts-key");
 
-/** The lib's key_leaks, which the script's key-leak check calls, over a key file holding KEY, or
- * no key file for null, and an evidence directory whose daemon.log holds EVIDENCE: its exit status
- * and what it printed. */
 function keyLeaks(key: string | null, evidence: string) {
   const run = keyScratch();
   const keyFile = join(run, "key");
@@ -338,10 +314,6 @@ key_leaks "$1" "$2"`,
   return { code: result.exitCode, out: out.trim() };
 }
 
-// The key-leak check counts a key file's key in the evidence directory: a key that is no JWT by
-// its first 8 characters, and a JWT by its header, since every JWT whose header names its
-// algorithm first opens with the same 8 characters, which would count any token the evidence
-// holds. A key file it cannot read, or one that holds nothing, fails it with no count.
 describe("the key-leak check's count", () => {
   const jwt = (kid: string) =>
     [{ alg: "RS256", kid, typ: "JWT" }, { aud: "model-gateway.example.com" }]
@@ -392,18 +364,10 @@ const daemonSeams = [
   [seedSeam, "seedIssueAt"],
   [lineRoleSeam, "seedLineRole"],
 ];
-// The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
-// control_compat copies.
 const checkout = join(import.meta.dir, "../../..");
-// Part one's three driver files, which the control copies from the checkout into the base tree,
-// each at the path the script names it by.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map((name) =>
   assignment(name).slice(`${name}=`.length)
 );
-// The head's definition of each seam of another package that control_compat reads the base tree
-// for, by its path in the tree: phase.Verifying, workflow.Engine's PromotedScope, OpenFact and
-// StartArchitect, the test shim's serve and api.HandoffCompleteRequest's PlanRating. A tree that
-// holds them all needs no adaptation of the copied part-one files.
 const headSeams: Record<string, string> = {
   "packages/daemon/internal/phase/phase.go":
     'package phase\n\nconst (\n\tVerifying Phase = "verifying"\n)\n',
@@ -414,7 +378,6 @@ const headSeams: Record<string, string> = {
     "package api\n\ntype HandoffCompleteRequest struct {\n\tPlanRating *int\n}\n",
 };
 
-/** Writes FILES, each a path under TREE and its text, into TREE. */
 function writeTree(tree: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(tree, dirname(path)), { recursive: true });
@@ -422,8 +385,6 @@ function writeTree(tree: string, files: Record<string, string>) {
   }
 }
 
-/** Runs control_compat, with control_adapt beside it, over the scratch base tree TREE, and answers
- * the tree, the run's output and its exit. */
 function runControlCompat(tree: string) {
   const result = Bun.spawnSync([
     Bun.which("bash") ?? "bash",
@@ -446,10 +407,6 @@ control_compat ${JSON.stringify(tree)}`,
   return { tree, out, err, code: result.exitCode };
 }
 
-/** Runs control_compat over a scratch base tree that holds the head's seams of other packages
- * (headSeams), the checkout's part-one files and five Go files of package daemon. DEFINED says,
- * for each seam of daemonSeams in its order, whether those files define it. Answers the tree, its
- * original daemon files, the run's output and its exit. */
 function controlCompat(...defined: boolean[]) {
   const tree = scratch();
   writeTree(tree, headSeams);
@@ -476,10 +433,6 @@ function controlCompat(...defined: boolean[]) {
   return { ...runControlCompat(tree), originals };
 }
 
-// Part one's control builds this checkout's part-one driver in a scratch copy of the base. Its
-// seed calls seedTransact, recordTaskAt, seedIssueAt and seedLineRole; its claims register their
-// contract through versionNewsPluginContract. The control writes each seam an older base lacks as
-// an e2e test file of package daemon, without changing a seam the base already defines.
 describe("the control's seam files", () => {
   test("are written where the base defines no seam", () => {
     const run = controlCompat(...daemonSeams.map(() => false));
@@ -518,10 +471,6 @@ describe("the control's seam files", () => {
   });
 });
 
-/** Runs control_compat over a scratch base tree that defines every seam of package daemon
- * (daemonSeams) and none of the head's seams of other packages, and that holds part one's driver
- * files as COPIED gives each by its path. DEFINED overrides the base's files to isolate an
- * adaptation family. Answers the tree, the run's output and its exit. */
 function controlAdapt(copied: (path: string) => string, defined: Record<string, string> = {}) {
   const tree = scratch();
   writeTree(tree, {
@@ -534,12 +483,6 @@ function controlAdapt(copied: (path: string) => string, defined: Record<string, 
   return runControlCompat(tree);
 }
 
-// The copied part-one files call seams of other packages, and of the base's own test shim, that
-// an older base lacks and no file of package daemon can add to. Where the base tree lacks one, the
-// control writes a function of its own for it, from its .go.txt file under scripts/e2e/lib, and
-// points every call of the copied files at that function (control_adapt), naming each in its
-// transcript. A call the copied files no longer make fails the run, naming it, since the head then
-// calls that seam in a way the control does not adapt.
 describe("the control's adaptations", () => {
   const withoutVerifying = {
     ...headSeams,
@@ -591,7 +534,6 @@ describe("the control's adaptations", () => {
   });
 
   test("fail the run, naming the call, where the copied files make none the control adapts", () => {
-    // Only phase.Verifying is absent, so the refusal names that call regardless of adapter order.
     const run = controlAdapt(() => "package daemon\n", withoutVerifying);
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/^FAIL base-tree:/);

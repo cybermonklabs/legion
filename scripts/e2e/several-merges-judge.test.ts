@@ -59,7 +59,6 @@ function run(): Evidence {
       },
     ],
     ancestry: { [`${leftMerge}..${combineHead}`]: true },
-    // GitHub's record of the merges onto main (pr_merge activity): left's and combine's.
     mergedOnDefault: [leftMerge, "d".repeat(40)],
     checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
   };
@@ -71,8 +70,6 @@ describe("judge", () => {
   });
 
   test("right's pull request that GitHub closed as merged when combine's merge carried its work is no third merge", () => {
-    // The daemon joins right's head into combine's branch (the join commit), so combine's merge
-    // brings that commit onto main, and GitHub records right's pull request as merged by it.
     const join = "9".repeat(40);
     const e = run();
     e.merges.push({
@@ -106,8 +103,6 @@ describe("judge", () => {
   });
 
   test("right merged on its own in the same second as combine, combine's head holding it, is a third merge", () => {
-    // The timestamps tie and combine's head holds right's merge commit, as for a carried merge; the
-    // default branch's merge record still names right's merge, so it is a merge of its own.
     const rightMerge = "6".repeat(40);
     const e = run();
     e.merges.push({
@@ -212,8 +207,6 @@ describe("judge", () => {
 
   test("the compare is of the two default-branch merges the judge counts, not of a combine merged into a task branch", () => {
     const e = run();
-    // A second combine pull request merged into a task branch, whose head holds left's merge,
-    // while the default-branch combine's head does not.
     const taskHead = "e".repeat(40);
     e.merges.push({
       number: 14,

@@ -3,7 +3,6 @@ import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// The cold-launch prerequisites are stubbed; bash and the process ownership boundary remain real.
 test.skipIf(process.platform !== "linux")(
   "the launcher enters the repository's process subreaper before it starts a build check",
   async () => {

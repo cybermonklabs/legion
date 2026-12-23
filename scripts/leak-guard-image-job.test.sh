@@ -1,35 +1,4 @@
 #!/usr/bin/env bash
-# leak-guard-image-job.test.sh - Runs scripts/e2e/leak-guard-image-job.sh, the harness itself, with
-# a stand-in kubectl of this test's own first on PATH, a python3 program that it writes. The
-# stand-in answers as a MultiKueue manager and its worker do: the manager holds the Job and its
-# Workload and no pod, the worker that the Workload's status.clusterName names runs the pod, and
-# the worker deletes the pod, and with it the pod's state and its log, the moment its container
-# ends. A call reaches the worker only through the context of KUBECONFIG named for it, which sits
-# beside a context whose name ends in the worker's name without the `_` before it. The cases:
-#
-#   - the manager places both arms' Jobs on the worker, whose probe passes: the harness exits 0,
-#     and each arm's verdict is pass;
-#   - the worker's probe fails: exit 1, and the head's verdict is fail;
-#   - the worker runs an image of another digest than the one named: exit 2, naming the digest;
-#   - the manager places the Job on a worker that no context names, on one that two contexts name,
-#     or on one whose context is the current one, the manager's own, or the create answers that
-#     another controller manages the Job: exit 2, naming why, and no call reaches any cluster but
-#     the manager, and none reads a log;
-#   - the watch writes each pod line's text and its newline apart, and the follow's end comes
-#     between them: exit 0, and pass;
-#   - the first follow of the log returns with no error before the container ends, having printed
-#     the start of the log alone: the follow starts again, exit 0, and pass from its log;
-#   - a cluster that runs its Job itself, and keeps the pod after it ends: exit 0, and pass.
-#
-# In every case each Job the harness created is deleted on the cluster it was created in, no Job
-# is left anywhere, no watch that the harness started still runs, and no call of the harness is
-# refused: the stand-in manager refuses every read of pods, as a real one refuses the pod's
-# account, so a harness that lists what is left of a Job's pods on the manager fails each of the
-# manager's cases. A harness that reads the pod and its log where it created the Job is refused on
-# the manager, and one that reads them on the worker once the Job has ended finds them gone:
-# neither reports the worker's verdict, so the manager's cases fail on either.
-#
-# Run from anywhere: bash scripts/leak-guard-image-job.test.sh
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,8 +8,6 @@ temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/leak-guard-image-job-test.XXXXXX")"
 readonly temporary_dir
 readonly stand_in="${temporary_dir}/bin/kubectl"
 
-# alive_stand_in <pid>: whether <pid> is a stand-in kubectl of this test that still runs, read from
-# its /proc entry: its command line names the stand-in, and it is no zombie.
 alive_stand_in() {
   local cmdline stat
   cmdline=$(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline") || return 1
@@ -50,8 +17,6 @@ alive_stand_in() {
   [ "${stat%% *}" != Z ]
 }
 
-# end_watches: each watch of the stand-in that still runs, ended, so that this test leaves no
-# process behind whatever a harness left.
 end_watches() {
   local pids pid
   for pids in "$temporary_dir"/case-*/state/watch-pids; do
@@ -718,10 +683,6 @@ main(sys.argv[1:])
 STAND_IN
 chmod +x "$stand_in"
 
-# The manager's kubeconfig, whose context is current; the workers', with the worker's context and a
-# context whose name ends in the worker's name without the `_` before it; one with a second context
-# of that worker; one whose current context, the manager's, is named for a worker; and a cluster's
-# of its own.
 cat > "${temporary_dir}/manager.json" << 'JSON'
 {"apiVersion": "v1", "kind": "Config", "current-context": "manager",
  "contexts": [{"name": "manager", "context": {"cluster": "manager"}}]}
@@ -765,10 +726,6 @@ fail() {
   case_failed=1
 }
 
-# run_case <name> <KUBECONFIG> <scenario> <harness argument>...: one run of the harness, from a
-# directory of its own, with the stand-in first on PATH and a TMPDIR of the case's. Its output is
-# $dir/out and its exit status $status, and the stand-in's objects and records are under
-# $dir/state.
 run_case() {
   case_name=$1
   local kubeconfig=$2 scenario=$3
@@ -807,8 +764,6 @@ expect_text() {
   fi
 }
 
-# expect_cleaned: each Job the harness created is deleted on the cluster it was created in, no Job
-# is left on any cluster, and no watch that the harness started still runs.
 expect_cleaned() {
   local created deleted left pid
   created=$(sort "$dir/state/created")
@@ -831,16 +786,12 @@ expect_cleaned() {
   fi
 }
 
-# expect_no_refused_call: no call of the harness was refused, such as a read of pods on the
-# manager, which holds none.
 expect_no_refused_call() {
   if [ -s "$dir/state/refused" ]; then
     fail "a cluster refused its calls: $(tr '\n' ';' < "$dir/state/refused")"
   fi
 }
 
-# expect_manager_alone: no call of the harness reached a cluster but the manager, and none read a
-# log: the pods of a Job that the harness cannot follow to them are read nowhere.
 expect_manager_alone() {
   if grep -qvE '^(manager|-) ' "$dir/state/calls"; then
     fail "a call reached a cluster other than the manager: $(grep -vE '^(manager|-) ' "$dir/state/calls" | tr '\n' ';')"
