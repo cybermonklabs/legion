@@ -1,5 +1,9 @@
+import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+
+import { compiledBlockSchema } from "../doc/schema";
 import { CLOSE_TAG, labelKey, OPEN_TAG } from "./held-text-characters";
 import { inlineWords } from "./held-text-inline";
+import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
 
 /**
  * The words of a Markdown text as a held turn draws them (`HeldTurn`): every word its formatted
@@ -8,19 +12,31 @@ import { inlineWords } from "./held-text-inline";
  * footnotes and bare links, front matter, and raw HTML drawn as its own characters, a comment as
  * nothing. This reads a text by those rules without their parse, since a parse costs about 3.6 ms
  * per KB and a page of earlier turns lands two hundred messages at once: one pass over the lines
- * finds each line's blocks, inside its quotes, list items and footnotes, and then the text of each
- * paragraph, heading and table cell goes through one scan of its inline marks (`inlineWords`).
+ * finds each line's blocks, inside its quotes, list items, footnotes and directives' blocks, and
+ * then the text of each paragraph, heading and table cell goes through one scan of its inline
+ * marks (`inlineWords`).
  *
  * Code, a block of HTML and front matter keep their lines as written, the HTML without its
  * comments; a fence, a rule, a heading's underline, a link's definition and a picture draw no
  * words; a footnote draws its label where it is called and beside its note; a table's cells stand a
- * space apart. A mark that opens nothing stays, as the formatted body draws it.
+ * space apart; a typed block the renderer draws typed draws its header in place of its fence
+ * lines, and any other directive's block its fence lines as written. A mark that opens nothing
+ * stays, as the formatted body draws it.
+ *
+ * `names` names the references the text holds, as a settled turn's full form names them once
+ * their reads answer (`cachedReferenceNames`): a reference it names draws as that name, and every
+ * other as the words its author wrote. Left out, every reference reads as written.
  */
-export function heldWords(markdown: string): string {
-  const lines = markdown.split(LINE_END);
-  const blocks = new HeldBlocks();
+export function heldWords(markdown: string, names?: ReferenceNameLookup): string {
+  // CommonMark reads U+0000 as U+FFFD, as the renderer's parser does.
+  const text = markdown.includes("\0") ? markdown.replaceAll("\0", "\uFFFD") : markdown;
+  const lines = text.split(LINE_END);
   const matterEnd = frontMatterEnd(lines);
-  for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], AS_WRITTEN);
+  // The renderer's parser tries a `---` that opens a body as front matter to the body's end, and
+  // opens no container while it does (`@legion/proof-editor`'s `directive-container.ts`).
+  const containers = matterEnd >= 0 || !FRONT_MATTER_FENCE.test(lines[0]);
+  const blocks = new HeldBlocks(names === undefined ? undefined : { names }, containers);
+  for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], "written");
   for (let at = matterEnd + 1; at < lines.length; at += 1) blocks.read(withoutTabs(lines[at]));
   return blocks.words();
 }
@@ -54,28 +70,43 @@ function withoutTabs(line: string): string {
 }
 
 /** A block that holds others, as a line continues it: a quote by its `>`, a list item and a
- *  footnote's note by their indent. */
-type Container = { kind: "quote" } | { kind: "item"; indent: number } | { kind: "note" };
+ *  footnote's note by their indent, and a directive's block by every line but its closing fence.
+ *  An item opened with nothing after its marker is `bare` until a line goes on in it, and `ended`
+ *  once a blank line follows it so: no line after that is its own. A directive is `drawn` where
+ *  the renderer draws its block typed, its fence lines no words. */
+type Container =
+  | { kind: "quote" }
+  | { kind: "item"; indent: number; bare: boolean; ended: boolean }
+  | { kind: "note" }
+  | { kind: "directive"; fence: number; indent: number; name: string; drawn: boolean };
 
 const NOTE_INDENT = 4;
 
-/** What a line of the held text is, until the inline scan reads it. */
-const AS_WRITTEN = 0;
-const INLINE = 1;
-const ROW = 2;
+/** What a line of the held text is until the inline scan reads it: its words as written, the
+ *  text of a paragraph or a heading, or a table row. */
+type LineKind = "written" | "inline" | "row";
 
 /** How a block of HTML ends: on a line holding its closer, or on a blank line. */
 const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
-  [/^<(?:pre|script|style|textarea)(?:[ >]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [
+    new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[ >]|$)`, "i"),
+    new RegExp(`</(?:${htmlRawNames.join("|")})>`, "i"),
+  ],
   [/^<!--/, /-->/],
   [/^<\?/, /\?>/],
   [/^<![A-Za-z]/, />/],
   [/^<!\[CDATA\[/, /\]\]>/],
-  [
-    /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ >]|\/>|$)/i,
-    undefined,
-  ],
+  [new RegExp(`^</?(?:${htmlBlockNames.join("|")})(?:[ >]|/>|$)`, "i"), undefined],
 ];
+
+/** The typed blocks of the document schema, by name. */
+const BLOCK_TYPES = new Map(compiledBlockSchema.types.map((type) => [type.name, type]));
+/** A directive's opening fence (`@legion/proof-editor`'s `directive-container.ts`): three colons
+ *  or more, a name of no punctuation but inner `-` and `_`, then a label and attributes. */
+const DIRECTIVE_OPEN =
+  /(:{3,})([^\p{P}\p{S}\s](?:(?:[^\p{P}\p{S}\s]|[-_])*[^\p{P}\p{S}\s])?)(\[(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*\])?(?:\{([^}\n]*)\})?[ \t]*$/uy;
+const DIRECTIVE_CLOSE = / {0,3}(:{3,})[ \t]*$/y;
+const DIRECTIVE_ATTRIBUTE = /([#.]?)([^\s#.="'}]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+)))?/g;
 
 /** A line of one whole tag, which opens a block of HTML where it does not interrupt a paragraph. */
 const TAG_LINE = new RegExp(`^(?:${OPEN_TAG}|${CLOSE_TAG})[ \\t]*$`);
@@ -87,12 +118,26 @@ const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const HEADING = /#{1,6}(?=[ \t]|$)/y;
 const HEADING_CLOSE = /(?:^|[ \t]+)#+[ \t]*$/;
 const LIST_MARKER = /(?:[-+*]|(\d{1,9})[.)])(?=[ \t]|$)/y;
-const TASK_BOX = /\[[ xX]\](?=[ \t]+\S)/y;
+/** A task's box at the start of an item's first paragraph, which some text follows. */
+const TASK_BOX = /^[ \t]*\[[ \t\nxX]\](?=\n|[ \t]+[^ \t])/;
 const NOTE_LABEL = /\[\^((?:[^\][\\\s]|\\.)+)\]:/y;
 const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 /** A link's definition, at the start of a paragraph: its label, its address, and a title. */
 const DEFINITION =
-  /[ \t]*\[((?:[^\\[\]]|\\.){1,999})\]:[ \t]*\n?[ \t]*(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)(?:(?:[ \t]+|[ \t]*\n[ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*(?:\n|$)/y;
+  /[ \t]*\[((?:[^\\[\]]|\\.){1,999})\]:[ \t]*\n?[ \t]*(?:<(?:[^<>\n\\]|\\.)*>|([^\s<]\S*))(?:(?:[ \t]+|[ \t]*\n[ \t]*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t]*(?:\n|$)/y;
+
+/** Whether an address written without `<>` closes each parenthesis it opens and none other, which
+ *  CommonMark asks of a definition's address unless a backslash escapes it. */
+function balanced(address: string): boolean {
+  let depth = 0;
+  for (let at = 0; at < address.length; at += 1) {
+    const character = address[at];
+    if (character === "\\") at += 1;
+    else if (character === "(") depth += 1;
+    else if (character === ")" && --depth < 0) return false;
+  }
+  return depth === 0;
+}
 
 /** The spaces at `from` in `line`. */
 function indentAt(line: string, from: number): number {
@@ -106,7 +151,7 @@ function indentAt(line: string, from: number): number {
  *  which waits for every definition and footnote the text holds, wherever they are. */
 class HeldBlocks {
   private readonly lines: string[] = [];
-  private readonly kinds: number[] = [];
+  private readonly kinds: LineKind[] = [];
   private readonly containers: Container[] = [];
   private readonly links = new Set<string>();
   private readonly notes = new Set<string>();
@@ -116,13 +161,32 @@ class HeldBlocks {
   private fenceIndent = 0;
   private htmlEnd: RegExp | undefined;
   private inComment = false;
+  /** A line of a block of HTML before a comment it leaves open: the words after the comment
+   *  closes join it, the comment and its line ends drawn as nothing. */
+  private commentHead = "";
+  /** Whether the open paragraph opens its list item, where a task's box may start it. */
+  private boxed = false;
+  /** Whether the last line opened an item with nothing after its marker, so this line may hold
+   *  the item's first words. */
+  private bareItem = false;
+  /** Whether the open indented code opened on a line some container did not reach and no line
+   *  of its own has gone on in it: the renderer's parser then holds the line that ends it to no
+   *  rule for interrupting it. */
+  private lazyCode = false;
 
-  push(line: string, kind: number): void {
+  constructor(
+    private readonly naming: ReferenceNaming | undefined,
+    private readonly opensContainers: boolean
+  ) {}
+
+  push(line: string, kind: LineKind): void {
     this.lines.push(line);
     this.kinds.push(kind);
   }
 
   read(line: string): void {
+    const bareItem = this.bareItem;
+    this.bareItem = false;
     let pos = 0;
     let matched = 0;
     for (; matched < this.containers.length; matched += 1) {
@@ -132,10 +196,23 @@ class HeldBlocks {
         if (indent > 3 || line[pos + indent] !== ">") break;
         pos += indent + 1;
         if (line[pos] === " ") pos += 1;
-      } else if (pos + indent < line.length) {
-        const width = container.kind === "item" ? container.indent : NOTE_INDENT;
-        if (indent < width) break;
-        pos += width;
+      } else if (container.kind === "directive") {
+        DIRECTIVE_CLOSE.lastIndex = pos;
+        const close = DIRECTIVE_CLOSE.exec(line);
+        if (close !== null && close[1].length >= container.fence) {
+          this.closeDirective(matched, close[1]);
+          return;
+        }
+        pos += Math.min(indent, container.indent);
+      } else if (pos + indent >= line.length) {
+        if (container.kind === "item" && container.bare) container.ended = true;
+      } else if (container.kind === "item") {
+        if (container.ended || indent < container.indent) break;
+        container.bare = false;
+        pos += container.indent;
+      } else {
+        if (indent < NOTE_INDENT) break;
+        pos += NOTE_INDENT;
       }
     }
     const all = matched === this.containers.length;
@@ -155,7 +232,7 @@ class HeldBlocks {
         ) {
           this.leaf = "none";
         } else {
-          this.push(line.slice(pos + Math.min(indent, this.fenceIndent)), AS_WRITTEN);
+          this.push(line.slice(pos + Math.min(indent, this.fenceIndent)), "written");
         }
         return;
       }
@@ -163,24 +240,25 @@ class HeldBlocks {
     } else if (this.leaf === "html") {
       if (all) {
         if (this.htmlEnd === undefined && blank) {
-          this.leaf = "none";
-          this.push("", AS_WRITTEN);
+          this.endHtml();
+          this.push("", "written");
         } else {
           this.html(line.slice(pos));
         }
         return;
       }
-      this.leaf = "none";
+      this.endHtml();
     } else if (this.leaf === "indented") {
       if (all && (blank || indent >= 4)) {
-        this.push(blank ? "" : line.slice(pos + 4), AS_WRITTEN);
+        if (!blank) this.lazyCode = false;
+        this.push(blank ? "" : line.slice(pos + 4), "written");
         return;
       }
       this.leaf = "none";
-      afterCode = true;
+      afterCode = !this.lazyCode;
     } else if (this.leaf === "table") {
       if (all && !blank && !this.interrupts(line, pos, indent, false)) {
-        this.push(line.slice(pos), ROW);
+        this.push(line.slice(pos), "row");
         return;
       }
       this.leaf = "none";
@@ -196,12 +274,16 @@ class HeldBlocks {
     }
     if (blank) {
       this.closeParagraph();
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
       return;
     }
 
+    // The renderer's parser holds every container a line opens to the rule for one that interrupts
+    // what was open before the line, however many it opens.
+    const interrupting = this.leaf === "paragraph" || afterCode;
     let itemOpened = false;
-    for (;;) {
+    let opened = false;
+    while (this.opensContainers) {
       const at = pos + indentAt(line, pos);
       if (at - pos > 3) break;
       if (line[at] === ">") {
@@ -210,7 +292,7 @@ class HeldBlocks {
         pos = at + 1;
         if (line[pos] === " ") pos += 1;
         itemOpened = false;
-        afterCode = false;
+        opened = true;
         continue;
       }
       NOTE_LABEL.lastIndex = at;
@@ -219,25 +301,34 @@ class HeldBlocks {
         this.closeParagraph();
         this.containers.push({ kind: "note" });
         this.notes.add(labelKey(note[1]));
-        this.push(note[1], AS_WRITTEN);
+        this.push(note[1], "written");
         pos = at + note[0].length;
         pos += indentAt(line, pos);
         itemOpened = false;
-        afterCode = false;
+        opened = true;
         continue;
       }
-      const item = this.listItem(line, at, this.leaf === "paragraph" || afterCode);
+      DIRECTIVE_OPEN.lastIndex = at;
+      const directive = line[at] === ":" ? DIRECTIVE_OPEN.exec(line) : null;
+      if (directive !== null) {
+        this.openDirective(directive, at - pos, line.slice(at));
+        return;
+      }
+      const item = this.listItem(line, at, interrupting);
       if (item === 0) break;
       this.closeParagraph();
-      this.containers.push({ kind: "item", indent: at - pos + item });
+      const width = at - pos + item;
       pos = Math.min(at + item, line.length);
+      const bare = pos + indentAt(line, pos) >= line.length;
+      this.containers.push({ kind: "item", indent: width, bare, ended: false });
       itemOpened = true;
-      afterCode = false;
+      opened = true;
     }
     const at = pos + indentAt(line, pos);
     if (at >= line.length) {
       this.closeParagraph();
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
+      this.bareItem = itemOpened;
       return;
     }
 
@@ -251,7 +342,8 @@ class HeldBlocks {
     }
     if (at - pos >= 4) {
       this.leaf = "indented";
-      this.push(line.slice(pos + 4), AS_WRITTEN);
+      this.lazyCode = !all;
+      this.push(line.slice(pos + 4), "written");
       return;
     }
     FENCE_OPEN.lastIndex = at;
@@ -269,12 +361,12 @@ class HeldBlocks {
         .slice(at + heading[0].length)
         .trim()
         .replace(HEADING_CLOSE, "");
-      this.push(words, INLINE);
+      this.push(words, "inline");
       return;
     }
     const first = line[at];
     if ((first === "-" || first === "*" || first === "_") && RULE.test(line.slice(pos))) {
-      this.push("", AS_WRITTEN);
+      this.push("", "written");
       return;
     }
     if (first === "<") {
@@ -289,14 +381,39 @@ class HeldBlocks {
       }
     }
     this.leaf = "paragraph";
-    if (itemOpened) {
-      TASK_BOX.lastIndex = at;
-      if (TASK_BOX.test(line)) {
-        this.paragraph.push(line.slice(TASK_BOX.lastIndex));
-        return;
-      }
-    }
+    // A task's box stands at the start of its item's first content, which an item opened bare
+    // holds on the line after its marker.
+    this.boxed = itemOpened || (bareItem && all && !opened);
     this.paragraph.push(line.slice(pos));
+  }
+
+  /** Opens the directive block `open` reads, `indent` spaces in, on its opening fence `opening`:
+   *  drawn as a typed block, by its header, or none for an ask, whose card draws only its words,
+   *  where its type stands on its own or in the drawn block of a parent it names; otherwise as
+   *  its fence lines around its words, as the renderer draws a block the schema refuses. */
+  private openDirective(open: RegExpExecArray, indent: number, opening: string): void {
+    this.closeParagraph();
+    const name = open[2];
+    const parent = this.containers.at(-1);
+    const type = BLOCK_TYPES.get(name);
+    const drawn =
+      type !== undefined &&
+      (type.parents === undefined ||
+        (parent?.kind === "directive" && parent.drawn && type.parents.includes(parent.name)));
+    this.containers.push({ kind: "directive", fence: open[1].length, indent, name, drawn });
+    const words = !drawn ? opening : type.name === "ask" ? "" : typedHeader(type, open[4] ?? "");
+    this.push(words, "written");
+  }
+
+  /** Ends the directive block at `index` in the containers, and each block inside it, on its
+   *  closing fence `fence`, which draws its colons where the block draws its fence lines. */
+  private closeDirective(index: number, fence: string): void {
+    const directive = this.containers[index];
+    if (this.leaf === "html") this.endHtml();
+    this.closeParagraph();
+    this.leaf = "none";
+    this.containers.length = index;
+    this.push(directive.kind === "directive" && !directive.drawn ? fence : "", "written");
   }
 
   /** The width of the list item's marker at `at` in `line` and the spaces its words stand past,
@@ -317,20 +434,21 @@ class HeldBlocks {
   /** Whether the line from `pos`, `indent` spaces in, opens a block that ends a paragraph or a
    *  table rather than continuing it. `inParagraph` says the line stands in the paragraph's own
    *  container, where an item that is empty or numbered from other than 1 is the paragraph's text;
-   *  past it, such an item is the next item of a list. */
+   *  past it, such an item is the next item of a list. Where no container opens, none ends one. */
   private interrupts(line: string, pos: number, indent: number, inParagraph: boolean): boolean {
     if (indent > 3) return false;
     const at = pos + indent;
     const first = line[at];
+    const opens = this.opensContainers;
     switch (first) {
       case ">":
-        return true;
+        return opens;
       case "_":
         return RULE.test(line.slice(at));
       case "-":
       case "*":
       case "+":
-        return RULE.test(line.slice(at)) || this.listItem(line, at, inParagraph) > 0;
+        return RULE.test(line.slice(at)) || (opens && this.listItem(line, at, inParagraph) > 0);
       case "#":
         HEADING.lastIndex = at;
         return HEADING.test(line);
@@ -338,15 +456,18 @@ class HeldBlocks {
       case "~":
         FENCE_OPEN.lastIndex = at;
         return FENCE_OPEN.test(line);
+      case ":":
+        DIRECTIVE_OPEN.lastIndex = at;
+        return opens && DIRECTIVE_OPEN.test(line);
       case "[":
         NOTE_LABEL.lastIndex = at;
-        return NOTE_LABEL.test(line);
+        return opens && NOTE_LABEL.test(line);
       case "<": {
         const rest = line.slice(at);
         return HTML_BLOCKS.some(([start]) => start.test(rest));
       }
       default:
-        return first >= "0" && first <= "9" && this.listItem(line, at, inParagraph) > 0;
+        return opens && first >= "0" && first <= "9" && this.listItem(line, at, inParagraph) > 0;
     }
   }
 
@@ -357,7 +478,7 @@ class HeldBlocks {
     if (first !== "=" && first !== "-" && first !== "|" && first !== ":") return false;
     const rest = line.slice(pos);
     if (SETEXT_UNDERLINE.test(rest)) {
-      this.closeParagraph();
+      this.closeParagraph(true);
       return true;
     }
     if (!DELIMITER_ROW.test(rest) || !/[|:]/.test(rest)) return false;
@@ -365,16 +486,18 @@ class HeldBlocks {
     if (rowCells(head).length !== rowCells(rest).length) return false;
     this.paragraph.pop();
     this.closeParagraph();
-    this.push(head, ROW);
+    this.push(head, "row");
     this.leaf = "table";
     return true;
   }
 
   /** A line of a block of HTML, as the renderer draws it: its characters, less each comment and
-   *  all of a comment left open; the block ends where its closer stands. */
+   *  all of a comment left open, the words on either side of a comment one; the block ends where
+   *  its closer stands. */
   private html(line: string): void {
     if (this.htmlEnd?.test(line)) this.leaf = "none";
-    let kept = "";
+    let kept = this.commentHead;
+    this.commentHead = "";
     let from = 0;
     for (;;) {
       if (this.inComment) {
@@ -399,11 +522,23 @@ class HeldBlocks {
         this.inComment = false;
       }
     }
-    if (kept.trim() !== "" || line.trim() === "") this.push(kept, AS_WRITTEN);
+    if (this.inComment && this.leaf === "html") {
+      this.commentHead = kept;
+    } else if (kept.trim() !== "" || line.trim() === "") {
+      this.push(kept, "written");
+    }
   }
 
-  /** Keeps the open paragraph's text for the inline scan, less the definitions it opens with. */
-  private closeParagraph(): void {
+  /** Ends the open block of HTML, with the words before a comment it leaves open. */
+  private endHtml(): void {
+    if (this.commentHead !== "") this.push(this.commentHead, "written");
+    this.commentHead = "";
+    this.leaf = "none";
+  }
+
+  /** Keeps the open paragraph's text for the inline scan, less the definitions it opens with and
+   *  a task's box it opens with, which no `heading` it underlines opens with. */
+  private closeParagraph(heading = false): void {
     if (this.leaf !== "paragraph") return;
     this.leaf = "none";
     const text = this.paragraph.join("\n");
@@ -412,27 +547,65 @@ class HeldBlocks {
     for (;;) {
       DEFINITION.lastIndex = from;
       const definition = DEFINITION.exec(text);
-      if (definition === null || definition[1].trim() === "") break;
+      if (
+        definition === null ||
+        definition[1].trim() === "" ||
+        (definition[2] !== undefined && !balanced(definition[2]))
+      ) {
+        break;
+      }
       this.links.add(labelKey(definition[1]));
       from = DEFINITION.lastIndex;
     }
-    if (from < text.length) this.push(text.slice(from), INLINE);
+    if (this.boxed && !heading && from === 0) from = TASK_BOX.exec(text)?.[0].length ?? 0;
+    this.boxed = false;
+    if (from < text.length) this.push(text.slice(from), "inline");
   }
 
   words(): string {
+    if (this.leaf === "html") this.endHtml();
     this.closeParagraph();
     const { kinds, lines } = this;
     for (let at = 0; at < lines.length; at += 1) {
-      if (kinds[at] === INLINE) {
-        lines[at] = inlineWords(lines[at], this.links, this.notes);
-      } else if (kinds[at] === ROW) {
+      if (kinds[at] === "inline") {
+        lines[at] = inlineWords(lines[at], this.links, this.notes, this.naming);
+      } else if (kinds[at] === "row") {
         lines[at] = rowCells(lines[at])
-          .map((cell) => inlineWords(cell, this.links, this.notes))
+          .map((cell) => inlineWords(cell, this.links, this.notes, this.naming))
           .join(" ");
       }
     }
     return lines.join("\n");
   }
+}
+
+/** The words a typed block's header draws (`renderTypedBlock`): its name with its kind and its
+ *  title against it, then each other attribute's name and value in the schema's order, the
+ *  schema's default where the opener writes none, never one the server owns or one that points
+ *  at blocks. */
+function typedHeader(type: (typeof compiledBlockSchema.types)[number], written: string): string {
+  const values = new Map<string, string>();
+  for (const [, prefix, name, double, single, bare] of written.matchAll(DIRECTIVE_ATTRIBUTE)) {
+    if (prefix === "") values.set(name, double ?? single ?? bare ?? "");
+  }
+  let kind = "";
+  let title = "";
+  const others: string[] = [];
+  for (const [name, attribute] of Object.entries(type.attributes)) {
+    const fallback = attribute.default;
+    const value =
+      values.get(name) ??
+      (fallback === undefined
+        ? ""
+        : Array.isArray(fallback)
+          ? JSON.stringify(fallback)
+          : String(fallback));
+    if (attribute.server === true || attribute.kind === "block[]" || value === "") continue;
+    if (name === "kind") kind = value;
+    else if (name === "title") title = value;
+    else others.push(`${name} ${value}`);
+  }
+  return [`${type.name.replaceAll("_", " ")}${kind}${title}`, ...others].join(" ");
 }
 
 /** Where the HTML comment open before `from` in `text` ends: past its `-->`, or the `--!>` a

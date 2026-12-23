@@ -8,20 +8,32 @@ import {
   labelKey,
   OPEN_TAG,
 } from "./held-text-characters";
+import { linkDrawn, nameReferences, type ReferenceNaming } from "./markdown-engine";
 
 /** The words `text` shows once its inline marks are read as the renderer reads them: the text of
  *  one paragraph, heading or table cell of a held turn (`heldWords`), `links` and `notes` the keys
- *  of the link definitions and footnote notes its whole body holds. */
+ *  of the link definitions and footnote notes its whole body holds. With `naming`, a reference is
+ *  drawn by the name it holds, as the full form's link pass draws it outside code and a link's
+ *  words, and a link whose words are its address or a mention by its target's name. */
 export function inlineWords(
   text: string,
   links: ReadonlySet<string>,
-  notes: ReadonlySet<string>
+  notes: ReadonlySet<string>,
+  naming: ReferenceNaming | undefined
 ): string {
   const addresses = ADDRESS.test(text);
   let start = 0;
   while (start < text.length && !isStop(text.charCodeAt(start), addresses)) start += 1;
-  if (start === text.length) return text;
-  return new InlineScan(text, links, notes, addresses).words(start);
+  if (start === text.length) return naming === undefined ? text : namedText(text, naming);
+  return new InlineScan(text, links, notes, addresses, naming).words(start);
+}
+
+/** `text`, outside code and a link's words, with each reference in it drawn by its name. Only an
+ *  address (`://`) can draw as other words than its own: a bare key names its issue by the key
+ *  itself, so a run with no address is read for none, which a page of runs would pay for each. */
+function namedText(text: string, naming: ReferenceNaming): string {
+  if (!text.includes("://")) return text;
+  return nameReferences(text, naming, { addresses: [], named: [] }).words;
 }
 
 /** A run of `*`, `_` or `~` that may open or close emphasis or a strikethrough. */
@@ -70,6 +82,9 @@ const EMAIL =
 const TAG = new RegExp(`${OPEN_TAG}|${CLOSE_TAG}`, "y");
 const NOTE_CALL = /\[\^((?:[^\][\\\s]|\\.)+)\]/y;
 const LABEL = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
+/** Link words that carry markup of their own, which the renderer reads as the author's words
+ *  rather than as the address or the mention they spell (`referenceReading`). */
+const FORMATTED = /[\\`*~&<[\]\n]|(?:^|[^\p{L}\p{N}])_|_(?:[^\p{L}\p{N}]|$)/u;
 
 /** One paragraph's, heading's or cell's text read for the words its inline marks leave: code
  *  spans, autolinks and raw HTML first, as they bind tightest; then links, pictures and footnote
@@ -84,17 +99,20 @@ class InlineScan {
   /** The backtick runs with no closer of their length past where they were looked for. */
   private unclosedTicks: Set<number> | undefined;
   private commentsClosed = true;
+  /** The pieces no reference is read in: code, a tag, a footnote's label, a link's words. */
+  private readonly fixed = new Set<number>();
 
   constructor(
     private readonly text: string,
     private readonly links: ReadonlySet<string>,
     private readonly notes: ReadonlySet<string>,
-    private readonly addresses: boolean
+    private readonly addresses: boolean,
+    private readonly naming: ReferenceNaming | undefined
   ) {}
 
   /** The text's words, read from `start`, its first stop. */
   words(start: number): string {
-    const { text } = this;
+    const { naming, pieces, text } = this;
     let at = start;
     while (at < text.length) {
       at = isStop(text.charCodeAt(at), this.addresses) ? this.at(at) : at + 1;
@@ -103,10 +121,21 @@ class InlineScan {
     this.emphasis(undefined);
     for (const delimiter of this.delimiters) {
       if (delimiter.piece >= 0) {
-        this.pieces[delimiter.piece] = delimiter.character.repeat(delimiter.count);
+        pieces[delimiter.piece] = delimiter.character.repeat(delimiter.count);
       }
     }
-    return this.pieces.join("");
+    if (naming === undefined) return pieces.join("");
+    let words = "";
+    let run = "";
+    for (let piece = 0; piece < pieces.length; piece += 1) {
+      if (this.fixed.has(piece)) {
+        words += namedText(run, naming) + pieces[piece];
+        run = "";
+      } else {
+        run += pieces[piece];
+      }
+    }
+    return words + namedText(run, naming);
   }
 
   private keepTo(to: number): void {
@@ -114,10 +143,14 @@ class InlineScan {
     this.from = to;
   }
 
-  /** Keeps `words` as a piece of its own in place of the text from `at` to `end`. */
-  private replace(at: number, end: number, words: string): number {
+  /** Keeps `words` as a piece of its own in place of the text from `at` to `end`, one no
+   *  reference is read in where `fixed`. */
+  private replace(at: number, end: number, words: string, fixed = false): number {
     this.keepTo(at);
-    if (words !== "") this.pieces.push(words);
+    if (words !== "") {
+      if (fixed) this.fixed.add(this.pieces.length);
+      this.pieces.push(words);
+    }
     this.from = end;
     return end;
   }
@@ -185,7 +218,7 @@ class InlineScan {
         if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") {
           code = code.slice(1, -1);
         }
-        return this.replace(at, close, code);
+        return this.replace(at, close, code, true);
       }
       tick = close;
     }
@@ -212,10 +245,15 @@ class InlineScan {
     for (const link of [AUTOLINK, EMAIL]) {
       link.lastIndex = at;
       const address = link.exec(text);
-      if (address !== null) return this.replace(at, link.lastIndex, address[1]);
+      if (address !== null) {
+        const drawn = this.linkName(address[1], address[1]);
+        return this.replace(at, link.lastIndex, drawn ?? address[1], true);
+      }
     }
     TAG.lastIndex = at;
-    if (TAG.test(text)) return this.replace(at, TAG.lastIndex, text.slice(at, TAG.lastIndex));
+    if (TAG.test(text)) {
+      return this.replace(at, TAG.lastIndex, text.slice(at, TAG.lastIndex), true);
+    }
     return at + 1;
   }
 
@@ -281,7 +319,7 @@ class InlineScan {
     NOTE_CALL.lastIndex = at;
     const call = NOTE_CALL.exec(this.text);
     if (call === null || !this.notes.has(labelKey(call[1]))) return undefined;
-    return this.replace(at, NOTE_CALL.lastIndex, call[1]);
+    return this.replace(at, NOTE_CALL.lastIndex, call[1], true);
   }
 
   /** A `]`: the end of the link or picture its bracket opens, or the character itself. */
@@ -295,9 +333,11 @@ class InlineScan {
     }
     const defined = this.links.size > 0 && this.links.has(labelKey(text.slice(opener.start, at)));
     let end = -1;
+    let address: string | undefined;
     if (text[at + 1] === "(") {
-      end = inlineLinkEnd(text, at + 2);
-      if (end < 0 && defined) end = at + 1;
+      const inline = inlineLink(text, at + 2);
+      if (inline !== undefined) [end, address] = inline;
+      else if (defined) end = at + 1;
     } else if (text[at + 1] === "[") {
       LABEL.lastIndex = at + 1;
       const label = LABEL.exec(text);
@@ -325,9 +365,28 @@ class InlineScan {
       for (const outer of this.brackets) {
         if (!outer.picture) outer.active = false;
       }
+      const words = text.slice(opener.start, at);
+      const drawn =
+        address === undefined || this.naming === undefined || FORMATTED.test(words)
+          ? undefined
+          : this.linkName(address, words);
+      if (drawn !== undefined) {
+        this.pieces.length = opener.piece + 1;
+        this.pieces[opener.piece] = drawn;
+      }
+      for (let piece = opener.piece; piece < this.pieces.length; piece += 1) {
+        this.fixed.add(piece);
+      }
     }
     this.from = end;
     return end;
+  }
+
+  /** What a link to `address` whose plain words are `words` reads as where it is drawn by its
+   *  target's name rather than its words (`linkDrawn`). */
+  private linkName(address: string, words: string): string | undefined {
+    if (this.naming === undefined) return undefined;
+    return linkDrawn(address, words, "plain", this.naming, { addresses: [], named: [] });
   }
 
   private remove(delimiter: Delimiter): void {
@@ -386,19 +445,26 @@ class InlineScan {
   }
 }
 
-/** Past the `)` of the address and title of an inline link whose `(` ends before `from`, or -1
- *  where none is written there. */
-function inlineLinkEnd(text: string, from: number): number {
+/** Where the address and title of an inline link whose `(` ends before `from` end, past its `)`,
+ *  and the address; undefined where none is written there. */
+function inlineLink(
+  text: string,
+  from: number
+): readonly [end: number, address: string] | undefined {
   let at = skipSpace(text, from);
+  let address: string;
   if (text[at] === "<") {
-    at += 1;
+    const start = at + 1;
+    at = start;
     while (at < text.length && text[at] !== ">") {
-      if (text[at] === "\n" || text[at] === "<") return -1;
+      if (text[at] === "\n" || text[at] === "<") return undefined;
       at += text[at] === "\\" ? 2 : 1;
     }
-    if (at >= text.length) return -1;
+    if (at >= text.length) return undefined;
+    address = text.slice(start, at);
     at += 1;
   } else {
+    const start = at;
     let depth = 0;
     while (at < text.length && !isWhiteSpace(text[at])) {
       const character = text[at];
@@ -409,7 +475,8 @@ function inlineLinkEnd(text: string, from: number): number {
       }
       at += character === "\\" ? 2 : 1;
     }
-    if (depth !== 0) return -1;
+    if (depth !== 0) return undefined;
+    address = text.slice(start, at);
   }
   const beforeTitle = at;
   at = skipSpace(text, at);
@@ -418,13 +485,13 @@ function inlineLinkEnd(text: string, from: number): number {
     const close = quote === "(" ? ")" : quote;
     at += 1;
     while (at < text.length && text[at] !== close) {
-      if (quote === "(" && text[at] === "(") return -1;
+      if (quote === "(" && text[at] === "(") return undefined;
       at += text[at] === "\\" ? 2 : 1;
     }
-    if (at >= text.length) return -1;
+    if (at >= text.length) return undefined;
     at = skipSpace(text, at + 1);
   }
-  return text[at] === ")" ? at + 1 : -1;
+  return text[at] === ")" ? [at + 1, address] : undefined;
 }
 
 function skipSpace(text: string, from: number): number {

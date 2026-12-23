@@ -1,70 +1,28 @@
+import { decodeNamedCharacterReference } from "decode-named-character-reference";
+import { classifyCharacter } from "micromark-util-classify-character";
+
 /**
  * What the held text's passes (`held-text.ts`, `held-text-inline.ts`) read a character as, by the
  * rules of the renderer's parser: white space and punctuation as CommonMark classes them, the
  * character a reference names, where a bare address ends as GFM reads it, a tag, and the key of a
  * reference's label.
  */
+
+/** What `classifyCharacter` answers for white space and for punctuation. */
+const WHITE_SPACE = 1;
+const PUNCTUATION = 2;
+
 export function isAsciiPunctuation(code: number): boolean {
-  return (
-    (code >= 33 && code <= 47) ||
-    (code >= 58 && code <= 64) ||
-    (code >= 91 && code <= 96) ||
-    (code >= 123 && code <= 126)
-  );
+  return code < 128 && classifyCharacter(code) === PUNCTUATION;
 }
 
-const PUNCTUATION = /[\p{P}\p{S}]/u;
-const WHITE_SPACE = /\s/u;
-
-/** CommonMark's punctuation: ASCII's, and Unicode's punctuation and symbols. */
 export function isPunctuation(character: string): boolean {
-  const code = character.charCodeAt(0);
-  return code < 128 ? isAsciiPunctuation(code) : PUNCTUATION.test(character);
+  return classifyCharacter(character.codePointAt(0) ?? null) === PUNCTUATION;
 }
 
 export function isWhiteSpace(character: string): boolean {
-  const code = character.charCodeAt(0);
-  return code === 32 || (code >= 9 && code <= 13) || (code >= 128 && WHITE_SPACE.test(character));
+  return classifyCharacter(character.codePointAt(0) ?? null) === WHITE_SPACE;
 }
-
-/** The named character references a body is likeliest to hold, with their characters. The
- *  renderer knows every HTML name; any other here stays as written. */
-const NAMED_REFERENCES: Record<string, string> = {
-  amp: "&",
-  apos: "'",
-  bull: "•",
-  copy: "©",
-  deg: "°",
-  divide: "÷",
-  euro: "€",
-  ge: "≥",
-  gt: ">",
-  hellip: "…",
-  larr: "←",
-  laquo: "«",
-  ldquo: "“",
-  le: "≤",
-  lsquo: "‘",
-  lt: "<",
-  mdash: "—",
-  middot: "·",
-  minus: "−",
-  nbsp: "\u00a0",
-  ndash: "–",
-  ne: "≠",
-  para: "¶",
-  plusmn: "±",
-  pound: "£",
-  quot: '"',
-  raquo: "»",
-  rarr: "→",
-  rdquo: "”",
-  reg: "®",
-  rsquo: "’",
-  sect: "§",
-  times: "×",
-  trade: "™",
-};
 
 const ENTITY = /&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/y;
 
@@ -89,12 +47,10 @@ const LETTER = /[A-Za-z]/;
  *  stands between them and the address's end. */
 const TRAILING = /[!"')*,.:;?_~]/;
 
-/** The character a character reference names, or undefined for a name not known here. */
+/** The character a character reference names, or undefined for a name no HTML reference has. */
 function referenced(entity: RegExpExecArray): string | undefined {
   const [, hex, decimal, name] = entity;
-  if (name !== undefined) {
-    return Object.hasOwn(NAMED_REFERENCES, name) ? NAMED_REFERENCES[name] : undefined;
-  }
+  if (name !== undefined) return decodeNamedCharacterReference(name) || undefined;
   const point = Number.parseInt(hex ?? decimal, hex === undefined ? 10 : 16);
   const valid = point > 0 && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff);
   return String.fromCodePoint(valid ? point : 0xfffd);

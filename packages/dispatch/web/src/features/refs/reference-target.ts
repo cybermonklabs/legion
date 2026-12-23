@@ -983,7 +983,7 @@ export function useWholeRouteRead(
 }
 
 /** Whether a read failed because Dispatch answered that its record does not exist. */
-function answeredNotFound(error: unknown): boolean {
+export function answeredNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
@@ -1549,7 +1549,7 @@ function useCitedPost(
  * and any other its question part, whose id no read names. Undefined until the ask is read, when
  * the part reads as a question (`postCitation`).
  */
-function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
+export function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
   if (ask === undefined) return undefined;
   if (ask.ask.answer?.id === part) return "answer";
   return (ask.ask.options ?? []).some((option) => option.id === part) ? "option" : "question";
