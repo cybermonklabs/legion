@@ -190,19 +190,26 @@ private theorem boundRefusalAt (r : Runner Original) (boot : Boots r) (n : Nat) 
     cases found
   | succ n prior => exact (keepsRefusalsAt r n prior).1
 
+theorem refusalDutySourcePersists (r : Runner Original) (boot : Boots r) (n m : Nat)
+    (id : RefusalAddress) (d : RefusalDuty)
+    (stored : (timed (r.state n)).refusalDuties id = some d) (later : n ≤ m) :
+    (timed (r.state m)).refusalDuties id = some d := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact stored
+  | succ k prior => exact (keepsRefusalsAt r (n + k) (boundRefusalAt r boot (n + k))).2 id d prior
+
+#print axioms refusalDutySourcePersists
+
 /-- A refusal source is anchored to the reply that created it. The same
 transport cannot write another refusal clock after its canonical answer. -/
 theorem refusalDutyClockPersists (r : Runner Original) (boot : Boots r) (n m : Nat)
     (key : EscalationKey) (id : RefusalAddress) (opened : DutyOpen (r.state n) key (.refusal id))
     (later : n ≤ m) : DutyClock (r.state m) (.refusal id) = DutyClock (r.state n) (.refusal id) := by
   obtain ⟨d, stored, _, _⟩ := opened
-  have rows (k : Nat) : (timed (r.state (n + k))).refusalDuties id = some d := by
-    induction k with
-    | zero => exact stored
-    | succ k prior => exact (keepsRefusalsAt r (n + k) (boundRefusalAt r boot (n + k))).2 id d prior
-  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-  change ((timed (r.state (n + k))).refusalDuties id).map _ = ((timed (r.state n)).refusalDuties id).map _
-  rw [rows k, stored]
+  change ((timed (r.state m)).refusalDuties id).map _ = ((timed (r.state n)).refusalDuties id).map _
+  rw [refusalDutySourcePersists r boot n m id d stored later, stored]
 
 #print axioms refusalDutyClockPersists
 
