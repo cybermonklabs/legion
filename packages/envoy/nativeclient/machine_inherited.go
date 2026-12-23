@@ -18,8 +18,10 @@ import (
 // under a new request id. A page larger than the live buffer keeps the prefix the buffer holds and
 // drops the rest; once the answer covers that prefix and the host has it, the next attempt asks for
 // the same page again, from the progress the prefix reported. The copies go to the host one at a
-// time in the order they came, a refused one to the dead-letter intake, and a predecessor's progress
-// moves only once the host's durable record holds a copy or the intake acknowledges a refusal.
+// time in the order they came, a refused one to the dead-letter intake and a retention gap item as
+// a retention gap report of its predecessor's mailbox, and a predecessor's progress moves only once
+// the host's durable record holds a copy, the intake acknowledges a refusal or the host answers the
+// gap report.
 // Predecessor progress is its own: no predecessor's sequence moves read_seq, mailbox_seq or any
 // position write, and catch-up, never the library, writes the progress key. The next tail check or
 // inherited read reports the progress made since the last report that an answer took; one lost on a

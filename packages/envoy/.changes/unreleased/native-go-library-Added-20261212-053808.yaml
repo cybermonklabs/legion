@@ -83,7 +83,10 @@ body: |-
   durable record or catch-up's dead-letter intake before its progress is
   reported in the next tail check or inherited read, catch-up writes the
   progress key, and neither `read_seq` nor `mailbox_seq` takes a predecessor's
-  sequence. A page larger than the live buffer is taken as handled prefixes.
+  sequence. A predecessor's retention gap item is reported as a `retention`
+  gap of that predecessor's mailbox at the item's sequence, and its progress
+  passes the item only after the host answers. A page larger than the live
+  buffer is taken as handled prefixes.
   The delivery-promise replay reads each client's `restoredThrough` and uses
   the model's activation rule: a new registration marker takes precedence,
   otherwise only the first rebuild completion beyond the restored boundary
