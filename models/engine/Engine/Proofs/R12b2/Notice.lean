@@ -110,6 +110,41 @@ private theorem launchPrefix (merge : OpaqueMerge.State) (n : Nat) (within : n �
   | zero => exact .initial
   | succ n ih => exact .next (ih (by omega)) (grantLaunchStep merge n (by omega))
 
+private theorem retagFleet {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t)
+    (sameGuard : ∀ next, Original.permitsNativeFleet s e next → mutant.permitsNativeFleet s e next) :
+    RuleRunner.Step mutant s p (.fleet e) t := by
+  cases move with
+  | fleet actual mode gap permits parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep actual)) mode gap permits parent (sameGuard _ native) drain
+  | admission actual mode gap permits parent native drain =>
+    exact .admission _ actual mode gap permits parent (sameGuard _ native) drain
+  | parent actual mode gap permits native drain =>
+    exact .parent _ actual mode gap permits (sameGuard _ native) drain
+
+private theorem retagVerdict {s t : RuleRunner.State} {p verdict}
+    (move : RuleRunner.Step Original s p (.eligibility verdict) t) :
+    RuleRunner.Step mutant s p (.eligibility verdict) t := by
+  cases move
+  expose_names
+  exact .eligibility _ _ authorized (.native (Audit.originalStep publish)) payload applied keepsMode drain
+
+private theorem faultyLaunch (merge : OpaqueMerge.State) (n : Nat) (within : n < 4) :
+    RuleRunner.Step mutant (grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (grantLaunchEvent n) (grantLaunchState merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | n
+  · exact retagFleet (grantLaunchStep merge 0 (by decide)) (fun _ h => h)
+  · exact retagVerdict (grantLaunchStep merge 1 (by decide))
+  · exact retagFleet (grantLaunchStep merge 2 (by decide)) (fun _ h => h)
+  · exact retagFleet (grantLaunchStep merge 3 (by decide)) (fun _ h => h)
+  · omega
+
+private theorem faultyPrefix (merge : OpaqueMerge.State) (n : Nat) (within : n ≤ 4) :
+    RuleRunner.Path mutant (grantLaunchState merge 0) (grantLaunchState merge n) := by
+  induction n with
+  | zero => exact .initial
+  | succ n ih => exact .next (ih (by omega)) (faultyLaunch merge n (by omega))
+
 private theorem fork (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (cut merge) .daemon label (captured (cut merge) (.base enqueue) (queued (cut merge))) ∧
     RuleRunner.Step mutant (cut merge) .daemon label (captured (cut merge) (.base enqueue) (misrouted (cut merge))) := by
@@ -142,12 +177,13 @@ private theorem fork (merge : OpaqueMerge.State) :
     .fleet s (.sendsIssueNoticeToController _ _ key rfl move) (by intro i h; cases h) rfl trivial (Or.inl rfl)
       ⟨trivial, badEnvelope⟩ badDrain⟩
 
-/-- The configured original reaches this cut from an empty boot. On the same
-cut the fault sends the child keyed notice to the controller instead of writing
+/-- Both configured profiles reach the same cut from empty boot. The fault
+sends the child keyed notice to the controller instead of writing
 an outbox entry addressed to the parent architect. This is a finite prefix. -/
 theorem bootedNoticeFork (merge : OpaqueMerge.State) :
     ∃ before good bad : RuleRunner.State, ∃ duty : ParentDutyKey,
       RuleRunner.Path Original (grantLaunchState merge 0) before ∧
+      RuleRunner.Path mutant (grantLaunchState merge 0) before ∧
       some ({} : NativeTiming.Limits) = before.native.limits ∧
       NativeTiming.parentDue {} before.fleet duty ∧
       RuleRunner.Step Original before .daemon (.fleet (.base (.engine (.enqueue duty)))) good ∧
@@ -155,9 +191,11 @@ theorem bootedNoticeFork (merge : OpaqueMerge.State) :
       (fleet before).engine.pending duty = none ∧ (fleet good).engine.pending duty = some ⟨1, 2⟩ ∧
       (fleet bad).engine.pending duty = none ∧
       (world bad).daemon.exhausted = duty.child :: (world before).daemon.exhausted := by
-  refine ⟨cut merge, _, _, key, ?_, rfl, enqueueDue merge, (fork merge).1, (fork merge).2, rfl, rfl, rfl, rfl⟩
-  exact .next (.next (.next (launchPrefix merge 4 (by decide)) (createPrefix merge)) (eligiblePrefix merge))
-    (tickPrefix merge)
+  refine ⟨cut merge, _, _, key, ?_, ?_, rfl, enqueueDue merge, (fork merge).1, (fork merge).2, rfl, rfl, rfl, rfl⟩
+  · exact .next (.next (.next (launchPrefix merge 4 (by decide)) (createPrefix merge)) (eligiblePrefix merge))
+      (tickPrefix merge)
+  · exact .next (.next (.next (faultyPrefix merge 4 (by decide)) (retagFleet (createPrefix merge) (fun _ h => h)))
+      (retagFleet (eligiblePrefix merge) (fun _ h => h))) (retagFleet (tickPrefix merge) (fun _ h => h))
 
 #print axioms bootedNoticeFork
 

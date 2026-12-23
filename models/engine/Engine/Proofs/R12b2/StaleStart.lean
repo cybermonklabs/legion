@@ -365,14 +365,18 @@ private theorem badCausalInputs (merge : OpaqueMerge.State) : CausalInputs (badR
 /-- The actual receipt falsifies the exact ModeFence proposition. The infinite
 clock extension makes this a Runner, not a claim about Temporal service. -/
 theorem bootedNativeStaleSendRefutesModeFence (merge : OpaqueMerge.State) :
-    ∃ (r : Runner unchecked) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ ¬ ModeFence r (project r input) := by
+    ∃ (r : Runner unchecked) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ r.originalUntil = 0 ∧
+      ((project r input).modeLedger 6 0).effects (.start, 3) = some intent ∧
+      (world (r.state 6)).dispatch.issues 0 = some fencedRow ∧ intent.epoch < fencedRow.modeEpoch ∧
+      AppliedFleetEffect r 6 0 3 .start ∧ (project r input).effectAt 6 0 intent ∧ ¬ ModeFence r (project r input) := by
   let r := badRun merge
-  refine ⟨r, badInputs, ?_, badCausalInputs merge, ?_⟩
+  refine ⟨r, badInputs, ?_, badCausalInputs merge, rfl, rfl, rfl, Nat.lt_succ_self 0, ?_, ?_⟩
   · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro c h; cases h),
       (by intro c h; cases h), rfl, rfl⟩
+  · exact Or.inl ⟨rfl, attempt, rfl, rfl, rfl⟩
   · have effect : (project r badInputs).effectAt 6 0 intent :=
       (projectedModeReceipt r badInputs 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
-    exact unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect
+    exact ⟨effect, unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect⟩
 
 #print axioms bootedStaleStartGrantQueue
 #print axioms bootedNativeStaleSendFork
