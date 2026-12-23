@@ -1035,6 +1035,36 @@ check "a pin over another main ancestor dispatches" "$(is "$out" "dispatch $sg6_
 sg6_push "[\"$sg6_member\"]"
 check "an extra commit on the tested member dispatches" "$(is "$out" "dispatch $sg6_landing")"
 
+echo "case: the interrupted final at f4e9cc8c reached run 51100922262's tested tree"
+gn_landing=f4e9cc8cca338470ad5ed7f3ca9d333e3cb138e8
+gn_before=acb602d40369ef8d3bf6486fff71cced66f5a1d1
+gn_base=16c114567a3ccfe59a8850ad2d3a5793959e2a5b
+gn_member=d1df70c94efc9753ed379647956f249fd14d53a5
+gn_pin=c7a3e7ec0eadf4d596670782f238577449431b30
+gn_head=7e9dcf41a8e5247bb4b1da2e513081c4562c886f
+gn_stage_parent=8be4207f7be99479b148b5acf0a81a31710d2792
+gn_tree=b79c973ec0b8fad385daf89a7138833e9dd4579c
+gn_receipt=$(train_run 51100922262 .github/workflows/ci.yaml push \
+  automation/merge-bot/01a29e71-c63a-795d-acfd-6177abe1c817/1 'sjawhar-agent[bot]' success |
+  jq -c --arg head "$gn_head" --arg parent "$gn_stage_parent" --arg base "$gn_base" \
+    --arg member "$gn_member" --arg tree "$gn_tree" '
+    .headSha=$head | .headTree=$tree |
+    .history=[{sha:$head,parents:[$parent,$member]}, {sha:$parent,parents:[$base]}, {sha:$base,parents:[]}] |
+    .memberEvidence={base:$base,member:$member,contiguous:false,incomplete:false}')
+gn_push() {
+  run_bypass "$gn_landing" "$(printf 'fix(envoy): end the gn chain (#11195)\n\n%s\n' "$(trailers 51100922262 "$gn_member" 11195)")" \
+    '[]' '[]' "$1" '[]' "$gn_before" \
+    "$(printf '%s %s\n' "$gn_landing" "$1" "$gn_before" 6aa651a131819fab172d314e4b39c30e4b3209eb \
+      "$gn_base" d2c935129f162498ac166cf1a874d64573efed51 | as_history)" "$2" "$gn_receipt"
+}
+gn_pulls=$(list "$(head_pull 11195 2026-12-22T18:34:11Z "$gn_landing" "$gn_pin" '[]' "[\"$gn_member\",\"$gn_before\"]")")
+gn_push "$gn_tree" "$gn_pulls"
+check "the exact tested final tree needs no duplicate CI" "$(is "$out" "")"
+gn_push "$untested_tree" "$gn_pulls"
+check "a different final tree after the interruption dispatches CI" "$(is "$out" "dispatch $gn_landing")"
+gn_push "$gn_tree" '[]'
+check "equality cannot excuse a forged current landing" "$(is "$out" "dispatch $gn_landing")"
+
 echo "case: a pin whose first parent is not the member head starts a run"
 # The same pin with its parents the other way round: main's tip first, the member head second.
 member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
@@ -2007,6 +2037,8 @@ step_run "$step_dir/stack-layer.json"
 check "the proved stack layer does not dispatch" "$(is "$dispatched" "")"
 
 echo "case: an interrupted group with another member missing defers main CI"
+cp "$step_dir/train-run.json" "$step_dir/equal-tree-run"
+jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/equal-tree-run" > "$step_dir/train-run.json"
 cp "$step_dir/history" "$step_dir/contiguous-history"
 unrelated_head=$(w f00d 1)
 step_before=$unrelated_head
@@ -2101,6 +2133,7 @@ check "the interrupted stack dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
 
 echo "case: a pipelined run can reuse earlier landings in its tested ancestry"
+cp "$step_dir/equal-tree-run" "$step_dir/train-run.json"
 jq -c --arg sha "$unrelated_head" --arg member "$bridge_group" '
   .data.repository.p11100 = {state:"MERGED",baseRefName:"main",mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member}
 ' "$step_dir/prior-pulls.json" > "$step_dir/prior-pulls.next"
@@ -2140,11 +2173,13 @@ mv "$step_dir/pipelined-history" "$step_dir/history"
 mv "$step_dir/merged-pulls" "$step_dir/prior-pulls.json"
 
 echo "case: a real earlier squash cannot borrow a missing run"
+jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/equal-tree-run" > "$step_dir/train-run.json"
 printf '50600000001\t#11151 %s\n50600000999\t#11100 %s\n50600000001\t#11150 %s\n' \
   "$(w b0b0 151)" "$bridge_group" "$(w b0b0 150)" > "$step_dir/landing-trailers"
 step_run "$step_dir/final-pulls.json"
 check "a missing prior run cannot suppress CI" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+mv "$step_dir/equal-tree-run" "$step_dir/train-run.json"
 
 cp "$step_dir/contiguous-history" "$step_dir/history"
 rm "$step_dir/landing-trailers"
@@ -2201,6 +2236,8 @@ check "a bot run with malformed staging evidence dispatches" "$(is "$dispatched"
 mv "$step_dir/valid-bot-staged-members" "$step_dir/bot-staged-members"
 
 echo "case: a bot squash after an unrelated push no longer matches staging"
+jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
 step_before=$unrelated_head
 printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" \
   "$(w 5e5e 150)" "$(w 7ee5 150)" "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"

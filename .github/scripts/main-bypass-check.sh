@@ -658,6 +658,7 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
     elif $run.memberEvidence.badCurrent == true then
       "names \($named), but GitHub's roster record for this merge disagrees with the push's pull request"
+    elif $run.memberEvidence.incomplete == false and $run.headTree == $main[0].tree then null
     elif $run.memberEvidence.forced == true then
       "names \($named), but the preceding run stopped before it tested main's tip"
     elif any(($run.priorRuns // [])[]; passed_prior_run | not) then
