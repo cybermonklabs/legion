@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,33 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// helperChildVariables are the markers this package's helper children are re-executed with: the
-// test binary runs as a launcher's child (TestLauncherChild), as a launcher of its own
-// (TestLauncherProcess, TestLauncherPIDOneHelper), as PID 1 of a PID namespace of its own
-// (runAsPIDOne's helpers), as a generation that waits for a SIGTERM
-// (TestLauncherTermDialer), as role-init in a role's namespaces (TestRoleInitHelper and the
-// helpers of roleinit_test.go, which register their own markers here), and as a role's shim,
-// agent and agent's child under that role-init (sessionPeerShim, TestSessionPeerStandInHelper).
-// Each reads its instructions from a LEGION_ variable its test hands it, and Guard takes every
-// LEGION_ variable out, so a process that is one of these children runs no Guard of its own: it
-// was started by a guarded test process, whose environment it inherits, so it holds nothing of
-// the pod's either.
 var helperChildVariables = []string{
-	launcherChildEnv, launcherProcessEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
+	launcherChildEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv,
 }
 
-// mainHelpers are this package's helper children that no test can re-enter: one started as the
-// controller's shim (`<test binary> worker-shim …`) or as Oh My Pi's eval kernel (`<a copy>
-// __omp_worker_js_eval_process`) takes the arguments of the process it stands for, and its first
-// argument is no -test flag, so m.Run would refuse it or run every test of the package. Each is
-// keyed by its LEGION_ marker, and TestMain runs the one whose marker is set before anything else
-// and exits; the file whose helper it is registers it, as roleinit_test.go registers its markers
-// in helperChildVariables.
 var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
 
-// mainHelperProbeEnv marks a copy TestMain runs as mainHelperProbe; mainHelperProbeLine is all
-// that helper prints.
 const (
 	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"
 	mainHelperProbeLine = "the main helper probe ran\n"
@@ -47,16 +28,8 @@ const (
 
 func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 
-// guardKeep is what TestMain's guard keeps beyond fixtureenv's own test inputs: the inputs of a
-// gated live test, which a person or a measurement Job sets for that test alone and none of which
-// names a workspace, a remote or a credential. Each is a LEGION_ variable, which Guard would
-// otherwise take out before the test reads it, so the test would skip wherever it was asked to
-// run. The file whose test reads them registers them, as it registers its helpers in mainHelpers
-// (memoryguard_live_test.go).
 var guardKeep []string
 
-// runWithSandboxScratch re-enters the Bazel test with a short alias for its own fixture directory
-// on Linux. Other runs (including launcher_norace_test) start the tests directly.
 var runWithSandboxScratch func() error
 
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
@@ -105,7 +78,7 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
-	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {
 			if status, ok := err.(*exec.ExitError); ok {
 				os.Exit(status.ExitCode())
@@ -125,20 +98,12 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// childRaceOptions is the GORACE every child this test binary starts runs under: options, the
-// value this process was started with, and atexit_sleep_ms=0 after it. A child re-entered from a
-// binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, so every
-// helper, stage, role-init, launcher process, pack and deleter a test starts would end a second
-// after its work, which `legion` never does, and a test that waits for such an end, or starts
-// dozens of children, would carry those seconds. The race runtime takes the last value it is given
-// of an option, so a child keeps every other option options names, halt_on_error and exitcode
-// among them: a race a child meets before it exits still fails it with its report. A race only a
-// goroutine running in the old second after the child's work could meet is no longer seen. The
-// runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
-// options; TestMain sets it before any test starts a child, and every child inherits it with the
-// rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
-// quoted value's spaces among them; options that already ends so is returned as it is.
+func listsOnly() bool {
+	return slices.ContainsFunc(os.Args[1:], func(arg string) bool {
+		return strings.HasPrefix(strings.TrimLeft(arg, "-"), "test.list")
+	})
+}
+
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
 	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
@@ -150,17 +115,10 @@ func childRaceOptions(options string) string {
 	return options + " " + noSleep
 }
 
-// startedAsThePeerShim says whether this process was started as the session peer test's shim
-// stand-in: `worker-shim` as its first argument, with peerPlanEnv set.
 func startedAsThePeerShim() bool {
 	return len(os.Args) > 1 && os.Args[1] == shimArgument && os.Getenv(peerPlanEnv) != ""
 }
 
-// helperCopyRefusal is why this process may not start a copy that TestMain runs as one of its
-// helpers, a mainHelpers helper or the session peer's shim stand-in, nil when it may. TestMain runs
-// a process started as such a helper as that helper, so a test that runs in one runs in a build
-// without TestMain, and a copy started there would run the tests again. It answers every helper's
-// marker, not only the one the copy gets, since a copy of one kind could start a copy of another.
 func helperCopyRefusal() error {
 	for name := range mainHelpers {
 		if os.Getenv(name) != "" {
@@ -173,50 +131,14 @@ func helperCopyRefusal() error {
 	return nil
 }
 
-// reentry is the arguments that run this test binary's helper test alone, in a process of its own
-// the test starts: the -test.run of that one test, and a -test.timeout that ends at reentryEnd,
-// reentrySpan from now or reentryMargin before this process's own deadline where that is sooner.
-// The child's own waits end no later than 30 s before its deadline (waitBound), and its cleanups
-// no later than 10 s before it (cleanupBound), so a child whose fact never comes fails with its
-// own text, and its parent prints that text, before the parent's own timeout.
-//
-// So a test waits for a child it re-entered to end with no bound of its own (cmd.Wait,
-// CombinedOutput), or with one that ends after the child's own deadline (runAsPIDOne's ends 30 s
-// before this test's deadline, after its helper's): the child's -test.timeout ends it, its alarm's
-// goroutine dump in its output, and each child of its own that is re-entered ends before it, so
-// its failure, its cleanups and its alarm all reach the test while the test still waits, within
-// reentrySpan of the child's start. A bound of the test's own there, waitBound say, would give up
-// on the child at least 25 s before the child's own end and kill it without its report. A wait for
-// something the child does short of its end is an ordinary hang guard: the child's own waits end
-// before it, and the case's cleanup ends the child. What the child starts that is not re-entered
-// ends with it only where the child sees to that: a PID namespace the child is PID 1 of, or a
-// parent-death signal, as the role stage's sleep outside the role has.
-//
-// A child started with too little time is still started, with what is left (reentryUntil), and
-// fails at its first wait bounded by waitBound, on a line that names its deadline; a child
-// with no such wait that runs out of time ends at its own alarm, whose panic names its timeout. So
-// no starter checks the time up front: what a child with little time does depends on whether it
-// waits at all.
 func reentry(t *testing.T, helper string) []string {
 	return reentryUntil(reentryEnd(t), helper)
 }
 
-// reentrySpan is how long a child this test re-enters runs at most (reentryEnd): its own waits
-// each end within testwait.DefaultSpan of their start, and the span is testwait.Margin longer, so a
-// wait the child begins as it starts gives up at its own span, before the child's alarm.
 const reentrySpan = testwait.DefaultSpan + testwait.Margin
 
-// reentryMargin is how much of its deadline a test keeps back from a child it re-enters: the time
-// it needs to read the child's exit and print what the child said. It is a few seconds rather than
-// waitBound's 30 s, because the child's own waits and cleanups already end before its deadline,
-// so each level of nesting costs 5 s, and a case of a few seconds whose children re-enter twice
-// still runs under a -timeout of a minute or so.
 const reentryMargin = 5 * time.Second
 
-// reentryEnd is when a child this test starts now must end (reentry): reentrySpan from now, or
-// reentryMargin before this process's deadline where that is sooner. A child that the launcher
-// starts by an argv the test does not write, and that has no test of its own to read it from, is
-// handed it in its plan (peerPlan.End).
 func reentryEnd(t *testing.T) time.Time {
 	end := time.Now().Add(reentrySpan)
 	if deadline, ok := t.Deadline(); ok && deadline.Add(-reentryMargin).Before(end) {
@@ -225,21 +147,10 @@ func reentryEnd(t *testing.T) time.Time {
 	return end
 }
 
-// reentryUntil is reentry for a child that must end by end. The timeout is whole seconds, so no
-// command line of the package's gains digits a test reads /proc for (the role stage's detached
-// sleep), and one second at least, so a child started at or after end ends at once rather than
-// with no deadline, which a -test.timeout of 0 would be. The session peer's shim calls it with the
-// end its plan carries.
 func reentryUntil(end time.Time, helper string) []string {
 	return []string{"-test.run=^" + helper + "$", "-test.timeout=" + max(time.Until(end).Truncate(time.Second), time.Second).String()}
 }
 
-// exitHelper ends a helper test that runs as a process of its own: with os.Exit(0) when it passed,
-// so the test framework writes nothing more on an output a starter may read as a protocol (the
-// deleter's replies), and through t.FailNow when it failed. A re-entered helper runs without
-// -test.v, so the framework keeps its t.Error lines until the test ends, and os.Exit would end the
-// process with exit 1 and drop them; FailNow ends the test, and the framework writes its
-// `--- FAIL` and those lines on the helper's output, which its starter prints with the rest.
 func exitHelper(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
@@ -247,16 +158,8 @@ func exitHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-// runsAloneVariable is the variable requireRunsAlone sets for the rest of a test. Nothing reads
-// it: setting it through testing's Setenv is how a helper shows that no other test runs beside its
-// caller. Its name is outside the prefixes fixtureenv.Guard takes out, and no code a test starts
-// reads it.
 const runsAloneVariable = "LAUNCHER_TEST_RUNS_ALONE"
 
-// requireRunsAlone fails t, naming what reads the whole process (what), unless no other test can
-// run beside t. A helper whose reading another test's processes or descriptors would spoil calls
-// it first (expectHeldClosed, descriptorsKept): the race detector cannot see such a caller, since
-// no variable is shared, and its failure would be a late end of file or an extra descriptor.
 func requireRunsAlone(t *testing.T, what string) {
 	t.Helper()
 	if refused := runsBeside(t); refused != nil {
@@ -264,10 +167,6 @@ func requireRunsAlone(t *testing.T, what string) {
 	}
 }
 
-// runsBeside answers why other tests can run beside t, or nil when none can: when neither t nor a
-// test above it called t.Parallel. The check is testing's own for a test that changes the process:
-// Setenv panics in a test that is parallel or under a parallel one, and makes a later t.Parallel in
-// it panic, so the answer holds for the rest of the test.
 func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")

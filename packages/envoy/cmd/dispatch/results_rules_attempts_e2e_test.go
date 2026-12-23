@@ -762,6 +762,107 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireStoredAsResults(t, unheldIssue, "c-build", unheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(unheld, 2), 10))
 	})
 
+	t.Run("a whole read repairs a marked alias without stamping the canonical unmarked running record, which is scheduled to be read again", func(t *testing.T) {
+		const number = 102
+		const aliasOwner, aliasName = "Acme", "Widgets"
+		head := attemptsHead(number)
+		finishedSuite := attemptsWorkflowRun(number, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
+		runningSuite := attemptsWorkflowRun(number, 2, attemptsCI, "push", 1, attemptsAt("09:10:00"))
+		runningSuite.Status, runningSuite.Conclusion = "in_progress", ""
+		finished := attemptsCheckRun(number, 1, attemptsBuild, "success", 1, attemptsAt("09:01:00"), attemptsAt("09:06:00"))
+		running := attemptsCheckRun(number, 2, attemptsBuild, "", 2, attemptsAt("09:11:00"), "")
+		server.github.setRuns(rulesRepo, head, running)
+		server.github.setWorkflowRuns(rulesRepo, head, finishedSuite, runningSuite)
+		for _, delivery := range []attemptsDelivery{
+			{event: "workflow_run", payload: rulesWorkflowRunWebhook(rulesRepo, head, number, "completed", finishedSuite)},
+			{event: "check_run", payload: rulesCheckRunWebhook(rulesRepo, head, number, "completed", finished)},
+		} {
+			repository := delivery.payload["repository"].(map[string]any)
+			repository["full_name"], repository["name"] = aliasOwner+"/"+aliasName, aliasName
+			repository["owner"].(map[string]any)["login"] = aliasOwner
+			server.listener.postGitHubWebhook(t, delivery.event, delivery.payload)
+		}
+		aliasKey := cistore.Key(aliasOwner, aliasName, strconv.Itoa(number), head)
+		readAlias := func() cistore.State {
+			t.Helper()
+			entry, err := records.Get(aliasKey)
+			if err != nil {
+				t.Fatalf("read the CI record %s: %v", aliasKey, err)
+			}
+			var state cistore.State
+			if err := json.Unmarshal(entry.Value(), &state); err != nil {
+				t.Fatalf("decode the CI record %s: %v: %s", aliasKey, err, entry.Value())
+			}
+			return state
+		}
+		testwait.Eventually(t, "the marked alias's completed run to settle before its repair", func() bool {
+			return readAlias().SettledEmitted
+		})
+		aliasBefore := readAlias()
+		if check, held := attemptsRecordedRun(aliasBefore, attemptsBuild, attemptsCheckRunID(number, 1)); !aliasBefore.Webhook || aliasBefore.WebhookAt == 0 || !held || check.Status != "completed" {
+			t.Fatalf("the alias before repair is %+v, want a webhook-marked record of the completed run", aliasBefore)
+		}
+		unmarked := encodedBody(t, map[string]any{
+			"owner": rulesOwner, "repo": rulesName, "number": strconv.Itoa(number), "sha": head,
+			"schema": 1, "generation": 1, "last_event_at": time.Now().UnixMilli(),
+			"suites": map[string]any{},
+			"checks": map[string]any{contracts.CheckNameKey(attemptsBuild): map[string]any{
+				"name": attemptsBuild, "check_run_id": attemptsCheckRunID(number, 2), "url": running["html_url"],
+				"status": "in_progress", "conclusion": "", "observed_at": attemptsAt("09:11:00"),
+				"started_at": attemptsAt("09:11:00"), "app_id": strconv.Itoa(rulesActionsApp),
+				"suite_id": strconv.FormatInt(attemptsSuite(number, 2), 10),
+			}},
+		})
+		if _, err := records.Put(cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head), []byte(unmarked)); err != nil {
+			t.Fatalf("seed the canonical unmarked running record: %v", err)
+		}
+		issue := server.attemptsIssue(t, "An unmarked running head with a marked completed alias", attemptsCICheck("c-build", attemptsBuild))
+		server.openPullRequestAt(t, issue, rulesRepo, number, head, datedBack)
+		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: head, Check: "c-build", Want: attemptsUnread})
+		server.requireWholeRead(t, number, head)
+		if read, _ := server.attemptsRow(t, number); read != "" {
+			t.Fatalf("before repair #%d is stamped at %q, want no stamp", number, read)
+		}
+
+		retryParts := []string{`msg="ci reconcile reads a head again later: its record carries nothing on by itself"`,
+			"repository=" + rulesRepo, "pr=" + strconv.Itoa(number), "sha=" + head,
+			"retry_in=" + cireconcile.UnrecordedRetry.String()}
+		retriesBefore := len(server.process.logLines(retryParts...))
+		before := len(server.github.served())
+		server.reconcileOnce(t)
+		during := server.github.served()[before:]
+		for _, suffix := range []string{"check-runs", "check-suites"} {
+			if count := attemptsCount(during, "/repos/"+rulesRepo+"/commits/"+head+"/"+suffix); count != 1 {
+				t.Errorf("the repair listed #%d's %s %d times, want once: %q", number, suffix, count, attemptsReadsOf(during, head))
+			}
+		}
+		if count := attemptsCount(attemptsReadsOf(during, head), "/repos/"+rulesRepo+"/actions/runs"); count != 1 {
+			t.Errorf("the repair listed workflow runs %d times, want once for #%d's missing suite facts: %q", count, number, attemptsReadsOf(during, head))
+		}
+		canonical, found := attemptsRecord(t, records, number, head)
+		if !found || canonical.Webhook || canonical.WebhookAt != 0 || !canonical.RunsWhole {
+			t.Errorf("the canonical record after repair is %+v (found %t), want whole runs and no invented webhook mark", canonical, found)
+		}
+		aliasAfter := readAlias()
+		if !aliasAfter.Webhook || aliasAfter.WebhookAt != aliasBefore.WebhookAt || !aliasAfter.RunsWhole {
+			t.Errorf("the alias after repair is %+v, want whole runs and its unchanged webhook mark at %d", aliasAfter, aliasBefore.WebhookAt)
+		}
+		for spelling, state := range map[string]cistore.State{rulesRepo: canonical, aliasOwner + "/" + aliasName: aliasAfter} {
+			if check, held := attemptsRecordedRun(state, attemptsBuild, attemptsCheckRunID(number, 2)); !held || check.Status != "in_progress" || check.SuiteID != strconv.FormatInt(attemptsSuite(number, 2), 10) {
+				t.Errorf("the repaired record under %s holds the running run as %+v (held %t), want run %d in progress in suite %d",
+					spelling, check, held, attemptsCheckRunID(number, 2), attemptsSuite(number, 2))
+			}
+		}
+		requireSuiteFacts(t, records, number, head, runningSuite, cistore.Attempt{Number: 1, StartedAt: runningSuite.RunStartedAt})
+		server.requireWholeRead(t, number, "")
+		if read, _ := server.attemptsRow(t, number); read != "" {
+			t.Errorf("after the whole read #%d is stamped at %q, want no stamp: the canonical running record is unmarked even though its repaired alias is marked", number, read)
+		}
+		if retries := len(server.process.logLines(retryParts...)) - retriesBefore; retries != 1 {
+			t.Errorf("the pass scheduled #%d to be read again %d times, want once after its whole read", number, retries)
+		}
+	})
+
 	// No pass runs after this one: each head below decides from its deliveries alone.
 	const rerunLate = 97
 	rerunHead := attemptsHead(rerunLate)

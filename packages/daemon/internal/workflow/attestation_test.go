@@ -579,12 +579,6 @@ func TestAMultiInputReviewCompletedBeforeItsRejectionRequestsAndAcceptsClarifica
 	}
 }
 
-// An unbound open Dispatch child of an issue whose plan holds several tasks holds no start of
-// them (root R29: only affected tasks wait, and an open child stops no unrelated parent task):
-// the attestation return of the failed input a, and the reread of its attester c after a's fix,
-// each start at once while the child is open, and the wait holds neither start
-// (record.StartHeldByChildren). Each starts exactly once, in its agent's own session, and the
-// child's close starts neither again.
 func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 	t.Parallel()
 	for _, boundary := range []string{"return", "reread"} {
@@ -932,9 +926,6 @@ func TestTheArchitectCanReturnAnAcceptanceWaitingForAttestation(t *testing.T) {
 	}
 }
 
-// C's pass carries its join's input, A at head-a, to C's passed head head-c, and C's pull request
-// merged at head-c. Neither proves that head-c contains A: C stays passed with a read of head-c
-// queued, and the read's answer alone is C's coverage at head-c.
 func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -983,12 +974,6 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 	}
 }
 
-// C's implementer passes C's last step at head-c, C's join head, where C's pull request stands
-// open. The pass records head-c and reads nothing there: C stays passed with a read of head-c
-// queued, and only that read's answer finishes C.
-//
-// The fault it catches is a pass that marks its own head as read (its control: the pass writes
-// head:c = head-c beside the inputs it carries, and C is done at its pass with no read queued).
 func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1011,15 +996,6 @@ func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 	}
 }
 
-// C implements, passed at head-c, and the read of head-c found that head lacks A. The head cannot
-// change, so C goes back to its last implementation step through the ordinary start, one pass
-// counted, and the start names the input head-c lacks. C's own pull request did not merge. The move
-// is counted from the step C passed, testing, and a return into the step C stands at, its one
-// implementation step, counts the pass under no move pair, since no hook can name such a move.
-//
-// The faults it catches are a read that lacks an input leaving C passed, not done and not returned
-// with nothing that can change the answer, and a return counted from C's done standing, under a
-// pair no hook's move can name and the outbox refuses.
 func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1060,13 +1036,6 @@ func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T
 	}
 }
 
-// D merges and waits at the merge's gate at head-d, its passed head, and the read of head-d found
-// that head lacks A. The gate cannot open on that read, so D leaves the gate for its last
-// implementation step through the ordinary start, one pass counted, and the start names the input
-// head-d lacks.
-//
-// The fault it catches is a task that merges waiting at the gate on a read no later read of the
-// same head can change.
 func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1213,11 +1182,6 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	t.Logf("the merge gate accepted the read of head-m with sources %v", sources)
 }
 
-// M merges and reaches the merge's gate at head-m while X, a task M needs through Y, runs again
-// after Y was done. M's own needs are done, so the read of head-m is asked at once: a read that
-// lacks an input sends M back while X still runs, rather than after X is done.
-//
-// The fault it catches is a gate that asks the read of M's head only once every other task is done.
 func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1243,13 +1207,6 @@ func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing
 	}
 }
 
-// C's own pull request merged at head-c, its passed head, and the read of head-c found that head
-// lacks A. C's work is merged, so no return can bring A in: C stands as merged. It is not
-// returned and not done, its head is not read again, and it holds no task that needs it: E, which
-// needs C, has its own head read and is done on that read.
-//
-// The faults it catches are a return of merged work, a read of C's head asked again after the one
-// that stands, and a C that holds E because C is not done.
 func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1293,13 +1250,6 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	}
 }
 
-// D merges and waits at the merge's gate at head-d, and D's own pull request merged at head-d. Its
-// work is merged, so no read of head-d can send it back: D stands as merged at its gate, and the
-// gate opens on the other tasks alone, so D goes on to its merge whatever a read of head-d finds,
-// and the merge that took its work moves the issue to verifying.
-//
-// The fault it catches is a task that merges, merged at its gate, waiting there for ever on a read
-// that lacks an input: not returned, since its work is merged, and its gate shut.
 func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1330,11 +1280,6 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 }
 
-// D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
-// its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
-// the merge does not move the issue on while work of its plan runs.
-//
-// The fault it catches is a gate that opens for a merged D before it checks the other tasks.
 func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1362,12 +1307,6 @@ func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.
 	}
 }
 
-// C implements, and its own pull request merged into the issue's base. C's own tester fails C: the
-// failure names only merged work, which no return can take back, so it is refused as the failure
-// of main (FAILED_INPUTS_ON_MAIN), unspent, and C is not returned.
-//
-// The fault it catches is the refusal reaching only a task with no implementation step, so the
-// own tester of merged work sends that work back.
 func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1388,12 +1327,6 @@ func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C's pull request merged, but into another issue's branch (record.PullRequest.MergedIntoIssueBase),
-// so C's work is not merged as its own (record.IssueMerged): C does not stand as merged, and a read
-// of its head that lacks A sends it back to its implementation step.
-//
-// The fault it catches is a merge into another issue's branch read as C's own merge, under which C
-// stands and holds nothing while its work is not on main.
 func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1416,15 +1349,6 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 	}
 }
 
-// C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
-// back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
-// unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
-// on A, is told nothing of A's failure, since A stands and will not change. Task z, needing C and D
-// and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
-//
-// The faults it catches are a failure that sends back merged work, after that work released the
-// tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
 func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1470,15 +1394,6 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	}
 }
 
-// C reviews A alone, and A's own pull request merged. A maintainer requests changes on C's review.
-// The failure names only merged work, which no return can take back, so it is main's: A is not
-// returned, C does not wait for an attestation, C's reviewer is told once that the failure is
-// main's, and its report of that failure is refused FAILED_INPUTS_ON_MAIN. A's implementer is told
-// nothing, and the reviewer is not started again.
-//
-// The faults it catches are a rejection of merged work that leaves C waiting for an attestation no
-// return will bring, a late report that tells A's implementer of a failure it was never returned
-// for, and a rejoin that starts the reviewer again with no word that the failure is main's.
 func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1520,13 +1435,6 @@ func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C passed, and the read of head-c found head-c holds A at head-a. E, which attests C, has not
-// passed, so C waits. Then the input C needs is A at head-a2: the read that stands compared head-a,
-// not head-a2, so it answers nothing of head-a2. C is read again, not sent back on an answer the
-// read never gave.
-//
-// The fault it catches is a read taken to answer for inputs it never compared, under which C goes
-// back to its implementer though head-c may hold head-a2.
 func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1560,14 +1468,6 @@ func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 	}
 }
 
-// C passed, but the record holds no run of its place (a plan carried into a generation that ran
-// none of it). No read of its head can be fenced on a run's entry, so no read can ever finish it:
-// C goes back to its implementation step through the ordinary start, as a task whose read lacks an
-// input does, and the implementer's next run gives it a head and a read. The settle, and so the
-// fact that ran it, goes on.
-//
-// The faults it catches are the missing run failing the settle, which refuses every fact of the
-// issue, and C waiting passed for a read nothing can ask.
 func TestAPassedTaskWithNoStoredRunReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1592,12 +1492,6 @@ func TestAPassedTaskWithNoStoredRunReturnsToItsImplementation(t *testing.T) {
 	}
 }
 
-// D merges and waits at the merge's gate at head-d, its own pull request open, but the record holds
-// no run of its place, so no read of head-d can be fenced on a run's entry and the gate can never
-// open. D leaves the gate for its last implementation step through the ordinary start, as a gate
-// task whose read lacks an input does, one pass counted, and the start names head-d.
-//
-// The fault it catches is a task that merges waiting at its gate for a read nothing can ask.
 func TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1626,13 +1520,6 @@ func TestATaskThatMergesWithNoStoredRunLeavesTheGateForItsImplementation(t *test
 	}
 }
 
-// C tests A and merges: it implements nothing, and it waits at the merge's gate, its own pull
-// request open, but the record holds no run of its place, so no read of its head can be fenced on a
-// run's entry and the gate can never open. C has no implementation step to return to: it is joined
-// again, so its own step runs again and gives it a run and a read.
-//
-// The fault it catches is a task that merges and implements nothing waiting at its gate for a read
-// nothing can ask.
 func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1655,12 +1542,6 @@ func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.
 	}
 }
 
-// C tests A and passed, but the record holds no run of its place, so no read of its head can be
-// fenced on a run's entry and C can never be done. C implements nothing, so it has no
-// implementation step to return to: it is joined again, so its own step runs again and gives it a
-// run and a read.
-//
-// The fault it catches is an attester waiting passed for a read nothing can ask.
 func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1703,20 +1584,6 @@ func (f *attestationFixture) answerRead(read record.TaskBranch, head string, sou
 	mustTake(f.t, "the ancestry read of "+read.Task, applyFactsRaw(f.t, f.pool, f.engine)("read-"+read.Task, fact))
 }
 
-// A step of the type implementation before the implementer passes with no commit. The root's
-// one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
-// deployment that defines the coder as a role of the type implementation, on a run that selects
-// task attestation, and no pull request exists yet. The coder's pass carries no commit, as
-// api/handoff.go asks one of the implementer and the merger alone: it moves task a to the
-// implementer's step and starts the implementer, nothing errors, and it records no passed head,
-// since the coder's step is not the task's last step of the type implementation
-// (record.StepOfPlace of the retro). The implementer's pass, with its commit and its open pull
-// request, records that commit as the passed head.
-//
-// The fault it catches is the pass of every step of the type implementation read as the task's
-// implementation pass (its control: transition's attestation pass testing `step.Type ==
-// plan.TypeImplementation`, under which the coder's pass errors, as task a has no commit to record
-// as its passed head, and the task never leaves the coder's step).
 func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {
 	t.Parallel()
 	pool := attestationPool(t)
@@ -1750,13 +1617,6 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	}
 }
 
-// C tests and reviews A together, a joined step, and A's own pull request merged. A maintainer
-// requests changes on C's review: the failure names only merged work, so it is main's on the
-// joined path too. A is not returned, C neither waits for an attestation nor is joined again, and
-// C's reviewer is told once that the failure is main's.
-//
-// The faults it catches are a joined report of the rejection that skips merged A and then joins C
-// again at once, and no word to the reviewer that the failure is main's.
 func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -1792,13 +1652,6 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
-// While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
-// into the issue's base, the failure names only merged work, so it is main's: C is not sent back,
-// and C's reviewer is told once that the failure is main's.
-//
-// The fault it catches is the review path asking whether a failure is main's only for a task that
-// implements nothing, so an implementing task's own review sends merged work back.
 func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{false, true} {

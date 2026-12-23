@@ -1,16 +1,3 @@
-// What a declared wait's time and its id answer for (v-wait-acceptance of Verification v102),
-// through the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go), the fake runtime and a test clock (hourClock), with the production
-// handlers, the wait reconciler among them, and the outbox's own lanes. Every walk of this file
-// stands its issue in merging: the merger works its merge step, and the implementer the retro beside
-// the merge, a run of its own. Each declaration is made through POST /legion/v1/claims/wait and
-// each report of news through POST /legion/v1/claims/wait-news, with the secret the agent's
-// registration issued.
-//
-// The outbox lists a row due on the wall clock and the workflow judges a wait's time on the test
-// clock, so a walk parks a wait's timer by SQL once it has read when the route made it due, moves
-// the test clock, and brings the timer due by SQL to run it at the moment it names
-// (waitAcceptWalk.runTimer), as retroWaitWalk.timeComes and doneByChecksRig.wakeComesDue do.
 package daemon
 
 import (
@@ -250,15 +237,6 @@ func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	}
 }
 
-// The merger, in its merge step, declares through the daemon's own route a wait due 30 seconds
-// after its declaration, under the minute an earlier release asked for. The route takes it for the
-// merger's own run: 200, the wait stored on the merge run with the wake time it was given, and its
-// timer written due at that time. Run 20 seconds after the declaration on the test clock, the timer
-// finds the wait not yet due and the wait stands: no start of its time is written and nothing
-// reaches the merger. (The test clock moves on with the wall clock, by a sweep at most, between the
-// moment it is set and the timer's run, so the walk runs it ten seconds early rather than one.) At
-// 31 seconds its timer ends the wait because its time came, and the start that time queues gives
-// the merger the task of its next check.
 func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *testing.T) {
 	t.Parallel()
 	w := newWaitAcceptWalk(t)
@@ -296,11 +274,6 @@ func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *test
 	w.timeCame(w.merger, wait.ID)
 }
 
-// The merger declares a wait whose wake time had passed a minute before the declaration. The route
-// takes it for the merger's own run: 200, the wait stored with the wake time the merger named, and
-// its timer written due at the declaration. With the test clock unmoved, the outbox runs the timer
-// at once: the wait ends because its time came, and the start it queues gives the merger the task
-// of its next check.
 func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	t.Parallel()
 	w := newWaitAcceptWalk(t)
@@ -320,12 +293,6 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	}
 }
 
-// A wait whose id holds a slash is matched by its whole id. The merger's current wait is
-// news/for-a and the retro's agent's is due/for-b, each seeded on its own open run as the
-// declaration writes it, timer and all. The merger's news of news, the part before the slash, and
-// of news/for-a/x, the id and more, end nothing; its news of news/for-a ends exactly that wait. At
-// the time of due/for-b its timer ends that wait because its time came, and the start it queues
-// gives the retro's agent the task of its next check.
 func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {
 	t.Parallel()
 	w := newWaitAcceptWalk(t)
@@ -354,14 +321,6 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 	}
 }
 
-// Two claims of one issue, the merger and the retro's agent, each with a current wait: the
-// merger's 2-ci and the retro's agent's ci, a key that a read splitting at the last slash would
-// take from 2/ci. The merger's news of 2/ci and of ci, the retro's agent's whole id, end nothing of
-// the retro's agent's. The time of the merger's wait ends the merger's wait alone and queues and
-// sends its task to the merger alone, and the merger's late news of its own 2-ci ends nothing.
-// Through all of it the retro's agent's wait stands, with no start of its time written and nothing
-// of it sent; then the retro's agent's own news of ci ends it: no report of the merger's spent the
-// fact id of the retro's agent's report (waitNewsFactID's own test holds the fact id's shape).
 func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith(t *testing.T) {
 	t.Parallel()
 	w := newWaitAcceptWalk(t)

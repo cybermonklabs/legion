@@ -32,28 +32,20 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
-	// The bot's writer App pushed every branch a run here ran on, so GitHub names its bot user the
-	// run's actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app
-	// answers, since merge-bot-check staging fails a run started by any other identity.
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
 }
 
-// runtimeFailedLeg is the test leg the stand-in fails on a red staging's first push. Its
-// failed-target file is the artifact bazel-failed-<its check run id>, as ci.yaml's test legs
-// upload it.
 const runtimeFailedLeg = "test-x86_64 (2)"
 
 const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
 const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
-// jobID is the id GitHub gives run's job name, which is also its check run's id (check_run_url):
-// one per job of jobs.json, by its place there.
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	i := slices.Index(h.jobNames, name)
 	if i < 0 {
-		panic(fmt.Sprintf("jobs.json holds no job %q", name))
+		panic(fmt.Sprintf("runtime fixture has no job %q", name))
 	}
 	return run.ID*100 + int64(i)
 }
@@ -62,10 +54,6 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
 	for _, name := range h.jobNames {
 		conclusion := "success"
-		// Each job lists one step of its own work, which a failure of the job is: ci-ok's verdict
-		// step, a test leg's configuration groups, else a step no recovery reads as setup. A runner
-		// step such as Complete job would read as setup (mergebot.StagingSetupStep), and the bot
-		// would run the staging again instead of judging the failure.
 		step := "Judge every job of this run"
 		switch name {
 		case mergebot.CICheck:
@@ -77,8 +65,6 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
-		// jobs.json holds the verdict jobs as ci.yaml names them on the merge bot's push run
-		// (workflow-expressions.test.sh holds the two equal).
 		if run.Push > 0 {
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
 				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
@@ -105,7 +91,6 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	return jobs
 }
 
-// sawStagedJob checks the jobs response the bot received for this staging's own run and head.
 func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
 	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
 	for _, call := range h.recorder.all() {
@@ -193,11 +178,6 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	return 0, "", nil
 }
 
-// startPushRuns is GitHub's push trigger of ci.yaml: each branch of the bare origin that ci.yaml's
-// push trigger names starts one push run at each commit pushed there, as the bot's staging worker
-// pushed it. The stand-in starts the run when the bot next lists runs, so a run exists from the
-// first listing after its push, with the scenario's scripted CI of its push: failed on the
-// staging's first push, cancelled or failed fast, re-run, or listed on another branch.
 func (h *mergeBotRuntime) startPushRuns() {
 	out, err := h.bareGit("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
 	if err != nil {
@@ -206,7 +186,7 @@ func (h *mergeBotRuntime) startPushRuns() {
 	}
 	for line := range strings.SplitSeq(out, "\n") {
 		branch, sha, ok := strings.Cut(line, " ")
-		if !ok || !h.pushTriggers(branch) || h.pushed[branch] == sha {
+		if !ok || !runtimeStagingBranch(branch) || h.pushed[branch] == sha {
 			continue
 		}
 		h.pushed[branch] = sha
@@ -284,8 +264,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/graphql":
 		return h.graphQL(body)
 	case path == runtimeRepoPath+"/rules/branches/main":
-		// The cutover ruleset's checks, each from its one App: merge-bot from the bot's own, beside
-		// CI's from GitHub Actions, and no merge_queue rule. Land mode lands only under these rules.
 		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
 			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "pr-title", "integration_id": 15368},
 			map[string]any{"context": "merge-bot", "integration_id": mergebot.MergeBotApp}}}}})
@@ -332,8 +310,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		}
 		h.nextCheck++
 		check.ID = h.nextCheck
-		// A check run posted with a token the broker issued is the broker's App's, and one posted
-		// with the stand-in's own installation token is that App's.
 		check.App.ID = 1
 		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && h.broker != nil && h.broker.TokenProfile(token) != "" {
 			check.App.ID = brokertokens.WriterAppID
@@ -554,9 +530,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		if p.Merged {
 			state = "MERGED"
 		}
-		// The start sweep's list reads the check runs the bot's App posted at each head in one suite
-		// of that App (mergebotgithub's openPullRequestsQuery). GitHub would filter them by the
-		// check's name; the stand-in answers them all, which the reader must sort itself.
 		runs := []any{}
 		for _, c := range h.checks {
 			if c.Head == p.Head && c.App.ID == mergebot.MergeBotApp {
@@ -569,7 +542,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):
-		// The repository has no merge queue: the window's read finds main's head and no entry.
 		head, err := h.bareGit("rev-parse", "refs/heads/main")
 		if err != nil {
 			head = h.base
@@ -605,10 +577,6 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	return 200, b
 }
 
-// bareGit runs git on the stand-in's origin, committing as the stand-in, and answers its output
-// trimmed. It is its own runner, not testbaseline.Git, because each caller turns a git failure
-// into the API's answer (404, 405 "not mergeable" or 500), so it returns the error and never ends
-// the test, and it runs with --git-dir on the bare origin and the fixture's h.origin.Environment().
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {
 	if h.bare == "" {
 		return "", errors.New("the stand-in has no origin")
@@ -624,16 +592,10 @@ func githubMessage(status int, message string) (int, []byte) {
 	return status, b
 }
 
-// pullIndex is the place in h.pulls of open-or-merged pull request number, or -1 for one the
-// scenario has not opened.
 func (h *mergeBotRuntime) pullIndex(number int) int {
 	return slices.IndexFunc(h.pulls[:min(h.visible, len(h.pulls))], func(p runtimePull) bool { return p.Number == number })
 }
 
-// mergePull is GitHub's merge API (PUT /pulls/{n}/merge) as the cutover ruleset holds it: a squash
-// merge of an open pull request into main at the head the request pins, refused while a required
-// check does not pass at that head (mergeRefusal). Its 200 names the squash commit, which main
-// points at from then on.
 func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	var request struct {
 		MergeMethod string `json:"merge_method"`
@@ -674,8 +636,6 @@ func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) 
 	return 0, ""
 }
 
-// botCheck is the conclusion of the latest merge-bot check run the writer App completed on head,
-// or "": the ruleset requires merge-bot from that App.
 func (h *mergeBotRuntime) botCheck(head string) string {
 	app, _ := h.writerApp()
 	conclusion := ""
@@ -690,9 +650,6 @@ func (h *mergeBotRuntime) botCheck(head string) string {
 	return conclusion
 }
 
-// squash makes GitHub's squash commit of h.pulls[i] on main: main's tree with the pull request's
-// change applied, main its one parent, the title and number its subject; main then points at it.
-// A change that does not apply to main merges nothing.
 func (h *mergeBotRuntime) squash(i int) (string, int, string) {
 	p := h.pulls[i]
 	main, err := h.bareGit("rev-parse", "refs/heads/main")
@@ -714,9 +671,6 @@ func (h *mergeBotRuntime) squash(i int) (string, int, string) {
 	return commit, 0, ""
 }
 
-// stackLayers is the places in h.pulls of the stack whose top layer is top, bottom first: each
-// layer's base branch is the head branch of the one below it, and the bottom's is main. It is nil
-// where a base names no open pull request.
 func (h *mergeBotRuntime) stackLayers(top int) []int {
 	i := h.pullIndex(top)
 	if i < 0 {
@@ -733,10 +687,6 @@ func (h *mergeBotRuntime) stackLayers(top int) []int {
 	return layers
 }
 
-// mergeStack is GitHub's asynchronous merge of a stack (PUT /pulls/{top}/merge-async): top pinned
-// to sha and each layer below it, bottom first, squashed onto main one commit each. GitHub refuses
-// an App the merge queue's merge_action. It refuses as mergePull does while a layer cannot merge,
-// and otherwise answers 202 with the request's id, having merged nothing yet (stackMergeStatus).
 func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 	var request struct {
 		MergeMethod string  `json:"merge_method"`
@@ -772,10 +722,6 @@ func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 	return http.StatusAccepted, b
 }
 
-// stackMergeStatus reads stack merge request id of top (GET /pulls/{top}/merge-async/{id}). Its
-// first read runs the merge, layer by layer, and still answers pending, as GitHub answers while it
-// works; a later read answers merged, with the top layer's squash commit, or failed, naming the
-// layer that could not merge and why.
 func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	k := slices.IndexFunc(h.stackMerges, func(m runtimeStackMerge) bool { return m.ID == id && m.Top == top })
 	if k < 0 {
