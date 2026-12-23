@@ -178,7 +178,7 @@ start_issuer() {
     --token "envoy-listener-e2e=system:serviceaccount:e2e:dispatch=$token_file"
   await_start dispatch_identity_issuer "$dispatch_identity_issuer_pid" 60 "dev-oidc-issuer to report its URL" \
     grep -q 'issuer listening url=' "$evidence/logs/dispatch_identity_issuer.log"
-  issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$evidence/logs/dispatch_identity_issuer.log" | head -n1)
+  issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$evidence/logs/dispatch_identity_issuer.log" | awk 'NR==1')
   until_true 30 "dev-oidc-issuer to write Dispatch's token" test -s "$token_file"
 }
 
@@ -481,7 +481,7 @@ user_prompts_of() {
 # lost_delivery TASK: the delivery id the seam lost at the first send of TASK (stagefault.LostLine).
 lost_delivery() {
   jq -rR --arg t "$1" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .plan_task==$t and .send=="first") | .delivery' \
-    "$evidence"/logs/daemon_*.log 2>/dev/null | head -n1
+    "$evidence"/logs/daemon_*.log 2>/dev/null | awk 'NR==1'
 }
 # prompts_of TASK: the entries of every session file of the run that bring TASK's prompt to its
 # agent: a user message (a send of the daemon's) or a custom message the Legion plugin put in front
@@ -771,6 +771,8 @@ snapshot wait-end
 
 # ---- verdicts ---------------------------------------------------------------------------------------
 begin verdicts
+# Each verdict reads the record; a read that fails costs its own verdict, never the ones after it.
+set +e
 : >"$evidence/verdicts.txt"
 grep -hF 'api: answered a claim' "$evidence"/logs/daemon_*.log >"$evidence/captures/receipts.jsonl" || true
 grep -hF 'stagefault:' "$evidence"/logs/daemon_*.log >"$evidence/captures/stagefault.jsonl" || true
@@ -780,13 +782,13 @@ receipts_of() { grep -F "\"$1\"" "$evidence/captures/receipts.jsonl" | grep -c '
 snapshot_prompts() { awk -F'\t' -v t="$2" '$1==t{print $2}' "$evidence/captures/$1/prompts.tsv"; }
 x_silent=$(claim_of "$issue_x" x-silent)
 [ "$(prompts_of x-wrong)" -ge 1 ] && ! grep -qF '"x-wrong"' "$evidence/captures/stagefault.jsonl" &&
-  verdict wrong-tgt PASS "a drop of x-ghost hit no other task: x-wrong's first task reached its agent ($(files_of x-wrong | head -n1))" ||
+  verdict wrong-tgt PASS "a drop of x-ghost hit no other task: x-wrong's first task reached its agent ($(files_of x-wrong | awk 'NR==1'))" ||
   verdict wrong-tgt FAIL "x-wrong's prompt count $(prompts_of x-wrong); seam lines naming x-wrong: $(grep -cF '"x-wrong"' "$evidence/captures/stagefault.jsonl")"
 # Control B is judged on B0's window alone (the x-after-silence snapshot, B0's own receipts):
 # after the swap B2 relaunches x-silent onto the current plugin, which asks.
 x_silent_b0_receipts=$(grep -hF "\"claim\":\"$x_silent\"" "$evidence"/logs/daemon_b0.log | grep -cF 'answered a claim' || true)
 if [ "$(snapshot_prompts x-after-silence x-silent)" -ge 1 ] && [ "$x_silent_b0_receipts" -eq 0 ]; then
-  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep: $(grep -hF '"issue":"'"$issue_x"'"' "$evidence"/logs/daemon_b0.log | grep -F 'found silent' | head -n1)), so no-unsolicited-delivery fails"
+  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep: $(grep -hF '"issue":"'"$issue_x"'"' "$evidence"/logs/daemon_b0.log | grep -F 'found silent' | awk 'NR==1')), so no-unsolicited-delivery fails"
 else
   verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(snapshot_prompts x-after-silence x-silent), B0 receipts $x_silent_b0_receipts): the control did not fail"
 fi
@@ -798,21 +800,21 @@ fi
 # a custom message of the plugin's (legion-phase-reminder) at the answer's time, so the arrival is
 # the answer's, not a re-send getting through. captures/case-a-arrival.txt holds those lines.
 d_now=$(session_of "$d_claim")
-d_answer=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c and .rule!="D6")' "$evidence"/logs/daemon_b2.log | head -n1)
+d_answer=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c and .rule!="D6")' "$evidence"/logs/daemon_b2.log | awk 'NR==1')
 d_rule=$(jq -r '.rule // ""' <<<"${d_answer:-null}") d_delivery=$(jq -r '.delivery // ""' <<<"${d_answer:-null}")
 d_launches=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("relaunch|resuming a recorded|launched";"i")))' "$evidence"/logs/daemon_b2.log | wc -l)
 d_lost_sends=$(jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d)' "$evidence"/logs/daemon_b2.log | wc -l)
 d_arrival=$(grep -rh --include='*.jsonl' -F "$(marker d2)" "$omp_home/.omp/profiles" 2>/dev/null | grep -E '"role":"user"|"type":"custom_message"' |
-  jq -rc '[.timestamp, .type, (.customType // .message.role // "")] | @tsv' | sort | head -n1)
+  jq -rc '[.timestamp, .type, (.customType // .message.role // "")] | @tsv' | sort | awk 'NR==1')
 {
   printf 'lost delivery: %s\nlost sends of it (every daemon send): %s\n' "$d_lost" "$d_lost_sends"
-  jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d) | {time, delivery, send}' "$evidence"/logs/daemon_b2.log | head -n 3
+  jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d) | {time, delivery, send}' "$evidence"/logs/daemon_b2.log | awk 'NR<=3'
   printf 'first answer: %s\nfirst arrival of d2 in a session file (time, type, customType or role): %s\n' "${d_answer:-none}" "${d_arrival:-none}"
   printf "daemon sends of d2 that reached a session (user messages): %s\nd's session: %s -> %s\n" "$(user_prompts_of d2)" "$d_session" "$d_now"
   # The plugin's word that the turn its answer started carries that task, which confirms the
   # delivery by that turn; and every later answer to d's asks (D4 while d2's step stays open).
   printf 'carried (the delivery confirmed by the turn the answer started):\n'
-  jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("carries the task its ask was answered"))) | {time, msg, delivery}' "$evidence"/logs/daemon_b2.log | head -n 2
+  jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("carries the task its ask was answered"))) | {time, msg, delivery}' "$evidence"/logs/daemon_b2.log | awk 'NR<=2'
   printf "every answer to d's asks:\n"
   jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c) | {time, rule, delivery, task_attempt}' "$evidence"/logs/daemon_b2.log
 } >"$evidence/captures/case-a-arrival.txt"
