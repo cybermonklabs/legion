@@ -242,17 +242,28 @@ def World.decisionMayCommit (s : World) (d : AuthoredDecision) (x : Issue) : Pro
   d.key = x.key d.key.issue ∧ d.actor = x.custody.architect ∧
     x.stepless = true ∧ d.modeEpoch = x.modeEpoch ∧ s.currentArchitect d.key d.architectAttempt
 
+/-- An accepted work row claims its worker address across all issues. Work
+rows are durable, so ending the associated attempt does not free the ID. -/
+def World.workerIdUnclaimed (s : World) (id : SessionId) : Prop :=
+  ∀ issue request work, s.dispatch.work issue request = some work → work.worker ≠ id
+
+/-- This guard is for the first application of an authored decision. An
+exact completed replay uses its recorded result instead. -/
+def World.canClaimWorker (s : World) (d : AuthoredDecision) : Prop :=
+  s.dispatch.work d.key.issue d.request = none ∧
+    s.daemon.attempts d.work.worker = none ∧ s.workerIdUnclaimed d.work.worker
+
 /-- The author had to be live when writing the durable decision. Dispatch does
 not require that same process to remain live when it consumes the record. -/
 def World.workDecisionMayApply (s : World) (id : Nat) (d : AuthoredDecision) (x : Issue) : Prop :=
   d.key = x.key d.key.issue ∧ d.actor = x.custody.architect ∧ x.stepless = true ∧
-    d.modeEpoch = x.modeEpoch ∧ x.active ∧ s.dispatch.workRejections id = none
+    d.modeEpoch = x.modeEpoch ∧ x.active ∧ s.dispatch.workRejections id = none ∧ s.canClaimWorker d
 
 def World.workDecisionInvalid (s : World) (d : AuthoredDecision) (x : Issue) : Prop :=
   d.request.report ≠ d.work.report ∨ d.request.runEpoch ≠ d.key.epoch ∨
     d.actor ≠ x.custody.architect ∨ d.modeEpoch ≠ x.modeEpoch ∨
     (∃ other, s.daemon.architectAuthority d.key = some other ∧ other ≠ d.architectAttempt) ∨
-    ∃ prior, s.dispatch.work d.key.issue d.request = some prior ∧ prior ≠ d.work
+    ¬ s.canClaimWorker d
 
 def World.openPersonWait (s : World) (key : EscalationKey) : Prop :=
   ∃ id ask, s.daemon.personWaits key.issue = some id ∧
