@@ -61,26 +61,6 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
 }
 
-// The close of the last pull request the record holds open reads the branch on GitHub again before
-// it tells the architect anything (dispatch://INFRA-5910 D5, R2 of dispatch://INFRA-4091), which is
-// the case of INFRA-4091 replayed in the walk's repository: the record of INFRA-1276 held the draft
-// #3955 on legion/INFRA-1276, written in place of the open #3654 by an earlier daemon, and the close
-// of the draft told the architect the issue's pull request closed unmerged. The whole daemon boots
-// with a Postgres, a NATS, the real Dispatch and a fake GitHub (githubtest) over a record that holds
-// the walk's issue in reviewing with the draft, numbered replacedDraft above the walk's own pull
-// request, open onto legion/<KEY>-ci-base, as the one row of its branch. The draft then closes with
-// no merge through GitHub's event.
-//   - Case 1: GitHub holds the walk's own pull request open on the same branch onto main. The daemon
-//     reads the branch, the record then holds the own pull request open, the architect gets one
-//     pr-closed-others-open that names it, no pr-closed-unmerged is sent, and the issue stays in
-//     reviewing.
-//   - Case 2: GitHub holds no other open pull request on the branch (the own one is closed there):
-//     the close sends pr-closed-unmerged that names the draft, as today, and the record holds no
-//     row of the own one.
-//
-// The faults it catches: the close handler that sends pr-closed-unmerged with no read of the
-// branch, under which case 1 finds that notice and no record of the own pull request; and a read
-// that does not record what it finds, under which case 1 finds the record without it.
 func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

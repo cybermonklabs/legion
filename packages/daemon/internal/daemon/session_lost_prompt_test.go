@@ -37,15 +37,6 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 }
 
-// A launch that has Oh My Pi resume the session by its id through an older pod launcher is told
-// that its workspace may have been recreated, holding what was pushed to the claim's own branch:
-// the branch of the task its pending delivery is of (supervise.Delivery.Branch), and the issue's
-// own for a delivery that names none or a claim that holds none. For an agent on a task's own
-// branch, legion/LEGION-209.b, the issue's branch is another task's.
-//
-// The fault it catches is a resumed agent of a task told that its workspace holds the issue's
-// branch (its control: the sentence naming claim.IssueBranch, under which the agent of b is told
-// legion/LEGION-209).
 func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 	t.Parallel()
 	token, err := claim.NewToken("legion", "LEGION-209", claim.RoleTester)

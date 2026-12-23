@@ -3,8 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/ping-wildcard
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -451,6 +451,10 @@
- // it.
+@@ -299,5 +299,9 @@
  func guard(account string, d Decision) *Refusal {
  	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 +	if wildcard := d.Grant; len(wildcard.Publish) == 2 && wildcard.Publish[0] == "$SYS.REQ.SERVER.PING.*" {

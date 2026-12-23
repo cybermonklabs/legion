@@ -264,10 +264,6 @@ func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {
 	return got
 }
 
-// GitHub intake hears every repository a record of the project names, whatever its tree's state:
-// a root that closed on a repository no live record names is heard across the publication of the
-// whole heard set again (republishHeard) and across a restart, so a person moving it back to todo
-// re-admits it on a repository whose pull request facts still arrive.
 func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -305,11 +301,6 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	}
 }
 
-// GitHub intake hears a repository as GitHub spells it, which Envoy's subjects carry, whatever
-// spelling an issue's record keeps for its workspace: a record the backfill filled with a clone's
-// spelling is heard once, under its GitHub spelling, beside the anchor on the same repository, and
-// a record on a repository no preparation read is heard under the GitHub spelling its record keeps,
-// with no read of GitHub.
 func TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -340,11 +331,6 @@ func TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt(t *testing.T) {
 	}
 }
 
-// A project whose every repository a record names lacks an App boots, records no issue on them and
-// names the App each lacks in its entry, which legion state shows; GitHub intake hears them all
-// the same, since the records name them. An issue handed to Legion on one is not admitted, the
-// daemon saying why on it. Once the App is installed, the issue's next hand-over reads the
-// installation again and records the issue on the repository, which GitHub intake hears.
 func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -389,13 +375,6 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 	}
 }
 
-// An issue handed to Legion on a repository no record names is not refused for that: its
-// preparation reads GitHub for it and records it on what GitHub answers (R4). Its event is
-// prepared as Dispatch now shows the issue, as every admission event of an unrecorded issue is:
-// still handed over, it is recorded on its repository; withdrawn meanwhile (moved to backlog, the
-// label taken off), it records nothing; and on another repository with no event of its own (an
-// ancestor's or the project's default changed), it is recorded on the one it resolves to now. The
-// repository is heard from the record that names it (R5).
 func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -444,10 +423,6 @@ func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *test
 	}
 }
 
-// An admission event whose preparation failed for any reason (here, the read of the issue's
-// detail from Dispatch) is delivered again after the issue's newer events, so it is prepared as
-// Dispatch now shows the issue: a person who withdrew it meanwhile is not overruled, and one still
-// handed over is recorded, on a repository no record names as on one a record names.
 func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -489,10 +464,6 @@ func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *test
 	}
 }
 
-// Dispatch's outbox puts off an event whose publish failed and publishes the issue's later events
-// first, so an admission event can reach the daemon on its first delivery after a person withdrew
-// the issue. It is prepared as Dispatch now shows the issue, as a redelivered one is: the
-// withdrawal stands.
 func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -519,12 +490,6 @@ func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *t
 	}
 }
 
-// An unrecorded issue's admission event is prepared from Dispatch's view outside the fact lock,
-// and release_children may record the issue before that view applies; release_children's own view
-// may likewise follow an event that recorded it. A view never reaches a recorded issue: the event
-// it was prepared in place of applies as it was delivered, with its actor (here fenced below the
-// record), and release_children's, prepared in place of no event, applies nothing. Either way the
-// record stays as it was, and the issue's later events, each with its own actor, carry it on.
 func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -622,12 +587,6 @@ func repositoryNotes(t *testing.T, w *workflowRuntime, key string) []string {
 	return notes
 }
 
-// A repository a record names whose installation read failed at the refresher's first job is
-// read again of the daemon's own (rereadBadAnswers) until GitHub answers, and is then recorded on,
-// with no restart. An issue handed to Legion on it meanwhile is not refused and nothing is said on
-// it; once GitHub answers, the daemon recovers it from Dispatch's listing and admits it on it. A
-// repository recorded on whose read fails later stays recorded on its last answer and holds
-// nothing else back; once GitHub answers for it too, the daemon stops reading again.
 func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -710,11 +669,6 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	}
 }
 
-// A repository a record names that an App is not installed on (GitHub's 404) has no issue
-// recorded on it, its entry naming the App, and is a bad answer the refresher reads again of its
-// own, as it reads a repository whose read did not answer (rereadBadAnswers, badAnswers). The
-// refusal is nothing an issue is held to, though: the next preparation of an admission on it
-// reads the installation again, so an App installed since admits the issue with no restart (R4).
 func TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -751,12 +705,6 @@ func TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation(t *testing.T) {
 	}
 }
 
-// A labelled todo root the boot's listing shows on a repository whose installation read failed is
-// not refused: no note is said on it, and once GitHub answers for the repository the daemon
-// recovers it from Dispatch's listing and admits it on it with no person's move. A root on a
-// repository GitHub says lacks an App is refused with its note by that same recovery, whose
-// preparation reads GitHub: the boot's listing reads GitHub for no repository no entry records
-// issues on, so it leaves both repositories to the recovery (leaveForRecovery).
 func TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -807,13 +755,6 @@ func within(bound time.Duration, condition func() bool) bool {
 	return testwait.Holds(bound, testwait.Poll, condition)
 }
 
-// A live admission event of an issue on a repository whose installation read failed is
-// acknowledged, not left on the stream: the Dispatch consumer reaches the position the boot's
-// admission waits for, so a root on a served repository, which the boot's listing held for that
-// position, is admitted while the failing repository still fails, and the issue is recovered once
-// GitHub answers for its repository, with no note on it. Left on the stream, the event kept the
-// consumer's acknowledgement floor below the boot's target, and no root of the boot's listing was
-// admitted on any repository until the failing one healed.
 func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -871,10 +812,6 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	})
 }
 
-// A repository's recovery records its children parents first, as the boot listing does: a child
-// under a child of a live tree, both on a repository whose read failed, is recorded under the tree
-// once GitHub answers, whatever order their keys sort in (LEGION-100 sorts before LEGION-99) or
-// the listing's: the workflow records a child only under a recorded parent.
 func TestARecoveryRecordsChildrenParentsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -926,11 +863,6 @@ func TestARecoveryRecordsChildrenParentsFirst(t *testing.T) {
 	}
 }
 
-// A GitHub that answers each installation read slowly, but within reads().attempt, is answered
-// for when the refresher reads it again, however long the whole preparation takes: only a read
-// longer than reads().attempt is a failed read. A read bounded as a whole by the App-call attempt
-// bound (callBounds) cut such a preparation off, so a repository whose read failed once was never
-// served.
 func TestASlowButAnsweringGitHubIsServedOnARefresh(t *testing.T) {
 	t.Parallel()
 	installs := &installations{delay: 600 * time.Millisecond}
@@ -1030,14 +962,6 @@ func listedAgain(t *testing.T, client *repositoryDispatch) {
 	testwait.Eventually(t, "a recovery listing after the last change", func() bool { return client.listingCount() > listed })
 }
 
-// A repository whose installation read fails at boot is recovered once GitHub answers for it: the
-// boot's listing admits a root on a repository recorded on while it fails, and leaves the
-// repository to the recovery, which once GitHub answers takes the issues on it from Dispatch's
-// listing once, as the boot would have had GitHub answered: a labelled root admitted, a child of a
-// live tree and that child's own child recorded under the tree, and a person's sub-issue under a
-// person's epic left as it is. After that the daemon reads nothing more and applies nothing more,
-// and tells the controller nothing. The per-issue hold this replaced kept the person's sub-issue
-// held for good, reading and applying it at every read again.
 func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1100,12 +1024,6 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	}
 }
 
-// Events applied while a repository's read fails say nothing and keep nothing, and the recovery
-// once GitHub answers ends each issue where its events would have, had GitHub answered: a root
-// handed over during the outage is admitted; one moved back to backlog during it is not, and its
-// later move to todo admits it once; one whose event was prepared while GitHub said an App was
-// missing, and applied during the outage, is told the refusal its own preparation read and is
-// admitted too, since a refusal decides no later preparation.
 func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	t.Parallel()
 	installs := &installations{missing: map[string]bool{"review zeta/tools": true}}
@@ -1165,10 +1083,6 @@ func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	}
 }
 
-// A child on a served repository under a parent on a repository whose read fails, the parent a todo
-// child of a live tree, is recovered with its parent: the child's own event recorded nothing, its
-// parent then unrecorded, and the recovery records both, parent first. The per-issue hold held
-// only the parent, and the child, already todo in Dispatch, was never recorded.
 func TestAChildOnAServedRepositoryUnderAnUnreadParentIsRecovered(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1192,8 +1106,6 @@ func TestAChildOnAServedRepositoryUnderAnUnreadParentIsRecovered(t *testing.T) {
 	}
 }
 
-// A recovery whose read of Dispatch's listing fails stays to recover, and is tried again on the
-// refresher's backoff: a later listing records the issue, and none is read after it.
 func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1235,9 +1147,6 @@ func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	}
 }
 
-// A recovery while the Dispatch consumer is behind the stream holds its listing as the boot's is,
-// and admits the root once the consumer catches up, once; a second recovery in the same boot, on a
-// stream the consumer has caught up with, admits at once.
 func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1287,10 +1196,6 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	})
 }
 
-// The refresher reads GitHub again of its own for an issue's unread repository (its third job,
-// recoverRepositories) on its retry's backoff (repositoryReadBounds.retry), the initial wait doubling to its cap, and
-// no more; once nothing is unread it reads nothing of its own, and the next repository left
-// unread starts again at the initial wait. The backoff runs here at 10 ms doubling to 80 ms.
 func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
@@ -1337,11 +1242,6 @@ func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 	}
 }
 
-// A wake of the recovery whose run ends past the job's due time leaves the backoff as it was: the
-// job runs at once, its wait doubles, and the waits after it are its own. Here the woken
-// recovery's listing is held while the refresher's clock passes the first wait's due time, so the
-// wake's run always ends past it, the order daemon-go-race job 138963236285 met by chance. The
-// job's own runs then wait 10 ms, 20 ms, 40 ms, 80 ms.
 func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Parallel()
 	const initial = 10 * time.Millisecond
@@ -1392,12 +1292,6 @@ func recoveryRuns(t *testing.T, logs *syncBuffer) []time.Duration {
 	return waited
 }
 
-// A zero retrying is a job whose cause has not stood yet, and it waits the retry it is given:
-// armed at the initial wait when its cause first stands, doubled to the cap at each run of its own,
-// and back to the initial wait once its cause is gone. Control: while the retry was a field of
-// retrying, a zero one held a zero retry, so a cause that stood armed its job at once and every
-// run of its own armed it at once again (stand: due = now, ran: wait = min(0, 0)), a refresher that
-// ran the job on every pass.
 func TestAZeroRetryingWaitsTheRetryItIsGiven(t *testing.T) {
 	t.Parallel()
 	retry := productionRepositoryReads().retry
@@ -1449,20 +1343,6 @@ func leftForRecovery(t *testing.T, w *workflowRuntime, child dispatch.Issue, tre
 	}
 }
 
-// A labelled todo root whose event the daemon applied silently while its repository was unread is
-// recovered even when Dispatch resolves it to another repository by the time GitHub answers (it
-// took its repository from the project's default, or from a parent, and that changed, with no
-// event of its own): the event's silence is noted with the repository it was silent for, and that
-// repository's recovery takes the issue in whatever it resolves to. Scoped by its resolution at
-// the recovery alone, it waited for the next boot.
-//
-// The move and GitHub's answer are made together while the refresher is parked with no job to run
-// (heldRefresher), so the pass that admits the issue is the recovery the refresher's clock runs in
-// the turn after the release, after that turn's second job has read zeta/tools again and GitHub's
-// answer has moved it among the repositories to recover (readAnswered). A pass that ran between the
-// move and the answer would see the move with zeta/tools still unread and admit the issue without
-// GitHub's answer, and one that listed before the move and read GitHub after the answer would admit
-// it on zeta/tools.
 func TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1484,14 +1364,6 @@ func TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen(t *
 	}
 }
 
-// A recovery that lists Dispatch while GitHub has not answered for zeta/tools, the repository the
-// listing resolves a labelled todo root to, and whose own preparation then gets GitHub's answer,
-// records nothing from that listing: Dispatch resolves the issue to acme/widgets by then, with no
-// event of the issue to say so, and the pass after the answer reads that resolution and records the
-// issue there. Here the pass is held right after its listing is read, the issue moves and GitHub
-// answers while it is held, and the pass then runs on. Before, the held pass recorded the issue on
-// zeta/tools, where its listing, read before the answer, showed it: the interleaving
-// TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen met about once in five.
 func TestARecoveryListedBeforeGitHubAnswersRecordsTheIssueWhereItResolvesAfter(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1553,15 +1425,6 @@ func (d *heldListing) ListIssues(ctx context.Context, project string, statuses [
 	return issues, nil
 }
 
-// A labelled todo root on a configured pair's `from`, which the boot's listing left unread without
-// a read of GitHub (leaveForRecovery) before the refresher recorded the pair's `to`, is recorded on
-// the `to` by the recovery after the boot. The entry the `to` is recorded on answers for the
-// `from` (lookup), so the root's preparation reads GitHub no further (prepareUnrecorded) and no read
-// of GitHub is pending that would drop the `from`'s marker: the recovery's deferral drops it as an
-// answer does (deferUnreadIssues, readAnswered), and the pass that wakes, the `from` no longer
-// unread, records the root through that entry. Before, every pass deferred the root again and left
-// the `from` unread, so the root was never recorded and the refresher listed the project on its
-// backoff for the life of the daemon.
 func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1598,19 +1461,6 @@ func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testi
 	}
 }
 
-// A labelled todo root on a repository GitHub has not answered for is recorded once an entry
-// another issue's read wrote answers for that repository, though no read of GitHub for it ever
-// answers: GitHub answered that other issue's name, stranger/old-tools, with a 301 to
-// stranger/tools, and the read is kept under both names (prepareRead, recordRepository), while
-// stranger/tools' own installation reads keep failing under both spellings (the rig's
-// installations match a failing name by its exact case), so neither the refresher's read of the
-// live record's repository nor the root's own preparation drops its marker. The root stays todo
-// in the listing, so every pass defers it and notes it silent, and no pass lets the repository
-// go. Only the recovery's deferral, which finds the entry, drops the marker (deferUnreadIssues,
-// readAnswered), and the pass it wakes records the root through the entry. The refresher starts
-// only once both roots were delivered, so no recovery pass runs before the test has seen the
-// marker held with the entry beside it. Before, every pass deferred the root again and left
-// stranger/tools unread, so the root was never recorded.
 func TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded(t *testing.T) {
 	t.Parallel()
 	github := newNamedGitHub(t, map[string]string{
@@ -1713,11 +1563,6 @@ func (h *heldRefresher) release(t *testing.T, w *workflowRuntime) {
 
 func (h *heldRefresher) open() { h.opened.Do(func() { close(h.gate) }) }
 
-// A repository's recovery tells the architect that owns each child's parent, else the tree root's
-// architect, once, which children a release_children left for the repository the recovery still
-// did not record, with what to release: here C, todo under a backlog parent P, which the recovery
-// records no child under. A child the recovery recorded, E, is not named. Before, such a child
-// stranded silently.
 func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1748,10 +1593,6 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	}
 }
 
-// A child release_children left for unread zeta/tools under a parent todo on served acme/widgets
-// that the daemon had not recorded yet is recorded with its parent once both happen: the parent's
-// own event records the parent, the recovery records the child, and the architect is told
-// nothing, since nothing is left unrecorded.
 func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1792,12 +1633,6 @@ func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte
 	return envelope
 }
 
-// A recovery whose listing stays held, here because the todo parent's own event waits on a paused
-// Dispatch consumer and keeps it below the stream's last position, tells the architect of the child
-// its release left under that parent once the hold has lasted reads().holdBound, and only once;
-// when the consumer runs, the parent's event records the parent, the hold releases, the child is
-// recorded, and nothing more is told. Before, the notice waited for the hold to release, so while
-// the hold lasted the child was neither recorded nor named.
 func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	t.Parallel()
 	refresher := newRefresherFake()
@@ -1846,11 +1681,6 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	}
 }
 
-// A repository a pass would let go while the recovery's listing is held is put back, its release
-// waits untold, only until the hold has lasted reads().holdBound: then its architect is told, the
-// hold still standing, on the one clock the recovery's own waits are told on. Put back for as long
-// as the hold stood, a hold that never releases kept those waits untold, and the repository listed
-// again on the backoff, for the life of the daemon.
 func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	t.Parallel()
 	refresher := newRefresherFake()
@@ -2011,10 +1841,6 @@ func (h *heldRecovery) heldSince() time.Time {
 	return h.w.recoveryHeldSince
 }
 
-// A recovery held with release waits is told at its bound, not at the refresher's next backoff:
-// with the backoff's cap at 2 s and the bound at 500 ms, the notice comes about 500 ms after the
-// hold begins. The refresher cut its wait to the time left to the bound; before, the bound was
-// checked only when the backoff next fired, up to its cap later.
 func TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff(t *testing.T) {
 	t.Parallel()
 	refresher := newRefresherFake()
@@ -2043,17 +1869,6 @@ func TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff(t *testing.T
 	}
 }
 
-// A bound that passes while another job of the refresher runs is checked as soon as that job
-// ends, not at the backoff: the refresher cut its wait to the bound before the job began, the job's
-// wake took the loop away from that wait, and the loop that comes back finds no time left. Here
-// every wait the refresher asks for before the bound has passed never fires (recheckAfter), which
-// is what a job running across the bound does to the cut wait; once the bound has passed, a read of
-// the live records (liveWake) brings the loop back, and the next wait it asks for must be none, not
-// the rest of the backoff. The notice then comes. The backoff is 30 s, so the rest of it is far
-// from none however long setup takes; nothing waits on it, since the zero cut runs the recovery.
-// Without the fix, no time left meant no cut and the notice waited for the backoff: the slow mode
-// of TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff under load, which failed it
-// once in 20 race-soak runs.
 func TestARecoveryBoundThatPassesWhileAnotherJobRunsIsCheckedWhenTheJobEnds(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -2100,14 +1915,6 @@ func TestARecoveryBoundThatPassesWhileAnotherJobRunsIsCheckedWhenTheJobEnds(t *t
 	testwait.Eventually(t, "the notice of the held recovery", func() bool { return h.notices(t) > before })
 }
 
-// The run the bound was due for counts as its check whatever it meets: here the recovery's Dispatch
-// listing fails from before the bound passes, so no run ever finds the listing held past the bound,
-// and the refresher still waits its backoff after the one due run rather than running again at
-// once. As above, no wait fires before the bound has passed (recheckAfter); then a read of the live
-// records brings the loop back, the due run lists and fails, and the wait the refresher asks for
-// next must be its 2 s backoff, at least half of it, not none. Control: with the bound marked
-// checked only by a run that finds the listing held past it (heldPastBound), #5252's first
-// version, the refresher asked for no wait and re-ran the failing listing at once without end.
 func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T) {
 	t.Parallel()
 	const backoff = 2 * time.Second
@@ -2171,11 +1978,6 @@ func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T)
 	}
 }
 
-// A hold that flaps (held at each recovery run, released between them) is told at the bound all
-// the same: the clock runs from the first held run, so the notice comes once, at about the bound.
-// Here the consumer stays behind the stream, so each run's listing is held, and the hold poller
-// reads a position that has reached it, so each hold is released before the next run. A clock
-// that started anew at each hold released and made again never reached the bound.
 func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	t.Parallel()
 	caughtUp := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}}
@@ -2258,9 +2060,6 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	}
 }
 
-// A held recovery whose Dispatch listing keeps failing once its bound has passed waits the
-// refresher's backoff between runs, and tells its waits once the listing answers. Before, the wait
-// cut to the bound's zero time left made every failed run re-run at once.
 func TestARecoveryWhoseListingFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	t.Parallel()
 	failPastTheBound(t, func(h *heldRecovery) {
@@ -2274,21 +2073,11 @@ func TestARecoveryWhoseListingFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	})
 }
 
-// The same when the write of the recovery's notice keeps failing past the bound.
 func TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	t.Parallel()
 	failPastTheBound(t, func(h *heldRecovery) { h.failNotice.Store(true) }, func(h *heldRecovery) { h.failNotice.Store(false) })
 }
 
-// At boot the daemon hears every repository the project's records name and its configured
-// rename partner, if any (heardAtBoot, heardRepositories). It caches only the repositories
-// the live records name, without their rename partners (refreshCacheRepositories).
-// The live record names acme/widgets, which has the rename partner cybermonklabs/widgets.
-// The done record names orbit/gadgets. The daemon hears all three but caches only acme/widgets.
-//
-// The stand-in Dispatch fails the test on any request. If boot read either repository set from
-// Dispatch, the request would fail the test. If boot added rename partners to the cache set,
-// the test would find cybermonklabs/widgets in it.
 func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2324,10 +2113,6 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	}
 }
 
-// Each of the refresher's six jobs (refreshRepositories) runs on its own cause, with nothing in
-// the sub-test standing in for it: each sub-test fails with its job deleted from the refresher and
-// nothing in its place (dispatch://INFRA-4401 check a-go, item 7). republishHeard, job 4, keeps a
-// test of its own besides (heard_republish_test.go).
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()
 	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {

@@ -26,14 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A merged child of a tree that runs, whose record holds no row of its merge (NONE): a whole-tree
-// clear before this release deleted its pull request row and kept no clock. A real Dispatch holds
-// its merged pull request #41, attributed to it, and a check of it that runs after the merge, so
-// Dispatch's results route compares that check with the merge. A person's todo waits for the merge
-// read and re-enters nothing. The read finds its one candidate through the results route: the
-// merge commit's pull request, which GitHub's stand-in lists and then answers merged from the
-// child's branch. That merge starts one next change of the child in its tree, carrying the
-// person's request, with the merge's snapshot saved and its gate kept.
 func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatchWithMerge(t)
@@ -67,15 +59,6 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	}
 }
 
-// The same child with no trace of its merge anywhere: no row of the record, no link, and no result
-// of Dispatch's names it (NONE). The controller's todo takes no re-entry and starts nothing: the
-// child waits at done for its merge read, whose search reads the child's links and results once
-// each, finds no candidate, and tells the controller at once (one merge-unread notice). Then the
-// controller's ticks run across two UTC days. The first tick of each day adds one merge-unread
-// notice, and no later tick of the day adds another. No tick sends a GET to Dispatch or GitHub,
-// queues no stage of the read and asks no refresh: the read stays unread as its search left it.
-// Each notice is counted where the controller receives it, on its role topic at Envoy's publish
-// route through the daemon's own publisher (withEnvoy), and none goes to the child's architect.
 func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	board := &mergeReadBoard{outboxDispatch: &outboxDispatch{}, reads: map[string]int{}}
@@ -154,12 +137,6 @@ func TestAClearedMergedChildWithNoTraceWaitsUnread(t *testing.T) {
 	}
 }
 
-// The same child waits unread in a real Dispatch: a person's todo, and a search that read its
-// links and results and found nothing. Then the person links its merged pull request #44 on the
-// issue, and Dispatch's event of the edit reaches the daemon. The read's next try reads the links
-// from Dispatch once more, replays no results read, and reads the new candidate from GitHub's
-// stand-in, which answers it merged from the child's branch. Its merge starts the child's next
-// change, carrying the person's request, with the merge's snapshot saved and its gate kept.
 func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatch(t)
@@ -197,15 +174,6 @@ func TestALinkEndsTheWaitOfAClearedMergedChild(t *testing.T) {
 
 const mnwHolder = "ACME-9"
 
-// A closed root whose record holds only a retained pull request row, #7 on the repository's old
-// name, which the record names closed. GitHub's stand-in answers #7 merged. The rename pass writes
-// the new name over the old one and deletes that row, because another closed root's row holds #7
-// under the new name: the rename collides on the repository and the number
-// (record.RenameIssueRepository), and the deletion keeps the row's clock under the new name, and
-// the root's class stays PARTIAL. No snapshot, production check, link or Dispatch result names it.
-// A person's todo queues the merge read, whose one candidate is the kept clock. The GitHub read
-// finds the merge, which starts one next change of the root, carrying the person's request, with
-// its gate kept and the merge's snapshot saved under the new name.
 func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	t.Parallel()
 	const from = "acme/gizmos"
@@ -277,13 +245,6 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 	}
 }
 
-// A merged root closed and lingered, and its linger's close reserved the tree's cleanup and
-// retired the architect, but the runtime's release of the tree failed, so the cleanup stands
-// reserved and unconfirmed. A person's todo starts the root's next change, which waits at admitted
-// as a queued root: no slot, no launch, and the reservation stands, since nothing cancels it. The
-// release then succeeds, the close confirms the cleanup, and still nothing launches in that epoch.
-// The next admission pass promotes the root: the tree's next epoch opens, and the architect's start
-// launches it bound to that epoch.
 func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	t.Parallel()
 	github := newNextBranchGitHub(t, map[string]string{"main": nextBaseHead, claim.IssueBranch(mnwRoot): nextMergedHead}, nil)

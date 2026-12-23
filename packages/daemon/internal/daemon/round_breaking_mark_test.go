@@ -87,11 +87,6 @@ func TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod(t *testing.T) {
 	}
 }
 
-// The Legion reviewer's point 8: an earlier round kept the pod, and the change is still in the
-// working copy. Since dispatch://INFRA-4754 that round is the one the project's controller asked
-// for, the one round that does not break the pod. The account then drifts. The keep holds no round
-// over that drift: the round opens, asks, and replaces the pod after its read, and the architect is
-// told what the replacement took.
 func TestAKeptPodGetsARoundOverADriftThatBreaksIt(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -103,13 +98,6 @@ func TestAKeptPodGetsARoundOverADriftThatBreaksIt(t *testing.T) {
 	rig.wantReplacedAndTold("of the kept pod once its account drifted")
 }
 
-// Spec v23 (the spec's architect, R7): a round keeps the reasons it recorded at its open, so a
-// round open when the account drifts is still a round over the reasons it was opened for. The
-// project's controller asks for a round, which does not break the pod, and the sweep asks its
-// roles; the account then drifts, and the roles answer. That round's read finds the change in the
-// working copy and keeps the pod. The keep holds back no round over the account's drift: the next
-// sweep reads that drift, opens a round over it, and that round replaces the pod after its read
-// and tells the architect what it took.
 func TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}

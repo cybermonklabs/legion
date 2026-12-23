@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Loading the writer suppresses only the open lines of its own project.
 func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -54,7 +53,6 @@ func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 	}
 }
 
-// A case that stays open through a daemon restart writes no second line.
 func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

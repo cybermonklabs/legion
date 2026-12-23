@@ -256,11 +256,6 @@ func (r *bootClaimRig) drain() {
 	r.t.Fatalf("claim release rows left after eight drains = %v, want every row ended", r.queued())
 }
 
-// TestBootReleasesParkedClaims is the boot's claim release pass (workflowRuntime's
-// releaseParkedClaims) over the real store: which of a Dispatch listing's claims it queues a
-// release row for, what each of those rows then does to the board, that a boot run again while a
-// row still waits on its holder queues a second one, and that the repository recovery starts no
-// pass at all.
 func TestBootReleasesParkedClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("one boot over the board", testBootQueuesTheParkedClaims)

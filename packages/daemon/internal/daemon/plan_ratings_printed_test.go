@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The parse of what `dispatch plans --project <PROJECT>` prints, and the check of the read
-// script's PASS line, which the live proof's driver (plan_ratings_live_test.go) judges the real
-// command's output with.
 package daemon
 
 import (
@@ -34,7 +31,6 @@ type planLine struct {
 
 type setModelCounts struct{ on, off, unknown string }
 
-// String is the counts as `dispatch plans` prints them.
 func (c setModelCounts) String() string {
 	return fmt.Sprintf("on set model %s off %s unknown %s", c.on, c.off, c.unknown)
 }

@@ -62,31 +62,6 @@ func (r *replayRow) serializeEnds(recorder string) {
 	}
 }
 
-// c-unrecorded-replay's serialization test, through startDaemon. A dequeue of a pull request the
-// daemon does not record, newer than the recording, is held after its read finds the pull request
-// unrecorded and before it writes its kept fact (it then holds the pull request's identity lock);
-// a path that records the pull request then runs, once for each recorder: the read of a linked
-// pull request and the read of a task's branches through the live outbox, the handoff route's
-// opened (intake.OpenedRead, an implementer's completion through the API), the opened, and the two
-// boot recorders, the start read (readIssuesAtStart) and the boot's read of links
-// (DaemonBooted.Links), each on a boot of its own. One more run names the dequeue's repository by
-// the other name of a configured rename pair, in another letter case than the recorder's; one
-// more holds the recorder after it took its keys, and the dequeue's read waits on it. The facts of
-// each run take no project barrier and no fact gate (testpg.TransactUnserialized), so only
-// serialization on the pull request's identity can put the two in series. The test waits for the
-// recorder's backend to queue or for the recording to commit before releasing the dequeue. The
-// recorder must apply the dequeue, leaving nothing kept.
-//
-// The consumer hands out one message at a time at this head (C4 runs messages of different trees
-// at once), so the opened from the stream cannot be in flight beside the held dequeue the stream
-// delivers. That run applies the opened through the daemon's own apply (overrides.supervising, the
-// workflow's handlers over its pool), at the stream position the stream stands at then, as the
-// consumer would deliver it.
-//
-// Control: take legion_take_pull_request_keys out of ApplyFact, and each recorder commits while the
-// dequeue is held; the dequeue then keeps its fact after the recording, no path applies it, and
-// the run ends with a kept fact left. Key the lock on the repository as the fact spells it, and
-// the run renamed fails the same way.
 func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("paths", func(t *testing.T) {

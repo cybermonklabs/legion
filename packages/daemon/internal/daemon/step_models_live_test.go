@@ -1,23 +1,5 @@
 //go:build e2e
 
-// This file drives the whole chain of a step record's models through the real shim and the real
-// daemon on both harnesses. It also holds the reads of a stand-in's own stream that the chain
-// counts by.
-//
-// What a reader of a stand-in's stream must hold: one response is one id. A step's record counts
-// one call for each response its agent made. So two responses that carry one id count as one call,
-// whatever the harness did.
-//
-// TestStepModelsLive is the chain. Everything is real but the model endpoints: the whole daemon,
-// and the Dispatch this checkout builds, read with the real `dispatch` CLI. Each pane is the real
-// `legion worker-shim` around a real harness. Each implementer is the pinned Oh My Pi with this
-// checkout's two plugins. Each tester is the pinned Claude Code behind `legion claude-bridge` with
-// this checkout's claude-envoy build. Each architect is the test's own session on the worker
-// stream. Its grant gives each issue its plan and stops task a, and no check reads its record. Each
-// pane talks to a stand-in of the test's own, which waits three seconds before every answer. The
-// stand-in keeps a list of each response it served, the oracle the record's counts are held to. The
-// comparator then judges the records against the transcripts. The run also captures what a real
-// Claude Code session writes when the model that answers is not the one it asked for.
 package daemon
 
 import (
@@ -544,11 +526,6 @@ type stepModelsLive struct {
 	failedAt                                        string
 }
 
-// TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
-// captures what a real Claude Code session writes. It prints each check between its `== name` and
-// `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
-// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
@@ -749,6 +726,9 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 
 func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy")
+	}
 	out := filepath.Join(work, "claude-envoy")
 	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
 	build.Dir = root

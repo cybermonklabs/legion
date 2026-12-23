@@ -34,20 +34,6 @@ func (s stoppedRecord) ProjectReleaseStopSet(context.Context, string) ([]store.P
 	return s.stop, nil
 }
 
-// A project release's line of each claim it stopped says that the next boot starts it only where
-// that boot does (writeClaims, outbox.bootLeaves, workflow's startReleaseStopped). Of an issue in
-// the workflow that is a claim of a tree that runs (record.RunningRoots): here the implementer of
-// a root whose tree the workflow opened. A claim of a tree that does not run is stopped as well,
-// and its line says that the next boot does not start it, so the command prints no `(the next boot
-// starts it)` for it: here the implementer of a root that waits in the line, re-admitted inside
-// its linger while its tree's lifecycle still stands open, which its promotion starts; of a member
-// of a root that lingers, which its re-admission starts; and of a member of a root the daemon
-// keeps no record of. Of an issue that has left the workflow it is only a claim that issue still
-// runs (workflow.OutOfWorkflowStartOf): here the agent of a closed child's open retro after its
-// close, which the boot starts again on that retro. Another closed child's implementer, whose
-// close owed no retro, is stopped as well, and its line says that the next boot does not start
-// it: the boot leaves it to that close. The dry run reads the same rule for the claims a release
-// would stop, and says the same of each.
 func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -131,15 +117,6 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	})
 }
 
-// A project release while a retro after a close is open stops that retro's agent, and the next
-// boot starts it again for its report. The agent was
-// sent the retro's task, and the release stopped it before a turn took the task. The next process
-// builds the claim from the store, stopped `project_release`, and its boot writes the claim's one
-// start: the retro's, naming its run and carrying no task (workflow's startReleaseStopped). The
-// outbox's start resumes the claim in the session it kept, the resumed process is sent the retro's
-// task the claim kept, and the report its turn makes is taken as that retro's, rated. A retro that
-// ended before the boot leaves the closed issue nothing to run: the boot starts nothing of it, and
-// the agent stays stopped.
 func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -254,14 +231,6 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 	}
 }
 
-// The boot's start of a closed tree root's architect that the project release stopped while its
-// tree takes a retro's wake (workflow's startStoppedRetroWake) is of that wake's kind, a role
-// message, though no message raised it: it is marked ruleResume and carries no task. The outbox's
-// run of it resumes the architect and marks the claim for no message, in the store or in its
-// machine, so the resume takes no place in the pacing's message queue
-// and is never read as late for a message. The same row without the ruleResume mark, a wake a
-// message raised, marks the claim at the row's time. Negative control: the executor marking every
-// start of a message's kind marks the claim for the boot's start too.
 func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

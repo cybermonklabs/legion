@@ -16,8 +16,6 @@ func (r *bootRig) wantHeldForFailures(i int) {
 	}
 }
 
-// Two unfinished launches, the one owed longer held for its failed launches: the other takes the
-// fresh pacer's first turn and launches at once.
 func TestABootGivesNoPlaceToAnUnfinishedLaunchHeldForItsFailedLaunches(t *testing.T) {
 	t.Parallel()
 	r := newBootRigEdited(t, 2, &outboxClaimStore{}, func(claims []supervise.Claim) {
@@ -34,9 +32,6 @@ func TestABootGivesNoPlaceToAnUnfinishedLaunchHeldForItsFailedLaunches(t *testin
 	r.wantNextTurn(1)
 }
 
-// A recorded death whose replay's charge fills the hour of its failed launches, beside an
-// unfinished launch: the death would take the first queue's place, ahead of the unfinished launch,
-// and is given none, so the unfinished launch takes the first turn and launches at once.
 func TestABootGivesNoPlaceToARecordedDeathWhoseChargeFillsTheHour(t *testing.T) {
 	t.Parallel()
 	death := recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second))

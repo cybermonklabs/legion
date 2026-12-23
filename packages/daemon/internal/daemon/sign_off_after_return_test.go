@@ -1,8 +1,3 @@
-// An owner's second sign-off after a return at the same head moves the issue into merging, through
-// the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go). A tester step before acceptance:owner makes each sign-off read the
-// task's ancestry through the outbox (readTaskAttestations). An owner's acceptance raises no entry,
-// so only the run of the acceptance tells the second sign-off's read from the first.
 package daemon
 
 import (
@@ -16,16 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging walks the plan
-// `implementer tester acceptance:owner` to its first sign-off, whose ancestry read covers the
-// task's head and moves the issue into merging. The retro beside the merge rates the plan, and the
-// merger sends the work back to implementing. The implementer completes again at the same head and
-// the tester passes again, which leaves the task's head uncovered, so the owner's second sign-off
-// reads the ancestry again: a later run of the acceptance, at the same attempt, entry, head and
-// inputs as the first. That sign-off must move the issue into merging again and start the merger.
-// A read whose fact key leaves out the run repeats the first read's key, its fact is dropped as a
-// duplicate, and the issue stays in accepting: the second sign-off then fails at its wait to leave
-// accepting.
 func TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})

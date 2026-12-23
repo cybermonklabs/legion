@@ -27,19 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// k1: a pause holds every start of the project but the controller's, and stops every role it
-// holds the right way. Project P has role A of issue X in a turn whose session reports background
-// work, role B of X idle, role C of Y and role F of U released (F's backstop due twenty minutes
-// after the pause), role D of W in a turn a provider will refuse, role E of V whose relaunch the
-// wake pacing has parked, the controller, and, once the pause stands, issue Z admissible in the
-// admission line; the same database holds a queued row of project Q. The test pauses P, then
-// delivers a listener wake for B, a CI settlement for C, a notice for A, a handoff of A that moves
-// X to implementing and a task for the controller, ends A's turn and D's turn, and advances the
-// clock thirty minutes.
-//
-// The negative control is the pause's check taken out of the admission pass
-// (admit.operation.promoteHolds): Z is then admitted while P is paused, and the test fails at that
-// admission.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -255,19 +242,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 }
 
-// k2: a resume releases the held work at the wake pacing, eight a minute in bursts of one. The
-// project has 101 roles, each the worker of its own issue's open phase. While it is paused, roles
-// 1 to 90 are each given one held wake (a listener's report of a message to the role), roles 1 to
-// 3 a held notice as well and role 91 a held notice only (a hook's prompt, as k1's), role 92 stops
-// with a task it did not finish (its phase's task, which no shim's hello let it read), role 93
-// had a relaunch the pacing parked when the pause began, and roles 94 to 101 are given nothing;
-// issue 102 is queued in the admission line. The test resumes, and moves the clock through each
-// launch's turn and on to twenty minutes after the resume.
-//
-// Two negative controls: the resume's launches made exempt from the pacing (supervise's
-// reserveWake), where every held launch runs in the same second and the test fails at the second
-// launch; and no let-out moment stamped (projectPause.wakeLetOut), where the test fails at a stuck
-// warning before the last launch.
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	t.Parallel()
 	const (
@@ -556,16 +530,6 @@ func (r *pauseDaemonRig) sameStrandedAsTheState(state api.State) {
 	}
 }
 
-// k3: a pause holds across a restart. The project has role G in a turn, role H with one held start
-// row (a listener's wake taken while the project is paused), the worker S of an open phase that
-// the pause stopped with nothing held for it, role T that stopped with a task it did not finish
-// (the phase's task the boot handed it, which no shim's hello has let it read yet), and role R
-// whose relaunch the pacing had parked at the pause. The test pauses, stops the daemon and boots
-// it again on the same store, ends G's turn, and resumes.
-//
-// The negative control is the pause's stops made as the daemon's own suspension (SuspendedByDaemon),
-// which the boot resumes by rule: after the restart a start row is queued for S, and the test
-// fails there.
 func TestPauseHoldsAcrossRestart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -664,16 +628,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	}
 }
 
-// k4: a pause keeps the pods whose roles it stopped. Pod 1 holds an idle worker of an open phase
-// with unpushed work; pod 2 an idle worker of an open phase and an open update round; pod 3 an
-// idle worker of an open phase and an architect in a turn that ends after the worker has
-// stopped; pod 4 only an idle architect; pod 5's issue is closed while the project is paused; and
-// pod 6, beyond the check's five (plan task t10), holds an idle worker of an open phase, an
-// architect still in a turn and an open update round, so that the replacement's wait for the
-// pause's hold (decision 12) is the only thing that keeps it past the round's bound. The test
-// pauses, advances the clock past the idle period and past the rounds' bound, resumes,
-// and releases the unused clean pods while keeping unpushed work and open rounds.
-// A later wake still uses the kept disk and session of pod 1.
 func TestPauseKeepsThePods(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })

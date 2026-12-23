@@ -13,20 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The other half of the backfill, and the one the release ships against: a root whose first spec
-// is with a person. Before this release such a root stands in awaiting_person, and may be held
-// from it, which is neither admitted nor done — and its tree is its own key, so a member test
-// that reads every row whose tree is this gate's issue reads the root itself and marks the gate
-// as having opened, though no version was ever approved.
-//
-// What that costs: record.AtWork is false for a root whose gate has ever opened, so the boot's
-// catch-up passes over it and no hand-back of its architect can start a wait on a person for it
-// (record.CanWaitOnPerson) — the architect rewrites the spec with nobody recorded as waiting on
-// the person, and the waiting line reads the root's own first phase as the next thing to start.
-// On a deployment that is every root waiting on its first approval at the deploy.
-//
-// So the member test leaves the root's own row out, and only a member below it says the gate
-// opened.
 func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,8 +49,6 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 	}
 }
 
-// A member below the root in a phase the workflow reaches only after the gate opened still says
-// the gate opened: the clause the fix narrows keeps the case it exists for.
 func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

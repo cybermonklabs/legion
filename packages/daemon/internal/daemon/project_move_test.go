@@ -403,35 +403,7 @@ func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
 	}
 }
 
-// TestAProjectMovesToAnotherClusterAndBack is the move of a project's pods to another cluster with
-// `legion project release` and a restart, and back, on one database, each case a pod of its own
-// (projectMove). Each step is a named subtest, in the
-// order the move happens, and each later step reads what the earlier ones left, so a failed step
-// stops the run.
-//
-// The controls a tester makes of scratch copies of the release, each of which must fail this test:
-//   - a release that deletes each pod with unpushed work as soon as its ask is sent fails on the
-//     pod whose role pushes and answers, because the issue's branch on the remote then lacks that
-//     commit (checkMove);
-//   - a release that sends no ask fails on the same pod.
-//
-// A boot that gives the claim behind its phase entry two starts fails on that claim's starts
-// (checkStarts). The third control, the hand deletion with no release, is the last step of this
-// test, and it expects the charge it must see.
-//
-// Three more controls fail the first release's step:
-//   - a release that leaves the claims of a pod it leaves in their update round fails on the
-//     operator's pod's claim, read before the restart (checkLeft);
-//   - an outbox that waits for a claim the release stopped only until the boot has started it,
-//     and not until its session holds its role again, fails on the role message, which it then
-//     publishes while no session holds the role, so that it ends undelivered and is lost
-//     (checkRoleMessage);
-//   - a machine that holds the release's suspension of a claim whose launch that suspension cut
-//     short, where it suspends the claim at once, fails on the pod no role process started in
-//     and on the pod whose role starts again, each of which the release then leaves
-//     (checkCutShort).
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newProjectMove).
 	began := time.Now()
 	m := newProjectMove(t)
 	r := m.rig
@@ -778,17 +750,6 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	}
 }
 
-// TestAProjectMovesBackToTheFirstCluster is the move back to the cluster a project left: a daemon
-// whose runtime is aimed at the stand-in for the second cluster, with issue pods there and the
-// controller's pod, runs `legion project release --operator-token-file <file> --json` and keeps the
-// claims it prints; it is stopped, and booted again on the same database and state directory aimed
-// at the stand-in for the first cluster. The release exits 0 and leaves no Sandbox of the project
-// in the second cluster, and each printed claim starts in the first at the boot, on the session the
-// release printed, with no death and no launch failure.
-//
-// Its two controls are a tester's scratch copies, each of which must fail it: a copy that restarts
-// the daemon still aimed at the second cluster, where a claim then starts in the cluster the
-// release emptied; and a copy of the boot that starts a stopped claim on a new session.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{

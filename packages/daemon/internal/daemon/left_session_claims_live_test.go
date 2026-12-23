@@ -1,45 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3144's check c-live-proof: the daemon releases the
-// Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of
-// its tree's session, and a release that leaves a claim on purpose says why in the issue's record.
-// scripts/e2e/left-session-claims.sh builds this driver with `-tags e2e` and owns the nats-server it
-// runs against, which it names in LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
-//
-// Nothing of the release path is stood in for. The rig is the person-handover proofs'
-// (person_handover_scratch_dispatch_test.go), as register_gate_basis_live_test.go runs it: the real
-// Dispatch server this checkout builds, on a database of its own, publishing its events on that
-// broker, and the whole daemon (run, through startDaemonLogging) with dispatch_url at it, reading
-// those events. Dispatch judges a session's claim by that session's record in the Envoy registry,
-// which it reads from the listener by id, and it refuses to judge one whose listener does not
-// answer (packages/envoy/internal/dispatch/api/issue_claim.go, fetchHolderLiveness and
-// claimBlockedBy). So the run also starts the Envoy listener this checkout builds, on the same
-// broker (startSessionsListener), and starts Dispatch with ENVOY_URL at it.
-//
-// A session comes up as a pane's plugins bring it up: registered with the daemon (POST
-// /legion/v1/claims/register) and then with the listener (POST /v1/interests/subscribe, asking for
-// its own consumer, as pi-envoy registers). Its process ends with that registration: DELETE
-// /v1/sessions/<id>, which a plugin sends at its stop and the daemon's clean stop sends for a role
-// whose process it found gone, after which the listener answers the session 404, and Dispatch reads
-// it gone. Each claim a session makes is the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
-// under bun) run as that session; a person's claim and each move are Dispatch's own routes under the
-// trusted identity header; the controller's fresh_session is the daemon's own route under a
-// controller grant. Every assertion is a read of Dispatch's events and issue, of what the CLI
-// printed, of the listener's registry, or of the daemon's state, record route and operator claims.
-//
-// What is stood in for lies outside the release: GitHub (blockersGitHub), the Apps' tokens, and the
-// runtime: the package's fake runtime launches every claim, and no agent runs. The daemon's own
-// Envoy address is the rig's default, not this run's listener, so its notices and its clean stops
-// are no part of what Dispatch reads here.
-//
-// Each step runs as a subtest of its own (step), so a step that fails ends there and the next step
-// still runs, and a failure names the assertion it failed at (fails): the script's negative
-// control runs this driver over the commit the change starts from and reads each step's own
-// failure. So the driver names no Go symbol that commit lacks: it reads `claimLeft` from the record
-// route as plain JSON, as a role's read_record hands it on, and the contract it states below the
-// claim-left entry is the number the build it runs in gives that entry, read at run time
-// (api.NumberedEntries). Over that commit the driver builds and runs, and its steps fail where the
-// change is missing.
 package daemon
 
 import (
@@ -85,9 +45,6 @@ type leftSessionClaimsLive struct {
 	failedAt          string
 }
 
-// TestLeftSessionClaimsLive drives the proof's steps against one booted daemon, one Dispatch and
-// one listener.
-//
 //nolint:paralleltest // a live proof whose daemon, scratch Dispatch and listener run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log and listener.log beside it, which a proof beside it would share.
 func TestLeftSessionClaimsLive(t *testing.T) {
 	r := newLeftSessionClaimsLive(t)

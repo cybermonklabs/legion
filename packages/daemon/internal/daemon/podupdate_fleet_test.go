@@ -499,16 +499,6 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 	}
 }
 
-// One template change drifts every pod of the fleet at once, and each issue's pod is still its own
-// round: the pod of the issue whose workers have answered is replaced, and no other. The claims of
-// the issue that has not finished answering keep their round, their pod and their processes, and
-// their pod is replaced only once the last of them answers.
-//
-// The round refuses no completion while it waits, either: a worker tasked with the steps of its
-// update message (supervise.UpdateTask) completes its phase through the daemon's own route, the
-// issue moves on, and the round it is in stays open — the worker does those steps, answers and
-// is replaced after, which is what the round is for. And nothing of any of it moves a root out
-// of the workflow: no root waits on a person, none is parked, and no architect is suspended.
 func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
@@ -600,11 +590,6 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 }
 
-// The round serves a worker on the plugin contract it registered with, whatever this daemon's own
-// is: the whole point of the round is that the process pushes its work before it is replaced, and
-// it cannot push without the daemon it already speaks to (api's staleClaim). With no round open
-// the same claim is refused the stale-caller 409 — the negative control — and the round is what
-// turns that refusal into the 200 a completion needs.
 func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
@@ -648,11 +633,6 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
 }
 
-// An update round's asks are no tasks: the sweep publishes each to its role's own Envoy topic
-// (askRound, record.UpdateAsk), so it queues nothing on a claim and prompts no process, whoever is
-// in a turn. So with the implementer in the turn of its own phase task, the architect and the
-// planner record the round and are sent nothing, the implementer keeps its own phase task, and the
-// end of the implementer's turn queues nothing for the round either.
 func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,

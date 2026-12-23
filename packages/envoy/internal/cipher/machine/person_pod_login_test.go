@@ -1,9 +1,3 @@
-// person_pod_login_test.go drives TokenLogin for an account that BROKER_POD_OPERATORS maps to a
-// person. A token of that account bound to a pod logs in with the person as the credential's
-// operator, so the credential is a person's pod login (enroll.Service.PersonPodLogin). Every other token
-// login has no operator: a token bound to no pod, an account that the setting does not map, and a
-// daemon account that BROKER_EXCHANGE_ACCOUNTS maps to a person. The setting is read at each
-// login, so the next login of the same pod writes the operator that the setting gives then.
 package machine
 
 import (
@@ -19,23 +13,14 @@ import (
 )
 
 const (
-	// adaPerson is the person that BROKER_POD_OPERATORS maps adaPodAccount to. gracePerson is
-	// another person.
-	adaPerson   = "ada@example.com"
-	gracePerson = "grace@example.com"
-	// adaPodAccount is the account that ada's pods run as. adaLoginService is the login service
-	// that BROKER_SERVICE_LOGINS gives that account. adaPodUID is one pod of that account.
+	adaPerson       = "ada@example.com"
+	gracePerson     = "grace@example.com"
 	adaPodAccount   = "system:serviceaccount:people:ada"
 	adaLoginService = "person-ada"
 	adaPodUID       = "pod-uid-ada-one"
-	// daemonPodUID is one pod of daemonTokenAccount.
-	daemonPodUID = "pod-uid-daemon-one"
+	daemonPodUID    = "pod-uid-daemon-one"
 )
 
-// newPersonPodFixture is newFixture with the settings of a deployment that maps one account to a
-// person. BROKER_SERVICE_LOGINS gives adaPodAccount Ada's own login service and
-// daemonTokenAccount legion-daemon.
-// BROKER_POD_OPERATORS maps adaPodAccount to ada, and no other account.
 func newPersonPodFixture(t *testing.T) *Service {
 	t.Helper()
 	svc := newFixture(t)
@@ -47,11 +32,6 @@ func newPersonPodFixture(t *testing.T) *Service {
 	return svc
 }
 
-// personPodTokenLogin logs account in as POST /v1/launcher-credentials/token does. svc's verifier
-// answers a token of account bound to podUID ("" for a token bound to no pod), VerifyServiceToken
-// maps that token, and TokenLogin issues the credential under a fresh key, from a request object
-// that names service. It answers VerifyServiceToken's answer and the credential as
-// enroll.Service.Create reads it, by the id and the key of this login.
 func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service string) (ServiceAccount, enroll.Credential) {
 	t.Helper()
 	ctx := context.Background()
@@ -87,9 +67,6 @@ func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service st
 	return verified, cred
 }
 
-// wantOperator fails t unless cred, the credential of what, carries the operator want. want ""
-// is no operator, which is a null operator column. A credential that carries a person must also
-// be a person's pod login (enroll.Service.PersonPodLogin).
 func wantOperator(t *testing.T, what string, cred enroll.Credential, want string) {
 	t.Helper()
 	if want == "" {
@@ -106,9 +83,6 @@ func wantOperator(t *testing.T, what string, cred enroll.Credential, want string
 	}
 }
 
-// TestPersonPodTokenLoginWritesThePersonAsOperator pins that a token of a mapped account bound to
-// a pod logs in with the person as the credential's operator. The credential names the account
-// and that pod, and it is a person's pod login (enroll.Service.PersonPodLogin).
 func TestPersonPodTokenLoginWritesThePersonAsOperator(t *testing.T) {
 	svc := newPersonPodFixture(t)
 	account, cred := personPodTokenLogin(t, svc, adaPodAccount, adaPodUID, adaLoginService)
@@ -121,10 +95,6 @@ func TestPersonPodTokenLoginWritesThePersonAsOperator(t *testing.T) {
 	wantOperator(t, "a pod-bound token of "+adaPodAccount, cred, adaPerson)
 }
 
-// TestPersonPodTokenBoundToNoPodLogsInWithNoOperator pins that a token of a mapped account bound
-// to no pod, such as one `kubectl create token` mints, logs in with no operator. The test first
-// asserts that VerifyServiceToken still names the person, so it is TokenLogin that writes no
-// operator.
 func TestPersonPodTokenBoundToNoPodLogsInWithNoOperator(t *testing.T) {
 	svc := newPersonPodFixture(t)
 	account, cred := personPodTokenLogin(t, svc, adaPodAccount, "", adaLoginService)
@@ -137,9 +107,6 @@ func TestPersonPodTokenBoundToNoPodLogsInWithNoOperator(t *testing.T) {
 	wantOperator(t, "a token of "+adaPodAccount+" bound to no pod", cred, "")
 }
 
-// TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator pins that a pod-bound token of an account
-// that BROKER_POD_OPERATORS does not map logs in with no operator: with the setting unset, and
-// with the setting mapping another account.
 func TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -160,12 +127,6 @@ func TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator(t *testing.T) {
 	}
 }
 
-// TestPersonPodLoginReadsTheSettingAtEachLogin pins that each login of the same pod writes the
-// operator that BROKER_POD_OPERATORS gives at that login. The first login writes ada. The test
-// then changes the setting, as a broker restart with an edited setting does. After the setting
-// drops the account, the next login of the pod writes no operator. After the setting moves the
-// account to grace, the next login writes grace. Each later login moves the first login's
-// credential, so the id stays the same, and the subject holds one live credential.
 func TestPersonPodLoginReadsTheSettingAtEachLogin(t *testing.T) {
 	for _, c := range []struct {
 		name   string

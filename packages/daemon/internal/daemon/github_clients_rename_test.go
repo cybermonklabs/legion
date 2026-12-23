@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The three GitHub clients a tree recorded before its repository's transfer reaches that no other
-// rename test drives: the required-checks pass's read of a recorded pull request
-// (required_checks.go's implementClient), the review App's read of a review author's permission
-// (review_permission.go's reviewAppClient) and the read a record's repository and default branch
-// are filled from (defaultbranch.go's fetch). Each is one of the places the issue's first
-// requirement names, and each takes a repository a record names — sjawhar/legion, the name the
-// record keeps until the one-time rename pass writes the pair's `to` over it — into a GitHub call
-// and a token mint.
-//
-// Each is driven in both owner-set states, since the two differ in nothing a GitHub call should
-// see: state B serves one more repository of the owner the transfer moved the repository away
-// from, which is what production did on 2026-11-06 when it began to serve sjawhar/oh-my-pi as
-// well, and under the owner rule this replaced that one addition switched the pair
-// off and addressed every call at sjawhar. What each case records is the repository path of the
-// request and the owner the token was minted for; none of these three calls carries a `head=`.
 func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")

@@ -1,28 +1,3 @@
-// The booted-daemon proof of P0 starts and of changes to the P0 bound while the daemon runs.
-// A P0 issue starts at the next admission pass even while the regular cap is full, within one
-// rest and one pass of its event. The bound legion.yaml gives decides the first admission pass.
-// A change by the operator or the controller, to a number, to none or back to legion.yaml's
-// bound, decides its own fact's pass, with no restart.
-//
-// It boots the whole daemon through this package's own whole-daemon harness (startDaemonLogging,
-// which calls run as `legion start` does) on a real Postgres and JetStream, from the configuration
-// legion.yaml loads into with an admission cap of 1 and a P0 bound of 1, over liveProof's Dispatch
-// stand-in (liveDispatch), with no agent: every claim is launched by the package's fake runtime.
-// Nothing is seeded. Each root reaches the daemon as Dispatch's own issue.updated event of a person
-// handing it to Legion, in the shape a Dispatch that resolves priorities writes, as the hand-written
-// files of internal/intake/testdata/dispatch-resolved are: `resolved_priority` and `priority_from`
-// beside `priority`, and `changed`. The daemon applies the stand-in's read of the row of a root it does
-// not record yet in place of the event (prepareIssue), so the stand-in answers the same three keys
-// for it. Each change of the bound goes through the daemon's own routes: the operator's, which
-// `legion project set-p0-bound` and `clear-p0-bound` call under the operator's bearer, and the
-// controller's, which the `legion` tool calls under a controller grant. Every step is judged by what
-// GET /legion/v1/state answers and by the daemon's own log, never by the store, and the daemon is
-// never restarted.
-//
-// Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
-// `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// the daemon's Bazel targets run this package under the race detector (daemon_test and
-// daemon_group1_test to daemon_group5_test), in the test legs of .github/workflows/ci.yaml.
 package daemon
 
 import (
@@ -69,16 +44,6 @@ type p0StartLive struct {
 	controllerSession, controllerSecret                        string
 }
 
-// TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive drives the steps of the proof against one
-// booted daemon, in the order each step's state follows from the last: an ordinary root fills the
-// cap of 1; an explicit P0 root starts beside it at the next admission pass, within one rest and
-// one pass of its event; an inherited P0 root waits first in the line at legion.yaml's bound of 1
-// from its first admission pass; the operator's route
-// sets 2, which starts it at the change's pass, sets none, which starts a third P0 root held at 2,
-// and clears, which returns to the configured 1, holds a fourth and stops none; and the
-// controller's route makes the same three changes, each deciding the next pass. Every change is
-// also read back from `admission.p0Bound`: the bound in force, the configured one, and who set the
-// live value, when and why (p0BoundReads).
 func TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive(t *testing.T) {
 	t.Parallel()
 	r := newP0StartLive(t)

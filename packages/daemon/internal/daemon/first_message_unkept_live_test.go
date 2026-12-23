@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAnUnkeptFirstMessageDoesNotStartARole tests the listener's real pre-storage report.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-unkept.sh", "Unkept first-message proof", nil)

@@ -100,9 +100,6 @@ func (u undecidingReview) review(t *testing.T, pool *pgxpool.Pool, id int64, hea
 	return review
 }
 
-// Only a review that decides the round in reviewing moves the commit: a comment decides nothing, a
-// review refused for the head its record names decides nothing, and a review of an issue outside
-// reviewing decides no round.
 func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range reviewsThatDecideNothing(headOne) {
@@ -125,12 +122,6 @@ func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 	}
 }
 
-// A review that decides nothing leaves the commit an earlier deciding review recorded where it
-// stands, as it leaves an empty one empty (TestAReviewThatDecidesNothingRecordsNoCommit): each case
-// starts in round 2, after the reviewer's request for changes of round 1 recorded headOne and the
-// implementer's push moved the pull request to headTwo, and the review it applies names a head
-// other than headOne. A path that cleared the commit would read none, and one that moved it would
-// read the head that review names.
 func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range reviewsThatDecideNothing(headTwo) {
@@ -164,9 +155,6 @@ func TestAReviewThatDecidesNothingKeepsTheCommitAnEarlierReviewRecorded(t *testi
 	}
 }
 
-// A person's review decides a round as it always has, on the commit_id its webhook carried, and
-// the round's decision is the person's. The commit the reviewer's next round is told is still the
-// one the reviewer's newest recorded review read: the reviewer never read the person's.
 func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -299,13 +287,6 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 	return starts[0]
 }
 
-// A later review round is told the commit the review before it read (v-review-range): the
-// reviewer's own deciding review in round 1, which names round 1's entry, recorded the commit it
-// read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
-// its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
-// first round of a generation has no earlier review, and its task names no commit; nor does a task
-// of any other of Legion's roles (a review step of a role of the issue's plan or of the plan names
-// its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := reviewRoundOne(t)
@@ -341,12 +322,6 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	}
 }
 
-// The commit a later round names is the one the reviewer's own NEWEST deciding review read, not
-// its first (record.PhaseRow.ReviewedHead, "the commit that the reviewer's own newest deciding
-// review read"): round 1 requests changes at headOne; the implementer's push moves the pull
-// request to headTwo; round 2 names headOne and requests changes at headTwo; round 3 names headTwo
-// and not headOne. A review that kept only the first commit it saw would hand round 3 a range
-// that reads round 2's work again.
 func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
@@ -380,11 +355,6 @@ func TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview(t *testing.
 	}
 }
 
-// The commit a later round names is the head the reviewer's own review names in its Legion footer,
-// never GitHub's commit_id for that review (reviewHead): GitHub moves a review's commit_id onto each
-// later head of the pull request, so round 1's request for changes here reads headOne by its footer
-// while its commit_id already names headTwo. A commit taken from the commit_id would hand round 2 a
-// range from a head the reviewer never read.
 func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
@@ -403,13 +373,6 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 }
 
 // If this test fails because it is brittle, delete it.
-// Every way back into reviewing that keeps the generation tells the reviewer the commit its last
-// deciding review read: a transition's start whichever move came before it (enter stores that
-// task, so a claim behind its entry is sent the same text), the retry of a held phase, each start
-// of a worker level with its entry that builds the phase's resume task — a ready worker's
-// catch-up, the boot's resume, the silence repair, and the owed entry of a row that names no
-// task — and the promotion a carried hand-over makes, which keeps its rows (admit's readmit
-// returns before the clear for an orphan) and so keeps the commit.
 func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Parallel()
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
@@ -549,10 +512,6 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// A new generation that clears its rows tells its first reviewer no commit: the re-admission of
-// the root (Engine.ClearTreeGeneration, whose promotion starts the member it finds mid-phase),
-// the rerun of a child (ReenterChild) and an adoption (moveIntoTree) each clear the reviewer's
-// row with the rest of the generation, so the review of that generation reads the whole change.
 func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-admission of the root", func(t *testing.T) {

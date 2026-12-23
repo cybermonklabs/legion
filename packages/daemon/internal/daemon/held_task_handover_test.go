@@ -31,18 +31,6 @@ const (
 	heldTaskProject = "LEGION"
 )
 
-// A root architect's start task names the decisions a person made while nobody in the root's tree
-// could hear them, and the claim's write of the delivery that task is queued as takes those rows
-// from the start row and holds them: they stand where they always stood, under the issue each was
-// decided on, and the delivery's confirmation is what tells them. Such a task waits on the claim,
-// unsent, while its root is parked, lingering or waiting for its slot (supervise's
-// Deps.RootHears), and the root's linger can hand a child of that tree to Legion meanwhile. The
-// child is a tree of its own from then on, so a hold of a claim of the tree it left counts for
-// nothing and the child's own architect names what was decided on it; the old architect's task
-// must stop naming it, or the next run of the tree the child left is told a decision it is owed
-// nothing of. The task is re-read where the machine owns it, as it is about to be sent
-// (supervise's Deps.RootTask, the daemon's rootTask), and what the record still shows in this
-// root's tree is what goes.
 func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)
@@ -99,10 +87,6 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	}
 }
 
-// A held task the hand-over leaves naming nothing is retired rather than sent: everything it
-// carried is owed to the child's architect now, the start row that queued it is recorded on the
-// claim (supervise.Claim.DeliveredRows) so no retry gives it again, and a prompt would tell this
-// architect a decision of a tree it no longer holds.
 func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)
@@ -132,23 +116,6 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 	}
 }
 
-// A held task of a root a hand-over carried in keeps its take-the-phase-up instruction when a
-// decision it named leaves it. The root stands in the phase that came with it (implementing), its
-// architect's held task is the start task of that shape, naming two decisions, and only one of
-// them is still held by the delivery: a newer decision on the other's reference replaced it, so
-// the task names it no longer and is narrowed at the send (the daemon's rootTask).
-//
-// The narrowing reads whether the root was carried from the hand-over row of its generation, as
-// the sweep does (workflow.ArchitectCarried). The mark on the issue (record.Issue.HandedOverFrom)
-// is gone by then, since the promotion that opened the root's own tree cleared it, and a
-// narrowing that read the mark would take every carried root for one past admitted under its
-// own power, whose rewrite is the decisions' text alone.
-//
-// Whether the held task carried the instruction is the entry its delivery is of, and not its
-// text (workflow.NarrowRootTask). The held task here ends in words a later release could have
-// written in place of the derivation's closing sentence, and the instruction is kept all the same.
-// The control is the same delivery of no entry, which a release before the architect held an
-// entry queued, and whose narrowing is the decisions' own text alone.
 func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,13 +186,6 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 	}
 }
 
-// A held task a release before this one queued can carry the approval it kept of that release's
-// `decisions` step, a step this release no longer has (record.DesignStep.Valid). When a decision the
-// task named leaves it, the narrowing (the daemon's rootTask) writes the task again, and that
-// rewrite names no approval: the step names a document no step of this release records, so
-// record.DesignStep.Document would call it the primary document with the decisions document's
-// version numbers. The record's own read of such a pair leaves it out the same way
-// (record.Store.UnclaimedKept), and the rewritten delivery holds no approval either.
 func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

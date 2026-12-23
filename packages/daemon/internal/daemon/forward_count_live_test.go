@@ -1,32 +1,5 @@
 //go:build e2e
 
-// The live control of the count of returns: nine issues in
-// three projects walk through real daemons to their retro and their merge, each return is the
-// role's own `request_backward_move` through the daemon's route, and the count program reads what
-// Dispatch, GitHub and the roles' transcripts then hold. scripts/e2e/forward-count-control.sh
-// builds this driver with `-tags e2e`, owns the nats-server and the PostgreSQL it runs against,
-// and judges the summaries this run's `collect` makes.
-//
-// Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
-// (startScratchDispatchOn with its events on), on a database of its own. Each project has a whole
-// daemon of its own (the daemon serves one project), booted at that Dispatch, so every step
-// record and every reason is written by the daemon's own outbox through its Dispatch client. The
-// issues walk as the package's whole-daemon rigs walk them (ownerStepsRig over stepRecordsRig):
-// each role over the worker stream and the daemon's own routes, a person's review on the broker,
-// and the architect's sign-off through its own route.
-//
-// What is stood in for lies outside the records: GitHub (doneByChecksGitHub, which Dispatch's App,
-// the daemons and the count program all read), the Apps' tokens, Envoy's listener, and the panes,
-// which the package's fake runtime launches and the driver plays. The DECOY mergers' transcripts
-// are written as files in the form the transcript store imports, and the count reads them with
-// `--transcripts dir:`.
-//
-// FORWARD_COUNT_CONTROL names one of the four controls the script runs (unread is the script's
-// own, since it changes only the readings `resolve` is given):
-//
-//	no-failure  the stand-in reports the check run unit-limits passing at ACME-2's head
-//	blocked     DECOY-2's timeline holds a removal from the merge queue after its clear answer
-//	captured    DECOY-4's transcript gains the result of a curl to the GraphQL route
 package daemon
 
 import (
@@ -83,9 +56,6 @@ type forwardCountLive struct {
 	number      int
 }
 
-// TestForwardCountControlEventsLive drives nine issues through three daemons and runs the
-// count's `collect` over what they wrote. The script judges the summaries `resolve` then makes.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestForwardCountControlEventsLive(t *testing.T) {
 	l := newForwardCountLive(t)

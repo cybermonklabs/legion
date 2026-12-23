@@ -8,15 +8,10 @@ import (
 	"time"
 )
 
-// PassInterval is how often Dispatch's reader looks for records whose read is due.
 const PassInterval = 5 * time.Second
 
-// RepositoryResolver resolves every canonical repository matching a subscription topic.
 type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error)
 
-// Reader is Dispatch's half: it reads GitHub for each record whose read is due and writes the
-// answer. Each read runs under a claim on its record (Record.Take), so two Dispatch processes never
-// read one pull request at once, and a reader that stops mid-read holds no one off past ClaimWait.
 type Reader struct {
 	Bucket      func() (Bucket, error)
 	GitHub      GitHub
@@ -25,8 +20,6 @@ type Reader struct {
 	NewResolver func() RepositoryResolver
 }
 
-// Pass reads every record whose read is due, QueryChunk pull requests of one repository to a
-// query, and answers when the next pass is due.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	now := r.now()
 	next := now.Add(PassInterval)

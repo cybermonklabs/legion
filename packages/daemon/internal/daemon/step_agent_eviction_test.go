@@ -58,12 +58,6 @@ func retiredStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store
 	return stepAgentIn(t, st, sup, token), st, token
 }
 
-// The record of a step names the session and the model of its agent where the engine writes the
-// step's end (Engine.endRun, Config.StepAgent), and a run can end after its claim retired: an
-// operator's stop retires a worker without ending its step's run. The end names the same session
-// and the same model whether the daemon still holds the retired claim's machine or has evicted it,
-// and a machine the daemon builds again from that stored claim, as a later lookup of it does, names
-// them too.
 func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	want := workflow.StepAgent{Session: "ses-fixed", Model: "second/tester-model"}
@@ -83,11 +77,6 @@ func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 
 var errEndTheFact = errors.New("end the fact")
 
-// A step's end is written in the fact's transaction after the read of its agent, so a read of an
-// evicted retired claim that fails names no agent and leaves that transaction usable: the read runs
-// under a savepoint (storedClaimIn), which a failed read rolls back. The claims table is hidden
-// inside the transaction, so the read fails there; the statement after it must still run. The
-// same read with the table in place names the claim's session and kept model, which is the control.
 func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

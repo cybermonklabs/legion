@@ -132,13 +132,6 @@ func (r *stepRecordsRig) stands(after string, want phase.Phase) {
 	}
 }
 
-// An issue with two pull requests in two repositories is done at its last merge, whichever merges
-// last and across a restart (dispatch://INFRA-5910 D2, D4). One issue walks to merging with its own
-// pull request on acme/widgets, a person links a pull request of acme/deploy to it in Dispatch, and
-// the two merge one after the other through GitHub's events, GET /legion/v1/state read after each
-// merge: the issue is in merging after the first and done after the second. The walk's project has
-// no production check, so the second merge closes it. It runs the own pull request first, the
-// linked one first, and the own first with the daemon restarted between the merges.
 func TestTwoPullRequestsInTwoRepositoriesCloseTheIssueAtTheLastMerge(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {

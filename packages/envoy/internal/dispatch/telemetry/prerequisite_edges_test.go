@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// prerequisiteEdgesMigration is the migration of the views these tests read.
 const prerequisiteEdgesMigration = "20261222075634_prerequisite_edges.up.sql"
 
-// dispatchOn adds Dispatch's event kind of issue in project (of the project where issue is empty),
-// written by actor at when, through the outbox's route, as dispatch does for project TL.
 func (f *timelineFixture) dispatchOn(project, issue, kind, when string, actor model.Actor, payload any) {
 	f.t.Helper()
 	f.event++
@@ -33,19 +30,6 @@ func (f *timelineFixture) dispatchOn(project, issue, kind, when string, actor mo
 	f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 }
 
-// The stack-only fixture, every time set by hand on 2026-12-15 so each answer below is a hand count.
-// No issue has a blocked_by link: TL-40, TL-41 and TL-42 of TL and PV-7 of PV (a project not marked
-// public) are credited pull requests 40, 41, 42 and 50 of acme/widgets, which both projects name,
-// so Dispatch appends each record below on both.
-//
-//   - The merge bot's groups, by judgement: 1 leaves #41 out behind the layer below it, #40, at
-//     10:00; 2 again at 10:30; 3 leaves nothing out at 11:00. 4 leaves #43 out behind #42 at 13:00,
-//     and 5, stamped 12:30 by a clock that runs behind, leaves nothing out. 6 leaves #44 out behind
-//     #43 at 14:00, and 7, at the same 14:00, leaves nothing out. Then two runs of clocks running
-//     further behind: 8 (16:00) and 9 (15:00) leave #45 out behind #44, and 10 (14:30) leaves
-//     nothing out; 11 (18:00), 12 (17:30) and 13 (17:00) leave #46 out behind #45, and 14 (16:30)
-//     leaves nothing out. #43 to #46 are credited to no issue, so their waits make no edge.
-//   - The merge window's stack lending at 12:00, pass 20: #42 lends its rank to #40, and #41 to #50.
 func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
@@ -91,7 +75,6 @@ func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	return f
 }
 
-// prerequisiteEdgesStore is a migrated store holding the fixture above.
 func prerequisiteEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -99,20 +82,6 @@ func prerequisiteEdgesStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// The waits of acme/widgets against a hand count, each record once though both projects hold it:
-// #41 behind #40 from 10:00 to 11:00 (the 10:30 group keeps it and changes nothing); #43 behind #42
-// from 13:00, ended by judgement 5, whose 12:30 is behind the 13:00 it ends, so at 13:00; #44
-// behind #43 at 14:00, ended by judgement 7 at the same 14:00, a record of its own; #45 behind #44
-// from 16:00, and #46 behind #45 from 18:00, each ended at its start, the latest pass of the run
-// that held it, though every later record of the run reads earlier; and from 12:00 #42 waiting for
-// #40 and #41 for #50. No wait ends before it starts. As edges between the credited issues, with no
-// blocked_by link on any of them: TL-41 blocked by TL-40 from 10:00 to 11:00 and by PV-7 from 12:00,
-// and TL-42 by TL-40 from 12:00. The controls: the edges view made again with no recorded wait gives
-// TL-41 and TL-42 no edge, as #11926's view read from blocked_by alone; a waits view that reads the
-// newest record alone loses TL-41's ended edge to TL-40; one that orders records by their pass time
-// first ends #43's wait at 14:00, after judgement 5; one that clamps an end to the record before it
-// alone ends #45's and #46's waits an hour before they start; and the two records of 14:00 are two
-// only by their judgements, one by their repository, source and time.
 func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	store := prerequisiteEdgesStore(t)
 
@@ -181,9 +150,6 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	restore()
 }
 
-// legion_reader reads none of the recorded waits but as edges between issues: until TL is marked
-// public, none; then TL-41's edge to TL-40 and TL-42's, and not TL-41's to PV-7, an issue of a
-// project not marked public. Control: legion_dispatch_reader reads all three edges and the waits.
 func TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone(t *testing.T) {
 	store := prerequisiteEdgesStore(t)
 

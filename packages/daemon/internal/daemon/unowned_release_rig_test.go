@@ -26,28 +26,6 @@ const idleRigUnownedFoundNothing = "outbox: the release found no Sandbox of the 
 
 const idleRigSessionForgotten = "api: a fresh session left the claim's recorded session behind"
 
-// A start made after the release of a pod no claim owns makes that pod again, with everything
-// the release took: the Sandbox, the pod and its disk. This is INFRA-1341's second release rule
-// over the whole daemon — the rig of TestIdleReleaseAndWake, the Sandbox runtime on a fake
-// Kubernetes API that starts a real `legion launcher` per pod, scripted role processes and a
-// real Envoy listener (idle_rig_test.go says where each part comes from).
-//
-// Each subtest takes one issue of the rig and runs the same three acts on it: an operator stops
-// its one role, which retires the claim and leaves a pod and its reservation (2 CPU and 8 GiB at
-// the defaults) with nobody in it; the daemon's own pass releases that pod, changing no claim; and
-// one of the starts that build such a pod again is made. The three subtests are the three of them
-// the daemon has: the operator's retry, which resumes the claim's recorded session; the same retry
-// with `--fresh-session`, which leaves that session behind; and the start the daemon queues for a
-// phase worker itself.
-//
-// Every pass here is made with the listener gate shut (idleWakeRig.keepListenerGateShut), which is
-// this rule's own case and not a convenience. The idle release reads that gate before it takes a
-// pod, because a pod it releases comes back only for a role or an agent message the listener
-// reports; this release suspends no claim and leaves nothing waiting for a message, so it runs
-// outside the gate, and the two starts that make its pod again read no listener. So each pass
-// asserted on is read twice over: the unowned pod goes, and the rig's other pods — made quiet,
-// each holding a live claim ready or idle, each one the idle rule would otherwise take — stand
-// with their claims untouched.
 func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigOperatorRetry, idleRigFreshSession, idleRigQueuedStart)

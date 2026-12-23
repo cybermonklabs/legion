@@ -10,12 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TestDeliveryRankMigrationsKeepOldWriters checks the actual migration statements on a bloated
-// 6,000-issue database. It measures each statement's transaction and verifies its table locks.
-// No migration rewrites issues. An old writer first holds the issues table, which must make the
-// issue trigger's migration time out. Once the triggers are installed, an old writer's ordinary
-// SQL must advance the revision.
-//
 //nolint:paralleltest // this test reports migration timings without another test's database load.
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	ctx := context.Background()
@@ -121,8 +115,6 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		}
 		t.Logf("%s: lock %s on %s, transaction %s, issues filenode %d", migration.file, migration.mode, migration.table, time.Since(began), node)
 		if migration.table == "delivery_rank_issue_revisions" {
-			// The old server can write after the revision table's transaction and before the
-			// trigger. The new reader is not deployed in that interval.
 			if _, err := db.Pool.Exec(ctx, `update issues set rank = 'B' where key = 'MIG-1'`); err != nil {
 				t.Fatal(err)
 			}

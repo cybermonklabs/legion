@@ -22,13 +22,8 @@ var operatorPhases = []natsgrant.OperatorPhase{
 	natsgrant.OperatorPhaseHeld,
 }
 
-// reviewedProject is the project the reviewed supported operations (natslayout/reviewed) name in a
-// proof-frontier durable, the project admittedServiceGrants builds that kind's grant for.
 const reviewedProject = "PROJ"
 
-// admittedServiceGrants applies scopeGrant and guard, in the configured account, to the service's
-// broadest grant for each kind, and each grant of the operator's hold phases as a server with no
-// step tag has it answered (noTagOperatorGrant).
 func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	t.Helper()
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}

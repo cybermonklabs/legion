@@ -57,8 +57,6 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 	return cfg, pool
 }
 
-// Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
-// an individual Dispatch request has its own, shorter deadline.
 func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 4 * time.Second
@@ -78,8 +76,6 @@ func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	}
 }
 
-// The reconcile's own PostgreSQL deadline is still a refusal. Only the catch-up opts into
-// retrying its attempt's own bound; a Dispatch client's HTTP timeout cannot exercise this.
 func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	t.Parallel()
 	cfg, _ := admissionReconcileSleeping(t, 20)

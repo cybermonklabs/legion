@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/target_test.go
-// POST /v1/requests's refusal of a target it cannot serve, 400 TARGET_REFUSED (C-5): a target
-// outside its profile, a target on a name with no github block, and a value-token profile asked
-// for with no target while it names more than one account. Each is refused at Create, before a
-// request row, a record or a check mint, so nobody is asked and GitHub is asked nothing. A
-// requester the profile does not list is denied as such before its target is checked.
 package api_test
 
 import (
@@ -20,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// targetProfiles is the profiles file of every test here. APP_KEY, agent tier, is served by its
-// own name on two accounts and every repository, and as PROOFS_READ on one repository of acme and
-// two of ada. HUMAN_APP_KEY, human tier, whose github-owners tag names three accounts, is served by
-// its own name, as GITHUB_READ, a bare token of all three, and as ADA_TOKEN, a bare token of
-// one. DEEL_API_KEY, a stored value, is served behind the example kind as DEEL_PROXIED, by the
-// profile's own proxy string, with no github block.
 var targetProfiles = policytest.KindsFile(
 	policytest.AppProfile("APP_KEY"),
 	`{"name": "PROOFS_READ", "source": "APP_KEY", "github": {"accounts": ["acme", "ada"], "repositories": ["acme/site", "ada/lean", "ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}}`,
@@ -35,7 +23,6 @@ var targetProfiles = policytest.KindsFile(
 	`{"name": "DEEL_PROXIED", "source": "DEEL_API_KEY", "proxy": "example"}`,
 )
 
-// newTargetServer is a profileServer serving targetProfiles, whose minter mints every check.
 func newTargetServer(t *testing.T) *profileServer {
 	t.Helper()
 	sources := appSources()
@@ -43,8 +30,6 @@ func newTargetServer(t *testing.T) *profileServer {
 	return newProfileServerOf(t, targetProfiles, minting, sources, "APP_KEY", "PROOFS_READ", "HUMAN_APP_KEY", "GITHUB_READ", "ADA_TOKEN", "DEEL_PROXIED")
 }
 
-// signTargetRequest signs a request object for the one name narrowed to the target locations
-// name (none for no target), addressed to audience.
 func signTargetRequest(t *testing.T, key *ecdsa.PrivateKey, audience, name string, locations ...string) string {
 	t.Helper()
 	compact, err := record.Sign(key, audience, []record.AuthorizationDetail{
@@ -56,16 +41,12 @@ func signTargetRequest(t *testing.T, key *ecdsa.PrivateKey, audience, name strin
 	return compact
 }
 
-// askTargeted posts a request for name narrowed to locations and answers the status and the
-// decoded answer, the refusal's code and text among it.
 func (s *profileServer) askTargeted(t *testing.T, name string, locations ...string) (int, wireError, []byte) {
 	t.Helper()
 	status, body := s.request(t, name, map[string]any{"request": signTargetRequest(t, s.key, s.URL, name, locations...)})
 	return status, decode[wireError](t, body), body
 }
 
-// requireTargetRefused fails t unless the answer is 400 TARGET_REFUSED whose text holds each of
-// words, with no request row or record written and the minter asked nothing.
 func (s *profileServer) requireTargetRefused(t *testing.T, status int, reply wireError, body []byte, words ...string) {
 	t.Helper()
 	if status != http.StatusBadRequest || reply.Code != "TARGET_REFUSED" {
@@ -84,11 +65,6 @@ func (s *profileServer) requireTargetRefused(t *testing.T, status int, reply wir
 	}
 }
 
-// TestTargetOutsideTheProfileIsRefused: a target narrows its profile and never widens it. An
-// account the profile does not name and a repository it does not name are each refused 400
-// TARGET_REFUSED, naming the profile's accounts and repositories, before anything is written or
-// minted. A target inside the profile, the account or a repository it names, is granted; on a
-// profile that names no repository, any repository of its accounts is inside it.
 // If this test fails because it is brittle, delete it.
 func TestTargetOutsideTheProfileIsRefused(t *testing.T) {
 	t.Parallel()
@@ -124,14 +100,6 @@ func TestTargetOutsideTheProfileIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPolicyDenialComesBeforeTheTargetCheck: a session a GitHub profile's requesters do not name
-// is denied requester-not-listed, whatever target it names. Its request for a target outside the
-// profile is answered with that denial, 200 and state denied, and not with 400 TARGET_REFUSED,
-// whose text names the profile's accounts and repositories, which a requester the profile does
-// not list is not told. Nobody is asked: no record is made for a person to decide, and the minter
-// is asked nothing. The control is a session the profile lists: its request for the same target
-// is refused 400 TARGET_REFUSED, so the target is outside the profile, and it is the policy's
-// denial that answers the other session first.
 func TestAPolicyDenialComesBeforeTheTargetCheck(t *testing.T) {
 	t.Parallel()
 	const profile = "LISTED_READ"
@@ -161,10 +129,6 @@ func TestAPolicyDenialComesBeforeTheTargetCheck(t *testing.T) {
 	}
 }
 
-// TestTargetOnAProfileWithNoGitHubBlockIsRefused: a target narrows a GitHub profile alone. On a
-// stored secret served by its own name, and on a profile with no github block, it is refused 400
-// TARGET_REFUSED naming the name, which has no account or repository to narrow, before anything
-// is written. The same names asked for with no target are served as before.
 // If this test fails because it is brittle, delete it.
 func TestTargetOnAProfileWithNoGitHubBlockIsRefused(t *testing.T) {
 	t.Parallel()
@@ -181,12 +145,6 @@ func TestTargetOnAProfileWithNoGitHubBlockIsRefused(t *testing.T) {
 	}
 }
 
-// TestAValueTokenProfileWithNoTargetIsRefusedBeforeAnyoneIsAsked: a value-token profile releases
-// one account's bare token, so asked for with no target while it names three accounts it is
-// refused at Create, 400 TARGET_REFUSED naming the accounts and --target, with no request row, no
-// record for its approver to see and no check mint. With a target naming one of them, and for a
-// value-token profile of one account with no target, the request goes to its approver as any
-// human-tier request does, with the check mint of the one account in effect.
 // If this test fails because it is brittle, delete it.
 func TestAValueTokenProfileWithNoTargetIsRefusedBeforeAnyoneIsAsked(t *testing.T) {
 	t.Parallel()
@@ -215,13 +173,6 @@ func TestAValueTokenProfileWithNoTargetIsRefusedBeforeAnyoneIsAsked(t *testing.T
 	}
 }
 
-// TestAReleaseOfATargetOutsideItsProfileIs400TargetRefused: a grant whose recorded target its
-// live profile does not hold refuses its release 400 TARGET_REFUSED on POST
-// /v1/grants/{id}/values, naming the profile's accounts and repositories, with nothing minted and
-// nothing released, rather than the 500 of an error the route does not know. A broker that bound
-// an approval to an entry edited since the request, before approvals held the target to the
-// profile, left such a grant; the row is written directly here, its target moved outside the
-// profile, which is the state that grant is in.
 // If this test fails because it is brittle, delete it.
 func TestAReleaseOfATargetOutsideItsProfileIs400TargetRefused(t *testing.T) {
 	t.Parallel()
@@ -251,19 +202,13 @@ func TestAReleaseOfATargetOutsideItsProfileIs400TargetRefused(t *testing.T) {
 	}
 }
 
-// TestTheValuesAnswerConfirmsTheTargetItReleased: POST /v1/grants/{id}/values answers the grant's
-// target as its request signed it, in "locations": one https://github.com/<account> for the
-// account form, or one https://github.com/<account>/<repository> for each repository, sorted, and
-// no "locations" for a grant with no target. A client that signed a target reads it back here,
-// since a broker from before locations reads the signed object without refusing the field it does
-// not know and releases the whole profile; an answer without the target it sent says so.
 func TestTheValuesAnswerConfirmsTheTargetItReleased(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)
 	for _, row := range []struct {
 		name      string
-		locations []string // as signed
-		want      []string // as answered; nil for no "locations" key
+		locations []string
+		want      []string
 	}{
 		{"the account form", []string{"https://github.com/ada"}, []string{"https://github.com/ada"}},
 		{"repositories, signed out of order", []string{"https://github.com/ada/proofs", "https://github.com/ada/lean"}, []string{"https://github.com/ada/lean", "https://github.com/ada/proofs"}},

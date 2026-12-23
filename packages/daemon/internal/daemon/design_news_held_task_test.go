@@ -33,22 +33,6 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 	return news
 }
 
-// The architect's condition of one delivery of the opening per holder (workflow's
-// openingDelivery), when the opening becomes owed after the task that carries the holder's news
-// was composed.
-//
-// The reviewer took version 3 of the spec and is owed version 4, and owes no opening: an earlier
-// task told it the opening while the change list of 3 to 4 was not yet recorded, so that task
-// carried the opening alone. Its phase task's turn is over, and it is in a turn of its own when
-// the reconcile records the change list and queues its news-only start. That task carries the
-// change list and no opening, and waits for the turn's end. A person then requests changes to
-// version 4, which closes the gate, and the reviewer is told it closed. The person approves version
-// 4 again before the turn ends: the reviewer is owed news, so it is sent no opened message, and its
-// row records the opening as owed; the reconcile queues no news-only start beside the task it has
-// not taken. So the task, sent at the turn's end, is the one delivery of the opening: it leads with
-// the opened sentence, and its confirmation clears the opening with the version it told. A later
-// version that Dispatch carries approved, which changes ask blocks alone, then sends nothing:
-// the reconcile raises what the reviewer took.
 func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -132,18 +116,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	r.wantTold("after the carried ask-only version", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// A holder item an architect's task carries is told only while that architect holds the member's
-// phase, which it does while the member stands in accepting (Design 6: the merger reads what
-// changed before it merges).
-//
-// A child the root architect owns is owed version 5 when its reviewer's completion moves it into
-// accepting, and the reconcile queues the root architect's news-only start, which waits behind a
-// turn of the architect's own. In that turn the architect signs the child off; the child's retro
-// completes, and the child stands in merging, where the merger's start attaches the same news. The
-// architect's task, sent at its turn's end, tells nothing of a member it no longer holds: it is
-// retired unsent, and the next turn the architect starts confirms nothing. So the child's holder
-// row still says version 4, and the merger's task, sent when the merger comes up, carries the
-// change list; its confirmation raises the row.
 func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing}, pathMember{key: pathChild, parent: pathRoot, at: phase.Reviewing})
@@ -213,10 +185,6 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	r.wantTold("after the merger's turn confirmed its task", pathChild, record.AudienceHolder, 5, false)
 }
 
-// A news-only start that reaches a claim whose turn is working its phase task does not take that
-// task's place: the task is still the turn's, and a provider error that ends the turn takes it
-// back and sends it again. The start waits on its backoff, also while the task is owed again on the
-// provider error's ladder, and its news goes once the claim holds no task.
 func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})

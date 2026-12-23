@@ -1,28 +1,4 @@
 #!/usr/bin/env bash
-# The action of differential.bzl's pmdoc_differential_head and pmdoc_differential_base: pmdoc's
-# test binary, `go test -c` of internal/dispatch/pmdoc, built from one tree of packages/envoy as
-# gen/differential.sh's build() builds a revision with the host go.
-#
-# Usage (the rules write it):
-#   differential-build.sh head <go> <proxy> <manifest> <output> <paths>
-#   differential-build.sh base <go> <proxy or -> <archive or -> <output dir> <state> <reading>
-# <go> is the rules_go SDK's go; <proxy> a go_module_proxy that holds the tree's modules.
-# head: the tree is <manifest>, a line `<file>\t<path in packages/envoy>` for each of its files;
-#   <output> is the binary. <paths> is the paths file of the change_base repository the next base
-#   is read from (pmdoc_base): the build fails where a package of the tree lies below none of its
-#   paths, since that base would then not hold a package its test imports.
-# base: the tree is <archive>, pmdoc_base's files.tar (bazel/change-base-archive.sh), whose entries
-#   are at their paths from the repository's root. <output dir> gets `state`, a copy of <state>, the
-#   change base's state (base, none or unset), and under base `pmdoc.test`, built with <reading>
-#   (the head's differential_test.go) in place of the base's and with no
-#   differential_gate_test.go, as differential.sh builds a base. Under none or unset there is no
-#   archive and nothing is built.
-#
-# Go builds the module alone (GOWORK=off), with a HOME, a build cache and a module cache of the
-# action's own, and reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum
-# pins each): no step reaches the network. The build takes -trimpath, so the scratch path is not in
-# the binary, -buildvcs=false, as the tree holds no repository, and runs without cgo, so no
-# undeclared host compiler or libc takes part.
 set -euo pipefail
 
 side=$1 go=$PWD/$2 proxy=$3 tree=$4 output=$PWD/$5
@@ -52,7 +28,6 @@ if [ "$side" = base ]; then
 fi
 
 work=$(mktemp -d "$PWD/pmdoc-differential-build.XXXXXX")
-# Go's module cache is read-only unless -modcacherw; rm needs the write bit throughout.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/root/packages/envoy" "$work/home" "$work/tmp"
 if [ "$side" = head ]; then
@@ -67,7 +42,6 @@ chmod -R u+w "$work/root"
 pmdoc=$work/root/packages/envoy/internal/dispatch/pmdoc
 
 if [ "$side" = head ]; then
-  # Each directory that holds a Go file of the tree, against the directories the paths name.
   missing=()
   while IFS= read -r directory; do
     below=0

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause changes the task after the wake is queued.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-revalidate.sh", "First-message revalidation proof", nil)

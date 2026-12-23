@@ -1,36 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of a plan of several tasks: the owner of an issue gives Legion a plan
-// whose tasks need each other, and the whole daemon runs each task once the tasks it needs have
-// passed their own steps, two at one time where neither needs the other; holds a step whose agent
-// works a step of another task until that agent is free; takes a later version of the plan by the
-// state of each task; and refuses a plan whose needs form a cycle. A person reads each task, its
-// needs and the state of each planned step with the real `dispatch steps`, while two tasks run and
-// once the issue is done. The joined case (tasks_joined_live_test.go) runs two implementation
-// tasks at one time and a third that tests and reviews their joined work, whose attestation of
-// that work gates the merge, across restarts of the daemon, beside an issue of one task the
-// release before left. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against.
-//
-// The rig is the package's rig of a plan of several tasks (tasksRig, tasks_rig_test.go), booted
-// under the Kubernetes runtime's fake over four issues of one project on the real Dispatch this
-// checkout builds (startHandoffDispatch), with dispatch_url at it (newLiveTasksRun):
-// register_plan reads each version of plan.md from Dispatch with the daemon's own client, and
-// each step record and the plan node go through the daemon's outbox to the real routes. GitHub is
-// the rig's fake API over a real repository, so each task's branch, join and pull request are
-// ones git can read; a review is a person's on the run's broker, and the merge is GitHub's
-// envelope there. The walk plays each agent of the issue it walks as the rig's walk plays it
-// (walkUntil), and no agent of another issue of the run. The reader of the steps is the real CLI
-// as a person of the project, with the personal token Dispatch minted for that person
-// (stepRecordsLive). The joined case runs on a run of its own, a second daemon on the same broker
-// and Dispatch, booted once the first has stopped (joinedCase).
-//
-// What is stood in for lies outside the plan: GitHub's REST API, the Apps' tokens, Envoy's
-// listener, and the panes, which the rig's fake runtime launches into each issue's one pod and the
-// driver plays. TASKS_CONTROL names one control, a change of the driver's input that one check
-// must fail on, or a change of the daemon's own code that tasks.sh makes before it builds this
-// driver (tasksControls); a run with a control never passes. task_copies_live_test.go's driver
-// runs on the same run around its checks (liveTasksRun).
 package daemon
 
 import (
@@ -103,16 +72,6 @@ type tasksLive struct {
 	overlapWrong error
 }
 
-// TestTasksLive drives the proof's checks against one Dispatch, over two runs one after another:
-// four issues of one project on one daemon (fourIssues), and the joined case on a daemon of its own
-// (joinedCase). Of the four, the first walks the example plan to its merge and is read with
-// `dispatch steps` while a and b both run and once it is done, the second runs two tasks whose
-// steps are of the one key k, the third is given two later versions while its first task runs, and
-// the fourth is given a plan whose needs form a cycle. A run whose control is the joined case's
-// walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
-// plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
-// does), and the check the control names must be the one that fails.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
 	l := newTasksLive(t)

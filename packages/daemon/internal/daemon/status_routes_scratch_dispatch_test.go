@@ -27,54 +27,6 @@ const (
 	statusWriteUnsettledLine = "api: a route cannot tell whether an issue status it asked Dispatch to write for its caller was written"
 )
 
-// The proof that the daemon itself, and not only its handlers under a unit test, writes an
-// issue's status for a caller only on an issue of its own Dispatch project and only at the reading
-// the caller decided on, and logs each such write with its caller and, where it did not land, its
-// cause. It runs the real Dispatch server with its events on, a real Postgres, a real NATS, and a
-// real daemon process-in-process, booted by startDaemonLogging into a JSON log the test reads. A
-// second Dispatch project holds the issues of another project. The controller is the operator's
-// (`legion controller start`: the operator's bearer buys the capability and a session registers
-// with it), the operator mints grants with its own bearer, and the architect is the one the daemon
-// launched for the tree's root, registered as its plugin registers. A person's act is a request
-// with the trusted identity header. A seam of the daemon's own (overrides.statusWriteRead) holds a
-// route's write after its reading, so a person's move, or the stop of the Dispatch process, lands
-// between the two.
-//
-// The rows, in one run over one tree, each reading Dispatch's events of the issue before and after
-// where it says the events are unchanged:
-//
-//  1. set_status of the other project's issue is refused 403 ISSUE_OF_ANOTHER_PROJECT, naming both
-//     projects, and Dispatch holds no event of it;
-//  2. release_children of a wave of an own backlog child and a child of the other project under the
-//     tree is refused 403 ISSUE_OF_ANOTHER_PROJECT, Dispatch holds no event of either, and the
-//     daemon's state no record of either;
-//  3. set_status of the other project's issue to done is refused the grant's refusal for an unknown
-//     grant and CONTROLLER_REQUIRED for an architect's, so each refusal comes before the project's
-//     and the status's;
-//  4. set_status of an own issue at its current sequence lands: Dispatch shows the status, and the
-//     daemon's state shows the record took it in the request;
-//  5. set_status at the sequence before a person's icebox is refused 409 ISSUE_CHANGED, and Dispatch
-//     keeps the icebox;
-//  6. set_status with no expectedSequence is refused 400 MISSING_FIELD, and Dispatch holds no event
-//     of it;
-//  7. release_children of two backlog children over a person's icebox of the second after the
-//     release read it is refused 409 ISSUE_CHANGED naming the second: Dispatch shows the first todo
-//     and the second icebox;
-//  8. rerun_child of a done child after a person's backlog of it, which confirms that the closed
-//     child's work never merged, and a comment on it lands: Dispatch shows it todo and the record is
-//     in its next run;
-//  9. rerun_child over a person's icebox after the rerun read the child is refused 409
-//     ISSUE_CHANGED, and Dispatch keeps the icebox;
-//  10. rerun_child whose write meets a stopped Dispatch is answered 502 DISPATCH_FAILED as a write
-//     that may have landed, naming the failure at the stopped Dispatch's address: the refused
-//     connection, or the connection its own read left pooled, closed under it. set_status while
-//     Dispatch is stopped is answered 502 DISPATCH_FAILED naming its read before the write and
-//     the refused connection, and sends no write. Dispatch, started again, holds no write of
-//     either issue;
-//  11. the daemon's log holds one line per write that landed (rows 4, 7's first child and 8) naming
-//     its caller, one line per write that never lands (rows 5, 7's second child, 9 and 10's
-//     set_status) and one per write whose answer settled nothing (10's rerun), each naming its
-//     caller and its code or error, and none for a call refused before its write.
 func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)

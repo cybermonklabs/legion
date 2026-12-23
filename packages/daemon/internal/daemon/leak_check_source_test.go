@@ -72,10 +72,6 @@ func serveLeakCheckRepo(t *testing.T) *leakCheckRepo {
 	return repo
 }
 
-// The check is read from the repository the deployment names with a token of its own: the
-// implement App's read lease on that repository's owner's installation, at the reading
-// permissions — one request, on that installation and no other, and naming no repository, the
-// installation deciding what it reaches — and that token reads the tarball.
 func TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner(t *testing.T) {
 	t.Parallel()
 	const checkInstallation, otherInstallation = "71", "72"
@@ -111,9 +107,6 @@ func TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner(t *testing.T) {
 	}
 }
 
-// An installation the account has not granted the reading permissions is refused with the
-// refusal's own sentence, and no wider token is asked for in its place: the one token request is
-// the read mint, and the repository is never read.
 func TestARefusedReadingLeaseForTheLeakCheckAsksForNoWiderToken(t *testing.T) {
 	t.Parallel()
 	const checkInstallation = "73"
@@ -141,10 +134,6 @@ func TestARefusedReadingLeaseForTheLeakCheckAsksForNoWiderToken(t *testing.T) {
 	}
 }
 
-// A read of the check GitHub answers 401 drops the read lease the App's token manager cached for
-// the check's repository, so the next read mints a new token: two token requests, the second read
-// served. A read answered 404 drops nothing, and the next read is made with the cached lease: one
-// token request.
 func TestALeakCheckReadAnswered401MintsANewTokenAndA404DoesNot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -200,9 +189,6 @@ func TestALeakCheckReadAnswered401MintsANewTokenAndA404DoesNot(t *testing.T) {
 	}
 }
 
-// A mint GitHub refuses for any other reason is refused with the mint's sentence: an App with no
-// installation on the check's owner (appauth.ErrNotInstalled), and an installation whose token
-// exchange answers 401.
 func TestAMintGitHubRefusesIsRefusedWithTheMintSentence(t *testing.T) {
 	t.Parallel()
 	const want = leakguard.RefusalPrefix + "the daemon could not mint its read-only token for example-org/deployment: "
@@ -293,9 +279,6 @@ func (b leakCheckBroker) runs(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// In token mode the check's token is the operator's command run for the check's owner, read-only,
-// and that token reads the check; a broker that refuses the narrowing is refused with the
-// refusal's sentence, after that one run and no wider one.
 func TestTheLeakCheckTokenInTokenModeIsTheCommandsReadOnlyRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -351,10 +334,6 @@ func TestTheLeakCheckTokenInTokenModeIsTheCommandsReadOnlyRelease(t *testing.T) 
 	}
 }
 
-// A daemon with no GitHub Apps has no reader of the check, and neither has a daemon whose
-// deployment names no shared leak check, though it holds Apps to read one with: each answer is the
-// nil interface, never a nil *leakguard.Source inside one. Under the deployment's setting a daemon
-// with Apps reads the repository the setting names.
 func TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource(t *testing.T) {
 	t.Parallel()
 	if source := leakCheckSource(nil, "", leakCheckSetting); source != nil {
@@ -370,10 +349,6 @@ func TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource(t *testing.T)
 	}
 }
 
-// The deployment's shared leak check reaches the runtime that starts each role, under either
-// runtime: the Sandbox runtime's Options carry the whole setting, which it reads the check with
-// and tells every role the checker of, and the tmux runtime's carry the checker, which every pane
-// is told. A daemon that dropped either would start roles that never ran the deployment's check.
 func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, LeakCheck: leakCheckSetting}
@@ -391,9 +366,6 @@ func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	}
 }
 
-// The boot says once which shared leak check the deployment runs: under the deployment's setting,
-// one line naming the repository the check is read from and the manifest digest every role is held
-// to; under none, one plain line naming the two settings that would name one.
 func TestTheBootSaysOnceWhichLeakCheckIsConfigured(t *testing.T) {
 	t.Parallel()
 	const notConfigured = "daemon: the deployment leak check is not configured (LEGION_LEAK_CHECK_REPOSITORY and LEGION_LEAK_CHECK_MANIFEST_SHA256, or leak_check.repository and leak_check.manifest_sha256 in legion.yaml): role pods start without it, and no write is refused for its absence"

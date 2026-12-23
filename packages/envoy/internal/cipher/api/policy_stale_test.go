@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/api/policy_stale_test.go
-// A broker process that cannot use the committed policy revision after its one catch-up load
-// decides, releases and rereads nothing, and each session route says so: 503 POLICY_STALE, with
-// no value.
 package api_test
 
 import (
@@ -18,18 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// staleServer is a broker whose policy reads its store through view, so a test holds its one
-// catch-up listing, beside ahead, the policy of another replica over the same database and store,
-// whose loads commit each change a test makes to the store. It serves GITHUB_APP_ADA, boxPerson's
-// own App, through its own profile, and answers the github_app field of an earlier client for it,
-// as gitHubAppFieldServer does, so a narrowed grant of it is released through ValuesNarrowed.
 type staleServer struct {
 	*gitHubAppFieldServer
 	view  *policytest.StaleStore
 	ahead *policy.Current
 }
 
-// staleProfiles serves GITHUB_APP_ADA to boxPerson, as oldClientProfiles does.
 var staleProfiles = policytest.KindsFile(`{"name": "GITHUB_APP_ADA", "requesters": ["ada@example.com"], "github": {"accounts": ["acme", "ada"], "permissions": ` + adaPermissions + `, "value": "installations"}}`)
 
 func newStaleServer(t *testing.T) *staleServer {
@@ -54,10 +44,6 @@ func newStaleServer(t *testing.T) *staleServer {
 	return s
 }
 
-// behind has the other replica commit change, so the server's policy falls behind the head, and
-// commit once more during the server's one catch-up listing, so that load's commit finds its start
-// head moved and the server is still behind after it. The answer holds the error of that second
-// commit once the listing ran it.
 func (s *staleServer) behind(t *testing.T, change func()) <-chan error {
 	t.Helper()
 	change()
@@ -75,12 +61,6 @@ func (s *staleServer) behind(t *testing.T, change func()) <-chan error {
 	return moved
 }
 
-// TestAStalePolicyAnswers503PolicyStale: on each session route that decides, releases or
-// rereads, a broker process behind the committed head takes its one catch-up load, during whose
-// listing the other replica commits once more, so the process is still behind after it. Create
-// (POST /v1/requests), Values and ValuesNarrowed (POST /v1/grants/{id}/values, with and without a
-// github_app field) and the session's reread (POST /v1/secrets/{name}/reread) each answer 503
-// POLICY_STALE having listed the store once: no request, no value, no mint and no grant.used row.
 // If this test fails because it is brittle, delete it.
 func TestAStalePolicyAnswers503PolicyStale(t *testing.T) {
 	t.Parallel()

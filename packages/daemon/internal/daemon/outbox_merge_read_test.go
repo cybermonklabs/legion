@@ -328,15 +328,6 @@ func (r *mergeReadRig) facts() []intake.MergeRead {
 	return read
 }
 
-// The merge read of a closed issue whose record proves no merge takes its candidates from every
-// source and posts the newest merge that names the issue. Its sources are the issue's links, its
-// cleared clock, and the merge commits Dispatch's results compare a check with, which GitHub maps
-// to their pull requests. A production check of pull request 0 is one more such merge commit and
-// proves no merge itself. A candidate whose branch names another issue is not taken, and of two
-// merged candidates the later merge is posted. The fact names the pending row's issue and
-// generation, and the row finishes. A failed stage posts no fact: it counts its attempt and keeps
-// the row for its retry. A search with no answering candidate posts no fact, and saves its
-// progress as completed and unread.
 func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 	t.Parallel()
 	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -415,10 +406,6 @@ func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 	})
 }
 
-// A merge read logs each read of its issue's results, naming the row and the issue, before it
-// sends it, and logs no read of any other stage so: the close read reads the same route of
-// Dispatch, so an operator who counts Dispatch's reads of that route tells the two apart by these
-// lines.
 func TestAMergeReadLogsEachReadOfItsIssueResults(t *testing.T) {
 	t.Parallel()
 	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -452,14 +439,6 @@ func TestAMergeReadLogsEachReadOfItsIssueResults(t *testing.T) {
 	}
 }
 
-// A merge read resumes where it stopped and spends a bounded pass. Its results compare checks with
-// two merge commits, one of them twice, which is read once. The first commit's pull requests take
-// a full page of 100, then a page GitHub moved, whose redirect is a GET of its own. Each turn sends
-// at most one GET, and eight GET attempts spend a pass, so the ninth turn sends nothing and waits
-// for the next pass. A daemon that starts again goes on from the saved progress, and replays no
-// first page and loses no candidate. A failed attempt spends one too. A turn that sent its GET and
-// stopped before it saved the answer leaves its attempt spent, and the next turn counts it
-// uncertain.
 func TestAMergeReadResumesItsPageAndBudget(t *testing.T) {
 	t.Parallel()
 	const first, second = "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"
@@ -552,12 +531,6 @@ func TestAMergeReadResumesItsPageAndBudget(t *testing.T) {
 	}
 }
 
-// A merge read tries a failed stage three times: a minute and then five minutes after a failure.
-// No turn in between sends anything. The third failure stops the read with its progress unread,
-// and no fourth attempt comes, across days, until new input does: a door's refresh whose links
-// name a merged pull request. A search that ended with no answer sends nothing either across two
-// UTC days of turns. A refresh with the same links reads the links alone, and a refresh with a new
-// link reads it and posts its merge.
 func TestAMergeReadStopsAfterThreeStageFailures(t *testing.T) {
 	t.Parallel()
 	refresh := func(r *mergeReadRig) {
@@ -642,9 +615,6 @@ func TestAMergeReadStopsAfterThreeStageFailures(t *testing.T) {
 	})
 }
 
-// An issue whose record holds its merge (ANSWERED) takes no candidate read. Where the known merge
-// lacks its final head and base, one ordinary read of its pull request gives them, and the posted
-// fact carries the reviewed head, which is not the merge commit.
 func TestAKnownMergeReadsMissingBranchMetadataOnce(t *testing.T) {
 	t.Parallel()
 	r := newMergeReadRig(t)
@@ -670,8 +640,6 @@ func TestAKnownMergeReadsMissingBranchMetadataOnce(t *testing.T) {
 	}
 }
 
-// A known merge takes missing metadata only from its own repository and pull request number.
-// Earlier answered candidates with the same number in another repository supply nothing.
 func TestAKnownMergeMetadataStaysWithItsRepository(t *testing.T) {
 	t.Parallel()
 	const repoA, repoB = "acme/repo-a", "acme/repo-b"
@@ -726,8 +694,6 @@ func TestAKnownMergeMetadataStaysWithItsRepository(t *testing.T) {
 	}
 }
 
-// A door's links refresh asked while a turn reads the links for an earlier refresh is a refresh of
-// its own: the turn's save keeps it asked, and a later turn reads the links again.
 func TestARefreshAskedWhileTheLinksAreReadIsKept(t *testing.T) {
 	t.Parallel()
 	r := newMergeReadRig(t)
@@ -759,8 +725,6 @@ func TestARefreshAskedWhileTheLinksAreReadIsKept(t *testing.T) {
 	}
 }
 
-// A merge read whose answer does not apply fails its row: the turn saves its progress and returns
-// the apply's error alone, so the outbox settles the row as failed and never as a wait.
 func TestAMergeReadWhoseAnswerDoesNotApplyFails(t *testing.T) {
 	t.Parallel()
 	r := newMergeReadRig(t)
@@ -801,9 +765,6 @@ func TestAMergeReadWhoseAnswerDoesNotApplyFails(t *testing.T) {
 	}
 }
 
-// A link on the issue names a candidate only in the repository the record holds the issue on, or
-// in the one Dispatch resolves it to. A merged pull request a link names in any other repository
-// is no merge of the issue, and the read never asks GitHub for it.
 func TestALinkElsewhereNamesNoMerge(t *testing.T) {
 	t.Parallel()
 	t.Run("a link in another repository", func(t *testing.T) {
@@ -837,17 +798,6 @@ func TestALinkElsewhereNamesNoMerge(t *testing.T) {
 	})
 }
 
-// A merge read that stands at its results stage after the upgrade, and whose progress decodes no
-// resolved repository, reads the issue's links again before its results, rather than failing or
-// ending. Every links read keeps the repository Dispatch resolves the issue to
-// (record.MergeReadProgress.Resolved), so such a row was saved before the links stage kept it. Read
-// with no resolved repository, its results would drop every basis outside the issue's own
-// repository (linkOfIssue). Here Dispatch resolves the issue to acme/gadgets, and its results
-// compare a check with a merge commit there, whose one pull request merged on the issue's branch.
-// The row's stored progress names the results stage and nothing else. The read asks Dispatch for
-// the issue once, keeps acme/gadgets, and posts that merge. Without the rule (nextMergeRequest's
-// results case with no resolved repository), the read asks for no links, finds no base and ends
-// unread.
 func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing.T) {
 	t.Parallel()
 	const gadgetsMerge = "3333333333333333333333333333333333333333"
@@ -878,14 +828,6 @@ func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing
 	}
 }
 
-// A candidate that merged into another issue's branch is no merge of the issue. The read judges each
-// merged candidate's base with the workflow's one judge of that question (workflow's
-// Engine.OtherIssueBase): the later merge of #42 into legion/ACME-0, which the record holds as the
-// head of ACME-0's pull request #50, answers nothing, so the issue's earlier merge of #41 into main
-// answers the read. Read alone, #42 leaves the read unread.
-//
-// The fault to plant is judgeCandidateBase without its `answer.Names = false`: the read then posts
-// #42 in both cases.
 func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 	t.Parallel()
 	stacked := mergeReadStart.Add(-24 * time.Hour)
@@ -940,14 +882,6 @@ func (r *mergeReadRig) recordOtherIssuesBranch() {
 	}
 }
 
-// An ANSWERED issue's known merge answers the read only where GitHub's read of its pull request
-// names the issue (record.MergeReadAnswer.Names), its base judged as each candidate's is
-// (judgeCandidateBase). ACME-1's production check names #70, which no row and no clock of the
-// record holds, so the check is its known merge, with no base and no final head, and the read asks
-// GitHub for #70 once. Where #70 merged on ACME-1's branch into legion/ACME-0, the branch of
-// ACME-0's pull request #50, or on another issue's branch, the read posts no merge and ends unread.
-// Where it merged on ACME-1's branch into main, it posts that merge with the base, the final head
-// and the merge time GitHub answered.
 func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 	t.Parallel()
 	merged := mergeReadStart.Add(-time.Hour)
@@ -1016,13 +950,6 @@ func (r *mergeReadRig) toldWhatTheRecordLacks() string {
 	return reasons[0]
 }
 
-// An ANSWERED issue whose one evidence of its merge is its production check of #70, which holds no
-// base and no final head, waits for one read of #70. Where GitHub holds no #70 (a 404) or #70's
-// branch names another issue, that read cannot confirm the merge: it ends unread at once, posts no
-// merge, and the controller is told which pull request lacks what. The notice's remedy then works:
-// a door's refresh reads the issue's links, and the merged pull request a link names, #80, answers
-// the read. Without the rule (nextMergeRequest's unconfirmed known merge), a 404 is a failure tried
-// three times, the notice names no pull request, and a link is never read.
 func TestAKnownMergeItsReadCannotConfirmEndsWithANotice(t *testing.T) {
 	t.Parallel()
 	merged := mergeReadStart.Add(-time.Hour)
@@ -1081,13 +1008,6 @@ func TestAKnownMergeItsReadCannotConfirmEndsWithANotice(t *testing.T) {
 	}
 }
 
-// A read of an ANSWERED issue's known merge that keeps failing ends at its bound: three attempts, a
-// minute and then five minutes apart, stop it, and the controller is told which pull request lacks
-// what. The read then posts no merge across two UTC days of turns, the known merge's least of all,
-// since a merge with no base and no final head starts no branch. A door's refresh, which a link
-// makes, tries the read again, and once GitHub answers, the read posts #70 with its base and final
-// head. Without the rule (nextMergeRequest's stopped metadata read), the read posts the known merge
-// with neither a day after it stopped.
 func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	merged := mergeReadStart.Add(-time.Hour)

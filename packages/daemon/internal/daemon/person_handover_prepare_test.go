@@ -66,13 +66,6 @@ func labelledBy(key, kind string) []json.RawMessage {
 	return []json.RawMessage{issueLogEvent(key, 1, "issue.created", "user"), issueLogEvent(key, 2, "issue.updated", kind, "legion")}
 }
 
-// An event of an unrecorded root in triage that carries the label is prepared with who set the
-// label (intake.DispatchIssue.LabelSetter), read from the issue's whole Dispatch event log in one
-// read: a person's label reads "user", a session's "session". Nothing else reads the log — an
-// unlabelled triage root, a labelled triage child, a labelled todo root, and a root the daemon
-// records that a person moved back to triage, which is never queued again — and a read that fails,
-// or a log that does not decode, fails the preparation naming the issue, so the event is delivered
-// again rather than applied with a setter nobody read.
 func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-755"
@@ -141,25 +134,6 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 	}
 }
 
-// A review event is prepared with Dispatch's view of the issue it is on
-// (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
-// of an earlier one, in one read of the listing of the issue's project's parked labelled issues
-// (dispatch.Client.ParkedLabelled), and never from a read of the issue alone: an approval that
-// Dispatch does not record as a person's (a session's, an App's, one naming nobody, a `user` with no
-// id, a `plan_review`), a carry (`carries_version` set, whatever its reason), a changes request and
-// a version event read nothing and carry no view, while a person's approval whose reason holds the
-// words Dispatch's carry once wrote, with `carries_version` null, is the person's own and reads
-// the listing; and a read that fails fails the preparation, so the event is delivered again. The
-// view is the issue's
-// own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
-// in todo, or one that carries no label. The listing always holds another parked labelled root,
-// listed first, so a view taken from any row but the issue's own fails each case. The issue's
-// Dispatch event log is read, once, only for such an approval that carries a sequence and that the
-// view shows can queue its root (intake.DispatchArtifact.MayQueueHandover: here a parked labelled
-// root whose primary document is the one approved): a person's approval of an issue the listing
-// does not hold, and one with no sequence, read the listing alone, and a failed read of the log
-// fails the preparation, naming the issue. The log served here is empty, so it leaves
-// StatusChangedSeq at 0, and every prepared fact is the decoded one apart from its view.
 func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testing.T) {
 	t.Parallel()
 	const project, key, other = "LEGION", "LEGION-755", "LEGION-100"
@@ -291,11 +265,6 @@ func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testi
 	}
 }
 
-// The boot listing reads who set the label of a labelled triage root the daemon does not record,
-// in one read of its event log, as an event's preparation does, since the listing carries no actor.
-// It reads nothing for a labelled triage root it records (one a person moved back to triage, which
-// is never queued again), an unlabelled triage root, or a labelled triage child; and a read that
-// fails fails the reconcile naming the issue.
 func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 	t.Parallel()
 	const unrecorded, recorded, unlabelled, child = "CAPTURE-755", "CAPTURE-589", "CAPTURE-526", "CAPTURE-756"
@@ -471,13 +440,6 @@ func namesTheEvent(t *testing.T, line map[string]any, tc unreadableLog) {
 	}
 }
 
-// A labelled triage root the daemon does not record, whose Dispatch event log or log page the
-// daemon cannot read (unreadableLogs), is left out of the boot listing's decision. The daemon logs
-// one ERROR line that names the issue, the event's place in the log and the event's sequence, and
-// the boot goes on: the rest of the listing is decided as ever. So another such root a person
-// labelled is queued as that person's handover, and an unrecorded labelled todo root is recorded.
-// The root left out has no record and no outbox row, and its row in the copy of Dispatch's issues
-// is still written.
 func TestBootReconcileLeavesOutATriageRootWhoseEventLogCannotBeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range unreadableLogs {
@@ -512,12 +474,6 @@ var refusedReads = []struct {
 		waits: true},
 }
 
-// A refused read of the Dispatch event log of a labelled triage root the daemon does not record
-// (refusedReads) fails the boot's listing, with an error that names the issue. No root is left
-// out, and the listing records nothing and queues nothing. The boot waits and reads the listing
-// again on an error that dispatch.Unreachable calls an outage (waits), and it stops on the others
-// (readinessAttempt). A refusal of this read says nothing about one issue, so to leave each root
-// out would pass over every labelled triage root and show no failure.
 func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range refusedReads {
@@ -535,12 +491,6 @@ func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
 	}
 }
 
-// A repository recovery's listing (recoverRepositories) reads a root's Dispatch event log as the
-// boot's listing does. For a log or a log page the daemon cannot read (unreadableLogs), the pass
-// leaves the root out with the one ERROR line, applies the rest of its listing and recovers the
-// repository, with no warning that its issues were not recovered. For a refused read
-// (refusedReads), the pass logs that warning naming the root, queues nothing and keeps the
-// repository to recover, so a later pass reads the listing again.
 func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *testing.T) {
 	t.Parallel()
 	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer, []map[string]any) {
@@ -677,13 +627,6 @@ func heldApplied(t *testing.T, w *workflowRuntime, logs *syncBuffer, tc heldLog)
 	}
 }
 
-// The boot's listing over an issue that holds a status write a caller asked for (heldTodo) reads
-// that issue's Dispatch event log to apply the write's event first (catchUpListedOwnWrites). For a
-// log or a read that fails for that issue alone (heldLogs), the boot goes on: it leaves the issue
-// out of admission's decision with one ERROR line, keeps the write's row, and decides the rest of
-// the listing. A comment whose payload the Dispatch consumer cannot decode is read for its
-// sequence alone, which settles the write as never landed, so the boot decides the issue too. A
-// refusal of the read that says nothing of one issue fails the listing, naming the issue.
 func TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range heldLogs {
@@ -701,13 +644,6 @@ func TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T)
 	}
 }
 
-// A repository recovery's listing (recoverRepositories) reads heldTodo's Dispatch event log as the
-// boot's does. For a log or a read that fails for that issue alone (heldLogs), the pass leaves the
-// issue out with the one ERROR line, applies the rest of its listing and recovers the repository,
-// with no warning that its issues were not recovered; a comment whose payload does not decode is
-// read for its sequence alone, and the pass decides the issue too. For a refusal of the read that
-// says nothing of one issue, the pass logs that warning naming the issue, records nothing and keeps
-// the repository to recover.
 func TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range heldLogs {

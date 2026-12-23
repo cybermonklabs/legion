@@ -85,9 +85,6 @@ func link(t *testing.T, unpacked, installed string) {
 	}
 }
 
-// The gate reads the manifest where Oh My Pi, started under the pane's environment, looks for its
-// plugins: the profile OMP_PROFILE (else PI_PROFILE) names, under HOME's .omp, unless an XDG data
-// root already holds that profile's state.
 func TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot(t *testing.T) {
 	t.Parallel()
 	passwdHome := ""
@@ -265,7 +262,6 @@ func TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot(t *testing.T) {
 	}
 }
 
-// Oh My Pi refuses a profile name it cannot use, and so does the gate, naming it.
 func TestPluginManifestPathRefusesAProfileOhMyPiRefuses(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"Work", "..", "work.", "-work", "con", "nul.txt"} {
@@ -430,13 +426,6 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 	}, &logged
 }
 
-// Each probe attempt runs under the gate's own budget, slow_command_timeout_seconds: the context
-// budget gives an attempt ends timeout after the call. Beside that clock, the rows that cut a probe
-// that hangs before it answers also pass its budget at a fact of the run (hangsUnderFacts), so no
-// load can pass it before the probe has started. This row holds the clock budget gives that end
-// from, and the rows whose fake answers and then hangs hold that clock's end on a running probe
-// (TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad's no-then-hang, and the image probe's
-// missing-then-hang): only answerBudget's clock cuts those.
 func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 7 * time.Second
@@ -457,8 +446,6 @@ const (
 	contractCurrent  = `{"daemonApiVersion":3}`
 )
 
-// A manifest that declares another contract — or none, or one that is not a number — is refused
-// naming the manifest, the package version, and both numbers, before any Oh My Pi is run.
 func TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -513,11 +500,7 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	}
 }
 
-// The load probe is the embedded probe extension handed to `omp models`, through the launch
-// prefix, under the pane's environment and nothing of the daemon's own. A pass is logged in the
-// words the e2e stages grep for, naming the Envoy plugin's interface and where it loaded from.
 func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	f := newFakeOmp(t, "yes")
 	gate, logged := gateUnder(t, f, contractCurrent)
 	t.Setenv("LEGION_DAEMON_ONLY_SECRET", "the daemon's own")
@@ -563,33 +546,6 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	}
 }
 
-// Exit 0 with LEGION_PLUGIN_LOADED=yes already written is an answer, whatever the launch started
-// that is still running when Oh My Pi itself exits: a process it left behind (held &, which only a
-// signal or the test's cleanup ends, standing in for whatever a real tmux pane's launch can leave
-// running) holds the probe's output pipe open past procgroup.WaitDelay, but the probe already
-// answered before that, and must neither be retried for it nor wait for it. Attempts is capped at
-// 1 so a reintroduced regression (treating the lingering child as a transient non-answer) fails
-// fast with this test's own message, and the child must still be running when the gate returns.
-// The child is held, so it never ends on a timer of its own: a gate that waited for it to close
-// the pipe would not return while it is held, and the row's testwait.Context fails it at the end
-// of testwait's span.
-//
-// Main's form gives the attempt a 10 s budget on the gate's own clock, from before the probe
-// started, and the row keeps it: a gate that spends that long on an attempt whose Oh My Pi answered
-// at once is cut off and refused, and with one attempt a budget kill fails the test. Beside it, the
-// same 10 s (gateBound) holds the gate's own time and no stand-in's. The fake Oh My Pi records
-// when the kernel made its process (started: the probe's own process, which the probe's exec
-// keeps) and the moment just before it exits (exited), and the span between them is the stand-in's
-// own run. What is left of the call is the gate's: from the call to that start, and from Oh My
-// Pi's exit to the pass. Of the second, procgroup.WaitDelay is not the gate's to spend: the
-// probe's leader has exited, and os/exec waits that long for the child to close the pipe before it
-// closes the pipe itself (procgroup.Configure sets it on every probe the gate runs, Cmd.Wait starts
-// it once the leader is reaped, and the run returns only once it is over). Main's budget ended at
-// that reap, so it never counted WaitDelay either, and the bound leaves it out. A gate whose probe
-// stays on after Oh My Pi answered, or that holds the pass after the run, fails here. The child
-// stays in the probe's process group, so this row holds the in-group side of a budget far away. An
-// exit inside the budget whose pipe is held past it is
-// TestAProbeThatExitsWithinItsBudgetIsNotCutOffByAChildHoldingItsPipePastIt's.
 func TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe(t *testing.T) {
 	t.Parallel()
 	const gateBound = 10 * time.Second
@@ -630,13 +586,6 @@ func TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutpu
 	}
 }
 
-// A probe that exits on its own inside its budget was not cut off by it, however long
-// procgroup.WaitDelay then holds the run open for a child the probe left holding its output pipe.
-// The budget here is 100 ms short of WaitDelay, so every such run returns past its deadline, while
-// the probe still has 900 ms to exit under load: a run that read "timed out" from the deadline
-// having passed would call this answer a budget kill, and a load probe whose Oh My Pi answered yes
-// inside the last WaitDelay of slow_command_timeout_seconds would be retried, and refused once its
-// retries ran out.
 func TestAProbeThatExitsWithinItsBudgetIsNotCutOffByAChildHoldingItsPipePastIt(t *testing.T) {
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "lingering.pid")
@@ -666,15 +615,6 @@ func killPIDFile(t *testing.T, pidFile string) {
 	}
 }
 
-// A budget that passes while the probe's leader still runs ends the attempt as a kill, and the
-// stop reaches the probe's whole process group (procgroup.Configure): a child the leader started,
-// left in the group and holding the output pipe, is gone after the run too, where a stop sent to
-// the leader alone would leave it running. The budget passes at facts, not at a time: once the
-// leader has started the child, while the leader waits for release. The row writes release only
-// once it has seen the leader end, or at the end of its bound (answerBudget, testwait.Bounded)
-// without that, so a run that no stop reached still returns, and the row fails on its answer. The
-// child runs until a signal ends it or the row's cleanup writes held, never on a timer of its own,
-// so within the row nothing but a stop ends it, however long the row waits for it.
 func TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -757,10 +697,6 @@ func processEnded(t testing.TB, pid int) bool {
 	return ok && strings.HasPrefix(after, "Z")
 }
 
-// The plugin a pane loads must be the one whose manifest the contract probe read. A launch prefix
-// that sets its own OMP_PROFILE — or a dotenv file Oh My Pi reads — can put a pane's Oh My Pi on
-// another plugin root than the pane environment names, and the contract probe would have vouched
-// for a plugin no pane runs.
 func TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -796,10 +732,6 @@ func TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot(t *testing.T) {
 	}
 }
 
-// A probe that ran and did not see the plugin load is an answer, not a failure to retry: the
-// plugin is installed and disabled, or not registered. no-then-hang answers and then hangs, and
-// only the gate's budget ends it. Each row runs under testwait.Context, so a budget that never
-// fires fails the row by name at the end of testwait's span, and does not hang the binary.
 func TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"no", "silent", "no-then-hang"} {
@@ -820,8 +752,6 @@ func TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad(t *testing.T) {
 	}
 }
 
-// A pi-legion loaded with no pi-envoy has nothing to claim its role through: the gate refuses,
-// naming the pi-envoy release to install into the pane's profile.
 func TestTheLoadProbeRefusesAPluginWithoutTheEnvoyPlugin(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes-no-envoy")
@@ -838,9 +768,6 @@ func TestTheLoadProbeRefusesAPluginWithoutTheEnvoyPlugin(t *testing.T) {
 	}
 }
 
-// A pi-envoy publishing another interface version than the pi-legion speaks is a pair released
-// from different commits: the gate refuses, naming both versions, where pi-envoy loaded from, and
-// the remedy of installing both releases.
 func TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes-envoy-mismatch")
@@ -858,9 +785,6 @@ func TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface(t *testing.T) {
 	}
 }
 
-// A pane that still loads the pre-split @sjawhar/pi-legion-envoy beside pi-legion would run two
-// Legion entries against the same pane: the gate refuses, naming the uninstall under the pane's
-// profile, before any word on pi-envoy.
 func TestTheLoadProbeRefusesAPluginBesideTheOldPackage(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes-legacy")
@@ -877,9 +801,6 @@ func TestTheLoadProbeRefusesAPluginBesideTheOldPackage(t *testing.T) {
 	}
 }
 
-// The pi-envoy a pane loads is held to a manifest of its name, wherever that is: a pane's lane
-// reads no pi-envoy manifest of its own to hold it to, so one loaded from another root passes,
-// and one no @sjawhar/pi-envoy manifest owns is refused.
 func TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -909,9 +830,6 @@ func TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName(t *testing.T) {
 	}
 }
 
-// The refusals come in an order that sends the operator to the first remedy: with no pi-envoy
-// loaded, the skills it ships are missing too, and the gate names the missing plugin, never the
-// missing skill.
 func TestTheGateRefusesAMissingEnvoyBeforeTheMissingSkills(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "yes-no-envoy")
@@ -932,9 +850,6 @@ func TestTheGateRefusesAMissingEnvoyBeforeTheMissingSkills(t *testing.T) {
 	}
 }
 
-// A launch that fails before Oh My Pi says anything — the launch prefix refusing, a binary that is
-// not Oh My Pi — is its own refusal, with the command and what it printed. One a signal ended names
-// the signal where an exit names its status: it has none, and read as one it was `(exit -1)`.
 func TestTheLoadProbeRefusesALaunchThatFailsBeforeOhMyPi(t *testing.T) {
 	t.Parallel()
 	for step, ending := range map[string]string{"denied": "(exit 3)", "denied-then-killed": "(signal: killed)"} {
@@ -962,11 +877,6 @@ func TestTheLoadProbeRefusesALaunchThatFailsBeforeOhMyPi(t *testing.T) {
 	}
 }
 
-// A launch prefix with arguments is named by its program and how many arguments follow, and a
-// prefix that fails echoing its words has them taken out of the stderr the refusal quotes: its
-// program's path, an argument, and the value alone of a NAME=value argument, each wherever it
-// stands. The argument and the value are made-up credentials, as `env NAME=<token>` or a proxy
-// URL with a password would hand one.
 func TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	t.Parallel()
 	const argument, value = "madeUpPrefixArgument0123", "madeUpPrefixValue0123"
@@ -999,13 +909,6 @@ func TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	}
 }
 
-// Oh My Pi dying after it loaded the plugin, with an exit of its own or by a signal (the kernel's
-// out-of-memory kill), says nothing about the plugin: the gate waits it out and asks again, as it
-// does a probe the budget cut off before it answered (TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime).
-// A pass slower than a second or two passes on the first attempt that answers, as it does on a
-// loaded machine. Each attempt runs under gateUnder's budget (answerBudget, 20 s) on the gate's
-// own clock, which no attempt of the fake comes near: an attempt that takes longer is cut off, and
-// the row fails, on the gate's refusal or on an attempt past the three it asks for.
 func TestTheLoadProbeRetriesWhatSaysNothingAboutThePlugin(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"yes-then-die", "yes-then-killed"} {
@@ -1026,15 +929,6 @@ func TestTheLoadProbeRetriesWhatSaysNothingAboutThePlugin(t *testing.T) {
 	}
 }
 
-// A probe the budget cuts off every time is asked again until the retry budget ends, and the
-// refusal then names that budget and the cut. The row asks it twice. On the gate's own clock,
-// hangBudget (hangsUnder), as main's form asks it: the attempts are the gate's count, from its
-// refusal and its transient lines, since the fake's own count can fall short of it, as an attempt
-// cut off before the fake wrote its count leaves none, and it can never pass it. And with each
-// attempt's budget passing once its stand-in hangs (hangsUnderFacts), so the fake ran each attempt
-// the gate counted: its count, the refusal's and the transient lines' agree. The stand-in hangs
-// until a signal ends it (held), so the clock's run is under testwait.Context, and a gate whose
-// clock never fires fails it by name.
 func TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
 	t.Parallel()
 	plan := []string{"hang"}
@@ -1078,7 +972,6 @@ func TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
 	})
 }
 
-// A daemon stopped while its gate waits kills the probe it is running and starts no other.
 func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "hang")
@@ -1109,18 +1002,7 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	}
 }
 
-// The gate runs under the environment a pane gets from the daemon's own (HOME and OMP_PROFILE here)
-// before the daemon boots: a refusal records no boot, and a daemon stopped while the gate waits
-// stops cleanly, having served nothing. The plugin is held to this daemon's own number, so the
-// contract below it — the one the previous release pins — is refused like any other. The stop
-// lands once the gate's first probe hangs, a fact of the run, and the run must return before that
-// probe's attempt budget (slow_command_timeout_seconds) would have ended it: the probe hangs until
-// a signal ends it (held), so a gate that left it running would return only then. A stop can also
-// land before the gate's first probe, as main's row's 300 ms stop did on a slow start: run checks
-// no context before the gate, so a context ended before the call reaches the gate ended, and the
-// gate must answer that stop as a stop, with Oh My Pi never run and nothing booted.
 func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion()) + `}`
 	previous := strconv.Itoa(api.DaemonAPIVersion() - 1)
 	for _, testCase := range []struct {
@@ -1200,12 +1082,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 	}
 }
 
-// The tmux gate asks the load probe for the skills and task agents the daemon's role prompts name
-// (prompts.RoleReferences), beside the plugin's own: the test's plugin ships no skill and no agent,
-// so each kind's variable holds the role prompts' names of that kind, sorted and joined by commas,
-// and a kind they name none of is not asked for.
 func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	cfg := testConfig(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1235,12 +1112,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	}
 }
 
-// A pane's Oh My Pi gets each provider key from its shim, not from the daemon's environment, so the
-// gate probes with the keys the same way: a task agent whose model's only key is a provider key
-// resolves under the gate as it will in a pane. The daemon's own value of the variable, which no
-// pane carries, never reaches the probe.
 func TestTheGateProbesWithTheProviderKeysAPaneGets(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"}}
 	stub := t.TempDir()
@@ -1285,12 +1157,6 @@ esac
 	}
 }
 
-// The boot gate probes under the environment a pane gets, so it carries the operator's own spend
-// attributes as the operator wrote them in `runtime.tmux.pane_env` and nothing more: the probe
-// serves no issue and runs in no role, so the composition every launch goes through
-// (runtime.SpendResourceAttributes with the zero spec, gateEnvironment) writes neither
-// legion.issue nor legion.role, and the probe's minutes are billed under the deployment's own
-// attributes rather than under some launch's issue.
 func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	t.Parallel()
 	const operator = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
@@ -1409,13 +1275,6 @@ func (h *theHelpersWork) took() []string {
 	return slices.Clone(h.ops)
 }
 
-// Under a pane user every Oh My Pi of the boot gate is that user's to run: the gate itself goes
-// whole through the `gate` op, which builds it again from the request and runs it there
-// (VerifyBootGate), and each Oh My Pi of the capability reads goes through the `run` op, in the
-// directory and under the environment the daemon named. That the daemon runs none of them in its
-// own process is the inventory's
-// (TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch); what this reads is that the gate
-// the helper runs is the gate the daemon would have run, and that its answer and log come back.
 func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 	t.Parallel()
 
