@@ -46,8 +46,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	issue := rig.seedRoutedIssue(t)
 	ask := openAskAs(t, rig.handler, issue, "the-session-that-asked", "Which option?")
 
-	// The comment runs on a store of one connection, so the backend it waits on is known before
-	// it starts and no other session queued behind the same row is taken for it.
 	call := storetest.SingleConnection(t, rig.database)
 	callDeps := rig.deps
 	callDeps.Store = call
@@ -57,8 +55,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	awaitStartRaise(t, served)
 	backend := singleConnectionBackend(t, ctx, call)
 
-	// Neither node is in the store before this: the person has written nothing, and the broker's
-	// session has not been recorded. Both are new, which is the case the order has to survive.
 	for _, absent := range []struct{ kind, id string }{
 		{graphstore.KindPerson, brokerTestPerson},
 		{graphstore.KindSession, brokerTestSession},
@@ -69,7 +65,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 		}
 	}
 
-	// The other write of the same two nodes, in ascending (kind, id): the person first.
 	other, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the write that holds the author's person node: %v", err)
@@ -95,8 +90,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 			answer.Code, answer.Body.String())
 	}
 
-	// The session's node, the second of the pair. The comment is waiting at the person's row and
-	// holds no node after it, so this takes the session's row and commits.
 	if err := graphstore.Write(ctx, other, []graphstore.Node{
 		graphstore.SessionNode(brokerTestSession, who, at, graphstore.NoEvent),
 	}, nil); err != nil {
@@ -109,7 +102,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 		t.Fatalf("the comment in the ask's thread: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// What it left: the session follows the ask, and both nodes are there once.
 	var follows bool
 	if err := rig.database.Pool.QueryRow(ctx,
 		`select exists (select 1 from ask_followers where ask_id = $1::uuid and session_id = $2)`,
@@ -121,9 +113,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	}
 }
 
-// singleConnectionBackend is the backend of a one-connection store's connection, which the call
-// under test runs on. It is read before the call starts, because a call that does not wait hands
-// its connection back before the test could read it there.
 func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.Store) uint32 {
 	t.Helper()
 	conn, err := single.Pool.Acquire(ctx)
@@ -134,8 +123,6 @@ func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.St
 	return conn.Conn().PgConn().PID()
 }
 
-// orderDeadlockNote names a 40P01 in a failure, the answer this test exists to keep out of the
-// comment path.
 func orderDeadlockNote(err error) string {
 	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 		return " (" + pgerrcode.DeadlockDetected + ": the two writes took the author's two nodes in opposite orders)"

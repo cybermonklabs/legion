@@ -391,12 +391,9 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 // addition from the base. The worker lists each as a conflict merge, not forward-merge-only.
 func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *testing.T) {
 	t.Parallel()
-	// s.txt as testdata/origin.sh writes it, with line 5 replaced: p11 sets it to "s5 priority".
 	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
 	for _, row := range []struct {
-		name string
-		// base is what the base's new commit writes over main. The merge writes merged over the
-		// accepted head or, with overClean, over the clean merge of the base into it.
+		name         string
 		base, merged map[string]string
 		overClean    bool
 		drop         string
@@ -580,8 +577,6 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	id := passOwnerAcceptance(t, r, head)
 	requireAcceptanceReadiness(t, r, head, true)
 
-	// Make this issue's acceptance record unreadable by the actual step decoder, leaving the
-	// plan and its passed result/end commit intact. No production read hook is replaced.
 	pool := r.served.deps.Store.Pool
 	tag, err := pool.Exec(t.Context(), `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{role}', '17'::jsonb)
@@ -611,7 +606,6 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	bot.OnEvaluation(t.Context(), r.repo, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base,
 		PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt),
 		Admissions: []mergewindow.Admission{{Number: 70, Head: head, Kind: mergewindow.Free}}})
-	// Process the pending judgement without starting the unrelated outcome-read work.
 	now = now.Add(mergebot.ActiveFor + time.Second)
 	bot.Step(t.Context())
 	group, held, err := records.LastGroup(t.Context(), r.repo)
@@ -656,7 +650,6 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 	if err != nil || !scoped || response.StatusCode != http.StatusCreated || m.scopedMints.Add(1) != 1 {
 		return response, err
 	}
-	// The first scoped token is live but inside GateReader's one-minute renewal margin.
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {

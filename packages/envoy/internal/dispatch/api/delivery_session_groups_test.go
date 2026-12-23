@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// recordSessionTitles gives each session its title the way Dispatch learns one: an event the
-// session wrote, carrying its origin's session_title (delivery/agents.go ResolveSessionTitles reads
-// the newest). at stamps the events, so a later call can give a session a newer title.
 func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
 	t.Helper()
 	ctx := t.Context()
@@ -48,8 +45,6 @@ func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titl
 	}
 }
 
-// seedSessionTitles records each session's title and a population pull request naming it, so the
-// title rule, which reads the sessions population pull requests name, sees it.
 func seedSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
 	t.Helper()
 	recordSessionTitles(t, database, at, titles)
@@ -100,8 +95,6 @@ func createSessionGroup(t *testing.T, handler http.Handler, name string, session
 	return group
 }
 
-// expectRefusal asserts response is status with code, and that its message names every one of
-// names.
 func expectRefusal(t *testing.T, label string, response interface {
 	Result() *http.Response
 }, status int, code string, names ...string) {
@@ -380,7 +373,6 @@ func TestDeleteSessionGroup(t *testing.T) {
 	expectRefusal(t, "a patch of a deleted group", dispatchRequest(t, handler, http.MethodPatch, path, map[string]any{"name": "Gone"}, "alice"), http.StatusNotFound, "NOT_FOUND")
 	expectRefusal(t, "a non-uuid id", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/nope", nil, "alice"), http.StatusBadRequest, "SESSION_GROUP_ID_INPUT")
 
-	// The sessions are free again.
 	createSessionGroup(t, handler, "Crew again", "s1", "s2")
 }
 

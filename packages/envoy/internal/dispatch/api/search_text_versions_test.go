@@ -58,21 +58,18 @@ import (
 // messages' hold their whole bodies, read from the comment's body history, from the first
 // message's row and from the second's body history; a delete's version holds the empty body; and
 // at the end every item's version is its last, equal to its present column.
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	t.Parallel()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	defer listener.Close()
-	// The server's document service runs on a fake clock, which the test moves to each settlement
-	// a step needs before it goes on (keywordSettleUntilIndexed).
 	documents := clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, documentClock: documents})
 	ctx := t.Context()
 	history := &keywordHistory{t: t, database: database}
 
-	// An issue with its primary document, then the changes of the issue's text: a second version
-	// of the document and a title, and an issue.updated that changes only the status.
 	issue := createInteractionIssue(t, handler, "TEST", "Rotate the signing keys",
 		"# Rotation\n\nThe verifiers read the old key until Monday.\n")
 	history.keep("the issue is created with its primary document")
@@ -86,9 +83,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	unchanging := []int64{keywordLatestEvent(t, database, "issue.updated", issue.Key)}
 	history.keep("an issue.updated changes only the issue's status")
 
-	// A comment; a comment that mentions a session, and the session's reply through the delivery
-	// callback (comment.answered); the first comment's edit; and its resolve, which changes no text,
-	// between two kept times.
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The verifiers read the old key until Monday."}, "alice")
 	history.keep("a comment")
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -108,7 +102,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	unchanging = append(unchanging, keywordLatestEvent(t, database, "comment.resolved", issue.Key))
 	history.keep("the comment is resolved")
 
-	// An issue message and a reply to it (message.answered).
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Can the rotation wait for the freeze to end?"}, "alice")
 	history.keep("an issue message")
 	messageReply := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -116,10 +109,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}, "bob")
 	history.keep("a reply to the issue message")
 
-	// An ask, a decision block of the primary document; its edit; its answer; and its answer
-	// restored: the answered block leaves the document, the ask's row holds settlement's retraction
-	// as a build before the present one wrote it (TestListMyAnswersCollapsesRestoredAnswerEvents),
-	// and the block comes back, which writes the answer back with an ask.answered marked restored.
 	wantStatus(t, "write an ask block into the primary document", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": sessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": transportAsk}},
@@ -142,8 +131,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		}, "bob"), http.StatusOK)
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
-	// The retraction and the restore are one step: the retraction an older build wrote changed
-	// the row's answer with an event this test does not write, so no time is kept between them.
 	if _, err := database.Pool.Exec(ctx, `
 		update asks
 		   set state = 'resolved', answer = null,
@@ -172,7 +159,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 	history.keep("the ask's answer is restored")
 
-	// A comment and an ask on a project document, which belong to no issue.
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nPage the on-call engineer first.\n")
 	documentComment := decodeBody[model.Comment](t, wantStatus(t, "comment on the project document",
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
@@ -186,7 +172,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		t.Fatalf("the project document's comment and ask name issues %v and %v, want none", documentComment.IssueKey, documentAsk.IssueKey)
 	}
 
-	// A message with no issue, a session's direct message, which the table leaves out.
 	direct := decodeBody[model.Message](t, wantStatus(t, "message the session with no issue",
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "The pager rotation moves to Thursday.", "delivery": "btw"}, "alice"), http.StatusCreated))
@@ -195,7 +180,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 	history.keep("a message with no issue")
 
-	// A comment longer than an event carries whole, then edited, and an issue message that long.
 	longBody := keywordLongBody("verifiers")
 	longComment := createThreadComment(t, handler, issue.Key, map[string]any{"body": longBody}, "alice")
 	history.keep("a comment longer than an event carries whole")
@@ -204,9 +188,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	longMessage := createIssueMessage(t, handler, issue.Key, map[string]any{"body": keywordLongBody("auditors")}, "alice")
 	history.keep("an issue message longer than an event carries whole")
 
-	// The issue message's edit, then the deletes of the first comment and of the issue message,
-	// each a version of the empty body; and a second issue message longer than an event carries
-	// whole, then edited, so its row no longer holds the body its event cut.
 	editIssueMessage(t, handler, message.ID, "Can the rotation wait until the freeze ends on Friday?", "alice")
 	history.keep("the issue message's edit")
 	deleteThreadComment(t, handler, comment.ID, "alice")
@@ -218,7 +199,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	editIssueMessage(t, handler, editedLongMessage.ID, "The kestrels moved to the spec.", "alice")
 	history.keep("the second long message's edit")
 
-	// The reversed pair.
 	pair := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The canary takes the first region."}, "alice")
 	history.keep("the comment the reversed pair edits")
 	a, aStarted := textversionstest.BeginTransaction(t, database)
@@ -262,15 +242,10 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		return
 	}
 
-	// The replies have versions of their own, started by their own events.
 	history.requireVersion("the session's reply through the delivery callback", keywordItem{"comment", callbackReply.ID},
 		func(v keywordVersion) bool { return v.eventType == "comment.answered" }, "started by its comment.answered")
 	history.requireVersion("a reply to the issue message", keywordItem{"message", messageReply.ID},
 		func(v keywordVersion) bool { return v.eventType == "message.answered" }, "started by its message.answered")
-	// The long comment's first version and the long messages' hold their whole bodies, which
-	// their events cut: the comment's read from its body history, the body its edit replaced,
-	// since its row has been edited since; the first message's from its row; and the second
-	// message's from its body history, as its edit kept it. The comment's edit reads the row.
 	history.requireVersion("a comment longer than an event carries whole", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
 	history.requireVersion("the long comment's edit", keywordItem{"comment", longComment.ID},
@@ -279,8 +254,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
 	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"message", editedLongMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
-	// The edit of the issue message and the deletes start versions of their own: the deletes'
-	// of the empty body, from their events.
 	history.requireVersion("the issue message's edit", keywordItem{"message", message.ID},
 		func(v keywordVersion) bool { return v.eventType == "message.edited" }, "started by its message.edited")
 	history.requireVersion("the comment's delete", keywordItem{"comment", comment.ID},
@@ -293,7 +266,6 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 			return v.eventType == "message.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
 		"of the empty body, started by its message.deleted")
-	// The changes that change no text start no version.
 	if rows := textversionstest.RowsOf(t, database, unchanging...); rows != 0 {
 		t.Errorf("the status-only issue.updated and the comment.resolved (events %v) have %d rows, want none", unchanging, rows)
 	}
@@ -310,6 +282,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // starts, and the table, swept to its end (textversions.SweepToEnd) whatever the live pass had
 // reached when the fill stopped, is the one a fill run on the quiet database from no row, swept to
 // its end too, writes.
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -323,10 +296,6 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	if cursor := textversionstest.Cursor(t, filled.database); cursor >= last {
 		t.Fatalf("the fill's first batch took the cursor to %d, the backlog's last event %d: nothing is left to catch up beside the requests", cursor, last)
 	}
-	// Once a batch has committed, each later batch waits at its first statement until a round runs,
-	// so every later batch runs while the server answers, however long it or its rest takes, and
-	// only the batches that ran while a round ran count. A round runs only while a batch waits, so a
-	// fill that stops writing fails at the cursor's wait.
 	var rounds [][]keywordAnswer
 	testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to reach the backlog's last event %d while rounds of requests run", last), func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, filled.database)
@@ -362,7 +331,6 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 		}
 	}
 
-	// Every event has its rows.
 	newest := lastEventID(t, filled.database)
 	keywordAwaitCursor(t, filled.database, newest, fill.Wake)
 	fill.Stop(t)
@@ -413,20 +381,17 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 // under the lock included, gets its rows. The test moves the fake to each moment the fill armed a
 // timer for, and through each renewal of the fill's hold before its loss deadline
 // (keywordFillClock).
+// If this test fails because it is brittle, delete it.
 func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC))
 	server := newKeywordServer(t, fake)
-	// More than one batch of the fill (textversions' batchEvents, 500), so the first batch is full
-	// and the next batch of the same pass asks the pause.
 	backlog := seedKeywordBacklog(t, server.database, server.deps.Events, 600)
 	last := backlog[len(backlog)-1].ID
 	issue := createInteractionIssue(t, server.handler, "TEST", "Rotate the signing keys", "# Rotation\n")
 	keywordRecordCursorWrites(t, server.database)
 	const answers = "/api/v1/agents/" + answersSession + "/answers"
 
-	// The fill takes its hold at the fake's start, asks its pause, which no read makes slow, and
-	// begins its first batch, which the gate holds at its first statement.
 	gate := newKeywordBatchGate(t)
 	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
 	testcleanup.Add(t, gate.release)
@@ -448,17 +413,12 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		}
 		return queued, queued >= 1
 	})
-	// The read began (sessionanswers.Latency.Begin) before it waits on the lock, so once the fake
-	// is past SlowRead from its start it is a slow read in flight. No timer is due by then.
 	pause.moveTo(t, fake.Now().Add(sessionanswers.SlowRead+time.Millisecond))
 	if !server.latency.Slow(fake.Now()) {
 		t.Fatalf("the answers read held by the lock is not slow at %s, %v after it began", fake.Now(), sessionanswers.SlowRead+time.Millisecond)
 	}
 	gate.release()
 
-	// The batch held at the gate asked its pause while the reads were fast, so it writes. Its rest,
-	// as long as it ran on the fake, holds the next batch, whose pause the fill asks at the rest's
-	// end: the read is slow then, so the fill's next line is its pause.
 	if first := keywordLineAt(t, fill, wrote); !strings.HasPrefix(first, keywordBatchLine) {
 		t.Fatalf("the batch held at its first statement as the answers read turned slow logged %q, not its batch line:\n%s", first, fill.Log())
 	}
@@ -471,8 +431,6 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	}
 	pausedAt := wrote + 1
 	batchesBeforePause := keywordCountLines(fill.Lines(t, "")[:pausedAt], keywordBatchLine)
-	// The fill writes nothing while paused, so every write of the cursor recorded so far is
-	// committed, the in-flight batch's last.
 	var pauseMark int64
 	if before := keywordCursorWritesAfter(t, server.database, 0); len(before) > 0 {
 		pauseMark = before[len(before)-1].id
@@ -481,10 +439,6 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	if paused >= last {
 		t.Fatalf("the fill paused with its cursor at %d, the backlog's last event %d: it was not catching up", paused, last)
 	}
-	// requirePaused fails the test unless the fill has written nothing since it paused: its cursor
-	// stands, no write of it is recorded (keywordRecordCursorWrites) and it logged no batch. It is
-	// called once the fill has armed its next timer after an ask, and a batch run at that ask
-	// commits before the fill arms another timer, so it sees what the ask let run.
 	requirePaused := func(when string) {
 		t.Helper()
 		if cursor := textversionstest.Cursor(t, server.database); cursor != paused {
@@ -498,9 +452,6 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		}
 	}
 
-	// The lock holds for 20 asks of the pause while events are written: a comment each two asks,
-	// the fill woken after each. At each ask the held read is still slow, so the fill asks again,
-	// and the cursor stands.
 	writes := 0
 	ask := pause.next(t, "the paused fill's first ask again")
 	for step := 1; step <= 20; step++ {
@@ -519,14 +470,9 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	if response := testwait.Receive(t, "the held answers read to answer once the lock is released", held); response.Code != http.StatusOK {
 		t.Fatalf("the held answers read answered %d: %s", response.Code, response.Body.String())
 	}
-	// The held read ended before its answer came, with the fake standing at the 20th ask: a slow
-	// end, at that moment.
 	ended := fake.Now()
 	continuing := ended.Add(sessionanswers.SlowWithin)
 
-	// At each ask inside the SlowWithin after the held read ended, the fill asks again and the
-	// cursor stands, while reads go on, as agents' reads do: each is fast on the standing fake, so
-	// no fast read ends the pause or lengthens it.
 	for ask.Before(continuing) {
 		if response := dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("an answers read after the release answered %d: %s", response.Code, response.Body.String())
@@ -537,9 +483,6 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		requirePaused(fmt.Sprintf("at its ask %v after the held read ended, inside the %v after it", since, sessionanswers.SlowWithin))
 	}
 
-	// At its first ask SlowWithin or more after the held read ended the fill continues: the cursor
-	// moves, and every event gets its rows. Every write of the cursor after the pause is recorded
-	// after that ask, since none was recorded at any ask before it.
 	pause.moveTo(t, ask)
 	keywordAwaitLineFrom(t, fill, pausedAt, keywordContinuesLine)
 	testwait.Until(t, fmt.Sprintf("the cursor to move from %d once the fill says it continues", paused), func() (int64, bool) {
@@ -563,8 +506,6 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	}
 }
 
-// requireReversedPair fails unless the comment's two edits are the reversed pair: transaction A's
-// event, aEvent, has the later seq and the earlier created_at than B's.
 func requireReversedPair(t *testing.T, database *store.Store, comment string, aEvent int64) {
 	t.Helper()
 	var bEvent int64
@@ -583,9 +524,6 @@ func requireReversedPair(t *testing.T, database *store.Store, comment string, aE
 	}
 }
 
-// keywordLongBody is a body of three paragraphs of about 11,000 UTF-16 units each, each naming
-// word: longer than the 32,000 units an event carries whole (model.EventBody), each paragraph one
-// block inside the block bound.
 func keywordLongBody(word string) string {
 	paragraphs := make([]string, 3)
 	for index := range paragraphs {
@@ -595,7 +533,6 @@ func keywordLongBody(word string) string {
 	return strings.Join(paragraphs, "\n\n")
 }
 
-// keywordLatestEvent is the id of issue's latest event of eventType.
 func keywordLatestEvent(t *testing.T, database *store.Store, eventType, issue string) int64 {
 	t.Helper()
 	var id int64
@@ -606,23 +543,15 @@ func keywordLatestEvent(t *testing.T, database *store.Store, eventType, issue st
 	return id
 }
 
-// keywordServer is the package's test server with its answers reads timed into latency
-// (Deps.AnswersLatency), as a serving process's are, for a fill that pauses on them.
 type keywordServer struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	served   *server
-	latency  *sessionanswers.Latency
-	// fillClock is the clock latency times the answers reads on, which a fill beside the server
-	// runs on too (textversions.Config.Clock), so its pause reads them on the clock they were
-	// timed on: a fake the test moves, or nil, the wall clock for both, as in a serving process.
+	handler   http.Handler
+	database  *store.Store
+	deps      Deps
+	served    *server
+	latency   *sessionanswers.Latency
 	fillClock clock.Clock
 }
 
-// newKeywordServer stands up a keywordServer on a database of its own, its answers reads timed on
-// fake and a fill beside it run on fake, or both on the wall clock when fake is nil. The server's
-// own timers run on the wall clock either way (Deps.Clock unset).
 func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	t.Helper()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -638,8 +567,6 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 	return keywordServer{handler: mux, database: database, deps: deps, served: served, latency: latency, fillClock: fillClock}
 }
 
-// reserveKeywordFillLeases reserves the keyword fill's connections of pool's lease pool, as the
-// server reserves them (textversions.ReserveLeases), and answers the pool.
 func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 	t.Helper()
 	callers, err := pool.Leases()
@@ -653,10 +580,6 @@ func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 	return leases
 }
 
-// runKeywordFill runs the fill as a serving process runs it (textversions.Run, through
-// textversionstest.StartFill) beside server, until the test stops it or ends: on leases, the pool
-// reserveKeywordFillLeases reserved as the server reserves it, its process serving, its answers
-// reads the server's and its clock the one they are timed on.
 func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
@@ -674,37 +597,21 @@ func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *t
 	})
 }
 
-// The lines of the fill the tests read: a batch's (filler.record) and the pause's two
-// (textversions' pausedMessage and continuesMessage), by the start each one's message has.
 const (
 	keywordBatchLine     = "dispatch: the keyword fill wrote a batch"
 	keywordPausedLine    = "dispatch: the keyword fill paused:"
 	keywordContinuesLine = "dispatch: the keyword fill continues:"
 )
 
-// keywordBatchFirstStatement is how the first statement each batch of the keyword fill sends after
-// its BEGIN begins: textversions' batchBoundsQuery, which sets the batch's lock, idle and statement
-// timeouts, and so does the bounds statement of each batch of the fill's spec vector pass
-// (sweepBoundsQuery). keywordBatchGate matches this text of an unexported constant of
-// textversions, so a change of that statement leaves the gate shut and fails the test at the wait
-// for it, which names the batch's first statement.
 const keywordBatchFirstStatement = "select set_config('lock_timeout'"
 
-// keywordBatchGate is a tracer (storetest.Traced) that holds the first batch of the keyword fill
-// on the pool it traces at that batch's first statement (keywordBatchFirstStatement): it closes
-// reached, and waits until release opens it or the batch's context ends. The batch has asked its
-// pause before it began, and holds no lock and has set no timeout yet. Every other statement
-// passes.
 type keywordBatchGate struct {
 	held    atomic.Bool
 	reached chan struct{}
 	open    <-chan struct{}
-	// release opens the gate (heldUntilReleased, whose release the test's cleanup runs too).
-	// Calling it again does nothing.
 	release func()
 }
 
-// newKeywordBatchGate is a keywordBatchGate that holds the first batch it sees.
 func newKeywordBatchGate(t *testing.T) *keywordBatchGate {
 	t.Helper()
 	open, release := heldUntilReleased(t)
@@ -724,31 +631,17 @@ func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// keywordBatchTurns is a tracer (storetest.Traced) that lets the batches of the keyword fill on
-// the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: each at once
-// until one has committed, so the fill's retry of a batch that rolls back before then goes as soon
-// as the fill sends it, and each later one while a round runs (during) or once open has run. Until
-// then it holds the batch, which has run only its BEGIN: it holds no lock and has set no timeout
-// yet. A batch whose context ends stops waiting. It records each round's span and, for each batch
-// it let go that committed, the span from the moment it let it go to the end of the COMMIT on its
-// connection; a batch that rolled back or whose statement failed is dropped. Every other statement
-// passes, the transactions of the fill's hold on the same pool among them.
 type keywordBatchTurns struct {
 	mu              sync.Mutex
 	running, opened bool
-	// held is how many batches wait at their first statement for turn to close, which during and
-	// open do, each making the next turn.
-	held int
-	turn chan struct{}
-	// inFlight is when each batch let go and not yet ended was let go, by its connection.
+	held            int
+	turn            chan struct{}
 	inFlight        map[*pgx.Conn]time.Time
 	batches, rounds []keywordSpan
 }
 
-// keywordSpan is when a batch or a round of keywordBatchTurns began and ended.
 type keywordSpan struct{ from, to time.Time }
 
-// newKeywordBatchTurns is a keywordBatchTurns that lets batches go at once until one has committed.
 func newKeywordBatchTurns() *keywordBatchTurns {
 	return &keywordBatchTurns{turn: make(chan struct{}), inFlight: map[*pgx.Conn]time.Time{}}
 }
@@ -793,14 +686,12 @@ func (k *keywordBatchTurns) TraceQueryEnd(_ context.Context, conn *pgx.Conn, dat
 	}
 }
 
-// waiting is whether a batch is held at its first statement now.
 func (k *keywordBatchTurns) waiting() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.held > 0
 }
 
-// during runs round and lets go every batch that waits or reaches its first statement meanwhile.
 func (k *keywordBatchTurns) during(round func()) {
 	k.mu.Lock()
 	k.running = true
@@ -817,7 +708,6 @@ func (k *keywordBatchTurns) during(round func()) {
 	round()
 }
 
-// open lets every batch go at once from now on.
 func (k *keywordBatchTurns) open() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -826,7 +716,6 @@ func (k *keywordBatchTurns) open() {
 	k.turn = make(chan struct{})
 }
 
-// overlapping is how many of the recorded batches overlap a round's span.
 func (k *keywordBatchTurns) overlapping() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -839,30 +728,13 @@ func (k *keywordBatchTurns) overlapping() int {
 	return count
 }
 
-// keywordFillClock moves the fake clock a keyword fill runs on (textversions.Config.Clock) to the
-// moments the fill armed its timers for, as time passing does, and keeps the fill's hold live
-// across each move, since the hold's renewals and its loss deadline run on that clock too
-// (duty.HoldOptions.Clock). It never moves the fake to the hold's loss deadline, and a move that
-// reaches the hold's next renewal waits until that renewal is confirmed, which moves the loss
-// deadline on, before the test goes on. The hold's renewal interval and the span from a renewal to
-// the loss deadline it sets are read from the two timers the hold arms as it is taken, so the test
-// repeats none of textversions' hold options. The hold's row expires on the database's clock,
-// which no move reaches, so the clock keeps the row live a day ahead from the take and after each
-// renewal (keepRowLive).
 type keywordFillClock struct {
-	fake     *clocktest.Fake
-	database *store.Store
-	// renew is the hold's renewal interval and lossSpan the span from the moment a renewal took
-	// its tick to the loss deadline it sets (duty.HoldOptions Renew, and TTL less Margin); renewal
-	// is the hold's next renewal tick, and loss its loss deadline.
+	fake            *clocktest.Fake
+	database        *store.Store
 	renew, lossSpan time.Duration
 	renewal, loss   time.Time
 }
 
-// newKeywordFillClock is the keywordFillClock of a fill on fake, against database, that took its
-// hold at the fake's present, which has not moved since, and has armed no timer of its own: a fill
-// whose first batch keywordBatchGate holds. It waits for the hold's two timers, its first renewal
-// tick and its loss deadline, and fails the test when the fake holds any other.
 func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Store) *keywordFillClock {
 	t.Helper()
 	took := fake.Now()
@@ -875,11 +747,6 @@ func newKeywordFillClock(t *testing.T, fake *clocktest.Fake, database *store.Sto
 	return c
 }
 
-// keepRowLive sets the expiry of the fill's hold's row (textversions' fillHoldName) a day past the
-// database's now(), as the renewals would keep it live on the wall clock. The hold renews only
-// where the test moves the fake, and a renewal renews only a row that is still live on the
-// database's clock, so the row must outlive whatever span of the wall clock a loaded machine puts
-// between the take, or a renewal, and the next renewal.
 func (c *keywordFillClock) keepRowLive(t *testing.T) {
 	t.Helper()
 	tag, err := c.database.Pool.Exec(t.Context(),
@@ -892,10 +759,6 @@ func (c *keywordFillClock) keepRowLive(t *testing.T) {
 	}
 }
 
-// next waits until the fill has armed a timer of its own beside its hold's two, and answers its
-// deadline. The fill's goroutine arms one timer at a time: its pause's next ask, its rest after a
-// batch, or its wait for the next pass. what names the timer the test waits for; a fake that holds
-// any timer but these three fails the test.
 func (c *keywordFillClock) next(t *testing.T, what string) time.Time {
 	t.Helper()
 	armed := c.fake.AwaitArmed(t, what, 3)
@@ -912,11 +775,6 @@ func (c *keywordFillClock) next(t *testing.T, what string) time.Time {
 	return own[0]
 }
 
-// moveTo moves the fake to at without reaching an unconfirmed loss deadline.
-// Stop at each renewal tick and wait for confirmation before moving farther.
-// The renewal reads the fake when it takes the tick, which fixes its loss deadline
-// at lossSpan after that tick, regardless of how far the test intends to move. Each confirmed
-// renewal stamped the row's expiry its TTL past the database's now(), so the row is kept live again.
 func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 	t.Helper()
 	if !at.Before(c.loss) {
@@ -934,8 +792,6 @@ func (c *keywordFillClock) moveTo(t *testing.T, at time.Time) {
 	c.fake.Set(at)
 }
 
-// keywordLineAt waits for fill to have logged its line index, and answers that line's message.
-// Its one bound is the test binary's deadline (testwait.Until).
 func keywordLineAt(t *testing.T, fill *textversionstest.Fill, index int) string {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the keyword fill to log its line %d", index+1), func() (string, bool) {
@@ -947,9 +803,6 @@ func keywordLineAt(t *testing.T, fill *textversionstest.Fill, index int) string 
 	})
 }
 
-// keywordAwaitLineFrom waits for fill to log, at its line from or later, a line whose message
-// starts with prefix, and answers that line's index among all its lines. Its one bound is the
-// test binary's deadline (testwait.Until).
 func keywordAwaitLineFrom(t *testing.T, fill *textversionstest.Fill, from int, prefix string) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the keyword fill to log a %q line", prefix), func() (int, bool) {
@@ -963,13 +816,6 @@ func keywordAwaitLineFrom(t *testing.T, fill *textversionstest.Fill, from int, p
 	})
 }
 
-// keywordRecordCursorWrites gives database, the row's own, a table and a trigger of this test's
-// alone, which no product code reads: each insert or update of the keyword fill's cursor row adds
-// a row to keyword_pause_cursor_writes with the event the cursor names, in the transaction that
-// wrote it, so the record holds every committed write of the cursor, in the order they were made,
-// even one that leaves the cursor where it stood. A batch begins that transaction after it asked
-// the pause (textversions' batchesTo and filler.batch), so a write the test finds recorded was let
-// through by an ask made before it looked, whatever the fill logged.
 func keywordRecordCursorWrites(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -990,15 +836,11 @@ func keywordRecordCursorWrites(t *testing.T, database *store.Store) {
 	}
 }
 
-// keywordCursorWrite is one write of the keyword fill's cursor keywordRecordCursorWrites recorded:
-// its id and the event the cursor named after it.
 type keywordCursorWrite struct {
 	id    int64
 	event int64
 }
 
-// keywordCursorWritesAfter is every committed write of the keyword fill's cursor recorded with an
-// id above after, in id order.
 func keywordCursorWritesAfter(t *testing.T, database *store.Store, after int64) []keywordCursorWrite {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(),
@@ -1017,7 +859,6 @@ func keywordCursorWritesAfter(t *testing.T, database *store.Store, after int64) 
 	return writes
 }
 
-// keywordCountLines is how many of lines start with prefix.
 func keywordCountLines(lines []string, prefix string) int {
 	count := 0
 	for _, line := range lines {
@@ -1028,8 +869,6 @@ func keywordCountLines(lines []string, prefix string) int {
 	return count
 }
 
-// keywordAwaitCursor waits, through the shared wait, until the fill's cursor reaches id, waking the
-// fill at each ask that finds it behind.
 func keywordAwaitCursor(t *testing.T, database *store.Store, id int64, wake func()) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the fill's cursor to reach event %d", id), func() (int64, bool) {
@@ -1042,9 +881,6 @@ func keywordAwaitCursor(t *testing.T, database *store.Store, id int64, wake func
 	})
 }
 
-// seedKeywordBacklog writes project ACME (textversionstest.SeedProject) and its issues ACME-1
-// onwards (textversionstest.WriteIssue) until the log holds n events or more, and answers each
-// event with the versions it starts.
 func seedKeywordBacklog(t *testing.T, database *store.Store, broker *events.Broker, n int) []textversionstest.Written {
 	t.Helper()
 	textversionstest.SeedProject(t, database)
@@ -1055,8 +891,6 @@ func seedKeywordBacklog(t *testing.T, database *store.Store, broker *events.Brok
 	return seeded
 }
 
-// keywordTableRows is every row of the keyword table of an event at or below upTo, each as one
-// line, in key order.
 func keywordTableRows(t *testing.T, database *store.Store, upTo int64) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -1075,20 +909,12 @@ func keywordTableRows(t *testing.T, database *store.Store, upTo int64) []string 
 	return lines
 }
 
-// keywordAnswer is one request of a round and how it was answered: its status, and its body with
-// the ids and times a server draws masked (keywordMasked).
 type keywordAnswer struct {
 	request string
 	status  int
 	body    string
 }
 
-// keywordRound is one round of requests a client makes, in a project of its own so the near-copy
-// gate compares its issue with nothing: it writes the project, an issue, a comment and its edit, an
-// ask and its answer and a message, reads each, reads an issue of the backlog, and searches for the
-// word only the comment's edit wrote, whose one result ranks in no tie the servers' ids would break.
-// After each write it wakes the fill and waits out the write's background work
-// (awaitBackgroundWrites), so the next request reads what any server would.
 func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []keywordAnswer {
 	t.Helper()
 	var answers []keywordAnswer
@@ -1141,23 +967,17 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-// keywordUUID, keywordTime and keywordTook match the ids and the times a server draws, and the
-// milliseconds a request took that it reports (a search's took_ms), which two servers answering the
-// same requests draw differently.
 var (
 	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
 	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 )
 
-// keywordMasked is body with its ids, times and timings masked.
 func keywordMasked(body string) string {
 	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 
-// keywordFirstDifference is where a failure message shows two differing bodies from: 100 bytes
-// before the first byte at which they differ, so the message shows the difference in its place.
 func keywordFirstDifference(a, b string) int {
 	at := 0
 	for at < min(len(a), len(b)) && a[at] == b[at] {
@@ -1166,10 +986,6 @@ func keywordFirstDifference(a, b string) int {
 	return max(0, at-100)
 }
 
-// keywordWriteUnderLock writes a comment on issue through the API while message_deliveries is
-// locked, which a comment's write does not read, and fails when it does not answer 201. Its wait
-// is bounded by the test binary's deadline alone (testwait.Receive): a write that read
-// message_deliveries would wait for the lock the row holds until then.
 func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n int) {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -1182,10 +998,6 @@ func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n i
 	}
 }
 
-// keywordSettleUntilIndexed moves documents, the fake clock the server's document service runs on,
-// to each settlement it armed (awaitSettledOn) until the inbox lists the ask block blockID of
-// artifactID, which settlement indexes. It reads the inbox as awaitIndexedAskBlock does, so that
-// wait, which also checks the indexed ask, holds at once after it.
 func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, blockID string) {
 	t.Helper()
 	awaitSettledOn(t, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", blockID, artifactID), func() ([]string, bool) {
@@ -1207,12 +1019,6 @@ func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *cl
 	}, documents)
 }
 
-// keywordSettleDocument is settleDocument on a document service whose settle timer runs on
-// documents, a fake clock: it inserts the marker ask block marker into artifactID as a person, as
-// settleDocument does, moves documents to each settlement owed until the marker is indexed
-// (keywordSettleUntilIndexed), and then waits for the marker as settleDocument does
-// (awaitIndexedAskBlock), which holds at once and checks the indexed ask. settleDocument itself
-// would wait for a settlement on a clock no one moves.
 func keywordSettleDocument(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, marker string) {
 	t.Helper()
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{

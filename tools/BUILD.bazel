@@ -47,6 +47,7 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/tools:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",

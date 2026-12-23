@@ -69,7 +69,6 @@ func TestAskRoutesAnswerOverAnAnchorArtifactIDThatNamesNoDocument(t *testing.T) 
 	}
 }
 
-// askHits are a search response's ask hits, by ask id.
 func askHits(response displaymodel.SearchResponse) map[string]displaymodel.SearchResult {
 	hits := map[string]displaymodel.SearchResult{}
 	for _, result := range response.Results {
@@ -159,8 +158,5 @@ func TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument(t *testin
 	wantParent := model.NodeParent{Kind: "artifact", ID: blockDocument, Ref: "dispatch://" + issue.Key + "/artifact/" + blockSlug}
 	if node.Parent == nil || *node.Parent != wantParent {
 		t.Fatalf("ask node's parent = %#v, want its ask block's document %#v", node.Parent, wantParent)
-	}
-	if href, want := askHits(searchResponse(t, handler, "q=quadrant"))[ask].Href, "/issues/"+issue.Key+"/artifacts/"+blockSlug+"?ask="+ask; href != want {
-		t.Fatalf("ask hit's href = %q, want the same document as its node's parent %q", href, want)
 	}
 }

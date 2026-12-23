@@ -234,7 +234,6 @@ func TestInboxOrdersByPriorityBeforeWhoseTurn(t *testing.T) {
 		}
 	}
 
-	// Opened newest-last so recency alone would list them in reverse.
 	unsetIssue := createIssue("Unset issue", nil)
 	openTurnAsk(t, handler, unsetIssue, "Unset, waiting on human")
 	p2AgentIssue := createIssue("P2 agent issue", 2)
@@ -294,17 +293,6 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 	}
 }
 
-// oneConnectionHandler serves deps's routes from a store of one connection of its own and answers
-// that connection's backend process id, so every statement a request sent through it makes on
-// deps.Store runs on that one backend, and a test watches the backend that request waits on
-// (storetest.WaitForQueuedBehind) rather than count every session queued behind a lock. Its
-// listener, broker and document service are deps's, so what it writes is what the test's own
-// handler reads. The store is oneConnectionStore's (item_row_owner_lock_test.go), which a writer
-// that is not a route runs on directly; this is that store with deps' routes registered over it.
-// It registers on no LISTEN hub: deps may be a served server's own (server.deps), whose
-// Deps.Notices that server already runs, and a registration on a hub that runs is what pglisten
-// refuses (Hub.Handle). A request through it answers the attempt its write committed and waits for
-// no settle notice (delivery_intent_wait.go), as one through a server built with no hub does.
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
@@ -332,9 +320,7 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 	for _, path := range []struct {
 		name   string
 		author string
-		// open readies the agent's reply in askID's thread through handler and returns the call
-		// that sends it through the handler it is given.
-		open func(t *testing.T, handler http.Handler, database *store.Store, issueKey, askID string) func(http.Handler) *httptest.ResponseRecorder
+		open   func(t *testing.T, handler http.Handler, database *store.Store, issueKey, askID string) func(http.Handler) *httptest.ResponseRecorder
 	}{
 		{
 			name:   "a comment posted to the ask",
@@ -355,8 +341,6 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 					"body": "Say more, @session:s1.", "ask_id": askID,
 					"mentions": []map[string]any{{"target": "session:s1"}},
 				}))
-				// The mention's own send takes the owner row too; it is settled before the race
-				// below holds that row, so the one write queued behind the hold is the reply.
 				settledCommentDeliveries(t, database, clarification.ID)
 				return func(handler http.Handler) *httptest.ResponseRecorder {
 					return bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+clarification.ID+"/reply", map[string]any{
@@ -387,9 +371,6 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 			if err := store.LockOwner(ctx, hold, store.IssueOwner(issue.Key)); err != nil {
 				t.Fatalf("hold the owner lock: %v", err)
 			}
-			// The agent's reply runs on a connection of its own, and the test goes on once that
-			// backend is queued behind the owner row. A count of waiters would also take the
-			// issue's spec settlement, which locks the same row, for the reply.
 			callHandler, callPID := oneConnectionHandler(t, deps)
 			replied := make(chan *httptest.ResponseRecorder, 1)
 			go func() { replied <- agentReply(callHandler) }()
@@ -404,7 +385,6 @@ func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 			`, issue.Key, askID).Scan(&humanReplyID); err != nil {
 				t.Fatalf("commit the human's reply: %v", err)
 			}
-			// The other ask's newest reply commits after the human's and before the agent's.
 			if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/comments", map[string]any{
 				"body": "Frankfurt.", "ask_id": otherAskID, "actor": sessionActor(),
 			}); response.Code != http.StatusCreated {
@@ -505,7 +485,6 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("comment on moved approval: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	// The derived turn is on the wire once, as ask_waiting_on: the comment row itself carries none.
 	response := decodeBody[map[string]any](t, comment)
 	event := latestCommentCreatedPayload(t, handler, issue.Key)
 	if response["ask_waiting_on"] != "agent" || event["ask_waiting_on"] != "agent" {
