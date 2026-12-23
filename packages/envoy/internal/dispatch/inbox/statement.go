@@ -239,14 +239,13 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	const viewer = `(select arg from request_visibility)`
 	var entries, needing, asksWaiting, threadsUnread string
 	if asks && st.counting && !atCut {
-		// A statement that counts reads the asks waiting on the reader and nothing of the others':
-		// the open asks on open issues, of the projects the viewer sees, as the list keeps them,
-		// whose person is the reader, whose turn is a person's and whose snooze, if any, is past.
+		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
+		// expired or is absent.
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
-		// is open (AskRowOpenOf, the asks_open index) on an open issue (InboxIssueOpen), of a
-		// project or conversation the viewer sees (InboxAskVisibleByLookup), whose person is the
-		// reader (AskedOfPersonLookup: the person through the issue, and the project only for an
+		// is open (AskRowOpenOf, the asks_open index), whose issue, if any, is open (InboxIssueOpen), of a
+		// project the viewer sees or on a conversation file (InboxAskVisibleByLookup), whose person
+		// is the reader (AskedOfPersonLookup: the person through the issue, and the project only for an
 		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
 		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
@@ -529,6 +528,12 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
 		r.ask_id::uuid as ask_id, r.reply_to::uuid as reply_to, r.replies_to_block
 		from ask_replies r`, `array(select distinct r.ask_id::uuid from ask_replies r where r.ask_id is not null)`, visibility)
+	var replySides string
+	if cut, ok := asof.CutFrom(ctx); ok {
+		replySides = bindFragment(inboxsql.CommentSideTablesAtCut, pageReplies, cut.Literal())
+	} else {
+		replySides = bindFragment(inboxsql.CommentSideTables, pageReplies)
+	}
 	columns := []string{
 		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
 		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
@@ -551,7 +556,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		`array(select row(r.*, scopes.body_scope, scopes.block_scope)
 			from ask_replies r left join ` + replyScopes + ` scopes on scopes.id = r.id::uuid
 			order by r.thread_id::uuid, r.created_at, r.id::uuid)`,
-		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, pageReplies) + `) side)`,
+		`array(select row(side.*) from (` + replySides + `) side)`,
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,
