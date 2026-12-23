@@ -4,13 +4,15 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private def ClaimTable (w : World) := w.dispatch.work
+private abbrev ClaimTable (w : World) := w.dispatch.work
+
+private def addClaim (before : World) (d : AuthoredDecision) : IssueId → V3.WorkRecord :=
+  fun i => if i = d.key.issue then put (ClaimTable before i) d.request (some d.work) else ClaimTable before i
 
 private def SameOrFreshClaim (before after : World) : Prop :=
   ClaimTable after = ClaimTable before ∨
     ∃ d : AuthoredDecision, before.canClaimWorker d ∧
-      ClaimTable after = put (ClaimTable before) d.key.issue
-        (put (ClaimTable before d.key.issue) d.request (some d.work))
+      ClaimTable after = addClaim before d
 
 private theorem coreClaim {s t : World} {p e} (move : Move s p e t) : SameOrFreshClaim s t := by
   cases move <;> try exact Or.inl rfl
@@ -25,7 +27,11 @@ private theorem coreClaim {s t : World} {p e} (move : Move s p e t) : SameOrFres
       · rw [absent] at check
         exact (Option.some.inj check).symm
       · cases check
-    exact Or.inr ⟨d, free, by rw [← answers, ← recordIsInsert]; rfl⟩
+    refine Or.inr ⟨d, free, ?_⟩
+    unfold addClaim
+    rw [← answers, recordIsInsert]
+    funext i
+    by_cases same : i = owed.key.issue <;> simp [same]
 
 private theorem fleetClaim {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) :
     SameOrFreshClaim s.engine.world t.engine.world := by
@@ -141,21 +147,20 @@ private theorem keepClaim {s t : World} (step : SameOrFreshClaim s t) {i req wor
         intro same
         subst req
         cases fresh.1.symm.trans found
-      simpa [put, different] using found
-    · simpa [put, here] using found
+      simpa [addClaim, put, different] using found
+    · simpa [addClaim, here] using found
 
 private theorem readInsertedClaim {s t : World} {d : AuthoredDecision} {i req work}
-    (write : ClaimTable t = put (ClaimTable s) d.key.issue
-      (put (ClaimTable s d.key.issue) d.request (some d.work))) (find : ClaimTable t i req = some work) :
+    (write : ClaimTable t = addClaim s d) (find : ClaimTable t i req = some work) :
     (i = d.key.issue ∧ req = d.request ∧ work = d.work) ∨ ClaimTable s i req = some work := by
   rw [write] at find
   by_cases here : i = d.key.issue
   · subst i
     by_cases atReq : req = d.request
     · subst req
-      exact Or.inl ⟨rfl, rfl, (Option.some.inj (by simpa [put] using find)).symm⟩
-    · exact Or.inr (by simpa [put, atReq] using find)
-  · exact Or.inr (by simpa [put, here] using find)
+      exact Or.inl ⟨rfl, rfl, (Option.some.inj (by simpa [addClaim, put] using find)).symm⟩
+    · exact Or.inr (by simpa [addClaim, put, atReq] using find)
+  · exact Or.inr (by simpa [addClaim, here] using find)
 
 private def UniqueClaims (w : World) : Prop :=
   ∀ i req work j other next, ClaimTable w i req = some work → ClaimTable w j other = some next →
@@ -163,16 +168,16 @@ private def UniqueClaims (w : World) : Prop :=
 
 private theorem stepKeepsUnique {s t : World} (move : SameOrFreshClaim s t) (unique : UniqueClaims s) :
     UniqueClaims t := by
-  intro i req work j other next first second matches
+  intro i req work j other next first second matching
   rcases move with same | ⟨d, free, added⟩
   · rw [same] at first second
-    exact unique _ _ _ _ _ _ first second matches
+    exact unique _ _ _ _ _ _ first second matching
   · rcases readInsertedClaim added first with ⟨rfl, rfl, rfl⟩ | prior <;>
       rcases readInsertedClaim added second with ⟨rfl, rfl, rfl⟩ | priorOther
     · exact ⟨rfl, rfl⟩
-    · exact (free.2.2 j other next priorOther matches.symm).elim
-    · exact (free.2.2 i req work prior matches).elim
-    · exact unique _ _ _ _ _ _ prior priorOther matches
+    · exact (free.2.2 j other next priorOther matching.symm).elim
+    · exact (free.2.2 i req work prior matching).elim
+    · exact unique _ _ _ _ _ _ prior priorOther matching
 
 /-- Within the shared address space a committed worker ID identifies one
 exact issue and request. This also covers distinct authored obligations
@@ -249,16 +254,9 @@ theorem acceptedWorkerIdsFinite (r : Runner Original) (boot : Boots r) (n : Nat)
     · refine ⟨d.work.worker :: ids, ?_⟩
       intro i req work found
       change ClaimTable (world (r.state (n + 1))) i req = _ at found
-      rw [written] at found
-      by_cases atIssue : i = d.key.issue
-      · subst i
-        by_cases atReq : req = d.request
-        · subst req
-          have eq : d.work = work := Option.some.inj (by simpa [put] using found)
-          subst work
-          exact List.mem_cons_self ..
-        · exact List.mem_cons_of_mem _ (covered _ _ _ (by simpa [put, atReq] using found))
-      · exact List.mem_cons_of_mem _ (covered _ _ _ (by simpa [put, atIssue] using found))
+      rcases readInsertedClaim written found with ⟨_, _, rfl⟩ | old
+      · exact List.mem_cons_self ..
+      · exact List.mem_cons_of_mem _ (covered _ _ _ old)
 
 #print axioms committedWorkerClaimPersists
 #print axioms acceptedWorkerIdsFinite
