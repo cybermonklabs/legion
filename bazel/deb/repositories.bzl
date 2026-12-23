@@ -36,15 +36,12 @@ def _host_runtime(rctx, machine):
             else:
                 continue
             if library.startswith(root + "/"):
-                # The packages already declare these bytes.
                 continue
             path = rctx.path(library)
             real = path.realpath
             rctx.watch(path)
             rctx.watch(real)
             libraries[str(real)] = True
-    # A changed loader mapping must resolve the clients again, but unrelated
-    # library changes do not change the resulting test input.
     cache = rctx.path("/etc/ld.so.cache")
     if cache.exists:
         rctx.watch(cache)

@@ -1,23 +1,10 @@
 #!/usr/bin/env bash
-# Under deadline.sh, the Go wrapper keeps a checked inner's output after TERM and gives the inner
-# the seconds left in the budget (5 s before TERM), less one. An expired budget gives 1 s, never 0.
-# At the deadline a checked inner can ignore TERM and write a goroutine dump before it exits;
-# the dump must still reach the test output and inner.log, while the inner's child stops.
-#   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
-#                   TEST_SHARD_INDEX and a TEST_SHARD_STATUS_FILE it can write), after the
-#                   inner's own -test.list named this shard's tests and every test it declares
-#                   into shard-tests.txt and declared-tests.txt, whose paths the check reads;
-#   shard refusals  an index past the count, a count of 1, a target Bazel shards too and a
-#                   listing that fails are refused, and the inner never runs;
-#
-# Run from anywhere: bash bazel/go/wrapper.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wrapper=$script_dir/wrapper.sh
 deadline=$(cd "$script_dir/../sh" && pwd)/deadline.sh
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {
@@ -41,12 +28,10 @@ summary() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The inner reports the timeout it reads.
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 echo "timeout: ${TEST_TIMEOUT:-unset}"
 SH
-# A checked inner may print its failure in response to TERM, before exiting.
 cat > "$work/late-inner" <<SH
 #!/usr/bin/env bash
 sleep 30 > /dev/null 2>&1 &
@@ -60,10 +45,6 @@ cat > "$work/check" <<SH
 printf '%s\n' "\$@" > '$work/check.args'
 printf '%s\n' "\${GO_TEST_SHARD_TESTS:-unset}" "\${GO_TEST_DECLARED_TESTS:-unset}" > '$work/check.env'
 SH
-# The stand-in of a rules_go test binary's sharding: its five tests, of which -test.list names
-# those whose position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX (all where the count is 1 or
-# less), as testsInShard deals them, and with LIST_FAILS fails; a run prints the shard it read and
-# whether the status file can be written, then its arguments.
 cat > "$work/sharded-inner" <<'SH'
 #!/usr/bin/env bash
 tests=(TestA TestB TestC TestD TestE)
@@ -81,9 +62,6 @@ printf 'arg: %s\n' "$@"
 SH
 chmod +x "$work/inner" "$work/late-inner" "$work/check" "$work/sharded-inner"
 
-# run <name> <command>...: runs the command with the undeclared outputs at $work/<name>.outputs,
-# its stdout in $work/<name>.out, its stderr in $work/<name>.err and its status in
-# $work/<name>.status.
 run() {
   local name=$1 status=0
   shift
@@ -93,9 +71,7 @@ run() {
   echo "$status" > "$work/$name.status"
 }
 lines() { paste -sd ' ' - < "$1"; }
-# timeout_of <name>: the TEST_TIMEOUT the stand-in inner of run <name> read.
 timeout_of() { sed -n 's/^timeout: //p' "$work/$1.out"; }
-# gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
 gone() {
   local pid=$1 state
   for _ in $(seq 50); do
@@ -118,7 +94,6 @@ check "the process the inner started stopped at the TERM" "$(gone "$(cat "$work/
 check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo false)"
 
 echo "time spent before the inner"
-# Simulate a runner spending three seconds of the 25-second budget without waiting.
 epoch=$(date +%s)
 mkdir "$work/clock"
 cat > "$work/clock/date" <<'SH'

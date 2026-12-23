@@ -1,26 +1,9 @@
 #!/usr/bin/env bash
-# Harness for bazel/sh/deadline.sh, the hard outer deadline of a test target. Each case runs it
-# over a small bash command that stands for a test process:
-#   setup hang     the command hangs before its work starts, as a TestMain's setup can, before
-#                  Go's own -test.timeout starts: the deadline stops it, names itself, and fails;
-#   cleanup hang   the command does its work, then hangs, as a TestMain's cleanup can, with a
-#                  process of its own still running: the deadline stops both;
-#   clean pass     the command passes inside its deadline: its output and status are kept, the
-#                  deadline prints nothing, and the command reads its budget, 5 s short of the
-#                  deadline's TERM (at least 1 s), as TEST_TIMEOUT, and the budget's end, in epoch
-#                  seconds, as LEGION_DEADLINE_END;
-#   own failure    a command that fails inside its deadline keeps its status, and no deadline line;
-#   outside TERM   a TERM sent to deadline.sh itself (Bazel's own timeout, a cancelled run) reaches
-#                  the command and the processes it started;
-#   usage          a deadline that is no whole number of seconds is refused.
-#
-# Run from anywhere: bash bazel/sh/deadline.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 deadline=$script_dir/deadline.sh
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {
@@ -44,7 +27,6 @@ summary() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# run <name> <deadline.sh argument>...: captures stdout, stderr and exit status.
 run() {
   local name=$1 status=0
   shift
@@ -52,7 +34,6 @@ run() {
   echo "$status" > "$work/$name.status"
 }
 
-# gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
 gone() {
   local pid=$1 state
   for _ in $(seq 50); do
