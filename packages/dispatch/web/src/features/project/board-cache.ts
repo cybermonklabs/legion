@@ -32,7 +32,8 @@ export function cardsInPages(data: BoardPages | undefined): IssueSummary[] {
   return [...byKey.values()];
 }
 
-const addressSet = (scope: BoardReadScope) => (scope.lanes ? LANE_CELLS : COLUMN_CELLS);
+const addressSet = (scope: BoardReadScope): readonly BoardCellAddress[] =>
+  scope.lanes ? LANE_CELLS : COLUMN_CELLS;
 
 export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
   return addressSet(scope).flatMap((cell) =>
@@ -98,6 +99,7 @@ function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
 interface BoardProjection {
   readonly snapshot: Record<string, CellSnapshot>;
   readonly loading: boolean;
+  readonly reading: boolean;
   readonly empty: boolean;
   readonly error: Error | null;
 }
@@ -115,8 +117,10 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   const states = new Map<string, { readonly data: unknown; readonly error: Error | null }>();
   const read = () => {
     let changed = previous === undefined;
+    let reading = false;
     for (const hash of hashes) {
       const state = cache.get(hash)?.state;
+      reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
       const data = state?.data;
       const error = state?.error ?? null;
@@ -124,7 +128,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       changed = true;
       states.set(hash, { data, error });
     }
-    if (!changed && previous !== undefined) return previous;
+    if (!changed && previous !== undefined && previous.reading === reading) return previous;
     const snapshot: Record<string, CellSnapshot> = {};
     let total = 0;
     let awaiting = 0;
@@ -145,6 +149,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     previous = {
       snapshot,
       loading: awaiting > 0,
+      reading,
       empty: awaiting === 0 && total === 0 && error === null,
       error,
     };

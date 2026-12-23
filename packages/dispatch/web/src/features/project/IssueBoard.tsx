@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavigationType, useNavigationType } from "react-router-dom";
@@ -536,7 +536,6 @@ export function IssueBoard({
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
   const projectReads = { queryKey: boardProjectKey(project) };
   const nextFocus = useRef<{ held: HTMLElement; column: string; shown: number } | null>(null);
-  const readsOut = useIsFetching(projectReads);
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
     laneId === null
       ? `[data-board-column="${status}"]`
@@ -578,7 +577,7 @@ export function IssueBoard({
 
   useLayoutEffect(() => {
     readMoveFocusLoss();
-  }, [columns, boardLanes, isCollapsed, readsOut]);
+  }, [columns, boardLanes, isCollapsed, projection.reading]);
   useLayoutEffect(() => {
     const next = nextFocus.current;
     if (next === null) return;
@@ -636,7 +635,7 @@ export function IssueBoard({
       const column = laneColumnSelector(active.status, laneId);
       const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
       const held = document.activeElement;
-      if (more !== null && held instanceof HTMLElement) {
+      if (more != null && held instanceof HTMLElement) {
         nextFocus.current = { held, column, shown: cell.issues.length };
         more.click();
         return;

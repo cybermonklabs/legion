@@ -295,7 +295,7 @@ export function shownOn(
         if ("items" in page) {
           const rows = page.items ?? [];
           const items = shown(rows);
-          return items === rows ? page : { ...page, items };
+          return items === rows ? page : { ...page, items: [...items] };
         }
         const rows = page.issues ?? [];
         const issues = shown(rows);
