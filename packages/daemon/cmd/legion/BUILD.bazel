@@ -157,7 +157,6 @@ go_test(
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/daemon/cmd/legion-toolwrap",  # keep
         ":git_closer_fixture",  # keep
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep

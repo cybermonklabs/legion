@@ -299,8 +299,8 @@ func atPath(v json.RawMessage, path []string) (json.RawMessage, bool) {
 }
 
 // peerEndBound is how long the client waits, once it sent its last request and closed its side,
-// for the agent to end its side of the connection and for an agent it started to exit: `legion
-// harness run --stdio` releases its leases first. An agent still running then is stopped.
+// for the agent to end its side of the connection and for an agent it started to exit:
+// `legion-harness run --stdio` releases its leases first. An agent still running then is stopped.
 const peerEndBound = 10 * time.Second
 
 func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientRequest, stdout, stderr io.Writer) int {
