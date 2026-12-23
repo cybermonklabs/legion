@@ -33,12 +33,13 @@ private theorem permitOnBlank {rules : Rules} {s : State} {e : TimedFleet.Event}
 
 private theorem captureOnBlank {s : State} {e : TimedFleet.Event} {t : TimedFleet.State}
     (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
-    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties) :
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties)
+    (choiceStable : NativeChoice.observesFleet e = false) :
     s.native.captureFleet s.fleet e t = s.native.afterFleet s.fleet t := by
   unfold NativeState.captureFleet
   rw [blank, NativeState.captureReleasePendingQuiet _ _ quiet, NativeState.captureReleaseDebtQuiet _ _ quiet]
   cases limits : s.native.limits <;>
-    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable]
+    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable, choiceStable]
 
 private theorem daemonKeepsModes {s t : TimedFleet.State} {e : TimedFleet.Event}
     (move : TimedFleet.Step s .daemon e t) (i : IssueId) (row : Issue)
@@ -69,11 +70,12 @@ private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : Timed
     (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
       ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
         y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless)
-    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties := by rfl) :
+    (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties := by rfl)
+    (choiceStable : NativeChoice.observesFleet e = false := by rfl) :
     Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
   have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
     .fleet _ move (by simp [State.keepsMode, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
-  simpa only [captureOnBlank blank quiet dutiesStable] using actual
+  simpa only [captureOnBlank blank quiet dutiesStable choiceStable] using actual
 
 private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
     (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) (blank : s.native.drain = {}) :

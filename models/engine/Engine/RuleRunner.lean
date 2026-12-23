@@ -10,6 +10,7 @@ import Engine.NativeTiming
 import Engine.WorkerDueSource
 import Engine.NativeDrain
 import Engine.NativeDuties
+import Engine.NativeChoice
 
 namespace Engine.V7.RuleRunner
 
@@ -44,6 +45,7 @@ structure NativeState where
   blockers : IssueId → List IssueId := fun _ => []
   lastVerdict : Table IssueId Nat := fun _ => none
   releaseDebt : ReleaseDebt := {}
+  choice : NativeChoice.State := {}
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -111,13 +113,17 @@ theorem NativeState.captureReleaseDebtQuiet (s : NativeState) (before : TimedFle
     s.captureReleaseDebt before .tick = s.releaseDebt :=
   s.captureReleaseDebtQuiet before .tick
 
+def NativeState.captureChoice (s : NativeState) (before after : TimedFleet.State) : NativeChoice.State :=
+  if s.limits.isSome then s.choice.capture before after else s.choice
+
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
     releasePending := s.captureReleasePending before event
-    releaseDebt := s.captureReleaseDebt before event }
+    releaseDebt := s.captureReleaseDebt before event
+    choice := if NativeChoice.observesFleet event then s.captureChoice before after else s.choice }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -495,6 +501,7 @@ inductive Event where
   | finalization (event : NativeFinalization.Event)
   | releaseEndInput (episode : Nat)
   | eligibility (verdict : EligibilityVerdict)
+  | openChoice (key : EscalationKey) (owed : Nat)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
@@ -675,7 +682,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode next) :
       Step rules s p (.workerDueSource event) { s with
         fleet := next
-        native := { s.native with workerSources := source } }
+        native := { s.native with workerSources := source, choice := s.native.captureChoice s.fleet next } }
   | replaceSilent (s : State) (id : Nat) (attempt : SessionId) (owed : OwedRecord)
       (limits : NativeTiming.Limits) (nudge : Nat)
       (configured : s.native.limits = some limits)
@@ -698,7 +705,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         exact Or.inr (Or.inr (by decide))) :
       Step rules s p (.drain e) { s with
         fleet
-        native := { s.native with drain := next }
+        native := { s.native with drain := next
+          choice := match e with
+            | .transfer .. => s.native.captureChoice s.fleet fleet
+            | _ => s.native.choice }
         gap := s.gap.map fun cursor =>
           { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
   | dutyInput (s : State) {p duty attempt next fleet finalization}
@@ -718,7 +728,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.duties event) { s with
         fleet
-        native := { s.native with duties := next, finalization } }
+        native := { s.native with duties := next, finalization, choice := s.native.captureChoice s.fleet fleet } }
   | finalization (s : State) {p event next fleet}
       (internal : match event with | .approve .. | .publish .. => True | _ => False)
       (move : NativeFinalization.Step s.native.finalization s.fleet p event next fleet)
@@ -741,6 +751,14 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         native := { s.native.captureFleet s.fleet verdict.event next with
           blockers := fun i => if i = verdict.issue then verdict.nextBlockers s else s.native.blockers i
           lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
+  | openChoice (s : State) (key : EscalationKey) (owed since : Nat) (limits : NativeTiming.Limits)
+      (configured : s.native.limits = some limits)
+      (candidate : s.native.choice.candidate key since) (ready : NativeChoice.ready s.fleet key)
+      (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed)
+      (undecided : s.fleet.fleet.engine.world.dispatch.decided owed = none) :
+      Step rules s .dispatch (.openChoice key owed) { s with
+        fleet := NativeChoice.openOwed s.fleet key owed since (limits.choice key.issue)
+        native := { s.native with choice := s.native.choice.openChoice key owed } }
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -939,6 +957,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   case releaseEndInput => exact ⟨rfl, id⟩
+  case openChoice => exact ⟨rfl, id⟩
   all_goals exact ⟨rfl, fun _ => by assumption⟩
 
 /-- In configured operation an attached issue has exactly the mirrored phase

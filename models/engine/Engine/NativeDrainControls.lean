@@ -5,14 +5,18 @@ namespace Engine.V7.RuleRunner
 open Engine.V6
 
 private def drainRunner (merge : OpaqueMerge.State) (drain : NativeDrain.State)
-    (fleet : TimedFleet.State) : State :=
-  { fleet, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {}, drain } }
+    (fleet : TimedFleet.State) (choice : NativeChoice.State := {}) : State :=
+  { fleet, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {}, drain, choice } }
 
-private theorem liftDrain (merge : OpaqueMerge.State) {s next : NativeDrain.State}
+private theorem liftDrain (merge : OpaqueMerge.State) (choice : NativeChoice.State)
+    {s next : NativeDrain.State}
     {f t : TimedFleet.State} {p : Part} {event : NativeDrain.Event} {issue : IssueId}
     (scope : event.cutoverIssue = some issue) (move : NativeDrain.Step s f p event next t) :
-    Step {} (drainRunner merge s f) p (.drain event) (drainRunner merge next t) :=
-  .drain (drainRunner merge s f) scope move (by simp [drainRunner, State.keepsMode])
+    Step {} (drainRunner merge s f choice) p (.drain event)
+      (drainRunner merge next t (match event with
+        | .transfer .. => choice.capture f t
+        | _ => choice)) :=
+  .drain (drainRunner merge s f choice) scope move (by simp [drainRunner, State.keepsMode])
     (Or.inr (Or.inr (by intro impossible; cases impossible)))
 
 /-- The first issue is still draining after the second switches. Both use the
@@ -30,11 +34,9 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
         owed.key.issue = 1 ∧ owed.deadline = 42 := by
   obtain ⟨left, right, transfer, finish, phase, _, untouched, moved, obligation⟩ :=
     NativeDrain.twoIssueInterleave
-  have a := liftDrain merge rfl left
-  have b := liftDrain merge rfl right
-  have c := liftDrain merge rfl transfer
-  have d := liftDrain merge rfl finish
-  exact ⟨_, _, _, _, _, a, b, c, d, phase, untouched, moved, _, obligation, rfl, rfl⟩
+  exact ⟨_, _, _, _, _, liftDrain merge {} rfl left, liftDrain merge {} rfl right,
+    liftDrain merge {} rfl transfer, liftDrain merge _ rfl finish,
+    phase, untouched, moved, _, obligation, rfl, rfl⟩
 
 /-- Authorization alone does not end the attempt. The daemon's actual apply
 edge terminates it without touching the other issue's running session. -/
@@ -48,8 +50,8 @@ theorem pendingRunnerCancellation (merge : OpaqueMerge.State) :
       ended.fleet.fleet.engine.world.daemon.attempts 8 = some ⟨⟨1, 0⟩, .architect, .running⟩ := by
   obtain ⟨fence, authorize, cancel, _, _, _, untouched⟩ := NativeDrain.pendingStartCancellationWitness
   obtain ⟨_, _, _, _, ⟨ticket, pending, issue, _, retired⟩, _, _⟩ := cancel.cancelledStartExactly
-  exact ⟨_, _, _, _, liftDrain merge rfl fence, liftDrain merge rfl authorize,
-    liftDrain merge rfl cancel, ⟨ticket, pending, issue, retired⟩, untouched⟩
+  exact ⟨_, _, _, _, liftDrain merge {} rfl fence, liftDrain merge {} rfl authorize,
+    liftDrain merge {} rfl cancel, ⟨ticket, pending, issue, retired⟩, untouched⟩
 
 section GrantAddress
 

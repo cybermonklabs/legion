@@ -12,5 +12,6 @@ structure Limits where
   stopFeed : IssueId → Nat := fun _ => 1
   worker : IssueId → Nat := fun _ => 1
   workerBudget : IssueId → Nat := fun _ => 1
+  choice : IssueId → Nat := fun _ => 1
 
 end Engine.V7.NativeTiming

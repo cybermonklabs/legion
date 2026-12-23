@@ -226,7 +226,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ key outcome, Services r .dispatch (fun e => ∃ owed, e = .duties (.finalized key outcome owed))) ∧
   (∀ key outcome, Services r .dispatch (· = .finalization (.publish key outcome))) ∧
   (∀ issue, Services r .dispatch (· = .drain (.boot issue))) ∧
-  (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot))
+  (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
+  (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed)
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
@@ -681,7 +682,9 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
         LiveRelease r m key ∨
         (ArchitectOwed (r.state m) key ∧ ∃ k ≥ m, ∃ id ticket,
           ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket))) ∧ (timed s).current key) ∨
-  (∃ id, WorkerOwed s key id ∧ Enabled (rules := rules) s .daemon (.worker key id))
+  (∃ id, WorkerOwed s key id ∧ Enabled (rules := rules) s .daemon (.worker key id)) ∨
+  (∃ id after, RuleRunner.Step (r.policy n) s .dispatch (.openChoice key id) after ∧
+    RuleRunner.NativeUrgency.permits (r.policy n) s (.openChoice key id))
 
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
@@ -1323,7 +1326,8 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
       rfl
     refine ⟨?_, rfl, Or.inr (Or.inl trivial)⟩
     simpa [s, t, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
-      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, idleMeter] using move
+      NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet,
+      NativeChoice.observesFleet, idleMeter] using move
 
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
@@ -1608,8 +1612,8 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     askEscalated := fun n ask => r.owner n = .daemon ∧
       (world (r.state n)).dispatch.personAsks ask = none ∧
       (world (r.state (n + 1))).dispatch.personAsks ask ≠ none
-    awaitingChoice := fun n key => (∃ a, (world (r.state n)).currentArchitect key a) ∧
-      ∀ id decision, (world (r.state n)).agents.decisions id = some decision → decision.key ≠ key
+    awaitingChoice := fun n key =>
+      ∃ id, (r.state n).native.choice.opened key = some id ∧ DutyOpen (r.state n) key (.work id)
     trainApproved := fun n issue pr rev => ∃ check,
       r.event n = .finalization (.approve ⟨issue, pr, rev⟩ check) ∧
       NativeFinalization.ApprovalAt (r.state n).native.finalization
