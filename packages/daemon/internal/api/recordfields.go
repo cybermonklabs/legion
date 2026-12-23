@@ -109,6 +109,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "where the claim stands in its life, which every decision about a worker starts from: one of the four claim words, and whether its agent is in a turn"},
 	{Field: "Over", Column: ColumnWithheld,
 		Reason: "the store's over mark of the claim's row, which the supervisor reads to let the machine of a claim that is over leave it; the claim's state and its issue's status, both served, say the same"},
+	{Field: "ProjectReleaseStopped", Column: ColumnWithheld,
+		Reason: "the store's mark of a queued claim the project release stopped, which the boot reads to start it again and any later end or launch clears; the claim's state, served, says it is queued, and no view names the release"},
 	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts", "launchFailures"},
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,
