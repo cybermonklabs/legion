@@ -2531,13 +2531,13 @@ theorem configuredOriginalChoiceReplacement (merge : OpaqueMerge.State) :
   have nudge := nudgeRelease (choiceClockFrame merge since (since + 1)) debt (Nat.le_of_eq time.symm) unacted fresh live
   have steps := replaceReleaseChoice merge since
   refine ⟨u, elapsed u, _, ?_, steps.1, steps.2, rfl⟩
-  have initial : RuleRunner.Path Original (connectedAtPause merge) (readReleaseChoice merge since) :=
+  have delivered : RuleRunner.Path Original (connectedAtPause merge) (readReleaseChoice merge since) :=
     .next (.next .initial opened) (readsReleaseChoice merge since)
   -- Concatenate just the realized clock edges, retaining the canonical
   -- initial source sample of the obligation.
   have joined (n : Nat) : RuleRunner.Path Original (connectedAtPause merge) (steppedClock s n) := by
     induction n with
-    | zero => exact initial
+    | zero => exact delivered
     | succ n ih => exact .next ih (livePauseTick _ _ (choiceClockFrame merge since n))
   exact .next (joined _) nudge
 
