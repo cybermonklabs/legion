@@ -65,6 +65,13 @@ _OMP_PARTS = {
     "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
 }
 
+# The omp targets whose rows outgrow a small test's 60 s on a CI runner: each gets a medium test's 300 s.
+_OMP_MEDIUM = [
+    "extensions/card-answer-lists-omp.test.ts",
+    "extensions/card-delivery-omp.test.ts",
+    "extensions/session-surface-omp.test.ts",
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -130,7 +137,7 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    size = "medium" if src + part in _OMP_MEDIUM else "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
     data = _TEST_DATA,
