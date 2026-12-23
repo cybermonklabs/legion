@@ -45,6 +45,7 @@ export function attributionInputs(
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly startShutdown?: () => Promise<void> | undefined;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -100,8 +101,16 @@ export function createClaimSession(
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
-      stop: () => {
-        if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+      stop: (stage) => {
+        if (stopped.signal.aborted) return;
+        if (stage === "registered") return exitAfterHostStop(deps, 1);
+        return exitAfterHostStop(
+          {
+            exitProcess: deps.exitProcess,
+            hostStop: () => deps.hostStop() ?? deps.startShutdown?.(),
+          },
+          1
+        );
       },
     });
   };

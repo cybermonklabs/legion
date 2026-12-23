@@ -23,15 +23,36 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
+_IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
+    "fixtures/agent-interrupt-no-answer.json",
+    "fixtures/agent-stream-stop.json",
+    "fixtures/dedupe-keys.json",
+    "fixtures/dispatch-event-body.json",
+    "fixtures/dispatch-events/plan-recorded.json",
+    "fixtures/dispatch-events/step-recorded.json",
+    "fixtures/envoy-native/dead-letter.json",
+    "fixtures/envoy-native/envelope.json",
+    "fixtures/go-unicode-isspace.json",
+    "fixtures/my-answers-v1-f0f64168.schema.json",
+    "fixtures/my-answers-v1-head.json",
+    "fixtures/project-tokens.json",
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = glob([
-        "fixtures/**",
+    data = _IMPORTED_TEST_FIXTURES + glob([
+        "fixtures/approval-readers/*.json",
+        "fixtures/daemon-api/**",
+        "fixtures/envoy-native/*.json",
+        "fixtures/historical-tree/*.json",
         "testdata/entry-fixture-examples/**",
     ]) + [
-        ":api_documents",
+        "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/subject-project.json",
+        "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
@@ -53,21 +74,30 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = glob([
-        "fixtures/**",
-        "src/**/*.test.ts",
-    ]) + [
-        ":api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
+    data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
 bun_script_test(
     name = "build",
     size = "small",
-    data = [":srcs"],
+    command = [
+        "bun",
+        "-e",
+        "'await import(\"./dist/index.js\")'",
+    ],
+    data = [":dist"],
+    install = False,
 )
 
 bun_build(
@@ -148,7 +178,6 @@ filegroup(
     name = "reads_dispatch_harness",
     srcs = glob(["fixtures/live/**"]) + [
         "fixtures/priority-ids.json",
-        ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -193,7 +222,6 @@ filegroup(
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
-        ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -207,7 +235,6 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
