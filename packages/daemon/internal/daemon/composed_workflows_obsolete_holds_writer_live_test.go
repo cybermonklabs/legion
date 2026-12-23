@@ -134,7 +134,7 @@ func validateObsoleteReviewHandoff(t *testing.T, f obsoleteHoldsFixture, r obsol
 			t.Fatal("technical handoff used as the undecided control already has a verdict")
 		}
 	case "review-handoff-approved":
-		if r.PullHead != f.Head || r.Verdict != "approved" || r.VerdictHead != f.Head || r.PullVerdict != r.Verdict || r.PullVerdictHead != f.Head {
+		if r.PullHead != f.Head || r.Verdict != "approved" || r.VerdictHead != f.Head || r.PullVerdict != "" || r.PullVerdictHead != "" {
 			t.Fatal("approved review control has no persisted approval of the exact accepted head")
 		}
 	case "review-handoff-stale-approval":

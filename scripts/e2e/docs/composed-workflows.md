@@ -170,8 +170,8 @@ Both run this checkout's command line client against Dispatch's own routes.
 For each textless entry the migration writes the original open obligation but no empty start.
 After rollback, reapplication and resume, the ordinary repair renders its tester prompt, delivers the same entry once, and closes that obligation.
 That delivery sets the tester claim's given entry to the entry and leaves its served entry where the history left it (`0` for `textless-behind`): a served entry moves only when a confirmed task retires.
-The reviewer fixtures require no physical start before the ordinary round judge runs.
-It resumes the undecided entry once, advances the current-head approval without launching a reviewer, and leaves the newer unapproved head in review.
+The migration releases each reviewer fixture as a completed step: it writes no start, obligation or point for the reviewer.
+The booted daemon starts and launches no reviewer: it advances the current-head approval to accepting, and leaves the undecided round and the newer unapproved head in review.
 Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
 The plan cases pin main's behaviour.

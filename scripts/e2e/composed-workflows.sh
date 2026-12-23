@@ -476,15 +476,12 @@ if [[ -n "$holds_case" ]]; then
   done
   IFS=, read -r -a expected_reviews <<<"$review_hold_forms"
   for form in "${expected_reviews[@]}"; do
-    expected_launches=1
     expected_phase=reviewing
     if [[ "$form" == review-handoff-approved ]]; then
-      expected_launches=0
       expected_phase=accepting
     fi
-    jq -e --argjson launches "$expected_launches" --arg phase "$expected_phase" \
-      '.complete == true and .episode > 0 and .phase == $phase and .reviewer_launches == $launches
-        and ((.reviewer_delivery_entry > 0) == ($launches > 0)) and (.saved_review.handoff | length > 0)' \
+    jq -e --arg phase "$expected_phase" \
+      '.complete == true and .phase == $phase and .reviewer_launches == 0 and (.saved_review.handoff | length > 0)' \
       "$evidence/$form-review-outcome.json" >/dev/null || fail "no exact reviewer outcome for $form"
   done
   jq -e --arg revision "$holds_head" --arg sha "$holds_driver_sha" --arg forms "$holds_writer_forms,$review_hold_forms" \

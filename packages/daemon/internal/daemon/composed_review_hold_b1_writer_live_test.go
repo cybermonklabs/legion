@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -82,7 +84,8 @@ func TestComposedWorkflowsCaptureReviewHold(t *testing.T) {
 	}
 	reject := func(context.Context) error { return errors.New("fixture runtime refused the reviewer's relaunch") }
 	r.resumeHold.Store(&reject)
-	reviewer.exit(false)
+	r.rt.ScriptProbeOf(reviewer.token, fake.ProbeResult{Kind: runtime.Gone})
+	reviewer.closeConn()
 	reviewer.waitState(supervise.StateFailed)
 	r.waitPhase(phase.Held)
 	if form != "review-handoff-undecided" {
@@ -97,7 +100,7 @@ func TestComposedWorkflowsCaptureReviewHold(t *testing.T) {
 		}
 		if result, err := r.apply(ctx, "github", "held-review-approval", intake.PullRequestReview{
 			Repo: repo, Number: f.Pull, ID: submitted.ReviewID, State: "approved", CommitID: f.Head, HeadSHA: f.Head,
-			Author: reviewReadApp, Body: "Approved.", SubmittedAt: at, Submitted: &submitted,
+			Author: reviewAppLogin, Body: "Approved.", SubmittedAt: at, Submitted: &submitted,
 		}); err != nil || result.Refusal != nil {
 			t.Fatalf("old daemon did not observe the reviewer's own approval: %+v, %v", result.Refusal, err)
 		}
