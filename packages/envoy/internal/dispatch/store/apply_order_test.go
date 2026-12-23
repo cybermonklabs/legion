@@ -585,9 +585,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"check_run_verdicts.conclusion":  {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
 	"check_state_sets.head_sha":      {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
 	"check_state_serials.basis_owed": {meets: "the transaction that made an issue owe Verification repair", literal: "'1'::xid8"},
-	"check_states.head_sha":          {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":             {meets: "check_states_state_check", literal: "'yes'"},
-	"ci_event_parked.reason":         {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
+	"check_state_serials.parent_verification_owed": {
+		meets:   "the transaction that made an issue owe the parent Verification repair",
+		literal: "'1'::xid8",
+	},
+	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":     {meets: "check_states_state_check", literal: "'yes'"},
+	"ci_event_parked.reason": {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
