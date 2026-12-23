@@ -191,7 +191,10 @@ const RIG_SHELL_GRACE_S = 3;
 function rigShellBound(): { readonly seconds: number; readonly of: string } {
   const end = process.env.LEGION_DEADLINE_END;
   if (end === undefined || end === "") {
-    return { seconds: RIG_SHELL_BOUND_S, of: `its bound of ${RIG_SHELL_BOUND_S} s` };
+    return {
+      seconds: RIG_SHELL_BOUND_S - RIG_SHELL_GRACE_S,
+      of: `${RIG_SHELL_BOUND_S - RIG_SHELL_GRACE_S} s (its ${RIG_SHELL_BOUND_S} s bound includes ${RIG_SHELL_GRACE_S} s for cleanup after TERM)`,
+    };
   }
   if (!/^[1-9][0-9]*$/.test(end))
     throw new Error(`LEGION_DEADLINE_END '${end}' is no whole number of epoch seconds`);
