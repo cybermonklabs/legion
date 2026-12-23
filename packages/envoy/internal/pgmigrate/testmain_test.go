@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
@@ -34,5 +35,5 @@ func TestMain(m *testing.M) {
 	if _, ok := testdb.MainSlots(server, 0, 0); !ok {
 		os.Exit(1)
 	}
-	os.Exit(cmdtest.Run(m.Run))
+	os.Exit(cmdtest.Run(func() int { return testwait.Run(m) }))
 }

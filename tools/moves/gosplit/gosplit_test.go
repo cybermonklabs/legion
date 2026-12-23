@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -58,7 +59,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	} else {
-		code = m.Run()
+		code = testwait.Run(m)
 	}
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

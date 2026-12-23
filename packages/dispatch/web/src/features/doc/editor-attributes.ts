@@ -11,3 +11,16 @@ export const editorAttributes = {
 
 /** The selector of a drawn document editor's root, by the role and name `editorAttributes` set. */
 export const EDITOR_SELECTOR = `[role="${editorAttributes.role}"][aria-label="${editorAttributes["aria-label"]}"]`;
+
+/** The classes of the three boxes the editor's DOM is made of, from its root down to the element
+ *  that holds the document's blocks: the root `constructProofEditor` marks, the box Milkdown puts
+ *  the view in, and the view, which Milkdown, its theme and ProseMirror class. The view's list
+ *  holds the classes a stylesheet lays the document out by, and leaves out the theme's colour
+ *  classes. The editor's stylesheet and the app's rules for a document read these, so a text drawn
+ *  in the same three boxes before its editor is built (`MarkdownBody`'s `editor` variant) is laid
+ *  out as the editor lays it out. */
+export const EDITOR_BOXES = {
+  root: "proof-editor",
+  container: "milkdown",
+  view: "editor prose ProseMirror",
+} as const;

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain takes the binary's slots of the test connection budget of the server testdb.Server
@@ -17,5 +18,5 @@ func TestMain(m *testing.M) {
 	if _, ok := testdb.MainSlots(server, 0, 0); !ok {
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }

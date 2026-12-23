@@ -24,7 +24,11 @@ func TestAServerThatCannotOpenAListenerFailsItsStartAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a port for the server's leafnode listener: %v", err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close the held leafnode listener: %v", err)
+		}
+	}()
 	recorder := &fatalRecorder{TB: t}
 	done := make(chan struct{})
 	go func() {
@@ -46,9 +50,9 @@ func TestAServerThatCannotOpenAListenerFailsItsStartAtOnce(t *testing.T) {
 // first asker fails naming the planted failure with that cleanup run, and the second gets a server
 // its client reaches. It counts the starts, so a server some earlier test had started cannot pass
 // for one the second asker started.
+//
+//nolint:paralleltest // it takes the package's shared server aside and sets startShared, which every other test's URL reads, to a start that fails once.
 func TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart(t *testing.T) {
-	// Not parallel: it takes the package's shared server aside and sets startShared, which every
-	// other test's URL reads, to a start that fails once.
 	sharedMu.Lock()
 	aside, asideCleanup := shared, sharedCleanup
 	shared, sharedCleanup = nil, nil
@@ -112,7 +116,11 @@ func TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold a port for the server's profiler: %v", err)
 	}
-	defer held.Close()
+	defer func() {
+		if err := held.Close(); err != nil {
+			t.Errorf("close the held profiler listener: %v", err)
+		}
+	}()
 	at := held.Addr().(*net.TCPAddr)
 	srv, err := natsserver.NewServer(&natsserver.Options{Host: at.IP.String(), Port: -1, ProfPort: at.Port, NoSigs: true})
 	if err != nil {
