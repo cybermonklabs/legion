@@ -82,23 +82,15 @@ go_test(
     ],
 )
 
-# The compiled types of every package a package the boundary inventory type-checks imports: what
-# cmd/legion links, and what the packages the inventory checks import beyond it (the start walk's
-# x/tools and testcheckout among them). A package the inventory reaches that none of these holds
-# fails it, naming the package to add.
+# The compiled types of everything a package the boundary inventory type-checks imports. The
+# inventory checks every package of the daemon module that no exemption covers, and a checked
+# package can import an exempt one, a test helper among them, so this holds the export data of
+# every go_library of the module, testonly ones included, and of everything they import: the
+# module's go_archive_tree (bazel/go/defs.bzl). A package added to the module joins it with no edit
+# here: its go_library is in its own package's go_archive_tree, and that is in its parent's.
 # keep
 go_export_data(
     name = "fault_export_data",
     testonly = True,
-    deps = [
-        "//packages/daemon/cmd/legion",
-        "//packages/daemon/internal/answer",
-        "//packages/daemon/internal/core/workflow/leancopy",
-        "//packages/daemon/internal/execfile",
-        "//packages/daemon/internal/notify/publishfixture",
-        "//packages/daemon/internal/registrywrite",
-        "//packages/daemon/internal/repocache/fakegcs",
-        "//packages/daemon/internal/startwalk",
-        "//packages/daemon/internal/testwait",
-    ],
+    deps = ["//packages/daemon:go_archive_tree"],
 )
