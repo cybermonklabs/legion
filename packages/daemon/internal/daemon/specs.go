@@ -51,9 +51,6 @@ type specs struct {
 	// and a test whose specs literal leaves it out.
 	paneModes paneuser.Modes
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and copies holds each instructions copy. SpawnSpec refreshes them
-	// before it builds a launch (instructionsCopies.refresh), so an edited file reaches the next
-	// launch. Boot always sets copies; it is nil only in a test whose specs literal leaves it out.
 	instructions string
 	copies       *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
@@ -980,14 +977,6 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 
 // rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole), as
 // mode, the mode of its repository's role file (repositoryRole), says. It keeps an explicit
-// operator prompt as a narrow test override, which replaces the prompt alone (overridden). Every
-// ordinary claim uses role prompts below the daemon's state directory: Legion's roles the parts
-// boot snapshotted (prompts.New), composed for it (prompts.Composer.Compose), and a role the plan
-// of c's issue defines the claim's own copy of the plan's prompt (writePlanRolePrompt) between the
-// shared pod and common guidance (prompts.Composer.ComposeStep). A role of Legion's whose
-// repository role file says `mode: replace` keeps only its composition's Working with Legion
-// section (prompts.Composer.WorkingWithLegion): the file takes the place of the job text. A role
-// nobody defines is refused, naming the issue and the role, with no prompt.
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:

@@ -594,8 +594,6 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 
 // checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
 // heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
-// is true (walksTodaysLine) and else on the line of the retro beside the merge. The checker is a
-// role the issue's plan defines, whose step the test stores with the type testing.
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)

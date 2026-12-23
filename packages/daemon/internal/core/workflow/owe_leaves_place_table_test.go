@@ -33,9 +33,6 @@ const (
 	olLinter2  = "LEG-7/linter-2"
 )
 
-// olLine is `implementer checker linter`: the implementer's step, then two steps of roles outside
-// Legion's, which the issue's plan or its repository's .legion/roles files define, and which run as
-// step.
 func olLine() []LineStep {
 	return []LineStep{
 		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation},

@@ -13,9 +13,7 @@ import (
 type Watcher struct {
 	fd    int
 	paths map[int32]string
-	// lost is why Opened can no longer answer for a watched path, once an event said so; every
-	// later answer of Opened carries it.
-	lost error
+	lost  error
 }
 
 // Watch watches the file each of paths names for opens until t ends. Each path must exist when the
@@ -54,9 +52,6 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 // that opens each watched path by name after the code under test ran, and fails where Opened does
 // not answer that open.
 func (w *Watcher) Opened() (bool, error) {
-	// Room for many events: each is SizeofInotifyEvent bytes and a name of at most 255 bytes and its
-	// NUL (NAME_MAX), which an event on a watched path itself, rather than on an entry of a watched
-	// directory, does not carry.
 	buf := make([]byte, 64*(syscall.SizeofInotifyEvent+255+1))
 	opened := false
 	for {
