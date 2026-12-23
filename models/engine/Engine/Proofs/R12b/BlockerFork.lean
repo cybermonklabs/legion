@@ -250,20 +250,26 @@ theorem staleBlockerViewReserves :
     refine ⟨fun i x found => ⟨x, (congrFun issueFrame i).trans found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect authored
       cases kind <;> try cases authored
+      rename_i generation
       change (if decide (3 = id ∧ stale.fleet.fleet.grants id = none) &&
-        (t.fleet.grants id).any (fun res => decide (res.key.issue = i)) then
+        (t.fleet.grants id).any (fun res => decide (res.key.issue = i)) &&
+        ((world stale).dispatch.issues i).any (fun row => decide (row.modeEpoch = generation)) then
           ((world stale).dispatch.issues i).map
-            (fun x => ⟨id, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩)
+            (fun x => ⟨id, .admissionGrant generation, NativeDrain.issueMode x, x.modeEpoch⟩)
         else none) = some effect at authored
       by_cases atAddress : id = 3
       · subst id
         rw [registered] at authored
         by_cases atIssue : i = 0
         · subst i
-          have exactEffect : (⟨3, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
-            Option.some.inj authored
-          subst effect
-          exact ⟨rfl, rfl, todo, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+          by_cases stamped : generation = 0
+          · subst generation
+            have exactEffect : (⟨3, .admissionGrant 0, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+              Option.some.inj authored
+            subst effect
+            exact ⟨rfl, rfl, todo, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+          · change (if decide (0 = generation) then _ else none) = some effect at authored
+            simp [Ne.symm stamped] at authored
         · simp [reservation, Ne.symm atIssue] at authored
       · simp [Ne.symm atAddress] at authored
     · rintro i ⟨kind, id⟩ consumed

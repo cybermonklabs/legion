@@ -120,8 +120,8 @@ theorem rawReplyStepComposes {rules : Rules} {s : RuleRunner.State}
     (wire : RequestTransport.Step rules.request s.fleet before owner e after)
     (sender : RuleRunner.SenderState) :
     ComposedStep rules s sender owner (.request e) none { s with request := some after } sender := by
-  refine ⟨.request _ cursor wire, rfl, Or.inr (Or.inl ?_)⟩
-  simp [RuleRunner.Rules.allowsNormal, unbuffered]
+  refine ⟨.request _ cursor wire, rfl, ?_⟩
+  simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, unbuffered]
 
 /-- The concrete in-flight committed reply is lost on the identical edge
 under either policy. At the resulting cut the exact original retry is

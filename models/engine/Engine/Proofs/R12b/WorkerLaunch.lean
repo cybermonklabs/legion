@@ -66,7 +66,8 @@ def workerStaged : RuleRunner.State := {
 theorem unauthorizedNativeStage :
     RuleRunner.Step unsolicitedRules sent .daemon (.fleet (.worker startKey workerId)) workerStaged :=
   .fleet _ workerMove (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial, unsolicitedRules.permitsEpochZero _ _ rfl⟩ capturesStage
+    ⟨trivial, trivial, unsolicitedRules.permitsEpochZero _ _ rfl,
+      Or.inl ⟨activeIssue, rfl, rfl, rfl, rfl, rfl⟩, Or.inr rfl⟩ capturesStage
 
 #print axioms unauthorizedNativeStage
 

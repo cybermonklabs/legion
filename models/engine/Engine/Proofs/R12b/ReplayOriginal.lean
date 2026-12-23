@@ -1,15 +1,18 @@
 import Engine.Contracts
+import Engine.Proofs.Ownership.Release
+import Engine.Proofs.R12a.StopArrival
+import Engine.Proofs.R12b.ReplayPair
 
 namespace Engine.V7.Proofs.R12b
 
-open Engine.V6 Contracts
+open Engine.V6 Contracts TimedFleet
 
 private theorem originalReconnectRead {s t : RuleRunner.State} {p : Part} {mark : Nat}
     (edge : RuleRunner.Step Original s p (.gap (.reconnect mark)) t) :
     ∃ before after, s.gap = some before ∧ t.gap = some after ∧ mark = before.published ∧
       after.acknowledged = mark ∧ after.observed = GapControls.Snapshot.read (timed s) := by
   cases edge with
-  | gap s tracked move _ _ _ _ =>
+  | gap tracked move _ _ _ _ =>
     cases move <;> first
       | exact ⟨_, _, tracked, rfl, rfl, rfl, rfl⟩
       | contradiction
@@ -18,17 +21,31 @@ private theorem originalReconnectRead {s t : RuleRunner.State} {p : Part} {mark 
 its exact publication mark. A sender action cannot stand in for this edge. -/
 theorem originalReplaySnapshot (r : Runner Original) : ReplaySnapshot r := by
   intro n mark reconnect
-  have valid := r.valid n
+  have edge := r.nativeStepAt n _ reconnect (by intro _ impossible; cases impossible)
   have rule : r.policy n = Original := by simp [Runner.policy]
-  rw [rule] at valid
-  cases h : r.senderEvent n with
-  | none =>
-    rw [h] at valid
-    exact originalReconnectRead (reconnect ▸ valid.1)
-  | some action =>
-    rw [h] at valid
-    exact RuleRunner.Event.noConfusion (reconnect.symm.trans valid.1)
+  rw [rule] at edge
+  exact originalReconnectRead edge
 
 #print axioms originalReplaySnapshot
+
+/-- The three replay invariants that do not depend on the R9B progress
+certificate. Configuration comes from the fitted environmental inputs. -/
+theorem originalReplayFrames (r : Runner Original) (input : InputTrace)
+    (causal : CausalInputs r input) :
+    ReplaySnapshot r ∧ EpochSafe r ∧ Retirement r (project r input) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  exact ⟨originalReplaySnapshot r,
+    Ownership.epochSafe r input.limits (fun n => (r.configurationIsImmutable n).trans configured),
+    Contracts.Proofs.R12a.originalRetirement r configured _⟩
+
+theorem originalReplayFramesWitness (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) input, Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      ReplaySnapshot r ∧ EpochSafe r ∧ Retirement r (project r input) := by
+  obtain ⟨r, _, boot, _, causal, _, _, _, _, _, _, temporal, _⟩ :=
+    ReplayTrace.stopResumeMatchedRuns merge
+  exact ⟨r, _, boot, causal, temporal, originalReplayFrames r _ causal⟩
+
+#print axioms originalReplayFrames
+#print axioms originalReplayFramesWitness
 
 end Engine.V7.Proofs.R12b
