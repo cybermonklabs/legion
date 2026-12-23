@@ -135,4 +135,90 @@ theorem skippedStartAtAnyClock (merge : OpaqueMerge.State) (n : Nat) :
 
 #print axioms skippedStartAtAnyClock
 
+private theorem startDrainUnchanged (s : NativeDrain.State) (f : TimedFleet.State)
+    (empty : ∀ id, f.starts id = none) : s.afterFleet f (.start key 3) f = s := by
+  have rows : (s.afterFleet f (.start key 3) f).rows = s.rows := by
+    funext i
+    apply NativeDrain.afterFleet_other
+    rintro ⟨kind, id⟩
+    refine ⟨?_, ?_⟩
+    · cases kind <;> try rfl
+      simp [NativeDrain.captureQueue, NativeDrain.authors, empty]
+    · cases kind <;> rfl
+  cases s with
+  | mk control table => exact congrArg (NativeDrain.State.mk control) rows
+
+private theorem suppressionStutters (merge : OpaqueMerge.State) (clock : Nat) :
+    suppressedAt merge clock = idleAt merge clock := by
+  let s := idleAt merge clock
+  let old := s.native.releaseDebt
+  have drain := startDrainUnchanged s.native.drain s.fleet (by intro _; rfl)
+  have noDebt (gap : Nat) : ¬ old.architect gap key := fun h => h
+  have sameDebt : { old with issued := fun id => old.issued id ∨
+      id = 3 ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧ old.architect gap key } = old := by
+    have same : (fun id => old.issued id ∨
+      id = 3 ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧ old.architect gap key) = old.issued := by
+      funext id
+      apply propext
+      constructor
+      · rintro (issued | ⟨_, gap, _, due⟩)
+        · exact issued
+        · exact (noDebt gap due).elim
+      · exact Or.inl
+    rw [same]
+  have native : s.native.captureFleet s.fleet (.start key 3) s.fleet = s.native := by
+    change { s.native with
+      drain := s.native.drain.afterFleet s.fleet (.start key 3) s.fleet
+      releaseDebt := { old with issued := fun id => old.issued id ∨
+        id = 3 ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧ old.architect gap key } } = s.native
+    rw [drain, sameDebt]
+  change { s with native := s.native.captureFleet s.fleet (.start key 3) s.fleet } = s
+  rw [native]
+
+theorem suppressedStartRound (merge : OpaqueMerge.State) (clock : Nat) (sender : SenderState) :
+    ComposedStep fault (idleAt merge clock) sender .daemon (.fleet (.start key 3)) none
+      (idleAt merge clock) sender ∧
+    ComposedStep fault (idleAt merge clock) sender .daemon (.fleet .tick) none
+      (idleAt merge (clock + 1)) sender := by
+  have same := suppressionStutters merge clock
+  have skipped := skipFrame merge clock
+  rw [same] at skipped
+  have noWorker {id a} (present : (world (before merge)).daemon.attempts id = some a) : False := by
+    cases present
+  exact ⟨⟨skipped, rfl, Or.inr (Or.inl trivial)⟩,
+    StopContinuation.unstampedClockTick fault (before merge) clock rfl rfl rfl {} rfl rfl rfl
+      (fun _ _ found _ _ => noWorker found) sender⟩
+
+#print axioms suppressedStartRound
+
+private def startRoundLabel (n : Nat) : RuleRunner.Event :=
+  if n % 2 = 0 then .fleet (.start key 3) else .fleet .tick
+
+def suppressedTail (merge : OpaqueMerge.State) (sender : SenderState) : Runner fault where
+  state n := idleAt merge (n / 2)
+  sender _ := sender
+  owner _ := .daemon
+  event := startRoundLabel
+  senderEvent _ := none
+  valid n := by
+    obtain ⟨skipped, tick⟩ := suppressedStartRound merge (n / 2) sender
+    by_cases even : n % 2 = 0
+    · have same : (n + 1) / 2 = n / 2 := by omega
+      simpa only [startRoundLabel, even, ite_true, same, Nat.not_lt_zero, ite_false] using skipped
+    · have next : (n + 1) / 2 = n / 2 + 1 := by omega
+      simpa only [startRoundLabel, even, next, Nat.not_lt_zero, ite_false] using tick
+
+theorem skippedHandlerRecurs (merge : OpaqueMerge.State) (sender : SenderState) (first : Nat) :
+    ∃ n ≥ first, Seen (suppressedTail merge sender) n (.start key 3) := by
+  refine ⟨2 * first, by omega, ?_⟩
+  have even : (2 * first) % 2 = 0 := by omega
+  simp [Seen, suppressedTail, startRoundLabel, even, timedEvent, RuleRunner.Event.capturedFleet]
+
+theorem suppressedTailKeepsNoTicket (merge : OpaqueMerge.State) (sender : SenderState) (n : Nat) :
+    ∀ id, (timed ((suppressedTail merge sender).state n)).starts id = none := fun _ => rfl
+
+#print axioms suppressedTail
+#print axioms skippedHandlerRecurs
+#print axioms suppressedTailKeepsNoTicket
+
 end Engine.V7.Contracts.Proofs.R12a.StartFork

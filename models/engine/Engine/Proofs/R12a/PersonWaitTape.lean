@@ -1,4 +1,5 @@
 import Engine.Proofs.R12a.GrantTape
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
 
@@ -292,5 +293,71 @@ theorem registeredWaitReplaced (merge : OpaqueMerge.State) :
     ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩ drain, rfl, rfl⟩
 
 #print axioms registeredWaitReplaced
+
+def waitState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 8 then architectTapeState merge n else
+    match n with
+    | 9 => authored merge
+    | 10 => committed merge
+    | 11 => declared merge
+    | 12 => registered merge
+    | 13 => unattended merge
+    | 14 => answered merge
+    | _ => woke merge
+
+def waitEvent (n : Nat) : RuleRunner.Event :=
+  if n < 8 then architectTapeEvent n else
+    match n with
+    | 8 => .fleet (e (.authorAsk 3 3))
+    | 9 => .fleet (e (.commitAsk 3))
+    | 10 => .fleet (e (.declarePersonWait 0 3 3))
+    | 11 => .fleet (e (.acceptPersonWait 0))
+    | 12 => .fleet (e (.attemptEnded 3))
+    | 13 => .duties (.answer 3 7)
+    | _ => .fleet (e (.wakePersonWait 0))
+
+def waitOwner (n : Nat) : Part :=
+  if n < 8 then architectTapeOwner n else
+    match n with
+    | 8 | 10 => .agent
+    | 9 | 13 => .dispatch
+    | _ => .daemon
+
+private theorem waitAfterRegistration (merge : OpaqueMerge.State) (n : Nat) (later : 8 ≤ n) (before : n < 15) :
+    ComposedStep Original (waitState merge n) {} (waitOwner n) (waitEvent n)
+      none (waitState merge (n + 1)) {} := by
+  have sample : n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨ n = 13 ∨ n = 14 := by omega
+  rcases sample with k | k | k | k | k | k | k <;> subst n
+  · exact ⟨authoredEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨committedEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨declaredEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨registeredEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨unattendedEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨personAnswerEdge Original merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(nativeWakeFork merge).1, rfl, Or.inr (Or.inl trivial)⟩
+
+def waitOriginalPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 15 where
+  state := waitState merge
+  sender _ := {}
+  owner := waitOwner
+  event := waitEvent
+  senderEvent _ := none
+  valid n before := by
+    by_cases early : n < 8
+    · have schedule : LaunchProfile.original.rules = Original := rfl
+      have first : n ≤ 8 := by omega
+      have next : n + 1 ≤ 8 := by omega
+      simpa only [waitState, waitEvent, waitOwner, first, next, early, ite_true, schedule]
+        using architectTapeStep merge .original n early
+    · exact waitAfterRegistration merge n (by omega) before
+
+theorem waitOriginalCut (merge : OpaqueMerge.State) :
+    CurrentWait ((waitOriginalPrefix merge).state 13) key 3 ∧
+      (fleet ((waitOriginalPrefix merge).state 13)).hasAdmittedSlot key ∧
+      (world ((waitOriginalPrefix merge).state 13)).dispatch.personAnswers 3 = none :=
+  (nativeRegisteredWait merge).2.2.2.2.2
+
+#print axioms waitOriginalPrefix
+#print axioms waitOriginalCut
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
