@@ -77,8 +77,8 @@ type credentialRequest struct {
 	at                   time.Time
 }
 
-// credentialDispatch is a stand-in for Dispatch: GET /api/v1/whoami answers whoami, the issue list
-// answers none, and every other route `{}`. It keeps every request.
+// credentialDispatch answers whoami, an empty issue list and a project with no daemon setting.
+// Every other route answers `{}`. It keeps every request.
 type credentialDispatch struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -100,6 +100,8 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 			_ = json.NewEncoder(w).Encode(d.whoami)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			_, _ = io.WriteString(w, "[]")
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
+			_, _ = io.WriteString(w, "null")
 		default:
 			_, _ = io.WriteString(w, "{}")
 		}
@@ -340,8 +342,8 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 }
 
 // The daemon's Dispatch client, built as the boot builds it, states the daemon's own API contract
-// (api.DaemonAPIVersion) in Legion-Daemon-Contract on every request it sends: the boot's whoami, a
-// read of a version with its blocks, a plain read and a write. Dispatch takes the number from the
+// (api.DaemonAPIVersion) in Legion-Daemon-Contract on every request: the boot's whoami and project
+// read, a read of a version with its blocks, a plain read and a write. Dispatch takes the number from the
 // daemon's authenticated requests to tell whether every daemon that reads a document reads a typed
 // block that holds a list, and counts a daemon that states none as one that does not. The fault is
 // a client built without the contract: every request then states none.
@@ -371,23 +373,17 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
 	}
 }
 
-// The daemon declares its contract to Dispatch again each period after the boot's whoami
-// (declareContract): a GET /api/v1/whoami with the boot's credential and client, so with the
-// daemon's own contract and its broker token under DPoP beside a proof, and no other request
-// beside it. A paused or idle daemon sends nothing else, and Dispatch's list gate reads the
-// contract it last recorded of each daemon, from the daemon's own requests alone. The credential
-// settles as the boot settles it, with a period of 100 ms, against a stand-in that records each
-// request; the test sends none of its own. The next whoami comes no sooner than one period after
-// the boot's, and the wait for it is many periods, so a loaded runner's late tick still counts.
-// The faults are a boot that declares once, where no second whoami ever comes, and a repeat
-// through a client without the boot's credential, which Dispatch takes from no daemon.
+// After the boot reads whoami and confirms it can read its project, declareContract repeats only
+// whoami. The repeat retains the boot's proof and contract headers so Dispatch recognizes the
+// daemon even while it has no work.
+// Compare the first repeat's arrival to the boot's whoami, with enough time for a slow runner.
 func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	t.Parallel()
 	const period = 100 * time.Millisecond
@@ -396,17 +392,21 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
 		t.Fatalf("settle the daemon's credentials: %v", err)
 	}
-	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 2 && time.Now().Before(wait); {
+	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 3 && time.Now().Before(wait); {
 		time.Sleep(period / 10)
 	}
 	requests := dispatchServer.received()
-	if len(requests) < 2 {
-		t.Fatalf("Dispatch received %d requests in %s, want the boot's whoami and a second one each %s", len(requests), 50*period, period)
+	if len(requests) < 3 {
+		t.Fatalf("Dispatch received %d requests in %s, want two boot reads and a repeated whoami", len(requests), 50*period)
 	}
 	want := strconv.Itoa(api.DaemonAPIVersion())
-	for _, request := range requests {
-		if request.method+" "+request.target != "GET /api/v1/whoami" {
-			t.Errorf("Dispatch received %s %s, want only the whoami", request.method, request.target)
+	for i, request := range requests {
+		wantRequest := "GET /api/v1/whoami"
+		if i == 1 {
+			wantRequest = "GET /api/v1/projects/EXAMPLE/legion/daemon"
+		}
+		if request.method+" "+request.target != wantRequest {
+			t.Errorf("Dispatch request %d was %s %s, want %s", i, request.method, request.target, wantRequest)
 		}
 		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
@@ -416,7 +416,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
 		}
 	}
-	if gap := requests[1].at.Sub(requests[0].at); gap < period {
+	if gap := requests[2].at.Sub(requests[0].at); gap < period {
 		t.Errorf("the second whoami came %s after the boot's, want one period, %s, or more", gap, period)
 	}
 }
@@ -424,7 +424,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 // TestTheDaemonNeverSendsTheTransitionToken: under dispatch_token_broker a transition file holds the
 // shared Dispatch token a launch into a pod built before the setting gets, and the daemon's own
 // client never presents it: boot plans no bearer for its own calls (plan holds none), and every
-// request the client sends Dispatch, the boot's whoami and the workflow's reads and writes,
+// request the client sends Dispatch, including the boot's reads and the workflow's reads and writes,
 // carries the broker's token under DPoP with a proof, and none carries the transition token's
 // text, anywhere in it.
 func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
@@ -465,8 +465,8 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	}
 
 	requests := dispatchServer.received()
-	if len(requests) != 4 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the three calls", len(requests))
+	if len(requests) != 5 {
+		t.Errorf("Dispatch received %d requests, want the boot's two reads and the three calls", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {

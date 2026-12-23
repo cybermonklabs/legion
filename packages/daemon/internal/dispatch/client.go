@@ -1479,6 +1479,23 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	return caller, nil
 }
 
+// CheckProjectRead verifies project visibility without relying on the issue list.
+// The route returns null when no daemon setting exists. A proxy's successful response
+// or a redirect does not prove access.
+func (c *HTTPClient) CheckProjectRead(ctx context.Context, project string) error {
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/legion/daemon"
+	var setting *struct {
+		Project string `json:"project"`
+	}
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, path, "", nil, &setting); err != nil {
+		return err
+	}
+	if setting != nil && setting.Project != project {
+		return fmt.Errorf("Dispatch GET %s: setting names a different project", path)
+	}
+	return nil
+}
+
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }

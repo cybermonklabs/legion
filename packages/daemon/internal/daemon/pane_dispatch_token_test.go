@@ -18,9 +18,9 @@ import (
 // A tmux daemon on dispatch_token_broker trades its own machine identity for a token of its own
 // session, and no pane gets that token: a pane has no identity to trade, so its Dispatch bearer is
 // the one dispatch_token_file holds. Boot writes the panes' token file from dispatch_token_file
-// and plans no bearer for the daemon's own calls (plan.dispatchToken); every request the daemon's
-// own client sends Dispatch, the boot's whoami and a read, carries the traded token under DPoP and
-// never the panes' bearer; the panes' file never holds the traded token; and the environment every
+// and plans no bearer for the daemon's own calls (plan.dispatchToken). The boot's whoami, its
+// project read and the issue list all carry the traded token under DPoP, never the panes' bearer.
+// The panes' file never holds the traded token, and the environment every
 // pane inherits (tmux.PaneEnvironment of the daemon's own) holds none of the machine identity the
 // daemon trades: its kind, audience and account names, and its token file. AGENT_SECRETS_URL names
 // the broker and no identity, and a pane keeps it, as it keeps it from an operator's shell.
@@ -63,8 +63,8 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
-	if len(requests) != 2 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the read", len(requests))
+	if len(requests) != 3 {
+		t.Errorf("Dispatch received %d requests, want the boot's whoami and project read, and the list", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {

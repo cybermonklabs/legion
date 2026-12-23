@@ -1455,6 +1455,9 @@ func Kept(err error) bool {
 // change together.
 const IssueNotFound = "ISSUE_NOT_FOUND"
 
+// ProjectNotFound is Dispatch's 404 code for a project the caller cannot see or that does not exist.
+const ProjectNotFound = "PROJECT_NOT_FOUND"
+
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
 // router's 404 under the code NOT_FOUND for an /api/v1 path, or NO_ROUTE for an /api/v2 one, whose
 // message starts "no route for " (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;

@@ -1063,16 +1063,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// same event until a person moves it out of triage or takes the label off. Every other
 			// failed read fails the listing, every refusal of the read included: the boot waits out
 			// Dispatch out of reach (dispatch.Unreachable) and reads again, it stops on every other
-			// failure and names it (readinessAttempt), and a recovery tries again. The events route
-			// answers 200 for a key no issue holds, and it makes its refusals for every request
-			// alike (the credential answers, 400 INVALID_QUERY, the no-route 404), so those say
-			// nothing about one issue, and to leave the issue out would pass over every labelled
-			// triage root in silence. A 5xx can be about one issue: an ask event in its log whose
-			// stored payload Dispatch cannot read answers 500 for that log alone, and the boot
-			// waits on it until a person moves the issue out of triage or takes the label off,
-			// after which the next attempt reads no log for it. An event that still shows the issue
-			// an unrecorded labelled triage root reads the log again, and its preparation fails the
-			// same way. A move to todo reads no log, and admission takes the root.
+			// failure and names it (readinessAttempt), and a recovery tries again. The events
+			// route's sight gate answers 404 ISSUE_NOT_FOUND for a hidden issue or a missing
+			// key. If the gate bypasses the row check, the handler returns an empty log for
+			// a missing key. A caller that loses project access cannot read any of that
+			// project's issue logs, so skipping the refusal would hide that loss. A 5xx
+			// can be about one issue: an unreadable ask payload fails that log's read alone.
+			// A live event that still shows an unrecorded labelled triage root reads the log
+			// again. A move to todo reads no log, and admission takes the root.
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
 			if w.leftOutOfListing(summary.Key, err) {
 				continue
