@@ -7,10 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
@@ -173,5 +177,172 @@ func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRes
 	}
 	if verified != asked[0] {
 		t.Fatalf("the open head's record has VerifiedRev %d, want its request's revision %d", verified, asked[0])
+	}
+}
+
+func TestVerifyPassLeavesReplenishedRequestsForItsSuccessor(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	first, second, open, later := head(81), head(82), head(83), head(84)
+	for _, pull := range []fakePull{first, second} {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "merged", longAgo)
+	}
+	for _, pull := range []fakePull{open, later} {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	}
+	kv := h.ciBucket()
+	initial := h.askVerify(kv, first, second)
+	deadline := clocktest.New(time.Now())
+	wantDeadline := deadline.Now().Add(30 * time.Second)
+	h.reconciler.passClock = deadline
+	h.reconciler.VerifyLeases = storetest.Leases(t, h.pool)
+	opened := h.reconciler.Open
+	var newOpen, newer uint64
+	var timedOutAt time.Time
+	h.reconciler.Open = func() (Writer, error) {
+		w, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		w = answerHook{Writer: w, head: ciHeadOf(first), during: func() {
+			newOpen = h.askVerify(kv, open)[0]
+			deadline.Advance(12 * time.Second)
+		}}
+		return answerHook{Writer: w, head: ciHeadOf(open), during: func() {
+			newer = h.askVerify(kv, later)[0]
+			if armed := deadline.Armed(); len(armed) == 2 && armed[0].Equal(wantDeadline) {
+				deadline.Set(wantDeadline)
+				timedOutAt = time.Now()
+			}
+		}}, nil
+	}
+	pulls := []fakePull{first, second, open, later}
+	before := h.github.count()
+	due := h.reconciler.Verify(h.ctx)
+	returnedAt := time.Now()
+	next := h.github.count()
+	if got := h.readOrder(before, pulls...); !slices.Equal(got, []int64{first.number, open.number}) {
+		t.Fatalf("first pass read %v; want first old head, then the newly queued open head, then stop", got)
+	}
+	if timedOutAt.IsZero() {
+		t.Fatal("the verify pass did not arm its 30-second deadline")
+	}
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+		t.Fatalf("verify lease held after the deadline = %t, %v; want false", held, err)
+	}
+	if due.Before(timedOutAt.Add(5*time.Second)) || due.After(returnedAt.Add(5*time.Second)) {
+		t.Fatalf("next pass due at %s; want one five-second poll interval after releasing the timed-out pass", due)
+	}
+	lines := h.lines("ci verify reached its pass deadline; unfinished requests stay queued")
+	if len(lines) != 1 || lines[0]["elapsed"] != float64(30*time.Second) {
+		t.Fatalf("timed-out pass log = %v; want one line measuring 30 seconds on the fake clock", lines)
+	}
+	if state := h.stateAt(gitHubRepository, open.number, open.sha); state == nil || state.VerifiedRev != newOpen {
+		t.Fatalf("the open request in progress did not finish at its original revision %d: %+v", newOpen, state)
+	}
+	remaining := []struct {
+		pull fakePull
+		rev  uint64
+	}{{later, newer}, {second, initial[1]}}
+	for _, request := range remaining {
+		h.waitListed(ciHeadOf(request.pull), request.rev)
+	}
+	h.reconciler.Open = opened
+	h.verifyPass()
+	if got := h.readOrder(next, pulls...); !slices.Equal(got, []int64{later.number, second.number}) {
+		t.Fatalf("next pass read %v; want the pending open head before the remaining old head", got)
+	}
+	for _, request := range remaining {
+		state := h.stateAt(gitHubRepository, request.pull.number, request.pull.sha)
+		if state == nil || state.VerifiedRev != request.rev {
+			t.Errorf("head #%d not answered at its queued revision %d: %+v", request.pull.number, request.rev, state)
+		}
+	}
+}
+
+// A stalled reply for the oldest open head must not make every pass cut short
+// before reaching the healthy head behind it.
+func TestVerifyDeadlineOnFirstRequestLetsNextPassAnswerOtherHeads(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	slow, healthy := head(85), head(86)
+	for _, pull := range []fakePull{slow, healthy} {
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	}
+	revisions := h.askVerify(h.ciBucket(), slow, healthy)
+	h.bound = clocktest.New(time.Now())
+	h.reconciler.passClock = h.bound
+	h.github.stall(runsOf(slow))
+	var requestBudget time.Duration
+	h.github.atStall(func() {
+		armed := h.bound.Armed()
+		if len(armed) == 0 {
+			t.Error("the blocked read had no deadline")
+			return
+		}
+		requestBudget = armed[0].Sub(h.bound.Now())
+		h.bound.Set(armed[0])
+	})
+
+	before := h.github.count()
+	h.verifyPass()
+	if got := h.readOrder(before, slow, healthy); !slices.Equal(got, []int64{slow.number, healthy.number}) {
+		t.Fatalf("first pass read %v; want the timed-out head followed by the healthy one", got)
+	}
+	if requestBudget != 25*time.Second {
+		t.Fatalf("the blocked request had %s, want a separate 25-second budget", requestBudget)
+	}
+	before = h.github.count()
+	h.verifyPass()
+	if got := h.readOrder(before, slow); len(got) != 0 {
+		t.Fatalf("next pass read timed-out head %v before its retry was due", got)
+	}
+	state := h.stateAt(gitHubRepository, healthy.number, healthy.sha)
+	if state == nil || state.VerifiedRev != revisions[1] {
+		t.Fatalf("the healthy head was not answered at revision %d: %+v", revisions[1], state)
+	}
+	h.waitListed(ciHeadOf(slow), revisions[0])
+}
+
+func TestVerifyDeadlineDuringDeleteDoesNotDelayANewerRequest(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pull := head(87)
+	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	kv := h.ciBucket()
+	first := h.askVerify(kv, pull)[0]
+	deadline := clocktest.New(time.Now())
+	h.reconciler.passClock = deadline
+	opened := h.reconciler.Open
+	var newer uint64
+	h.reconciler.Open = func() (Writer, error) {
+		w, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		return &proofWriter{Writer: w, deleteRequest: func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+			if revision == first {
+				if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != first {
+					t.Fatalf("the delete began before the answer was written at revision %d: %+v", first, state)
+				}
+				newer = h.mustPutVerifyRequest(kv, head, 1)
+				h.waitListed(head, newer)
+				armed := deadline.Armed()
+				if len(armed) != 2 {
+					t.Fatalf("the request and pass deadlines were not both armed: %v", armed)
+				}
+				deadline.Set(armed[0])
+			}
+			return w.DoneVerifying(ctx, head, revision)
+		}}, nil
+	}
+
+	h.verifyPass()
+	if newer <= first {
+		t.Fatalf("the delete did not run with a newer request queued: first=%d, newer=%d", first, newer)
+	}
+	h.verifyPass()
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != newer {
+		t.Fatalf("a deadline after the first answer delayed the newer revision %d: %+v", newer, state)
 	}
 }

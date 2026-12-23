@@ -29,7 +29,6 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
     size = "small",
@@ -49,8 +48,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Chromium's browser tree also holds the ffmpeg Playwright uses for both projects.
-# The WebKit project launches from its own declared tree, with its own libraries and fonts.
 bun_script_test(
     name = "consumer_browser",
     size = "small",
@@ -92,8 +89,6 @@ bun_script_test(
     ],
 )
 
-# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
-# and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -122,18 +117,14 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The listener image's web stage copies the theme alone (packages/envoy/docker/Dockerfile), so
-# //packages/envoy:smoke_image holds this file and no other of the package.
 exports_files(
     ["src/theme.css"],
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
