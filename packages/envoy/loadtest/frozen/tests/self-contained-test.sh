@@ -11,7 +11,9 @@
 # those of <live run dir>'s run.conf, and the dry run's DRYRUN lines and each part's Job file are
 # <live run dir>'s, once each run's own names are taken out: run ids, times, the random suffix of a
 # refused Job's name, the tools' and the runs' directories; a base64 gzip payload is compared by the
-# sha256 of what it unpacks to (gzip stamps its time in the header). Prints PASS or each FAIL.
+# sha256 of what it unpacks to (gzip stamps its time in the header). A refusal is compared up to
+# "is invalid": which of the manager's admission policies the server names for one Job varies from
+# one dry run to the next, and the Job files themselves are compared. Prints PASS or each FAIL.
 set -uo pipefail
 commit=${1:?usage: self-contained-test.sh <commit> <head> <extra params> <live run dir>}
 head=${2:?usage} extra=${3:?usage} live=$(cd "${4:?usage}" && pwd)
@@ -43,7 +45,7 @@ cat "$T/rebuild/params.conf" "$extra" > "$T/params.conf"
 guarded bash "$F/new-run.sh" "$T/run" "$T/params.conf" --smoke > "$T/new-run.out" 2>&1 || f "new-run: exit $? ($(tail -1 "$T/new-run.out"))"
 guarded timeout 1800 bash "$F/submitter.sh" "$T/run" --dry-run > "$T/run/dryrun.out" 2>&1
 echo "dry run exit $?: $(grep '^DRYRUN done' "$T/run/dryrun.out")"
-dryrun() { grep '^DRYRUN' "$1" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g; s/(not-a-reading|reading)-[a-z0-9]{5}"/\1-XXXXX"/g'; }
+dryrun() { grep '^DRYRUN' "$1" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/TIME/g; s/(not-a-reading|reading)-[a-z0-9]{5}"/\1-XXXXX"/g; s/( is invalid):.*/\1/'; }
 [ "$(dryrun "$T/run/dryrun.out")" = "$(dryrun "$live/dryrun.out")" ] ||
   f "dry run: its DRYRUN lines are not the live run's: $(diff <(dryrun "$T/run/dryrun.out") <(dryrun "$live/dryrun.out") | grep '^[<>]' | head -2 | cut -c1-200 | paste -sd'|')"
 norm() { # norm <spec> <tools root> <run dir>
