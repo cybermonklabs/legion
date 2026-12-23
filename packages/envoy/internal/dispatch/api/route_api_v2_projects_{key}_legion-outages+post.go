@@ -7,6 +7,7 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
+	var refusalBody errorBody
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/legion-outages", Auth: authAny, Versions: onlyV2,
 		Sight:    sightPath,
@@ -17,8 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: legionOutageRecord{},
 			Refusals: []routeAnswer{
-				{Status: http.StatusConflict, Body: errorBody{}},
-				{Status: http.StatusServiceUnavailable, Body: errorBody{}},
+				{Status: http.StatusConflict, Body: refusalBody},
+				{Status: http.StatusServiceUnavailable, Body: refusalBody},
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject, ProjectScopedCallers: true,

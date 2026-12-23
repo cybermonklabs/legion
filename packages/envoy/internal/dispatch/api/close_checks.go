@@ -139,7 +139,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedAfter(ctx, q, key, repo, edit.links)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
 	if err != nil {
 		return false, false, err
 	}
@@ -152,7 +152,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return basis, err
 	}
