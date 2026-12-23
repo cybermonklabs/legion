@@ -63,7 +63,7 @@ var client = &http.Client{Transport: &http.Transport{DialContext: func(ctx conte
 }}}
 
 // probeTimeout and tokenTimeout are the bounds the reads here hold: ProbeTimeout and
-// TokenTimeout, unless agent-secrets' test-only build has stretched them (StretchBoundsForTest).
+// TokenTimeout, unless agent-secrets' test-only build has stretched them.
 var probeTimeout, tokenTimeout = ProbeTimeout, TokenTimeout
 
 // dial is the dialer client's transport calls under ProbeTimeout: a net.Dialer's. Only a test of

@@ -1,4 +1,4 @@
-package googleidentity
+package testhooks
 
 import (
 	_ "embed"
@@ -15,8 +15,7 @@ var testHooksSource string
 
 // TestTheTestHooksAreOnlyInTheTaggedBuild: testhooks.go, which holds StretchBoundsForTest, has one
 // //go:build line, before its package clause, and it is exactly the tag cipher_test_backoff. So
-// only agent-secrets' test-only build has the setter, and no other caller of this package can
-// raise its bounds.
+// only agent-secrets' test-only build can use it to raise the metadata client's bounds.
 func TestTheTestHooksAreOnlyInTheTaggedBuild(t *testing.T) {
 	var lines []string
 	for _, line := range strings.Split(testHooksSource, "\n") {

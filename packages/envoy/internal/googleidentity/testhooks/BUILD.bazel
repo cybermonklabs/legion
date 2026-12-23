@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# Gazelle does not enable the tag that the agent-secrets test binary uses.
+# keep
+go_library(
+    name = "testhooks",
+    srcs = ["testhooks.go"],
+    importpath = "github.com/sjawhar/envoy/internal/googleidentity/testhooks",
+    visibility = ["//packages/envoy/cmd/cipher:__pkg__"],
+    deps = ["//packages/envoy/internal/googleidentity"],
+)
+
+go_test(
+    name = "testhooks_test",
+    srcs = ["testhooks_test.go"],
+    embedsrcs = ["testhooks.go"],
+)

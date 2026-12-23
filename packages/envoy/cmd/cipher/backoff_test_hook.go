@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/googleidentity/testhooks"
 )
 
 // An agent-secrets built with the tag cipher_test_backoff is the tests' hooked build
@@ -32,7 +32,7 @@ import (
 // AGENT_SECRETS_TEST_PEER_PATIENCE is set, it raises to at least that duration the budget of each
 // wait on a peer a chain test stands in for inside its own process: the helper probe
 // (identityDeadline), the metadata server's dial, email and token reads
-// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// (testhooks.StretchBoundsForTest), each broker call and trade (clientTimeout,
 // cipherclient.StretchTimeoutsForTest) and the settings read that names the store
 // (sourceSettingsTimeout). So a loaded machine that leaves the test process unscheduled past
 // production's 1.5 s, 2 s, 5 s or 30 s does not decide the row. And where
@@ -81,7 +81,7 @@ func init() {
 		identityDeadline = max(identityDeadline, patience)
 		clientTimeout = max(clientTimeout, patience)
 		sourceSettingsTimeout = max(sourceSettingsTimeout, patience)
-		googleidentity.StretchBoundsForTest(patience)
+		testhooks.StretchBoundsForTest(patience)
 		cipherclient.StretchTimeoutsForTest(patience)
 	}
 	path := os.Getenv("AGENT_SECRETS_TEST_BACKOFF_LOG")

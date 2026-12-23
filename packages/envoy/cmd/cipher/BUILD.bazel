@@ -285,6 +285,7 @@ go_binary(
     srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
+    deps = ["//packages/envoy/internal/googleidentity/testhooks"],
 )
 
 # keep
