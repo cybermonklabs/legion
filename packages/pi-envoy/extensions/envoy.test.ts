@@ -22891,8 +22891,10 @@ describe("envoy OMP extension", () => {
         entries: [...branch],
       });
       let pages = 0;
-      // Up to two pages, while the history holds older rows.
+      // Up to two pages, while the history holds older rows: the replay names a first page, so
+      // every call reads one.
       const twoPages = async (earlier: string | null | undefined) => {
+        expect(earlier).toBeString();
         let cursor = earlier;
         for (let page = 0; page < 2 && typeof cursor === "string"; page++) {
           const before = new Map(reads);
