@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   A build of the daemon module with no workspace pins ygo at `cybermonklabs/ygo`
-  `v1.55.1-legion.31`, the version `packages/envoy/go.mod` pins, in place of `v1.55.1-legion.26`:
+  `v1.55.1-legion.32`, the version `packages/envoy/go.mod` pins, in place of `v1.55.1-legion.26`:
   the root go.work refuses two replacements of ygo that differ. The release requires the same
   modules as `v1.55.1-legion.26`.
 time: 2026-12-23T04:57:05Z
