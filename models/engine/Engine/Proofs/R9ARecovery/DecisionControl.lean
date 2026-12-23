@@ -438,6 +438,10 @@ theorem authoredWorkDecisionCancelsWithoutWorkReply (merge : OpaqueMerge.State) 
       (∀ id, (fleet done).workRequests id = none ∧ (fleet done).workReplies id = none) ∧
       done.fleet.current key ∧
       (done.native.drain.rows 0).dispositions decisionAddress = some .cancelled ∧
+      NativeRecoveryDrainRecord down done key decisionStamp .cancelled ∧
+      (∃ observed, RuleRunner.Step Original done .daemon (.fleet .tick) observed ∧
+        RetainsWorkDecisionDisposition done observed 4 (decision 0) decisionStamp .cancelled ∧
+        (world observed).dispatch.decided 4 = none ∧ ∀ id, (fleet observed).workReplies id = none) ∧
       ∀ id next, ¬ Original.permitsNativeFleet done (.base (.work (.rejectDecision 4 id))) next := by
   let signed := authored (R9.dutyDepartureState merge 10) 0
   let down := fenced signed
@@ -453,11 +457,23 @@ theorem authoredWorkDecisionCancelsWithoutWorkReply (merge : OpaqueMerge.State) 
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨signed, down, done, .next (reachesDebt merge 10 (by decide)) (authors merge 0),
-    fence, cancel, rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, ?_⟩
-  rintro _ _ ⟨_, d, found, _, _, notDisposed⟩
-  have exactDecision : decision 0 = d := Option.some.inj found
-  subst d
-  cases notDisposed
+    fence, cancel, rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, ?_, ?_, ?_⟩
+  · exact ⟨{ row with modeEpoch := 1 }, .a2, .a1, rfl, rfl, rfl, rfl, (show 0 < 1 by decide),
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · let f := { done.fleet with now := done.fleet.now + 1 }
+    let observed := { done with fleet := f, native := done.native.captureFleet done.fleet .tick f }
+    have move : RuleRunner.Step Original done .daemon (.fleet .tick) observed := by
+      refine .fleet done (.native (.tick _)) (by intro _ invalid; cases invalid) rfl trivial
+        (Or.inl rfl) ⟨trivial, trivial⟩ ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+      · rintro _ ⟨kind, _⟩ _ impossible
+        cases kind <;> cases impossible
+      · rintro _ ⟨kind, _⟩ impossible
+        cases kind <;> cases impossible
+    exact ⟨observed, move, ⟨rfl, rfl, rfl, rfl⟩, rfl, fun _ => rfl⟩
+  · rintro _ _ ⟨_, d, found, _, _, notDisposed⟩
+    have exactDecision : decision 0 = d := Option.some.inj found
+    subst d
+    cases notDisposed
 
 #print axioms authoredWorkDecisionCancelsWithoutWorkReply
 
