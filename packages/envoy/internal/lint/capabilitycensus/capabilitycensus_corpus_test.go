@@ -419,21 +419,47 @@ var corpusRows = []corpusRow{
 	// carries a helper per row in an admitted form; a helper that drops its predicate's error leaves
 	// the predicate unreached, also where another call of the judge reaches it, and a defer, a
 	// result's type, a carry helper's return or a translation whose later call the judge does not
-	// make as its entry says (Translation.Later) reports at the function that holds it, as does an
-	// entry whose function's code no longer hashes to its pin.
+	// make next as its entry says (Translation.Later) reports at the function that holds it, as
+	// does an entry whose function's code, or one of whose Holds, no longer hashes to its pin. A
+	// later call's answer the judge holds to a check further on is carried as program's heldError
+	// reads it. Holds pins each function a write hands, between its two calls, a value that can
+	// share memory with the later call's operands, by their types; and where the write sends between
+	// them a statement that writes a table the later call reads, or one the census cannot read, the
+	// judge answers the later call at call time instead of holding it (laterAtCall).
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
 	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
-	{kind: "judgecarry", form: "later-call-missing", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-missing-labels", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-under-other-condition", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-other-argument", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-argument-assigned", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-after-allowed-return", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-after-continue", check: ckCarry},
-	{kind: "judgecarry", form: "later-call-result-dropped", check: ckCarry},
+	{kind: "judgecarry", form: "later-call-missing", check: ckCarry, naming: []string{"it makes no call after that call"}},
+	{kind: "judgecarry", form: "later-call-missing-labels", check: ckCarry, naming: []string{"which takes that call's result, runs next"}},
+	{kind: "judgecarry", form: "later-call-under-other-condition", check: ckCarry, naming: []string{"is not in a later statement of a block that holds that call"}},
+	{kind: "judgecarry", form: "later-call-other-argument", check: ckCarry, naming: []string{"passes (other), not (state)"}},
+	{kind: "judgecarry", form: "later-call-argument-assigned", check: ckCarry, naming: []string{"it writes state at"}},
+	{kind: "judgecarry", form: "later-call-after-allowed-return", check: ckCarry, naming: []string{"it can return no error or jump past that call"}},
+	{kind: "judgecarry", form: "later-call-after-continue", check: ckCarry, naming: []string{"it can return no error or jump past that call"}},
+	{kind: "judgecarry", form: "later-call-result-dropped", check: ckCarry, naming: []string{"it is bound to _"}},
+	{kind: "judgecarry", form: "later-call-one-call-between", check: ckCarry, naming: []string{"the next call it makes after that call is heldNote"}},
+	{kind: "judgecarry", form: "later-call-argument-addressed", check: ckCarry, naming: []string{"it writes state at"}},
+	{kind: "judgecarry", form: "later-call-operand-field-written", check: ckCarry, naming: []string{"it writes move at"}},
+	{kind: "judgecarry", form: "later-held-reassigned", check: ckCarry, naming: []string{"it is used or assigned before the check that returns it"}},
+	{kind: "judgecarry", form: "later-held-unreturned", check: ckCarry, naming: []string{"no check `if held != nil` that returns it follows it"}},
+	{kind: "judgecarry", form: "later-held-check-in-branch", check: ckCarry, naming: []string{"its check sits in a branch"}},
+	{kind: "judgecarry", form: "later-held-allowed-return", check: ckCarry, naming: []string{"it needs Translations to name its site"}},
+	{kind: "judgecarry", form: "later-held-check-earlier", check: ckCarry, naming: []string{"pins the code of api.heldEarlyJudged as 54bde6d1d5d2bd0d in Holds"}},
+	{kind: "judgecarry", form: "later-held-write-pin-moved", check: ckCarry, naming: []string{"pins the code of api.pinnedRefusal as 0123456789abcdef in Holds"}},
+	{kind: "judgecarry", form: "later-held-write-deeper-pin-moved", check: ckCarry, naming: []string{"pins the code of api.pinnedDeeper as 0123456789abcdef in Holds"}},
+	{kind: "judgecarry", form: "later-call-held-over-a-write", check: ckCarry, naming: []string{"api.tablesWrite at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "later-call-held-over-an-unread-statement", check: ckCarry,
+		naming: []string{"api.tablesSettled at", "sends a statement whose SQL the census cannot read"}},
 	{kind: "judgecarry", form: "admitted-later-call", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-held", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-held-failure-at-once", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-held-pins", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-later-call-at-call", check: ckAdmitted},
 	{kind: "judgecarry", form: "translation-code-moved", check: ckCarry},
 	{kind: "judgecarry", form: "result-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "carry-helper-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "join-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "context-code-moved", check: ckCarry},
+	{kind: "judgecarry", form: "rewrite-code-moved", check: ckCarry},
 	{kind: "judgecarry", form: "unbound", check: ckRule},
 	{kind: "judgecarry", form: "unnamed-helper", check: ckRule},
 	{kind: "judgecarry", form: "errorf-no-w", check: ckRule},
@@ -485,6 +511,7 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "admitted-carry-helper", check: ckAdmitted},
 	{kind: "judgecarry", form: "carry-helper-nil-path", check: ckCarry},
 	{kind: "judgecarry", form: "admitted-held-atcall", check: ckAdmitted},
+	{kind: "judgecarry", form: "admitted-ranged-or-test-atcall", check: ckAdmitted},
 	{kind: "judgecarry", form: "held-atcall-dropped", check: ckRule},
 	{kind: "judgecarry", form: "defer-pointer-method-rewrites-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-captured-closure-rewrites-result", check: ckCarry},

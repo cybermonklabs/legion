@@ -1,5 +1,8 @@
+atcall api.askedAboveRefusal	api.askedAboveRefusal 409 DOC_SCHEMA	1
 atcall api.claimRefusal	api.claimRefusal 409 ISSUE_CLAIMED	1
 atcall api.heldClaimRefusal	api.heldClaimRefusal 409 ISSUE_CLAIMED	1
+atcall api.laterMapper	api.laterMapper 409 ISSUE_CLAIMED	1
+atcall api.laterMapper	api.laterMapper 409 ISSUE_CLOSED	1
 walk api.notifyFollowers	api.followerRefusal 409 ISSUE_CLAIMED	1
 walk api.notifyFollowers	caller api.server.handleShared	1
 walk api.notifyFollowers	caller api.server.judgeShared	1
