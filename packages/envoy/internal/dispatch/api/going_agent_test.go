@@ -783,8 +783,8 @@ func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance,
 func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	t.Parallel()
 	var roster atomic.Value
-	const first = `{"session_id":"ses-first","title":"First fixture","last_seen":100}`
-	const second = `{"session_id":"ses-second","title":"Second fixture","last_seen":99}`
+	const first = `{"session_id":"ses-first","title":"First fixture","last_seen":100,"projects":["ROST"]}`
+	const second = `{"session_id":"ses-second","title":"Second fixture","last_seen":99,"projects":["ROST","RSALT"]}`
 	roster.Store("[" + first + "," + second + "]")
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -920,7 +920,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		// The public list should change order, but the command bar's selection should not.
 		rows := []string{first, second}
 		for i := range 49 {
-			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200}`, i))
+			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200,"projects":["ROST"]}`, i))
 		}
 		if _, err := db.Pool.Exec(ctx, `
 			insert into session_projects (session_id, project_key)
