@@ -870,6 +870,12 @@ jobs:
           ARCH: ${{ matrix.arch }}
           REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
+      - name: Cache Go modules for this revision as a document comparison base
+        id: pmdoc-base-proxy
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          LEGION_BASE_SHA: ${{ github.sha }}
+        run: bazel build --config=ci --nobuild @pmdoc_base_proxy//:proxy
       # setup-bazel's path, outside the runner's work directory: a container job's restore hashes
       # this same string into the entry's version, where it would see runner.temp as /__w/_temp/...
       # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
