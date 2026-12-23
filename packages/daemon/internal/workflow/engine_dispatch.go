@@ -188,6 +188,17 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Status == record.DoneStatus {
+		owns, err := record.EngineOwnsIssue(ctx, tx, fact.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if owns {
+			// Dispatch decided the A2 close. Admission records its observation; the
+			// legacy tree must neither set it back nor decide its own close.
+			return intake.Result{}, e.store.DropStatusWrites(ctx, tx, fact.Key)
+		}
+	}
 	// The issue's links to pull requests are Dispatch's, and an event newer than the record's names
 	// them whole wherever it names them at all (intake.DispatchIssue.LinksKnown), whatever its
 	// status does, so they are taken here, past the sequence fence and before the status fence: an

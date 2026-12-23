@@ -33,6 +33,8 @@ const (
 	setBack
 	// setBackAndTold: set back, and the tree's architect is told who wrote what.
 	setBackAndTold
+	// standsAsEngineFact: Dispatch owns the terminal status, not the legacy workflow.
+	standsAsEngineFact
 )
 
 // Who wrote a lifecycle status on a running root decides whether it takes the tree out of the
@@ -53,9 +55,11 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 		actor   string
 		status  string
 		outcome statusWriteOutcome
+		mode    string
 	}{
 		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
 		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
+		{name: "the A2 architect's verified close stands", actor: "ses-arch", status: "done", outcome: standsAsEngineFact, mode: "a2"},
 		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog", outcome: setBack},
 		{name: "another tree's session closes it", actor: "ses-other", status: "done", outcome: setBackAndTold},
 		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done", outcome: setBackAndTold},
@@ -80,6 +84,16 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 				root.Phase, root.Status, root.LastDispatchSeq = phase.Merging, "retro", 1
 				if err := seedPut(ctx, tx, records, *root); err != nil {
 					t.Fatalf("put root: %v", err)
+				}
+				mode := tc.mode
+				if mode == "" {
+					mode = "a1"
+				}
+				if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+					IssueKey: root.Key, Project: testProject, Status: "retro", Mode: mode,
+					RunEpoch: 1, ModeEpoch: 1, Revision: 1, AppliedEventSeq: 1,
+				}); err != nil {
+					t.Fatal(err)
 				}
 				for _, c := range []struct{ token, tree, issue, role, session string }{
 					{"legion-legion-legion-1-implementer", "LEGION-1", "LEGION-1", "implementer", "ses-impl"},
@@ -107,6 +121,11 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 				}
 			}
 			switch tc.outcome {
+			case standsAsEngineFact:
+				if got.Status != "done" || got.DispatchStatus != "done" || reasserted != 0 || len(told) != 0 {
+					t.Fatalf("A2 close left status %q (Dispatch %q), with %d set-backs and %d notices; want done and no legacy effects",
+						got.Status, got.DispatchStatus, reasserted, len(told))
+				}
 			case takesTheTreeOut:
 				if got.Phase != phase.Done || got.LingerUntil == nil || reasserted != 0 || len(told) != 0 {
 					t.Fatalf("root after %s = %#v with %d re-asserted status writes and notices %+v, want its tree lingering and nothing re-asserted or told", tc.name, got, reasserted, told)

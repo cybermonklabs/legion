@@ -2021,6 +2021,13 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
 		}
+		if read.Status == record.DoneStatus {
+			// A leased legacy row can race the close event that drops queued writes.
+			owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue)
+			if err != nil || owns {
+				return err
+			}
+		}
 		changed, err := send(ctx, row, payload, read)
 		if err != nil || !changed {
 			return err

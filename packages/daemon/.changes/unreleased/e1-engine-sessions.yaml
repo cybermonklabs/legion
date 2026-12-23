@@ -1,5 +1,5 @@
 kind: Added
-body: The daemon reads typed Dispatch facts and starts requested A2 sessions. Use `legion engine view --issue KEY` to inspect those facts and `legion state` to see the current session attempts.
+body: The daemon reads typed Dispatch facts and starts requested A2 sessions. It leaves a Dispatch close in place for an A2 issue. Use `legion engine view --issue KEY` to inspect those facts and `legion state` to see the current session attempts.
 time: 2026-12-23T10:03:03Z
 custom:
     Issue: INFRA-3570
