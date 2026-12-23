@@ -2,6 +2,7 @@
 package atefake
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -47,12 +48,11 @@ type Paths struct {
 type actorID struct{ space, name string }
 
 type localActor struct {
-	record *ateapi.Actor
-	policy *ateapi.EgressPolicy
-	paths  Paths
-	proc   *process
-	// bootTemplate is the template of the resident process, not the next start.
-	bootTemplate *ateapi.ObjectRef
+	record              *ateapi.Actor
+	policy              *ateapi.EgressPolicy
+	paths               Paths
+	proc                *process
+	processBootTemplate *ateapi.ObjectRef
 }
 
 type worker struct {
@@ -100,11 +100,13 @@ func New(cfg Config) (*Server, error) {
 		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector)}
 	}
 	cfg.Templates = templates
-	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker), faults: make(map[string]fault), closed: make(chan struct{})}
-	if cfg.Workers == nil {
-		cfg.Workers = map[string]map[string]string{"local": nil}
+	workers := cfg.Workers
+	cfg.Workers = nil
+	if workers == nil {
+		workers = map[string]map[string]string{"local": nil}
 	}
-	for name, labels := range cfg.Workers {
+	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{})}
+	for name, labels := range workers {
 		if !label.MatchString(name) {
 			return nil, fmt.Errorf("invalid worker name %q", name)
 		}
@@ -169,9 +171,16 @@ func bump(m *ateapi.ResourceMetadata) {
 	m.UpdateTime = timestamppb.Now()
 }
 
-func (s *Server) find(id actorID) (*localActor, error) {
+func (id actorID) validate() error {
 	if !label.MatchString(id.space) || !label.MatchString(id.name) {
-		return nil, status.Error(codes.InvalidArgument, "actor requires an atespace and name (DNS labels)")
+		return status.Error(codes.InvalidArgument, "actor requires an atespace and name (DNS labels)")
+	}
+	return nil
+}
+
+func (s *Server) find(id actorID) (*localActor, error) {
+	if err := id.validate(); err != nil {
+		return nil, err
 	}
 	a := s.actors[id]
 	if a == nil {
@@ -204,11 +213,11 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
 		in := r.GetActor()
 		id := metaID(in.GetMetadata())
-		if _, err := s.find(id); status.Code(err) != codes.NotFound {
-			if err == nil {
-				err = status.Error(codes.AlreadyExists, "actor already exists")
-			}
+		if err := id.validate(); err != nil {
 			return nil, err
+		}
+		if s.actors[id] != nil {
+			return nil, status.Error(codes.AlreadyExists, "actor already exists")
 		}
 		if _, err := s.template(in.GetActorTemplate()); err != nil {
 			return nil, err
@@ -262,19 +271,10 @@ func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*
 }
 
 func compareMetadata(a, b *ateapi.ResourceMetadata) int {
-	if a.GetAtespace() < b.GetAtespace() {
-		return -1
+	if order := cmp.Compare(a.GetAtespace(), b.GetAtespace()); order != 0 {
+		return order
 	}
-	if a.GetAtespace() > b.GetAtespace() {
-		return 1
-	}
-	if a.GetName() < b.GetName() {
-		return -1
-	}
-	if a.GetName() > b.GetName() {
-		return 1
-	}
-	return 0
+	return cmp.Compare(a.GetName(), b.GetName())
 }
 
 func page[T proto.Message](opt *ateapi.ListOptions, rows []T) ([]T, string, error) {

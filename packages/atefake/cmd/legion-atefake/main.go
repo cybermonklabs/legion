@@ -59,6 +59,27 @@ func loopback(addr string) error {
 	return errors.New("use a loopback address: the local fake has no authentication")
 }
 
+func loadConfig(path string) (atefake.Config, error) {
+	if path == "" {
+		return atefake.Config{Templates: map[string]atefake.Template{"local": {Command: []string{"sleep", "2147483647"}}}}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return atefake.Config{}, err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	var cfg atefake.Config
+	if err := dec.Decode(&cfg); err != nil {
+		return atefake.Config{}, fmt.Errorf("read config: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return atefake.Config{}, errors.New("config must contain one JSON object")
+	}
+	return cfg, nil
+}
+
 func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(errOut)
@@ -75,22 +96,9 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error
 	if err := loopback(*addr); err != nil {
 		return err
 	}
-	cfg := atefake.Config{Templates: map[string]atefake.Template{"local": {Command: []string{"sleep", "2147483647"}}}}
-	if *config != "" {
-		cfg = atefake.Config{}
-		f, err := os.Open(*config)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		dec := json.NewDecoder(f)
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&cfg); err != nil {
-			return fmt.Errorf("read config: %w", err)
-		}
-		if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
-			return errors.New("config must contain one JSON object")
-		}
+	cfg, err := loadConfig(*config)
+	if err != nil {
+		return err
 	}
 	cfg.StateDir, cfg.DrainBudget = *state, *budget
 	s, err := atefake.New(cfg)

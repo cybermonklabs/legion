@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -109,8 +108,10 @@ func (g cgroup) wait(ctx context.Context, event string) error {
 		if err != nil {
 			return err
 		}
-		if slices.Contains(strings.Split(string(b), "\n"), event) {
-			return nil
+		for line := range strings.SplitSeq(string(b), "\n") {
+			if line == event {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():

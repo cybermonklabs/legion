@@ -96,7 +96,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		if err := a.writeMetadata(activation); err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}
-		if a.proc != nil && !proto.Equal(a.bootTemplate, a.record.ActorTemplate) {
+		if a.proc != nil && !proto.Equal(a.processBootTemplate, a.record.ActorTemplate) {
 			if err := a.stop(); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
@@ -108,7 +108,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 				return nil, status.Error(codes.Internal, err.Error())
 			}
 			a.proc = p
-			a.bootTemplate = a.record.ActorTemplate
+			a.processBootTemplate = a.record.ActorTemplate
 			s.observeExit(a, p)
 			for _, snap := range st.Snapshots {
 				snap.Fidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
@@ -192,7 +192,7 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		return status.Errorf(codes.FailedPrecondition, "cannot revert actor in %s without a local snapshot", st.State)
 	}, func(a *localActor) (*ateapi.RevertActorResponse, error) {
 		st := a.record.Status
-		if err := s.workerError(st.AssignedNode); err != nil && !canDetachWithoutWorker(ctx, st, err) {
+		if err := s.injectedWorkerError(st.AssignedNode); err != nil && !canDetachWithoutWorker(ctx, st, err) {
 			return nil, err
 		}
 		keepMemory := a.proc != nil && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))

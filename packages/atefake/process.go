@@ -43,9 +43,7 @@ func startProcess(root, activation string, command []string, paths Paths) (*proc
 	if err != nil {
 		return nil, err
 	}
-	p := &process{cmd: cmd, group: group, done: make(chan struct{})}
-	go func() { _ = cmd.Wait(); close(p.done) }()
-	return p, nil
+	return &process{cmd: cmd, group: group, done: make(chan struct{})}, nil
 }
 
 func (p *process) freeze(ctx context.Context, stop bool) error {
@@ -100,7 +98,8 @@ func (a *localActor) stop() error {
 
 func (s *Server) observeExit(a *localActor, p *process) {
 	go func() {
-		<-p.done
+		_ = p.cmd.Wait()
+		close(p.done)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if a.proc == p {

@@ -51,12 +51,10 @@ func (s *Server) getWorker(ref *ateapi.ObjectRef) (*worker, error) {
 	return w, nil
 }
 
-func (s *Server) workerError(node string) error {
+func (s *Server) injectedWorkerError(node string) error {
 	if w := s.workers[node]; w != nil {
 		return w.err
 	}
-	// DeleteWorker stops its local executions before removing the slot. An
-	// unreachable worker that has not stopped is modeled by SetWorkerError.
 	return nil
 }
 
@@ -97,6 +95,10 @@ func (s *Server) ListWorkers(ctx context.Context, r *ateapi.ListWorkersRequest) 
 	})
 }
 
+func (a *localActor) assignedTo(w *worker) bool {
+	return a.record.Status.GetWorkerAssignment().GetWorker().GetName() == w.record.Metadata.Name
+}
+
 func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListWorkerActorAssignmentsRequest) (*ateapi.ListWorkerActorAssignmentsResponse, error) {
 	return call(ctx, s, "ListWorkerActorAssignments", nil, func() (*ateapi.ListWorkerActorAssignmentsResponse, error) {
 		w, err := s.getWorker(r.GetWorker())
@@ -105,7 +107,7 @@ func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListW
 		}
 		var assignments []*ateapi.ActorAssignment
 		for id, a := range s.actors {
-			if a.record.Status.GetWorkerAssignment().GetWorker().GetName() != w.record.Metadata.Name {
+			if !a.assignedTo(w) {
 				continue
 			}
 			u := a.record.Metadata.Uid
@@ -125,7 +127,7 @@ func (s *Server) DrainWorker(ctx context.Context, r *ateapi.DrainWorkerRequest) 
 		}
 		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_DRAINING {
 			for _, a := range s.actors {
-				if a.record.Status.GetWorkerAssignment().GetWorker().GetName() != w.record.Metadata.Name || a.proc == nil {
+				if !a.assignedTo(w) || a.proc == nil {
 					continue
 				}
 				if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
@@ -151,13 +153,13 @@ func (s *Server) finishDrain(w *worker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.workers[w.record.Metadata.Name] == w {
-		_ = s.releaseWorker(w)
+		_ = s.crashAssignedActors(w)
 	}
 }
 
-func (s *Server) releaseWorker(w *worker) error {
+func (s *Server) crashAssignedActors(w *worker) error {
 	for _, a := range s.actors {
-		if a.record.Status.GetWorkerAssignment().GetWorker().GetName() != w.record.Metadata.Name {
+		if !a.assignedTo(w) {
 			continue
 		}
 		if err := a.crash("worker stopped"); err != nil {
@@ -176,7 +178,7 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		if err := guard(w.record.Metadata, r.GetOptions().GetUid(), r.GetOptions().GetVersion()); err != nil {
 			return nil, err
 		}
-		if err := s.releaseWorker(w); err != nil {
+		if err := s.crashAssignedActors(w); err != nil {
 			return nil, err
 		}
 		delete(s.workers, w.record.Metadata.Name)
