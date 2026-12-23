@@ -521,22 +521,26 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
-    size = "medium",  # keep
-    timeout = "eternal",  # keep
+    size = "small",  # keep
+    timeout = "short",  # keep
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(NATS_GRANT_SERVERS),
     ],
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
-    deadline = 900,
+    deadline = 60,
     env = _DAEMON_TEST_ENV | {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
     services = ["postgres"],
     shared = True,
     tags = ["x86_64"],
-    tools = ["nats_servers"],
+    tools = [
+        "git",
+        "jj",
+        "nats_servers",
+    ],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
