@@ -626,7 +626,7 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
     mirror_member: gh_2.98.0_linux_amd64/bin/gh
 
-  # The CI tools image's arm64 build uses the same release. Bazel's stand-in tests use gh above.
+  # Bazel tests and the CI tools image use this row on Linux arm64.
   - name: gh-aarch64
     version: 2.98.0
     digest: 4077aa6d52198268c228121ca125a92a6e9e319fdd72ac425040bc668b6916f2

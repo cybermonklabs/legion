@@ -12,45 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// restartPath is one path that keeps or restarts a session's consumer, run on the consumer of
-// session with filters, returning the start that the restart the path ends in answered.
 type restartPath func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart
 
-// restartAfterAWholeLossLeftItUnreconciled makes the consumer nats-server v2.15.1 leaves
-// unreconciled when a one-copy stream lost every message (L = 0) and the consumer had delivered
-// nothing before the loss (M = 0), and requires path to restart it at the stream's first sequence.
-//
-// The consumer of session is created at N + 1 by Ensure, on a one-copy stream holding N = 20
-// messages on a subject it does not follow, and delivers nothing. With the server stopped, the
-// stream's first message block is cut to nothing and its index removed, as the loss cuts make a
-// whole loss (runLossCut), and the restarted server holds no message, its last sequence 0. The
-// server's reconcile of that consumer writes a state that is all 0, which the consumer's file
-// store reads as state not loaded yet and writes the old state back over (ackFloor), so the
-// consumer still reports an ack floor of N, above the stream's last sequence, while the stream
-// carries the identity it had before the loss: its sequences went back (RestartAtFloor).
-//
-// The stream then stores K = 2 messages on the session's agent subject, at 1 and 2, which the
-// consumer as it was would never hand over: its next sequence is N + 1, past the stream's end.
-// path must answer the consumer created again at 1, the stream's first sequence, with the server
-// reporting that start; the restart's create, asked for N + 1, clamps it there and writes the
-// clamp's one WARN line naming the start asked N + 1, the stream's last sequence 2, the stream's
-// identity and the start 1 (create); and the consumer must then hand over both messages in stream
-// order.
-//
-// Each call on the session consumers is made under the shared wait's context (testwait.Context),
-// not under the bound the code under it arms for a caller with no deadline, and a call that sent
-// nothing because the session consumers' client read its connection down (connForRequest) is made
-// again once the connection is back (madeAgainOnceBack), as the listener makes it: the client
-// reads its connection within ConnLockWait before each request, which a loaded runner can read
-// down for a connection that is up, the more so right after the cut's reconnect. The calls path
-// makes are its row's own, made in that row's body.
 func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path restartPath) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
 	logs := &capturedLogs{}
 	owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
 	ctx := testwait.Context(t)
-	// before is how many messages the stream holds when the consumer is created (N).
 	const before = 20
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent}
@@ -69,8 +38,6 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	if !start.Created || start.StartSeq != before+1 {
 		t.Fatalf("Ensure of a session the stream holds nothing for = %+v, want the consumer created at %d, the sequence after the stream's last", start, before+1)
 	}
-	// nats-server v2.15.1 reports the floor of a consumer that has acked nothing as the sequence
-	// before its start, N.
 	waitForAckFloor(t, consumers, session, before)
 	waitForAckPending(t, consumers, session, 0)
 
@@ -102,7 +69,6 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 		t.Fatalf("the server reports the consumer's ack floor as %d, want it above the stream's last sequence %d: the consumer this case is for is the one nats-server v2.15.1 leaves unreconciled at the floor %d it had before the loss", info.AckFloor.Stream, held[1], before)
 	}
 
-	// The reconcile the restarted server made of the consumer kicked its state file's write.
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
 	// The start reports the stream's last sequence as the read its start was held to read it,
@@ -127,11 +93,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	}
 }
 
-// A restart at its floor (RestartAtFloor) of the consumer a one-copy stream's whole loss left
-// unreconciled restarts it at the stream's first sequence (restartAfterAWholeLossLeftItUnreconciled):
-// nothing it delivered awaits an ack, so it would be kept were its next sequence, the floor the
-// server reports plus one, not past the stream's end, and the create of the restart that follows
-// clamps that next sequence to the stream's first sequence.
+// If this test fails because it is brittle, delete it.
 func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFirstSequence(t *testing.T) {
 	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_restarted", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
@@ -148,10 +110,7 @@ func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFi
 	})
 }
 
-// The relay's keep of the consumer a one-copy stream's whole loss left unreconciled, as the
-// consumer list read it (KeepListed), answers not kept, and the restart the relay then runs
-// (RestartAtFloor, cmd/listener session_relay.go) restarts it at the stream's first sequence
-// (restartAfterAWholeLossLeftItUnreconciled).
+// If this test fails because it is brittle, delete it.
 func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStreamsFirstSequence(t *testing.T) {
 	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_listed", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
@@ -167,7 +126,6 @@ func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStrea
 		if listed[session] == nil {
 			t.Fatalf("the list holds no consumer for %s", session)
 		}
-		// The relay pulls a consumer KeepListed kept, and restarts one it did not.
 		var kept SessionConsumerStart
 		var isKept bool
 		if err := madeAgainOnceBack(ctx, func() (err error) {

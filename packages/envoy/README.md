@@ -103,17 +103,15 @@ The committed file holds nothing between those markers, so `golangci-lint run -c
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
-`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
-it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
-files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
-file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
-vet with `GOOS=linux` as the Bazel test
-`//packages/envoy:code_rules_vet`, once for each tag set that
-`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
-that linux builds under some tags. It starts from an empty `GOCACHE` under its own
-`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
-root).
+Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the last line builds
+their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
+`GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
+cache, go vet reuses a package's result after a change to a file its build leaves out, which some
+analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
+compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
+declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
+findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
+sets against the source build constraints.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

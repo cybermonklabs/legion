@@ -16,56 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A successful stream lookup through a cluster member does not prove that member has applied the
-// stream's assignment. Every server takes each JetStream API request, and jsStreamInfoRequest
-// selects which servers may answer (nats-server v2.15.1 server/jetstream_api.go:2051-2133). For a
-// stream its metadata does not hold, the meta leader answers "stream not found", and a member that
-// knows no meta leader may answer a delayed 503. For an assigned stream, its leader, a member of a
-// group with no leader, or a new group's preferred member may answer. The answering server reads
-// its own copy of the stream, so a lookup just after a create may still answer "stream not found"
-// (jetstream_api.go:2165-2178). Measured here with three in-process members
-// on two CPUs (nats-server 2.10.29), 67 of 75 lookups through the members taken the moment a create
-// was answered still said so, the slowest for 206 ms, through the member the create was sent
-// through too.
-//
-// Whatever reaches the bucket next reaches it through whichever member its own connection is on:
-// bus.EnsureKeyValue opens the jetstream handle its KeyValue carries, a rebuild calls
-// bus.OpenKeyValue, a second program looks the bucket up before it raises it, and a first put
-// writes to it. So a test that creates a bucket on a cluster and then has the code under test
-// open it, raise it, look it up or write to it creates it with CreateKeyValue, and one whose
-// code under test creates the bucket itself calls AwaitBucket after it.
-
-// readWait bounds one read that a wait of this package sends again until it holds: Connect's
-// account info, a member's lookup of a stream (awaitStreamOn) and a read of a stream's or
-// a consumer's info (awaitInfo), as nats.go's own request timer, and an open of a bucket's handle
-// (openKeyValue), as the wait for the open's answer, since the open's request runs on its handle's
-// own wait. It is a hang guard and no budget: nats-server v2.15.1 leaves such a read unanswered
-// rather than late in two states a cluster passes through. Only the meta group's leader answers an
-// account info, and a member that is not it answers nothing (jsAccountInfoRequest); and a member
-// that is not a stream's or a consumer's leader answers nothing for it while it still counts a
-// leader that is gone (jsStreamInfoRequest, jsConsumerInfoRequest, isGroupLeaderless). So a read
-// sent across a leader change or a member's restart can draw no answer at all, and one that runs
-// out is sent again until the end of the wait (until, testDeadline).
 const readWait = 10 * time.Second
 
-// createSendWait bounds each request of a test fixture's own create of a stream or a bucket
-// (SendCreate), as readWait bounds a read: a hang guard and no budget, for nats-server leaves a
-// create unanswered on several paths (SendCreate), and a send whose requests drew no answer within
-// it is sent again by the shared wait, whose one bound is the test binary's deadline. A create on a
-// cluster is proposed through the meta group and answered once the stream, a bucket's included,
-// is made, and a stream of more than one copy answers it from its first leader, once its members
-// have elected one: 25 bucket creates on an idle two-CPU machine took from 60 ms to 1.03 s. A send
-// it ends decides nothing: the next send is answered with the stream the first one made. A
-// stream's create is one request (nats.go v1.55.0 jsm.go:924), so createSendWait bounds its send as
-// well. nats.go keeps that bound on the wall clock. The fixture waits on the waits' own clock
-// instead (sendWithin) for a send that could end too near the test binary's deadline, and for every
-// send in a child whose waits read a step clock (testwait.SetUpDone).
 const createSendWait = 10 * time.Second
 
-// bucketSendWait bounds one send of a bucket's create, which makes up to four requests, each
-// bounded by createSendWait: nats.go v1.55.0's CreateKeyValue reads the account's JetStream
-// information, then creates the bucket's stream, and on "stream name already in use" reads that
-// stream and may update it (kv.go:432, 525, 535 and 542).
 const bucketSendWait = 4 * createSendWait
 
 // SendCreate sends a test fixture's own create of a stream or a bucket on conn until the cluster
@@ -102,7 +56,6 @@ func SendCreate(t testing.TB, conn *natsgo.Conn, what string, sendWait time.Dura
 	return sendCreate(t, conn, what, sendWait, subjects, send)
 }
 
-// sendCreate is SendCreate's body.
 func sendCreate(t testing.TB, conn *natsgo.Conn, what string, sendWait time.Duration, subjects []string, send func() error) error {
 	t.Helper()
 	sends := 0
@@ -124,24 +77,6 @@ func sendCreate(t testing.TB, conn *natsgo.Conn, what string, sendWait time.Dura
 	return answer
 }
 
-// sendWithin makes one send of a create, which takes sendWait at most, and returns its answer. The
-// send ends by the earlier of sendWait after it began and createSendWait past the moment the shared
-// wait gives up (testwait.GiveUpAt): 20 s before the test binary's deadline at the latest, inside
-// the 30 s margin the wait leaves for the failure and the test's cleanups. So the send under way as
-// the wait gives up is its last, and a create never answered fails naming its sends, never in go
-// test's timeout panic. The end is createSendWait past the give-up, and not the give-up itself,
-// because past the give-up the shared wait asks once more (testwait.Until): a send begun there is
-// made and waited for as long as one request of a create is bounded, rather than cut before it
-// could be answered. A send that ends by sendWait anyway is send itself, whose requests nats.go
-// bounds (the JetStream context's MaxWait, a raw request's timeout), so a send begun far enough
-// before the give-up runs as it did. Another runs on a goroutine of its own, where a method of t
-// that ends the test ends that goroutine and not the test, and is waited for on the clock the waits
-// read until its end (testwait.Within); one with no answer by then ends as nats.go's bound ends it,
-// with nats.go's timeout, and its goroutine ends at nats.go's own bound. On a child's step clock
-// (testwait.SetUpDone), which nats.go's bound cannot read and which nothing the machine does moves,
-// every send is waited for so, and a stand-in's late answer (testwait.Pause) passes on the same
-// clock, in its moment's order. Such a send's requests are bounded together on the step clock, not
-// each, since on it only a stand-in's answer comes late.
 func sendWithin(t testing.TB, sendWait time.Duration, send func() error) error {
 	bound := sendWait
 	if end, bounded := testwait.GiveUpAt(t); bounded {
@@ -158,10 +93,6 @@ func sendWithin(t testing.TB, sendWait time.Duration, send func() error) error {
 	return fmt.Errorf("%w: no answer %s into the send, which ends %s past the shared wait's give-up at the latest", natsgo.ErrTimeout, bound, createSendWait)
 }
 
-// refusalOf is the server's refusal of a publish to one of subjects that conn recorded after
-// before, its last error as the send began, or nil. nats.go records the server's report of a
-// publish the connection's grant does not cover as the connection's last error
-// (processTransientError, nats.go v1.55.0 nats.go:4173-4176), each report a new error value.
 func refusalOf(conn *natsgo.Conn, before error, subjects []string) error {
 	err := conn.LastError()
 	if !errors.Is(err, natsgo.ErrPermissionViolation) {
@@ -206,8 +137,6 @@ func CreateKeyValueOn(t testing.TB, conn *natsgo.Conn, config *natsgo.KeyValueCo
 		t.Fatalf("open JetStream: %v", err)
 	}
 	stream := "KV_" + config.Bucket
-	// The subjects CreateKeyValue publishes to: the account read, the create, and on "already in
-	// use" the update (its read of the stream held ignores a refusal).
 	subjects := []string{"$JS.API.INFO", "$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream}
 	var kv natsgo.KeyValue
 	err = sendCreate(t, conn, "create KV bucket "+config.Bucket, bucketSendWait, subjects, func() error {
@@ -226,13 +155,6 @@ func CreateKeyValueOn(t testing.TB, conn *natsgo.Conn, config *natsgo.KeyValueCo
 	return kv
 }
 
-// openKeyValue opens bucket's handle on js, and returns it. The open reads the bucket's stream
-// once (nats.go v1.55.0 js.KeyValue, kv.go:405) on js's own wait, which the open takes no option
-// to shorten, so it waits for each open readWait at most, as awaitInfo waits for each read, and
-// opens again, until the end of a wait on a server's own fact (until, testDeadline), when no answer
-// came by then or the answer was an error: a member that still counts the stream's gone leader
-// answers nothing for it (awaitInfo). An open it no longer waits for goes on until its answer
-// comes, js's wait ends or the connection closes, and its handle is dropped.
 func openKeyValue(t testing.TB, js natsgo.JetStreamContext, bucket string) natsgo.KeyValue {
 	t.Helper()
 	return until(t, boundOf(t), fmt.Sprintf("an open of KV bucket %s to be answered with its handle", bucket), func() (bucketOpen, bool) {
@@ -252,8 +174,6 @@ func openKeyValue(t testing.TB, js natsgo.JetStreamContext, bucket string) natsg
 	}).kv
 }
 
-// bucketOpen is one open of openKeyValue's wait, so the failure of a wait that ran out prints the
-// answer to its last open rather than a nil handle.
 type bucketOpen struct {
 	kv  natsgo.KeyValue
 	err error
@@ -271,8 +191,6 @@ func (o bucketOpen) String() string {
 // a write to the bucket.
 func (c *Cluster) AwaitBucket(t testing.TB, bucket string) {
 	t.Helper()
-	// A subject of the bucket, which the stream's own `$KV.<bucket>.>` subscription matches: the
-	// interest a put, a delete or a watch of any key is routed by.
 	c.AwaitStream(t, "KV_"+bucket, "$KV."+bucket+".a")
 }
 
@@ -300,8 +218,6 @@ func (c *Cluster) AwaitStream(t testing.TB, stream, subject string) {
 	}
 }
 
-// awaitStreamOn waits for a lookup of stream through member i to be answered and for member i to
-// hold the interest subject is routed by, the member's own account read in this process.
 func (c *Cluster) awaitStreamOn(t testing.TB, i int, server *Server, stream, subject string) {
 	t.Helper()
 	conn := Connect(t, server.URL())

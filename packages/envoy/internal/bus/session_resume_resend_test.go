@@ -18,8 +18,6 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
 }
 
-// newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a
-// connection of its own.
 func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -35,20 +33,6 @@ func newestMsgID(t *testing.T, subject string) string {
 	return msg.Header.Get(nats.MsgIdHdr)
 }
 
-// A delete whose resume record's first send would go out on the JetStream context of a connection
-// the session consumers' client has just replaced does not make that send, which nats.go would
-// refuse on the closed connection before writing anything: it is turned down as the loss, unsent
-// (sendStored's errHandleReplaced). The delete sends the record again on the replacement
-// connection, where the stream stores it once, and the stored record carries a Nats-Msg-Id. It
-// then answers the floor it recorded and deletes the consumer. The row makes that
-// order certain rather than likely: the seam runs after the client has read its JetStream context
-// and before the first send (withBeforeStoredSend), closes the connection and waits there for the
-// client to replace it, so the first send is due on the closed connection's context however
-// loaded the box. The replacement is still up when the seam runs again, before sendStored's
-// closed-connection wait for the second send's connection (connForRequest), so that wait
-// serves it at once. A later record of the session is a message of its own under a fresh id of its
-// own, so the stream holds both and the reader takes the newest (resumeFloor), each record
-// carrying its id.
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -138,65 +122,16 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	}
 }
 
-// A delete whose resume record's send would go out on the JetStream context of a connection the
-// session consumers' client has just replaced, as in the row above, and whose replacement is down
-// when the record would be sent again, answers the loss at once (ErrRequestLostWithConnection,
-// connForRequest) rather than waiting for the connection with the session's lock held, which the
-// listener's delete holds while it calls this (cmd/listener's deleteConsumer). It deletes nothing
-// and writes no record, so the consumer stands. Once the connection is back (Reconnected), the
-// delete made again, as the listener's delete makes it after the wait and the sweep's next pass
-// would, records the floor and deletes the consumer.
-//
-// The order is made certain rather than likely by the seam (withBeforeStoredSend): before the
-// first send it closes the connection and waits for the client to replace it, through the hold;
-// before the wait for the second send's connection it cuts the hold (testnats.ReplyHold.Cut), so
-// no reconnect can land, and waits until the replacement is not connected. The answer then comes
-// while the hold still refuses every reconnect and the delete's own context runs, so a delete that
-// waited for the connection could end only at a deadline, the record's own bound (publishBound)
-// or that context's, and not with ErrRequestLostWithConnection, which fails the row.
-//
-// The control is this row with sendStored's branch for a closed connection waiting through
-// ensureConnWithContext, as at 7ae8da8a4f: the delete waits, with the session's lock held in the
-// listener, for a connection the hold refuses, and answers the record's own bound, `waiting for
-// NATS to reconnect: context deadline exceeded`.
 func TestAResumeRecordWhoseReplacementIsDownAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
 	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_down", false)
 }
 
-// The row above with the replacement closed in turn, as nats.go closes a connection it gives up
-// on, rather than reconnecting: a delete whose resume record's replacement connection is closed
-// when the record would be sent again answers the loss at once too, unsent, rather than dialling
-// the next replacement with the session's lock held, deletes nothing and writes no record; once
-// the hold serves again, Reconnected dials that replacement, reporting true only once it is
-// connected, and the delete made again records the floor and deletes the consumer.
-//
-// The seam cuts the hold and then closes the replacement before the wait for the second send's
-// connection, so no dial can connect until the row restores the hold. A dial through the cut hold
-// fails at each attempt and is made again a second later, up to ten attempts (connectWithContext),
-// so within the record's own 5 s bound (publishBound) it can end only at that bound, and a dial
-// that did run its ten attempts would answer a loss carrying nats.go's ErrNoServers (lostIfClosed);
-// the row requires the loss connForRequest gives at once, with no cause of nats.go's own.
-//
-// The control is this row with connForRequest's `!conn.IsClosed()` restored, as at b5dc181071:
-// the wait for the second send dials the closed replacement through the cut hold, with the
-// session's lock held in the listener, and the delete answers the record's bound, `context deadline
-// exceeded`.
 func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
 	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_again", true)
 }
 
-// replacementDownRow is the two rows above: a delete of session's consumer whose resume record's
-// first send goes out on the JetStream context of a connection the client has just replaced, and
-// whose replacement is down before the second, cut and, when closeAgain is true, closed. Each call
-// on the session consumers runs within the row's own context (ownWait), which the first delete
-// must answer while it runs: that answer is the row's subject. The calls the row does not make to
-// see the loss - the create before it, and the record's read once the delete made again has
-// answered - are made again once the connection is back where they sent nothing
-// (madeAgainOnceBack), as its info reads and its second delete are: the session consumers' client
-// reads its connection within ConnLockWait before each request (connForRequest), which a loaded
-// runner can read down for a connection that is up.
 func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -255,8 +190,6 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	stage.Store(&run)
 	deleted, err := consumers.Delete(ctx, session, nil)
 	floor := deleted.Floor
-	// Connected follows the client's callbacks; this row observes nats.go's close before its
-	// callback necessarily runs, so read the connection's own status as connForRequest does.
 	current := client.Connection()
 	connected, ended := current.IsConnected(), ctx.Err()
 	stage.Store(nil)
@@ -328,17 +261,6 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	}
 }
 
-// A resume record whose acknowledgement the connection's drop lost, on the session consumers'
-// client, answers ErrRequestLostWithConnection and is not sent again, its id notwithstanding: that
-// client answers a lost connection to its caller at once (withLossAtOnce), and the caller releases
-// what it holds, waits for the connection and retries (Reconnected, cmd/listener's deleteConsumer).
-// The stream holds the one copy the first send stored, and the retry is a write of its own under an
-// id of its own, which the stream stores beside it as the newest record. The hold withholds the
-// record's acknowledgement, so the first send reached the stream, and then drops the connection
-// and holds nothing more (testnats.ReplyHold.Drop).
-//
-// The control is this row with sendStored sending a publish again after a lost answer on that
-// client too: the record is acknowledged.
 func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClient(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
