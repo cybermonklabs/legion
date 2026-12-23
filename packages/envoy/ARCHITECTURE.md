@@ -52,7 +52,7 @@ The three share one module, which pins their dependency versions, and one image;
   Failed rooms are evicted, and their next access reloads durable state.
   The route layer waits for recovery outside every transaction before another attempt.
 
-- Compaction reads the document in a snapshot and holds no lock while it folds.
+- Compaction reads the document in a snapshot and holds no room lock while it folds.
 
 - No call outside Postgres runs inside a request's write transaction.
 
