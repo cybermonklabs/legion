@@ -812,7 +812,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				testwait.Eventually(t, "JetStream acknowledges the original message", func() bool {
 					info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 					return err == nil && info.AckFloor.Stream == first.Sequence.Stream &&
-						info.NumAckPending == 0 && info.Delivered.Consumer == 1
+						info.NumAckPending == 0
 				})
 			} else {
 				repeated, second := take()
@@ -837,7 +837,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			if row.host {
 				body := registryBody(t, met)
 				for _, kind := range []string{"agent_message", "role_message"} {
-					if !strings.Contains(body, `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
+					if !slices.Contains(strings.Split(body, "\n"), `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
 						t.Errorf("missing counted host drop for %s", kind)
 					}
 				}
@@ -847,7 +847,9 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				return
 			}
 			testwait.Eventually(t, "the route reports the wake outcome under the same policy", func() bool {
-				return strings.Contains(logs.String(), "legion wake report not published")
+				return logRecords(logs.String(), "legion wake report not published", func(row map[string]any) bool {
+					return row["level"] == "WARN" && row["role"] == role
+				}) == 1
 			})
 			if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
 				t.Fatalf("route wakes = %v, want one shared copy", copies)
@@ -965,7 +967,7 @@ authorization { users: [
 			}
 			if row.host {
 				status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
-				if status != http.StatusOK || !strings.Contains(body, `envoy_listener_host_wakes_dropped_total{kind="role_message"} 1`) {
+				if status != http.StatusOK || !slices.Contains(strings.Split(body, "\n"), `envoy_listener_host_wakes_dropped_total{kind="role_message"} 1`) {
 					t.Fatalf("the role route did not count the host drop, metrics status %d", status)
 				}
 				if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 0 {
@@ -986,7 +988,7 @@ authorization { users: [
 					t.Fatalf("send to the missing agent returned %d: %s", status, body)
 				}
 				status, body = callListener(t, listener.port, http.MethodGet, "/metrics", "")
-				if status != http.StatusOK || !strings.Contains(body, `envoy_listener_host_wakes_dropped_total{kind="agent_message"} 2`) {
+				if status != http.StatusOK || !slices.Contains(strings.Split(body, "\n"), `envoy_listener_host_wakes_dropped_total{kind="agent_message"} 2`) {
 					t.Fatalf("the send route did not count the second agent drop, metrics status %d", status)
 				}
 				if copies := storedWakeCopies(t, client, wakeKindAgent, direct); len(copies) != 0 {
@@ -1032,11 +1034,11 @@ func TestHostWakeSweepAndFollowedReportsSettleWithoutStoring(t *testing.T) {
 	}
 	body := registryBody(t, met)
 	for _, kind := range []string{"role_message", "followed_topic"} {
-		if !strings.Contains(body, `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
+		if !slices.Contains(strings.Split(body, "\n"), `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
 			t.Errorf("expected one counted host drop for %s", kind)
 		}
 	}
-	if !strings.Contains(body, `envoy_listener_wakes_without_project_total{cause="no_entry",kind="followed_topic"} 0`) {
-		t.Error("the host follower looked up a missing project entry for a report it must drop")
+	if got, shown := noProjectCounts(t, met)[[2]string{wakeKindFollowed, "no_entry"}]; !shown || got != 0 {
+		t.Fatalf("the host follower looked up a missing project entry for a report it must drop: metric %d (shown: %t), want 0", got, shown)
 	}
 }

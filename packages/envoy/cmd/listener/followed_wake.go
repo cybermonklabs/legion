@@ -197,7 +197,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return nil
 			}
 			if decide {
-				if cfg.wakeStore.drop(wakeKindFollowed) {
+				if cfg.wakeStore.countHostDrop(wakeKindFollowed) {
 					cfg.followedWakes.finish(key, pending, nil)
 					return nil
 				}

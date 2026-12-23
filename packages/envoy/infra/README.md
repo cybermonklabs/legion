@@ -3930,7 +3930,7 @@ Its environment comes from the inputs:
 | `ENVOY_ALLOW_REMOTE_NATS` | `1` when any URL in `natsUrls` names a host other than `localhost` or a loopback address. The URL is read, never resolved. |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `senderMessagesPerMinute`, when set |
 | `ENVOY_SENDER_MESSAGE_BURST` | `senderMessageBurst`, when set |
-| `ENVOY_LISTENER_ROLE` | `host`, only with `hostUser: true`: the listener connects as the NATS user its host's sessions share (`HostPermissions`), runs fixed consumer names, reads no selection-bucket cutover marker, and owns no stream. It refuses startup if the server holds no `ENVOY_NOTIFICATIONS` stream. It drops project wake reports and stores only `listener_ready` on the shared wake subject. Unset otherwise. |
+| `ENVOY_LISTENER_ROLE` | `host`, only with `hostUser: true`: the listener connects as the NATS user its host's sessions share (`HostPermissions`), uses fixed consumer names, and does not read the selection-bucket cutover marker. A listener with a user of its own must first create `ENVOY_NOTIFICATIONS`. The host owns no stream and refuses startup if that stream is absent. It drops project wake reports and stores only `listener_ready` on the shared wake subject. Unset otherwise: the listener reads the cutover marker and treats a refused read as no marker. |
 | `NATS_NKEY_SEED` | `seed`, when set. The whole environment is then a secret in the stack's state. |
 
 The listener serves on the host's loopback, `127.0.0.1:<port>`. This version sets no listen host,

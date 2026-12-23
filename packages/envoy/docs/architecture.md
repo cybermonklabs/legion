@@ -686,6 +686,8 @@ No other line of the listener carries that field.
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
 | `wake_reported` | A message on the agent subject of a session with no record, or one the listener held for the session's consumer that the consumer did not take, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
+| `wake_left_to_shared` | An agent wake this listener leaves for a listener that serves the shared notification stream |
+| `wake_dropped_by_host` | An agent wake that host mode counts and drops before acknowledging the original message |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
@@ -1983,6 +1985,7 @@ The cause is `not_a_legion_role` for a role wake whose role names no Legion proj
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project. It goes only on `notifications.legion.wake`, at startup and every five minutes, in both host and non-host modes.
+A host's readiness report does not mean it stores project wakes.
 
 The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<dedupe key>`, with the dedupe key of the message to the session (`agentWakeID`).
@@ -1993,7 +1996,6 @@ The key is never the message's own stream message id (`bus.ForwardMsgID`): the w
 The event id of every report is made of its key (`keyedEventID`).
 
 Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-A daemon that reads `notifications.legion.wake` alone can still read each wake stored on that subject.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes
