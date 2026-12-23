@@ -134,7 +134,8 @@ theorem wrongCreditPrefixStep (c : WrongCreditCase) (bad : Bool) (n : Nat) (befo
     · exact recordedStep c bad
     · cases c <;> cases bad <;> exact publishStep _ _
     · omega
-  · exact Or.inr (Or.inl (by rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> first | trivial | omega))
+  · apply TrainTail.ordinaryUrgency (by cases c <;> cases bad <;> decide)
+    rcases n with _ | _ | _ | _ | _ | n <;> first | (cases c <;> cases bad <;> rfl) | omega
 
 #print axioms wrongCreditPrefixStep
 
