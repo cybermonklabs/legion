@@ -47,7 +47,7 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			}()
 			inFlight := <-sent
 			synctest.Sleep(3 * time.Second)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatalf("the Cleanup over the create in flight = %v", err)
 			}
 			close(land)
@@ -61,7 +61,7 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			if rec := h.store.record(t, key); !slices.Contains(rec.Retired, inFlight) {
 				t.Fatalf("the record once %s landed = %+v; want %s among its retired names: the server holds it and no record names it", inFlight, rec, inFlight)
 			}
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Fatalf("the next Cleanup = %v", err)
 			}
 			if rec := h.store.record(t, key); h.server.holds(inFlight) || slices.Contains(rec.Retired, inFlight) {
@@ -74,14 +74,14 @@ func TestARetiredCandidateWhoseCreateIsInFlightStaysNamed(t *testing.T) {
 			h := newHarness()
 			reservedAt := time.Now().Add(-time.Hour)
 			h.store.put(key, Record{Key: key, Start: 1, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~X", CreateWithin: testCreateBound, ReservedAt: reservedAt}})
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Fatal(err)
 			}
 			if rec := h.store.record(t, key); rec.Op != nil || !slices.Contains(rec.Retired, "session~X") {
 				t.Fatalf("the record after a Cleanup within the create's bound = %+v; want session~X retired and kept", rec)
 			}
 			synctest.Sleep(testCreateBound + testSettleAge + time.Second)
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Fatal(err)
 			}
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, "session~X") || len(rec.Abandoned) != 0 {

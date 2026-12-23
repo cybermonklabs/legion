@@ -42,6 +42,7 @@ go_test(
         "names_abandon_test.go",
         "names_check_test.go",
         "names_fence_test.go",
+        "names_finished_delete_test.go",
         "names_fixed_delete_test.go",
         "names_inflight_test.go",
         "names_refused_bound_test.go",

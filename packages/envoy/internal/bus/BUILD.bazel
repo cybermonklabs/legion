@@ -286,6 +286,7 @@ go_test(
         "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumers_test.go",
+        "session_fresh_finished_delete_test.go",
         "session_fresh_keep_test.go",
         "session_fresh_owner_test.go",
         "session_fresh_test.go",

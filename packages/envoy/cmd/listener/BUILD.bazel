@@ -935,6 +935,7 @@ go_test(
         "session_consumer_clean_stop_test.go",
         "session_consumer_deployed_subjects_test.go",
         "session_consumer_filter_fence_test.go",
+        "session_consumer_finished_delete_test.go",
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",

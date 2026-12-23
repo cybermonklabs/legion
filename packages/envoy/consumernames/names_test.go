@@ -436,7 +436,7 @@ func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T)
 				if err != nil {
 					t.Fatalf("recovery: %v", err)
 				}
-				if _, err := h.names("p2").Cleanup(context.Background(), "ses-1"); err != nil {
+				if _, _, err := h.names("p2").Cleanup(context.Background(), "ses-1"); err != nil {
 					t.Fatalf("cleanup: %v", err)
 				}
 				current := recovered.Record.Current
@@ -531,7 +531,7 @@ func TestAPausedCreatorThatFinishesAfterRetirementIsNotSelected(t *testing.T) {
 		if rec := h.store.record(t, "ses-1"); rec.Current != recovered.Record.Current {
 			t.Fatalf("after the paused creator finished, current is %s, want %s", rec.Current, recovered.Record.Current)
 		}
-		if _, err := h.names("p2").Cleanup(context.Background(), "ses-1"); err != nil {
+		if _, _, err := h.names("p2").Cleanup(context.Background(), "ses-1"); err != nil {
 			t.Fatal(err)
 		}
 		if h.server.holds(pausedName) {

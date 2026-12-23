@@ -30,11 +30,11 @@ func TestACreatesBoundRunsFromItsReservation(t *testing.T) {
 			}
 			candidate = op.Candidate
 			synctest.Sleep(3 * time.Second)
-			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p2").Cleanup(ctx, key); err != nil {
 				t.Errorf("the second process's Cleanup over the open create = %v", err)
 			}
 			synctest.Sleep(testCreateBound + testSettleAge + time.Second)
-			if _, err := h.names("p3").Cleanup(ctx, key); err != nil {
+			if _, _, err := h.names("p3").Cleanup(ctx, key); err != nil {
 				t.Errorf("the third process's Cleanup past the candidate's until = %v", err)
 			}
 			if rec := h.store.record(t, key); slices.Contains(rec.Retired, candidate) {

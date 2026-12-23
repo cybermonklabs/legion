@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -33,6 +34,11 @@ type freshSessions struct {
 	observe      atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
 	storeRefusal atomic.Pointer[error]
 	key          atomic.Pointer[keyRefusal]
+	// finishedMu guards finished, the hook SetDeleteFinished set, and unheard, the sessions whose
+	// finished delete came before it.
+	finishedMu sync.Mutex
+	finished   func(sessionID string)
+	unheard    []string
 }
 
 type keyRefusal struct {
@@ -153,6 +159,47 @@ func (s *SessionConsumers) Fresh() bool { return s.fresh != nil }
 func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, consumernames.Outcome)) {
 	if s.fresh != nil {
 		s.fresh.observe.Store(&observe)
+	}
+}
+
+// SetDeleteFinished sets the hook told of each session whose current consumer one of s's calls
+// deleted by finishing a delete an earlier call left open, a delete the server accepted
+// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info, UpdateFilter,
+// RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each once the
+// selection step that finished it has returned, whatever the call answers after it. Delete is
+// not among them: its answer carries that delete as its own (SessionConsumerDelete.Deleted).
+// finished runs on the caller's goroutine, which can hold the caller's locks, so it must return
+// at once. A delete finished before the hook is set is kept and told to it when it is set, so a
+// call made before its caller's start sets the hook loses none. It does nothing in the fixed
+// mode, which keeps no record.
+func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
+	if s.fresh == nil {
+		return
+	}
+	s.fresh.finishedMu.Lock()
+	s.fresh.finished = finished
+	unheard := s.fresh.unheard
+	s.fresh.unheard = nil
+	s.fresh.finishedMu.Unlock()
+	for _, sessionID := range unheard {
+		finished(sessionID)
+	}
+}
+
+// deleteFinished tells the hook SetDeleteFinished set of deleted, the delete of sessionID's current
+// a selection call's Step 0 finished, nil where it finished none, or keeps it until a hook is set.
+func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernames.Deletion) {
+	if deleted == nil {
+		return
+	}
+	s.fresh.finishedMu.Lock()
+	finished := s.fresh.finished
+	if finished == nil {
+		s.fresh.unheard = append(s.fresh.unheard, sessionID)
+	}
+	s.fresh.finishedMu.Unlock()
+	if finished != nil {
+		finished(sessionID)
 	}
 }
 
@@ -365,6 +412,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -383,6 +431,7 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
 	sel, err := s.fresh.names.Select(ctx, sessionID, nil)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
 	}
@@ -454,6 +503,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
+		s.deleteFinished(sessionID, sel.Deleted)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -510,6 +560,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 		return SessionConsumerStart{}, false, nil
 	}
 	sel, err := s.fresh.names.Resolve(ctx, sessionID)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -553,13 +604,15 @@ func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name 
 }
 
 // CleanRetired deletes sessionID's retired consumers the server still holds (consumernames
-// Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. It does nothing
-// in the fixed mode.
+// Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. A delete of the
+// session's current its selection step finished is told to the hook SetDeleteFinished set. It does
+// nothing in the fixed mode.
 func (s *SessionConsumers) CleanRetired(ctx context.Context, sessionID string) (int, error) {
 	if s.fresh == nil {
 		return 0, nil
 	}
-	deleted, err := s.fresh.names.Cleanup(ctx, sessionID)
+	deleted, finished, err := s.fresh.names.Cleanup(ctx, sessionID)
+	s.deleteFinished(sessionID, finished)
 	return deleted, s.freshAnswer(sessionID, err)
 }
 

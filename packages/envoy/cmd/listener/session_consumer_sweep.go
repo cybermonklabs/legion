@@ -160,8 +160,11 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 // ctx ends, the lapse's arm of the next list (lapsed) and the keep of the consumer name of each
 // record delete its session copy observed and it did not make (sessionDelivery.keepObserved), which
 // the next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
-// consumer it deletes is one the pass's list no longer holds. Main runs it on the real clock.
+// consumer it deletes is one the pass's list no longer holds. Every listener, the edge included,
+// also decides from here on, under ctx, the end line of each delete its consumer calls finish for
+// an earlier delete (watchFinishedDeletes). Main runs it on the real clock.
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
+	watchFinishedDeletes(ctx, delivery, deps)
 	if sweep == nil {
 		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
 	}
@@ -176,7 +179,7 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 // lapsed is the session cache's lapse hook (session.SessionRegistry.OnLapse): a record that
 // lapsed with no delete took no consumer with it, so the next pass lists. The lapse's end line is
 // no business of the hook: the delete that takes the consumer decides it from the bucket
-// (sessionDelivery.tryDelete), on every listener, whichever heard the lapse.
+// (sessionDelivery.tryDelete, finishedDeletes), on every listener, whichever heard the lapse.
 func (s *sessionConsumerSweep) lapsed(string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -420,7 +423,9 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 // than one consumer of (bus.SessionConsumers.CleanRetired, which deletes only the names the
 // session's record retired, never its current and never by name), trying at most limit sessions,
 // and answers how many names it deleted. A session whose record cannot be read keeps its
-// consumers for the next pass.
+// consumers for the next pass. A delete of a session's current that an earlier delete left open,
+// which the cleanup finishes first, has its end line decided apart from the pass
+// (finishedDeletes).
 func (s *sessionConsumerSweep) cleanRetired(ctx context.Context, sets map[string][]*jetstream.ConsumerInfo, limit int) int {
 	deleted := 0
 	for sessionID, set := range sets {

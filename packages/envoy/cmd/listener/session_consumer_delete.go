@@ -23,7 +23,9 @@
 // (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
 // registered meanwhile (repairRegistered, session_delivery.go). One whose delete the server
 // accepted writes the session's end line, how lapsed, where that confirming read found no message
-// at all for the session's key (tryDelete).
+// at all for the session's key (tryDelete, endedByLapse). A delete that another consumer call
+// finished, one an earlier delete left open, is decided the same way from a read of its own, made
+// once that call's selection step has returned (finishedDeletes).
 
 package main
 
@@ -328,7 +330,7 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // the name of one it deleted, of one whose session's record stands, and of one the server refused
 // to delete for want of a grant. Whichever caller's delete it is, on whichever listener, one the
 // server accepted writes the session's end line, how lapsed, where its read of the session's key
-// found no message at all.
+// found no message at all (endedByLapse).
 func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
@@ -387,13 +389,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// hand-over.
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
-			// The bucket's maximum age leaves a lapsed record's key with no message, where a stop's
-			// or the reaper's delete leaves a marker until that age and wrote the session's end line
-			// itself (internal/session). The server accepts one delete of a consumer, so the line is
-			// written once, wherever that delete was sent from.
-			if absent {
-				eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
-			}
+			endedByLapse(sessionID, absent)
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
@@ -437,6 +433,69 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		}
 		return consumerDeleted
 	}
+}
+
+// endedByLapse is the one decision of a session's end line, how lapsed, for a delete of its
+// current consumer the server accepted: absent says a leader read of the session's key found no
+// message at all (session.SessionRegistry.RefreshNewestFromLeader). The bucket's maximum age leaves
+// a lapsed record's key so, where a stop's or the reaper's delete leaves a marker until that age
+// and wrote the session's end line itself (internal/session). The server accepts one delete of a
+// consumer, so the line is written once, wherever that delete was sent from or finished.
+func endedByLapse(sessionID string, absent bool) {
+	if absent {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+	}
+}
+
+// finishedDeletes decides the end line of each session whose current consumer a consumer call of
+// this listener deleted by finishing a delete an earlier call left open, one whose own server
+// delete failed (bus.SessionConsumers.SetDeleteFinished): a registration's, a repair's, a relay's,
+// a filter write's, an info read's or the sweep's cleanup of retired names. Such a call reads no
+// session key, and its caller can hold the session's lock or a relay's turn around it, so each
+// such delete is decided on a goroutine of its own: one leader read of the session's key, as
+// tryDelete makes it, taken once the call's selection step has returned and under no lock, so no
+// registration, delivery or stop waits for it or is ordered behind it (endedByLapse). A record, a
+// stop's or the reaper's marker, or a read that does not answer writes no line. The last loses a
+// lapse's line, as an accepted delete whose answer was lost does, and every read made once ctx,
+// the listener's loops' context, has ended at the stop is one.
+type finishedDeletes struct {
+	ctx      context.Context
+	delivery *sessionDelivery
+	deps     *listenerDeps
+	// running counts the decisions under way. The stop waits for none of them; a test waits for
+	// them before it counts a session's lines.
+	running sync.WaitGroup
+	// beforeRead runs on a decision's goroutine before its read of the session's key; nil unless a
+	// test sets it, to hold that read past the return of the call that finished the delete.
+	beforeRead func(sessionID string)
+}
+
+// watchFinishedDeletes has m's session consumers hand each delete another consumer call finished
+// to a finishedDeletes whose reads go through d's session registry and end with ctx. Every listener
+// calls it as it starts its sweep's loop (startSessionConsumerSweep), the edge included; a delete a
+// call finished earlier, while /v1 already served, is handed over then.
+func watchFinishedDeletes(ctx context.Context, m *sessionDelivery, d *listenerDeps) *finishedDeletes {
+	f := &finishedDeletes{ctx: ctx, delivery: m, deps: d}
+	if m != nil && m.consumers != nil {
+		m.consumers.SetDeleteFinished(f.finished)
+	}
+	return f
+}
+
+// finished starts the decision of sessionID's end line and returns at once, since it runs on the
+// goroutine of the call that finished the delete.
+func (f *finishedDeletes) finished(sessionID string) {
+	f.running.Add(1)
+	go func() {
+		defer f.running.Done()
+		if f.beforeRead != nil {
+			f.beforeRead(sessionID)
+		}
+		ctx, cancel := clock.WithShownTimeout(f.delivery.clk(), f.ctx, sessionConsumerCallTimeout)
+		defer cancel()
+		_, absent, err := f.deps.sessions.RefreshNewestFromLeader(ctx, sessionID)
+		endedByLapse(sessionID, absent && errors.Is(err, nats.ErrKeyNotFound))
+	}()
 }
 
 // rewriteAfterDelete writes sessionID's entry back unchanged once this listener's repair after a
