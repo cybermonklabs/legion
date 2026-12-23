@@ -13,6 +13,13 @@ const countedMargin = 4
 // could otherwise make the next count look smaller than the work it counted.
 const countedBlockLimit = 1 << 31
 
+// countedStdStray is how many standard-library search bytes a reading may hold beyond what
+// linear growth allows. The count is the child process's, not the operation's: a search another
+// goroutine of the child makes while the operation runs is counted too, so a leaf whose operation
+// searches nothing can count a few bytes at one size and none at the other. Those bytes stay in
+// the hundreds, where a search over the rest of the text from each opener reads megabytes.
+const countedStdStray = 4096
+
 // countedStatementRun holds a child's statement total before any baseline is subtracted.
 type countedStatementRun struct {
 	units      int
@@ -108,7 +115,8 @@ type countedSample struct {
 
 // countedVerdict returns one diagnostic per broken bound and the readings. A fixed budget
 // measures only the cap. Growth leaves judge the three search stages separately; the standard
-// library's searches by their growth alone, since no leaf records a ceiling for them.
+// library's searches by their growth alone, with countedStdStray, since no leaf records a ceiling
+// for them.
 func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []string, readings string) {
 	small, large := samples[0], samples[1]
 	measured := samples[:]
@@ -279,7 +287,10 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkCeiling(stage.name, stage.before, 0, stage.recorded)
 		checkCeiling(stage.name, stage.after, 1, stage.recorded)
 	}
-	checkGrowth("standard-library search bytes", small.stdBytes, large.stdBytes, true)
+	if limit*float64(small.stdBytes)+countedStdStray < float64(large.stdBytes) {
+		failures = append(failures, fmt.Sprintf("%s: standard-library search bytes grow from %d to %d, more than %.2f times plus %d bytes, over %.2f times the %ss: it is not linear in its %ss",
+			leaf.name, small.stdBytes, large.stdBytes, limit, countedStdStray, growth, unit, unit))
+	}
 	if small.walks != nil || large.walks != nil {
 		if small.walks == nil || large.walks == nil {
 			failures = append(failures, leaf.name+": missing a ygo comparison")
