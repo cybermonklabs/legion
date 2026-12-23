@@ -1,9 +1,14 @@
 import { expect } from "bun:test";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const gate = hostGate({ programs: ["python3"] });
 const python = hostTool("python3");
+const streamingGate = hostGate({ programs: ["bash", "python3", "tee"] });
+const bash = hostTool("bash");
+const streamingScratch = temporaryDirectories("fixture-log-streaming");
 const cli = "//packages/daemon/cmd/legion";
 const available = "//bazel/postgres:server";
 const unavailableOnLegacyRoute = "//bazel/clickhouse:server";
@@ -91,3 +96,54 @@ gate.test("reads service requirements through timed wrappers for both rule kinds
   expect(result.ordinary).toEqual({ tags: [], services: [unavailableOnLegacyRoute] });
   expect(result.sharded).toEqual({ tags: [], services: [unavailable] });
 });
+
+streamingGate.test(
+  "streams fixture progress before the fixture builder exits",
+  async () => {
+    if (bash === null) throw new Error("bash is not on this host");
+    const root = streamingScratch();
+    const fixture = join(root, "scripts/e2e/lib/daemon-go-job-fixtures.py");
+    const evidence = join(root, "evidence");
+    mkdirSync(dirname(fixture), { recursive: true });
+    writeFileSync(
+      fixture,
+      `
+from pathlib import Path
+import select, sys
+print('fixture build started', file=sys.stderr, flush=True)
+ready, _, _ = select.select([sys.stdin], [], [], 4)
+if ready:
+    assert sys.stdin.readline().strip() == 'release fixture'
+print('fixture build ended', file=sys.stderr, flush=True)
+(Path(sys.argv[1]) / 'notice').write_text('')
+`
+    );
+    const child = Bun.spawn(
+      [
+        bash,
+        "-c",
+        'source "$1"; daemon_go_fixtures "$2" /dev/null',
+        join(root, "caller"),
+        join(import.meta.dir, "daemon-go-job-run.sh"),
+        evidence,
+      ],
+      { stdin: "pipe", stdout: "ignore", stderr: "pipe" }
+    );
+    try {
+      const reader = child.stderr.getReader();
+      const first = await reader.read();
+      reader.releaseLock();
+      expect(new TextDecoder().decode(first.value)).toBe("fixture build started\n");
+      child.stdin.write("release fixture\n");
+      child.stdin.end();
+      expect(await child.exited).toBe(0);
+      expect(readFileSync(join(evidence, "stderr"), "utf8")).toBe(
+        "fixture build started\nfixture build ended\n"
+      );
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  },
+  12_000
+);

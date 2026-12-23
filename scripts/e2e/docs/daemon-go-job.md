@@ -77,6 +77,8 @@ Before the steps run, the Job reads the Go test rules of those packages in the t
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
+The runner streams fixture progress to the test container's log.
+It keeps the same output in `step-<n>.stderr.log` for affected steps.
 If the Job cannot supply a fixture, it still runs the tests.
 It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
 For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.

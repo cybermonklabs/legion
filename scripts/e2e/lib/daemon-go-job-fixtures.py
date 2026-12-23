@@ -84,9 +84,11 @@ def fixture_labels(graph, packages, notices):
 
 
 def build_outputs(bazel, config, targets, env):
+    print(f"Building Bazel fixtures: {', '.join(targets)}", file=sys.stderr)
     # Build actions already run in the build pod, which does not grant nested sandbox privileges.
     subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
                    stdout=sys.stderr, check=False, env=env)
+    print("Reading the configured paths of the fixtures.", file=sys.stderr)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
     # cquery --output=files omits the label. Read both from the same configured targets.
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
@@ -180,6 +182,7 @@ def prepare(directory, config, daemon_helper):
     paths, root = {}, None
     bindings = [{} for _ in groups]
     try:
+        print("Reading Bazel test rules.", file=sys.stderr)
         graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")") if patterns else RuleGraph(())
         catalogs, relevant = fixture_labels(graph, packages, notices)
         try:
@@ -208,6 +211,7 @@ def prepare(directory, config, daemon_helper):
     finally:
         if patterns:
             try:
+                print("Stopping the Bazel server.", file=sys.stderr)
                 subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False)
             except FileNotFoundError:
                 pass

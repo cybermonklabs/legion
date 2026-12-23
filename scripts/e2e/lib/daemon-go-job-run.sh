@@ -203,8 +203,8 @@ daemon_go_module_downloads() {
 daemon_go_fixtures() {
   local directory=$1 config=$2 daemon_helper=${3:-}
   mkdir -p "$directory" || return
-  if ! env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    "$directory" "$config" "$daemon_helper" >"$directory/stderr" 2>&1; then
+  if ! env -u OUTPUT -u INPUT python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2; then
     printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
     : >"$directory/setup_failed"
   fi
