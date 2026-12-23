@@ -703,17 +703,18 @@
 // that names that statement with its reason, such as the reasons this section gives. A new lock
 // that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
 // a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
-// in PastTheRolesDefault.
+// in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
+// so review holds a helper-site package with no test file of its own to it.
 //
 // The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
 // package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
 // its function declares once and sets only from literals or constants, once for each value the
 // local can take. It also reads a statement whose only work is to call a function of the server's
 // migrations whose body does nothing but take a lock that waits, such as
-// public.priority_members_lock(): go vet gives it no SQL file, so it reads those functions from
-// lockwaits.LockFunctions, which TestTheLockFunctionsAreTheLockWaitsAnalyzersList
-// (internal/dispatch/api/lock_wait_functions_test.go) holds to the migrations. It misses these
-// forms:
+// public.priority_members_lock(): the analyzer reads no file but its package's Go files, so it
+// reads those functions from lockwaits.LockFunctions, which
+// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
+// holds to the migrations. It misses these forms:
 //
 //   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
 //     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
@@ -728,8 +729,8 @@
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
 //     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of every linux tag set code_rules_vet
-//     vets: go vet gives the analyzer no such file.
+//   - A lock in a file whose build constraints leave it out of the default build and of every linux
+//     tag set code_rules_vet vets: no compile of the package holds that file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.

@@ -66,10 +66,12 @@
 // (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
 // literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
 // missed because the rule requires `select` or `perform` beside those clauses, matches only literal
-// `owner_lock` modes, and does not strip SQL comments from Go strings. A file its build constraints
-// leave out of every linux tag set code_rules_vet runs is read by no pass. The migrations' own
-// forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go lists them): the server's
-// migrations hold one of them, priority_members_lock_shared()
+// `owner_lock` modes, and does not strip SQL comments from Go strings. The rule runs in nogo beside
+// each non-race compile of a package (//bazel/go:nogo, internal/lint/analyzers.bzl), and
+// code_rules_vet reads its findings under each linux tag set the module's build constraints derive
+// (packages/envoy/BUILD.bazel): a file those tag sets and the default build all leave out is read
+// by no pass. The migrations' own forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go
+// lists them): the server's migrations hold one of them, priority_members_lock_shared()
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
@@ -84,10 +86,12 @@
 //
 // Each package that holds a helper site holds a test, in a test file of the package itself, whose
 // name ends in PastTheRolesDefault, which holds that package's lock waits past a short role default
-// on a real database. go vet runs a package's analyzers once, over its files and its own test files
-// where it has any, so a pass that holds a helper site and no such test is reported at the package
-// clause of its first file: a package with no test file of its own is reported too. That test, and
-// the other Postgres tests of the lock waits, stay tests.
+// on a real database. nogo vets a package's library alone and, where it has test files of its own,
+// its test archive with them, so the rule judges that test only in a pass that holds the package's
+// test files: one that holds a helper site and no such test is reported at the package clause of
+// its first test file. A helper-site package with no test file of its own has no such pass and is
+// not judged; review holds it to the test. That test, and the other Postgres tests of the lock
+// waits, stay tests.
 package lockwaits
 
 import (
@@ -112,8 +116,8 @@ import (
 // waits outside the lock-wait helpers and that Exemptions does not name with its reason, each
 // helper site of HelperSites whose lock it cannot see reach a helper, each call of a builder of a
 // lock or argument of a value of one that reaches no helper, each entry of either list that names
-// no lock, and each package that holds a helper site and no test whose name ends in
-// PastTheRolesDefault.
+// no lock, and, in a pass that holds a package's test files, each package that holds a helper site
+// and no test whose name ends in PastTheRolesDefault.
 var Analyzer = newAnalyzer(HelperSites, Exemptions, LockFunctions)
 
 // newAnalyzer is the rule over helperSites, exemptions and lockFunctions: the module's own
@@ -128,7 +132,7 @@ func newAnalyzer(helperSites map[string][]string, exemptions map[string]map[stri
 		Doc: "reports a statement of a non-test file of the Dispatch server that takes a lock that waits outside the lock-wait helpers " +
 			"(store.ExecLockWait, store.QueueLockWait, WriteBatch.QueueLockWait) that lockwaits.Exemptions does not name with its reason, " +
 			"a site of lockwaits.HelperSites whose lock reaches no helper, an entry of either list that names no lock, and a package with " +
-			"a helper site and no test whose name ends in PastTheRolesDefault",
+			"a helper site whose test files declare no test whose name ends in PastTheRolesDefault",
 		Requires:  []*analysis.Analyzer{sqltext.Analyzer},
 		FactTypes: []analysis.Fact{new(lockBuilder), new(lockValue)},
 		Run:       func(pass *analysis.Pass) (any, error) { return nil, listed.run(pass) },
@@ -442,7 +446,7 @@ var Exemptions = map[string]map[string][]exemption{
 // whose body, as the latest migration to define it leaves it, takes a lock that waits and does no
 // other work (LockFunctionsIn): a select or a perform whose only work is to call one takes a lock
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
-// (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since go vet gives
+// (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
 var LockFunctions = []string{"priority_members_lock"}
 
@@ -452,7 +456,7 @@ var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispa
 
 // inScope reports whether the file at rel, a module-relative path, is one the rule reads: under a
 // scope root, and in no directory that holds test support only (a name that ends in test, such as
-// storetest or legiontest, and testdata, testlimits and benchtime). go vet builds no package under
+// storetest or legiontest, and testdata, testlimits and benchtime): the rule reads no package under
 // a testdata directory, and the analyzers' own testdata, which holds planted faults, is under no
 // scope root either.
 func inScope(rel string) bool {
@@ -586,11 +590,24 @@ func (listed rules) run(pass *analysis.Pass) error {
 		}
 	}
 
-	if helperSite != nil && !slices.ContainsFunc(tests, declaresALockWaitTest) {
-		report.Absence(pass, token.NoPos, "%s holds a site of lockwaits.HelperSites (%s %s), and no test file of package %s itself declares a test whose name ends in PastTheRolesDefault: "+
+	if helperSite != nil && len(tests) > 0 && !slices.ContainsFunc(tests, declaresALockWaitTest) {
+		report.Absence(pass, firstTestClause(pass, tests), "%s holds a site of lockwaits.HelperSites (%s %s), and no test file of package %s itself declares a test whose name ends in PastTheRolesDefault: "+
 			"add one that holds its lock waits past the role's default (storetest.RequireLockWaitsPastTheRolesDefault)", within, helperSite.file, helperSite.location, pass.Pkg.Name())
 	}
 	return nil
+}
+
+// firstTestClause is the package clause of the test file of tests whose name sorts first, where a
+// pass that holds the package's test files reports a missing lock-wait test: a pass of the
+// library alone has no test file, and nogo vets that pass beside the test archive's.
+func firstTestClause(pass *analysis.Pass, tests []*ast.File) token.Pos {
+	first := tests[0]
+	for _, file := range tests[1:] {
+		if pass.Fset.File(file.Package).Name() < pass.Fset.File(first.Package).Name() {
+			first = file
+		}
+	}
+	return first.Package
 }
 
 // declaresALockWaitTest reports whether file declares a test whose name ends in PastTheRolesDefault.

@@ -398,7 +398,7 @@ func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		panic("decisions step interval must be positive")
 	}
-	runEvery(ctx, interval, func(ctx context.Context) {
+	runEvery(ctx, clock.Real(), interval, func(ctx context.Context) {
 		// kept for one release: decisions-step
 		s.tickStarted = time.Now()
 		s.backfillStatus = "not_run"
@@ -414,14 +414,14 @@ func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 }
 
 // kept for one release: decisions-step
-func runEvery(ctx context.Context, interval time.Duration, tick func(context.Context)) {
+func runEvery(ctx context.Context, c clock.Clock, interval time.Duration, tick func(context.Context)) {
 	for {
-		started := time.Now()
+		started := c.Now()
 		tick(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if clock.Real().Sleep(ctx, interval-time.Since(started)) != nil {
+		if c.Sleep(ctx, interval-c.Now().Sub(started)) != nil {
 			return
 		}
 	}

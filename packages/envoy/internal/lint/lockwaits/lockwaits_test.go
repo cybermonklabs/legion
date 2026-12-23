@@ -62,25 +62,20 @@ var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 // exemption whose reason its statement does not bear out, two entries that name one lock, an entry
 // that names two, a site on both lists, and an entry of either list that names no lock (its
 // function's, its function gone, its file gone) are reported, and so is a package with a helper
-// site whose test files declare no test whose name ends in PastTheRolesDefault, or that has no test
-// file. The helpers themselves, a Queue after a lift of the default, a builder whose answer reaches
-// a helper (as an argument, or through a range each element of which reaches one), a value that is
-// not text, the exemptions whose reasons hold, locks that wait for nothing (a try, skip locked,
-// nowait), the two spellings of a table lock beyond the rule's reach, a test file, test support and
-// a package outside the scope roots are not.
-//
-// api's plain pass, which holds none of its test files, cannot see its lock-wait test, and reports
-// the package as one with none; go vet runs no such pass, since it runs a package's analyzers once,
-// over its own test files too.
+// site whose test files declare no test whose name ends in PastTheRolesDefault, in the pass that
+// holds those test files. The helpers themselves, a Queue after a lift of the default, a builder
+// whose answer reaches a helper (as an argument, or through a range each element of which reaches
+// one), a value that is not text, the exemptions whose reasons hold, locks that wait for nothing (a
+// try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
+// test support, a package outside the scope roots, a pass that holds none of its package's test
+// files (api's plain pass) and a helper-site package with no test file are not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
 	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
 		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
 		module+"other", module+"pgmigrate")
-	linttest.Expect(t, got,
-		"internal/dispatch/api: internal/dispatch/api/exempt.go:1: lockwaits: internal/dispatch/api holds a site of lockwaits.HelperSites (internal/dispatch/api/helpers.go builders.lock), "+
-			"and no test file of package api itself declares a test whose name ends in PastTheRolesDefault")
+	linttest.Expect(t, got)
 }
 
 // takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or

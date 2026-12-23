@@ -55,8 +55,8 @@ func serverMigrations(root string) ([]string, error) {
 // migrations. The code-rule analyzer lockwaits (internal/lint/lockwaits) holds every statement of
 // the server whose only work is to take a lock that waits to the lock-wait helpers, and a select or
 // a perform whose only work is to call a SQL function whose body does nothing but take such a lock
-// is one, as store's lockPriorityMembersQuery's call of priority_members_lock is. go vet gives the
-// analyzer no file but its package's Go files, so it reads those functions from its list, which
+// is one, as store's lockPriorityMembersQuery's call of priority_members_lock is. The analyzer reads
+// no file but its package's Go files, so it reads those functions from its list, which
 // must be every SQL function the store's migrations define whose body, as the latest migration to
 // define it leaves it, does that (lockwaits.LockFunctionsIn): a migration that adds such a
 // function, or makes one take a lock alone or do more, fails here until the list says the same.

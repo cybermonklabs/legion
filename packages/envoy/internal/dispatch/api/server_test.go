@@ -474,6 +474,9 @@ type testServerOptions struct {
 	shares *accesslog.Shares
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
+	// outageIssueProjects is Deps.OutageIssueProjects; none grants no daemon its outage issue
+	// while issueCreateScope is on.
+	outageIssueProjects []string
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
@@ -785,6 +788,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Metrics:                  options.metrics,
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
+		OutageIssueProjects:      options.outageIssueProjects,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,

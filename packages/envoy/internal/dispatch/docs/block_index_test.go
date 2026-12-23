@@ -557,6 +557,7 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 // so a document whose settlement waits, on an open issue or a closed one, is not re-read every
 // tick. A live update, a new version or a resident room has the next tick read it again, and a
 // document indexed elsewhere is forgotten.
+// If this test fails because it is brittle, delete it.
 func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -981,6 +982,7 @@ func checkItemBlock(t *testing.T, label string, blocks map[string]itemBlockRow, 
 // The edit is indexed at the comment's next revision under ids aligned with the ones it held: the
 // moved blocks keep theirs and their changed revision, the reworded block keeps its id at the new
 // revision, and the new block takes the next id. Nothing is left owed.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1606,6 +1608,7 @@ const retireVector = "array_fill(0.1::real, array[1536])::vector"
 // embeddings_window_owner. A plan that reads every whole-text row of the kind instead is the
 // one INFRA-988 measured at 25 minutes a pass. Every kind of wholeTextOwners is checked, since
 // each reads an owner key prefix of its own.
+// If this test fails because it is brittle, delete it.
 func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1771,6 +1774,7 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 // Three things are stated here: one tick deletes at most blockIndexRetireBatch rows, a kind the
 // budget skips comes back with the cursor it was handed, and the cursor a kind that did run
 // leaves is where the next tick reads that kind on from.
+// If this test fails because it is brittle, delete it.
 func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

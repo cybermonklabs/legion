@@ -1,4 +1,4 @@
-package store // want `^lockwaits: internal/dispatch/store holds a site of lockwaits\.HelperSites \(internal/dispatch/store/ownerlock\.go OwnerLockStatement\), and no test file of package store itself declares a test whose name ends in PastTheRolesDefault: add one that holds its lock waits past the role's default \(storetest\.RequireLockWaitsPastTheRolesDefault\)$`
+package store // allowed: a helper-site package with no test file has no pass that holds its tests
 
 import "github.com/jackc/pgx/v5"
 
