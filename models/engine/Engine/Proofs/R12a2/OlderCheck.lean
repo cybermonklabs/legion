@@ -839,9 +839,15 @@ private theorem olderCheckFair (merge : OpaqueMerge.State) (wrong : Bool) :
   exact (olderCheckPrefix merge wrong).temporalJoin (olderCheckTail merge wrong) initial.1 initial.2.1 initial.2.2
     (olderCheckCarry merge wrong) fair
 
-private def olderCheckBefore (merge : OpaqueMerge.State) (wrong : Bool) :=
+private theorem olderCheckBefore (merge : OpaqueMerge.State) (wrong : Bool) :
+    (∀ n ≤ 25, (olderCheckRun merge wrong).state n = prefixState merge wrong n ∧
+      (olderCheckRun merge wrong).sender n = prefixSender wrong n) ∧
+    (∀ n < 25, (olderCheckRun merge wrong).owner n = prefixOwner n ∧
+      (olderCheckRun merge wrong).event n = prefixEvent n ∧
+      (olderCheckRun merge wrong).senderEvent n = prefixSenderEvent n) := by
   let initial := oldestTailInitial merge wrong
-  (olderCheckPrefix merge wrong).joinBefore (olderCheckTail merge wrong) initial.1 initial.2.1 initial.2.2
+  exact (olderCheckPrefix merge wrong).joinBefore (olderCheckTail merge wrong)
+    initial.1 initial.2.1 initial.2.2
 
 private theorem olderCheckMetadata (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) :
     (olderCheckRun merge wrong).owner n = (if n < 25 then prefixOwner n else .daemon) ∧
