@@ -25,8 +25,8 @@ Every released bridge is one, `legion-v30.48.0`'s among them, and so is `main`'s
 Run each case on both pins, 2.1.310 and 2.1.311.
 In a build Job the old checkout goes in as the second ref, as [`upgrade-row.md`](./upgrade-row.md#in-a-build-job) says, here `--second-ref <legion-v30.48.0's commit>` with only the tmux sources as an input.
 TC, TG and VG end their session for real, so the run gives its listener and Dispatch short session windows when it runs any of them, and refuses to run a daemon case beside them, whose server beats too seldom for those windows.
-TW and TC need a host that holds a stopped process: gVisor takes the SIGSTOP and runs Claude Code on, so its mod polls on and takes the Send, and the case fails at the stop, which it checks reads state `T`.
-In a build Job run them on a native class, `--class build-nosandbox --one-shot`.
+TW and TC start Claude Code under a holder shell in the pane, `sh -c '"$@"; exit "$?"'`, which runs it as a child and waits: tmux sends SIGCONT to a pane's own process that a SIGSTOP stopped (all stops but SIGTTIN's and SIGTTOU's), and a shell with no job control never reports its child's stop, so Claude Code stays stopped under it.
+Each case reads the stop back (state `T` in `/proc`) and fails at the stop where it does not hold.
 
 ## The cases
 
