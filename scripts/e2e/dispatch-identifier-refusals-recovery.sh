@@ -862,7 +862,7 @@ if rehearsal:
     # once, on which the Go runtime writes every goroutine's stack to the log and exits 2.
     drive_script = r'''set -eu
 test_pid='' stopping='' quit_sent=''
-trap 'status=$?; printf "%s\n" "$status" > /coord/rehearsal.exit.tmp; mv /coord/rehearsal.exit.tmp /coord/rehearsal.exit' EXIT
+trap 'printf "%s\n" "$?" > /coord/rehearsal.exit.tmp; mv /coord/rehearsal.exit.tmp /coord/rehearsal.exit' EXIT
 stop() {
   stopping=1
   if [ -n "$test_pid" ] && [ -z "$quit_sent" ]; then

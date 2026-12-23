@@ -26,9 +26,10 @@ const testName = "TestIdentifierRefusalsRehearsalLive";
 function wrapper(root: string): string {
   const found = /drive_script = r'''([\s\S]*?)'''/.exec(readFileSync(launcher, "utf8"));
   if (found === null) throw new Error("the launcher holds no drive_script");
-  // Each path the wrapper names is under /coord/ or /work/, so the run writes under ROOT alone.
+  // Each path the wrapper names is under /coord/ or /work/, so the run writes under ROOT alone. One
+  // pass, since ROOT itself can hold /work/ (a Job's TMPDIR does).
   expect(found[1]).not.toMatch(/\/(coord|work)(?!\/)/);
-  return found[1].replaceAll("/coord/", `${root}/coord/`).replaceAll("/work/", `${root}/work/`);
+  return found[1].replace(/\/(coord|work)\//g, (path) => `${root}${path}`);
 }
 
 /** A pod's shared directories under ROOT, and the paths the wrapper reads and writes there. */
