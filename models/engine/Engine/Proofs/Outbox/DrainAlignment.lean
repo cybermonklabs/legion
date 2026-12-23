@@ -14,7 +14,7 @@ theorem drainingUsesDispatchEpoch (r : Runner Original) (boot : Boots r) (limits
     obtain ⟨_, _, _, _, _, empty⟩ := boot
     rw [empty] at phase
     cases found : (world (r.state 0)).dispatch.issues i <;>
-      simp [NativeDrain.State.ledger, NativeDrain.world, world, timed, found] at phase
+      simp [NativeDrain.State.ledger, NativeDrain.world, timed, found] at phase
   | succ n ih =>
     intro ep post
     have configured : (r.state n).native.limits = some limits := (r.configurationIsImmutable n).trans config

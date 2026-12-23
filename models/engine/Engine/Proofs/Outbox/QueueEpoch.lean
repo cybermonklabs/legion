@@ -25,17 +25,16 @@ theorem capturedGrantWasFresh {d : NativeDrain.State} {f g : TimedFleet.State} {
           ((NativeDrain.world f).dispatch.issues issue).any (fun x => decide (x.modeEpoch = generation))
           then _ else none) = some effect at saved
         split at saved
-        swap
+        · rename_i author
+          obtain ⟨reserved, generationMatches⟩ := Bool.and_eq_true_iff.mp author
+          obtain ⟨fresh, existsGrant⟩ := Bool.and_eq_true_iff.mp reserved
+          refine ⟨(of_decide_eq_true fresh).2, ?_, fun row known => ?_⟩
+          · cases grant : g.fleet.grants id with
+            | none => rw [grant] at existsGrant; cases existsGrant
+            | some _ => rfl
+          · rw [known] at generationMatches
+            exact of_decide_eq_true generationMatches
         · cases saved
-        rename_i author
-        obtain ⟨reserved, generationMatches⟩ := Bool.and_eq_true_iff.mp author
-        obtain ⟨fresh, existsGrant⟩ := Bool.and_eq_true_iff.mp reserved
-        refine ⟨(of_decide_eq_true fresh).2, ?_, fun row known => ?_⟩
-        · cases saved : g.fleet.grants id with
-          | none => rw [saved] at existsGrant; cases existsGrant
-          | some _ => rfl
-        · rw [known] at generationMatches
-          exact of_decide_eq_true generationMatches
     case engine edge =>
       cases edge <;> try (solve | cases saved)
       all_goals cases ‹Engine.V6.Event› <;> cases saved

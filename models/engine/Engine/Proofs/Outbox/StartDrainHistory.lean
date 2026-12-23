@@ -43,7 +43,7 @@ private theorem fleetAuthFrame (s : RuleRunner.NativeState) (f t : TimedFleet.St
 private theorem gapAuthFrame (s : RuleRunner.NativeState) (f t : TimedFleet.State) (event : GapControls.Event) (i : Nat) :
     ((s.captureGap f event t).drain.rows i).startCancellation = (s.drain.rows i).startCancellation := by
   cases cfg : s.limits with
-  | none => simp only [RuleRunner.NativeState.captureGap, cfg]; rfl
+  | none => simp only [RuleRunner.NativeState.captureGap, cfg]
   | some _ =>
     cases event <;> simp only [RuleRunner.NativeState.captureGap, cfg]
     all_goals first | rfl | exact fleetAuthFrame _ _ _ _ _
@@ -78,7 +78,7 @@ private theorem nativeAuthFrame {s t : RuleRunner.State} {p event} (step : RuleR
       · subst id
         exact Or.inr ⟨rfl, fresh, by simp [NativeDrain.State.setRows, put]⟩
       · exact Or.inl (by simp [NativeDrain.State.setRows, put, attempt])
-    · exact Or.inl (by simp [NativeDrain.State.setRows, put, issue])
+    · exact Or.inl (by simp [NativeDrain.State.setRows, issue])
   all_goals apply Or.inl
   all_goals first
     | exact congrFun (handoverAuthFrame _ _ _ _ _ _) _
