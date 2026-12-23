@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkout": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineCheckout"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "merges": {
+      "type": "boolean"
+    },
+    "needs": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanNeed"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineEventPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanSelectionStep"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sub_owner": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EnginePlanSubOwner"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "text",
+    "needs",
+    "merges",
+    "sub_owner",
+    "checkout",
+    "pull_requests",
+    "steps"
+  ],
+  "type": "object"
+}

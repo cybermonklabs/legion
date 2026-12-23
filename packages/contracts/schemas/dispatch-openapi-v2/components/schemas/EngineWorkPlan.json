@@ -15,6 +15,18 @@
       "format": "int64",
       "type": "integer"
     },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanRole"
+      },
+      "type": "array"
+    },
+    "selected_tasks": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanSelectionTask"
+      },
+      "type": "array"
+    },
     "source": {
       "type": "string"
     }
