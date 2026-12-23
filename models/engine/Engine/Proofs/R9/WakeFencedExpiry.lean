@@ -37,6 +37,7 @@ still draining. This is a queue-expiry result, not start cancellation; the
 old answer obligation stays open and keeps its original source and clock. -/
 theorem wakeTicketCanExpireInsideDrain (merge : OpaqueMerge.State) :
     ∃ queued awake fenced due settled : RuleRunner.State, ∃ obligation,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) queued ∧
       RuleRunner.Step Original queued .daemon (.fleet wakeLabel) awake ∧
       (timed awake).pending 4 ticket ∧
       RuleRunner.Step Original awake .dispatch (.drain (.fence 0 .a1)) fenced ∧
@@ -54,8 +55,16 @@ theorem wakeTicketCanExpireInsideDrain (merge : OpaqueMerge.State) :
       settled.native.duties.sources 7 = some (.answer 5, key) ∧
       (world awake).dispatch.obligations 7 = some obligation ∧
       (world settled).dispatch.obligations 7 = some obligation ∧ DutyOpen settled key (.work 7) := by
-  obtain ⟨_, wake, pending, fence, _⟩ := cancelPendingStartAfterWakeControl merge
-  refine ⟨_, _, _, _, expired _, _, wake, pending, fence, ticks _ rfl rfl rfl rfl, ⟨rfl, rfl, rfl⟩, ?_,
+  obtain ⟨launch, wake, pending, fence, _⟩ := cancelPendingStartAfterWakeControl merge
+  obtain ⟨carry, conclude, _⟩ := answeredWaitCutoverControl merge
+  have append {s t u : RuleRunner.State} (front : RuleRunner.Path Original s t)
+      (back : RuleRunner.Path Original t u) : RuleRunner.Path Original s u := by
+    induction back with
+    | initial => exact front
+    | next _ edge prior => exact .next prior edge
+  have boot := append (fencedWakeNativeControl merge).1 carry
+  refine ⟨_, _, _, _, expired _, _, .next (.next boot conclude) launch,
+    wake, pending, fence, ticks _ rfl rfl rfl rfl, ⟨rfl, rfl, rfl⟩, ?_,
     rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
     rfl, rfl, rfl, ?_, rfl, rfl, rfl, ⟨_, rfl, rfl, rfl⟩⟩
   · exact .expireQueue _ 4 ticket trivial ⟨_, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl
