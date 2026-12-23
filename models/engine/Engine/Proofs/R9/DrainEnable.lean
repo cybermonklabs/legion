@@ -67,17 +67,21 @@ theorem attachedDrainConclusionEnabled (s : RuleRunner.State) (i epoch : Nat) (l
   · have guard : Original.permitsAttachedMode s i (.finishSwitch epoch target) := by
       rw [RuleRunner.Rules.permitsAttachedMode, config]
       exact ⟨Or.inl covered, fun _ => aligned⟩
+    have dutyGuard : Original.permitsAttachedDutyDrain s i (.finishSwitch epoch target) := by
+      change Original.permitsDutyConclusion s i s.mode.phase s.mode.epoch
+      rw [opaquePhase, ← opaqueEpoch]
+      exact typed
     exact ⟨_, .mode s (.finishSwitch s.mode old target epoch opaqueLive opaquePhase opaqueEpoch
-      (Or.inl (legacyCovered rfl))) tracked observed guard
-      (by simpa only [RuleRunner.Rules.permitsAttachedDutyDrain, opaquePhase, ← opaqueEpoch] using typed),
-      quietPriority s quiet _⟩
+      (Or.inl (legacyCovered rfl))) tracked observed guard dutyGuard, quietPriority s quiet _⟩
   · have guard : Original.permitsAttachedMode s i (.abortSwitch epoch) := by
       rw [RuleRunner.Rules.permitsAttachedMode, config]
       exact ⟨covered, fun _ => aligned⟩
+    have dutyGuard : Original.permitsAttachedDutyDrain s i (.abortSwitch epoch) := by
+      change Original.permitsDutyConclusion s i s.mode.phase s.mode.epoch
+      rw [opaquePhase, ← opaqueEpoch]
+      exact typed
     exact ⟨_, .mode s (.abortSwitch s.mode old target epoch opaqueLive opaquePhase opaqueEpoch)
-      tracked observed guard
-      (by simpa only [RuleRunner.Rules.permitsAttachedDutyDrain, opaquePhase, ← opaqueEpoch] using typed),
-      quietPriority s quiet _⟩
+      tracked observed guard dutyGuard, quietPriority s quiet _⟩
 
 /-- A pre-fence receipt enables the actual same-address completion edge.
 Ordinary dispositions may still use their native writer on an attached issue. -/
