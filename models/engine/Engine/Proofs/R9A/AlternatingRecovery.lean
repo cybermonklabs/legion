@@ -1430,6 +1430,173 @@ theorem pendingReleaseSendNeedsJointRecovery (merge : OpaqueMerge.State) :
     subst observed
     exact online
 
+private theorem absentService {p : Part} {selects : RuleRunner.Event → Prop} (merge : OpaqueMerge.State)
+    (unavailable : ∀ n event next, selects event →
+      RuleRunner.Step Original ((alternatingSettledTail merge).state n) p event next → False) :
+    Services (alternatingSettledTail merge) p selects := by
+  intro n recurring
+  obtain ⟨m, _, event, next, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (alternatingSettledTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exact (unavailable m event next selected move).elim
+
+private theorem noCurrentDrain (merge : OpaqueMerge.State) (n i : Nat) :
+    ¬ NativeDrain.InDrain ((alternatingSettledTail merge).state n).native.drain
+      ((alternatingSettledTail merge).state n).fleet i := by
+  obtain ⟨_, active⟩ := (alternatingCutFacts merge n).noDraining i
+  rintro ⟨_, _, _, draining⟩
+  cases active.symm.trans draining
+
+theorem alternatingRequestService (merge : OpaqueMerge.State) (owner : Part) (event : RequestTransport.Event) :
+    Services (alternatingSettledTail merge) owner (· = .request event) := by
+  apply absentService merge
+  intro n label next chosen move
+  subst label
+  have absent := (alternatingCutFacts merge n).noCursorRequest
+  cases move
+  have impossible : none = some ‹RequestTransport.Cursor› := absent.symm.trans (by assumption)
+  cases impossible
+
+theorem alternatingQueueService (merge : OpaqueMerge.State) (id : SessionId) :
+    Services (alternatingSettledTail merge) .daemon (· = .queueExpired id) := by
+  apply absentService merge
+  intro n label next chosen move
+  subst label
+  have noStart := (alternatingCutFacts merge n).noStart id
+  cases move
+  have pending : (((alternatingSettledTail merge).state n).fleet.pending id _) := by assumption
+  cases noStart.symm.trans pending.1
+
+theorem alternatingSavedReadyServices (merge : OpaqueMerge.State) (id : SessionId) :
+    Services (alternatingSettledTail merge) .daemon (· = .recoverReady id) ∧
+    Services (alternatingSettledTail merge) .daemon (· = .retireReady id) := by
+  constructor <;> apply absentService merge <;> intro n label next chosen move <;> subst label
+  all_goals
+    have noReady := (alternatingCutFacts merge n).noReady id
+    cases move
+    have impossible : none = some ‹RuleRunner.SavedReady› := noReady.symm.trans (by assumption)
+    cases impossible
+
+theorem alternatingDrainCancellationServices (merge : OpaqueMerge.State) (i id : Nat) :
+    Services (alternatingSettledTail merge) .dispatch (· = .drain (.authorizeStartCancellation i id)) ∧
+    Services (alternatingSettledTail merge) .daemon (· = .drain (.cancelStart i id)) := by
+  constructor <;> apply absentService merge <;> intro n label next chosen move <;> subst label
+  all_goals
+    have noDrain := noCurrentDrain merge n i
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact noDrain (by assumption)
+
+theorem alternatingChoiceService (merge : OpaqueMerge.State) (key : EscalationKey) :
+    Services (alternatingSettledTail merge) .dispatch (fun event => ∃ owed, event = .openChoice key owed) := by
+  apply absentService merge
+  rintro n label next ⟨owed, rfl⟩ move
+  have noChoice := (alternatingCutFacts merge n).noChoice key
+  cases move
+  exact noChoice _ (by assumption)
+
+private theorem noTailAttempt (merge : OpaqueMerge.State) (n id : Nat) :
+    (world ((alternatingSettledTail merge).state n)).daemon.attempts id = none := by
+  change (fleet ((alternatingSettledTail merge).state n)).engine.world.daemon.attempts id = none
+  rw [alternatingOwnerlessTransport]
+  rfl
+
+theorem alternatingWorkerServices (merge : OpaqueMerge.State) (id since : Nat) :
+    Services (alternatingSettledTail merge) .daemon (· = .workerClock (.due id since)) ∧
+    Services (alternatingSettledTail merge) .daemon (· = .workerClock (.exhaust id)) ∧
+    Services (alternatingSettledTail merge) .dispatch
+      (fun event => ∃ owed, event = .workerDueSource (.commit id since owed)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    cases noAttempt.symm.trans (by assumption)
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    cases noAttempt.symm.trans (by assumption)
+  · apply absentService merge
+    rintro n label next ⟨owed, rfl⟩ move
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    cases noAttempt.symm.trans (by assumption)
+
+theorem alternatingRetirementServices (merge : OpaqueMerge.State) (id owed : Nat) :
+    Services (alternatingSettledTail merge) .daemon (· = .retireOlder id) ∧
+    Services (alternatingSettledTail merge) .daemon (· = .gap (.endObsolete id)) ∧
+    Services (alternatingSettledTail merge) .daemon (· = .replaceSilent owed id) := by
+  refine ⟨?_, ?_, ?_⟩
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    cases noAttempt.symm.trans (by assumption)
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    obtain ⟨_, _, _, actual, _⟩ := ‹(GapControls.Cursor.withFleet _ _).olderAttempt _ id›
+    cases noAttempt.symm.trans actual
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noAttempt := noTailAttempt merge n id
+    cases move
+    obtain ⟨_, actual⟩ := ‹(world _).currentArchitect _ id›
+    cases noAttempt.symm.trans actual
+
+theorem alternatingFinalizationServices (merge : OpaqueMerge.State) (key : NativeFinalization.DeliveryKey)
+    (outcome : NativeFinalization.Result) (attempt sequence : Nat) :
+    Services (alternatingSettledTail merge) .dispatch
+      (fun event => ∃ owed, event = .duties (.finalized key outcome owed)) ∧
+    Services (alternatingSettledTail merge) .dispatch (· = .finalization (.publish key outcome)) ∧
+    Services (alternatingSettledTail merge) .dispatch
+      (fun event => ∃ owed, event = .duties (.session attempt sequence owed)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · apply absentService merge
+    rintro n label next ⟨owed, rfl⟩ move
+    have noneResult := congrArg (fun s : NativeFinalization.State => s.outcomes key)
+      (alternatingCutFacts merge n).noTrain
+    cases move
+    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases noneResult.symm.trans (by assumption)
+    · simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    · contradiction
+  · apply absentService merge
+    intro n label next chosen move
+    subst label
+    have noneRecord := congrArg (fun s : NativeFinalization.State => s.recorded key)
+      (alternatingCutFacts merge n).noTrain
+    cases move
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    cases noneRecord.symm.trans (by assumption)
+  · apply absentService merge
+    rintro n label next ⟨owed, rfl⟩ move
+    have noFailure := congrArg (fun s : NativeDuties.State => s.failures attempt)
+      (alternatingCutFacts merge n).nativeDuties
+    cases move
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases noFailure.symm.trans (by assumption)
+
+#print axioms alternatingWorkerServices
+#print axioms alternatingRetirementServices
+#print axioms alternatingFinalizationServices
+#print axioms alternatingRequestService
+#print axioms alternatingQueueService
+#print axioms alternatingSavedReadyServices
+#print axioms alternatingDrainCancellationServices
+#print axioms alternatingChoiceService
 #print axioms pendingReleaseSendNeedsJointRecovery
 #print axioms alternatingScopedServices
 #print axioms alternatingReleaseOperator
