@@ -81,12 +81,10 @@ const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Lower        int // the member this pull request is stacked on, 0 for none
-	OrderLink    string
-	OrderHolders []int
+	Number int
+	Head   string
+	Rank   mergewindow.DeliveryRank
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
@@ -131,13 +129,14 @@ const (
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
-	// LeftOutIssueAcceptanceNotPassed is a head without a passing acceptance:owner step
-	// at that head or an earlier head with a proved clean-base-merge-only suffix.
+	// LeftOutIssueAcceptanceNotPassed is a head whose pull request's own acceptance has not passed
+	// or, for a Legion pull request, one of whose planned acceptance:owner steps has not passed;
+	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
-	// LeftOutDesignGateNotOpen is a stage- or land-mode head whose Dispatch issue's design gate does
-	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
-	// not published, or published by a daemon older than the verdict. A gate read that fails leaves
-	// the issue's facts not read instead (LeftOutFactNotRead).
+	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
+	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
+	// unknown, not published, or published by a daemon older than the verdict. A gate read that
+	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.

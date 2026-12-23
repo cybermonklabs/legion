@@ -12,8 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nodeTask is the task of a plan node: id, its steps as the plan writes them and the ids of the
-// tasks it needs, [] for none.
+// nodeTask is the task of a plan node: id, its steps as the plan writes them, the ids of the
+// tasks it needs, [] for none, and no attesters, not recorded, the attesters of every task of a run
+// of legacy mode, whose completions attest nothing (migratedPool).
 func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask {
 	if needs == nil {
 		needs = []string{}
@@ -60,10 +61,10 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		}
 
 		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			block("a", ""), block("b", "", "a"), block("c", "", "b"))))
+			block("a", ""), block("b", "", "a"), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		second := seededNode(root.Key, root.Generation, 2, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"),
-			nodeTask("c", []string{"implementer:c"}, "b"))
+			nodeTask("c", []string{"implementer:c", "tester:c"}, "b"))
 		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{first, second}) {
 			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the first and then %+v, whole", root.Key, got, second)
 		}

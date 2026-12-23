@@ -248,7 +248,7 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 			t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
 		}
 		g.with(func() { g.held = nil })
-		if err := <-done; err != nil {
+		if err := testwait.ReceiveWithin(t, bubbleWait, "the Prober's probe", "ProbeImage does not return once its pod is let go", done); err != nil {
 			t.Fatalf("ProbeImage = %v, want a pass", err)
 		}
 		control, err := configure(opts)

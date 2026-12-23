@@ -1,0 +1,6 @@
+package varquery
+
+// storedDecisionsQuery is a package-level var, not a const.
+var storedDecisionsQuery = `
+	select number, renderer_version, coalesce(markdown, '') from artifact_versions
+	where artifact_id = $1 and number = any($2::int[])`

@@ -13,13 +13,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowDrive is how a drive sends one GET row of the table on the seeded store (newDriveWorld) and
@@ -103,6 +107,22 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
+
+// accessorVersionRead is a read of document versions through the versions accessor: a select of
+// artifact_versions v whose second column is the accessor's text (versions.TextOf) and whose list
+// ends at the column last, reading the artifact $1::uuid where v.number matches number. The
+// accessor's reads by number share that head and that where clause, so last tells them apart:
+// versions.Version's list ends at the v.sha256 a read of a version answers, versions.Text's and
+// versions.Texts' at v.renderer_version.
+func accessorVersionRead(last, number string) *regexp.Regexp {
+	return statementOf(`\bselect\s+v\.number,\s*` + regexp.QuoteMeta(versions.TextOf("v")) + `,.*\b` + last +
+		`\s+from\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1::uuid\s+and\s+v\.number\s*=\s*` + number)
+}
+
+// versionRead is versions.Version's statement, the read of a document's version with the metadata
+// its answer carries, which each route that answers a version by its number runs on a document
+// (serveArtifactVersion).
+var versionRead = accessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
@@ -268,6 +288,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/messages/{id}/history":     {target: "/api/v1/messages/$correctedMessage/history", statement: statementOf(postHistoryStatement)},
 	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
+	// The one Inbox read splices the follower read and the gate's version probe into its one
+	// statement, so the drive finds both in it.
+	"GET /api/v2/me/inbox": {target: "/api/v2/me/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
+		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/asks/waiting-count": {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
 	"GET /api/v1/me/answers":            {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
@@ -349,25 +373,27 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bselect\s+h\.version,\s*coalesce\(u\.xmin::text`)},
 	"GET /api/v1/artifacts/{id}/text": {target: "/api/v1/artifacts/$notes/text?blocks=true", statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/artifacts/{id}/versions/{number}": {target: "/api/v1/artifacts/$notes/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
+	// versions.Texts, the one read of both versions the change set compares.
 	"GET /api/v1/artifacts/{id}/changes": {target: "/api/v1/artifacts/$notes/changes?from=1&to=2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+number\s*=\s*any\(\$2::int\[\]\)`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `any\(\$2::int\[\]\)`)},
+	// versions.Text, the read of the version the spec form is shown of.
 	"GET /api/v1/artifacts/{id}/spec-form": {target: "/api/v1/artifacts/$notes/spec-form?version=1",
-		statement: statementOf(`\bselect\s+coalesce\(markdown,\s*''\)\s+from\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1\s+and\s+number\s*=\s*\$2\b`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `\$2\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/versions/2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}": {target: "/api/v1/projects/$project/artifacts/$guideSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {target: "/api/v1/projects/$project/artifacts/$guideSlug/summary",
 		statement: statementOf(`\bfrom\s+artifacts\s+a\s+left\s+join\s+artifact_deletions\s+ad\s+on\s+ad\.artifact_id\s*=\s*a\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {target: "/api/v1/projects/$project/artifacts/$guideSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/projects/$project/artifacts/$guideSlug/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {target: "/api/v1/me/state", statement: statementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
@@ -659,13 +685,16 @@ var (
 
 // History refuses the read-only credential the general drive traces. Trace a person-scoped
 // request too, so the successful path that receives the host's page cannot write to Postgres.
+// The server's identity cache runs on a clock each version's request moves past the entry the
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
+// personal pairs do (startPersonalPair).
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
 	source := agentstream.NewMemory()
 	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
-	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}}
-	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source})
+	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}, entries: clocktest.New(time.Now())}
+	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source, identityCache: identity.NewCache(world.entries)})
 	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
@@ -674,6 +703,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			target := "/api/" + version + agentHistoryPath + "?before=cursor"
+			world.entries.Advance(identity.IdentityCacheTTL)
 			var answer *httptest.ResponseRecorder
 			statements := world.tracer.window(t, target, 0, func() {
 				answer = world.rig.serve(viewer.request(t, target))
@@ -741,11 +771,13 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
 // deployment's shared token, joins known workers and observes two more seconds for an unknown
-// background writer. It must hold no write. Then the pre-check must see, in its own windows, an insert
-// into text_trees (the first read of a version no other test or world has shown), one upsert of
-// route_roster on the server's own context (a read of a stale roster), and the term statistics
-// refresh a related read starts on the server's own context, so a tracer that sees nothing, or
-// sees the request's own context alone, fails before any row.
+// background writer. It must hold no write. Then the pre-check must see, in its own windows, the
+// insert into session_owners that ties a session to its person (a read-only token's first read of
+// a session no request has tied), an insert into text_trees (the first read of a version no other
+// test or world has shown), one upsert of route_roster on the server's own context (a read of a
+// stale roster), and the term statistics refresh a related read starts on the server's own
+// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
+// any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
@@ -819,16 +851,16 @@ func (w *driveWorld) calibrate(t *testing.T) {
 	t.Logf("the calibration window held %d statements and no write", len(statements))
 }
 
-// precheck shows the tracer sees the three writes a read makes beyond its proof, each in its own
+// precheck shows the tracer sees the four writes a read makes beyond its proof, each in its own
 // window, two of them on the server's own context, and leaves the roster stale again for the rows.
 func (w *driveWorld) precheck(t *testing.T) {
 	t.Helper()
 	readOnly := w.brokerSend("the machine login's narrowed token", w.readOnly)
-	send := func(what, target string) []drivenStatement {
+	send := func(sender driveSend, what, target string) []drivenStatement {
 		t.Helper()
 		w.tracer.settle(t, "before "+what)
 		var response *httptest.ResponseRecorder
-		statements := w.tracer.window(t, what, 0, func() { response = w.rig.serve(readOnly.request(t, w.fill(t, target))) })
+		statements := w.tracer.window(t, what, 0, func() { response = w.rig.serve(sender.request(t, w.fill(t, target))) })
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
@@ -847,27 +879,35 @@ func (w *driveWorld) precheck(t *testing.T) {
 		return all, unmarked
 	}
 
-	trees := send("the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
+	// The drive's own tokens tied their session when mintTokens verified them, so a session's
+	// first request, which ties it to its person (recordSessionToken), is the untied token's.
+	untied := w.brokerSend("a read-only token of a session no request has tied", w.untiedReadOnly)
+	tie := send(untied, "the pre-check's first read of a session", "/api/v1/whoami")
+	if tied, _ := count(tie, statementOf(`\binsert\s+into\s+session_owners\b`)); tied != 1 {
+		t.Fatalf("the pre-check's first read of a session made %d inserts into session_owners, want its tie: %v", tied, writesIn(tie))
+	}
+
+	trees := send(readOnly, "the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
 	if stored, _ := count(trees, statementOf(`^\s*insert\s+into\s+text_trees\b`)); stored != 1 {
 		t.Fatalf("the pre-check's read of a version no other test has shown made %d inserts into text_trees, want one: %v", stored, writesIn(trees))
 	}
 
 	w.staleRoster(t)
-	roster := send("the pre-check's read of a stale roster", "/api/v1/agents")
+	roster := send(readOnly, "the pre-check's read of a stale roster", "/api/v1/agents")
 	upserts, unmarked := count(roster, statementOf(`^\s*insert\s+into\s+route_roster\b.*\bon\s+conflict\b`))
 	if upserts != 1 || unmarked != 1 {
 		t.Fatalf("the pre-check's read of a stale roster made %d upserts of route_roster, %d of them on the server's own context, want one there: %v",
 			upserts, unmarked, writesIn(roster))
 	}
 
-	related := send("the pre-check's related read of a project with no term statistics",
+	related := send(readOnly, "the pre-check's related read of a project with no term statistics",
 		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
 	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
 	if totals == 0 || unmarked != totals {
 		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
 			totals, unmarked, writesIn(related))
 	}
-	t.Logf("the pre-check saw one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
 	w.staleRoster(t)
 }
 

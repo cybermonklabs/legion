@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,7 +43,7 @@ func relatedTreesRequest(t *testing.T, handler http.Handler, project string, tre
 	return response
 }
 
-func requireRelatedAsk(t *testing.T, items []model.WriteSuggestion, id string) {
+func requireRelatedAsk(t *testing.T, items []displaymodel.WriteSuggestion, id string) {
 	t.Helper()
 	for _, item := range items {
 		if item.ID != id {
@@ -97,7 +97,7 @@ func TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer(t *testing.T) {
 
 	for _, trees := range []bool{false, true} {
 		response := relatedTreesRequest(t, handler, "XTRE", trees)
-		suggestions := decodeBody[*model.Suggestions](t, response)
+		suggestions := decodeBody[*displaymodel.Suggestions](t, response)
 		if suggestions.Search != relatedMeaningAndKeywords {
 			t.Fatalf("trees=%t: want meaning and keywords to run both legs, got %s", trees, suggestions.Search)
 		}
