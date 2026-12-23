@@ -1,0 +1,77 @@
+{
+  "post": {
+    "description": "Test hook: publish one frame, or seed an earlier page or a stop answer, on every process's in-memory agent relay.",
+    "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
+    "parameters": [
+      {
+        "name": "session_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead. Under ?as=interrupt, configure the session's answer with {\"v\":1,\"outcome\":\"stopped\",\"withdrawn\":[message IDs]}, {\"v\":1,\"outcome\":\"nothing_to_stop\"}, or {\"v\":1,\"outcome\":\"cannot_stop\",\"reason\":\"...\"}; an empty body removes that session's interrupt answer. This only configures the Memory relay; call the normal interrupts route to stop a turn and record any withdrawals",
+      "content": {
+        "application/json": {
+          "schema": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        }
+      }
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TestHookOK"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-test-hook": true,
+    "x-write-scope": "session"
+  }
+}

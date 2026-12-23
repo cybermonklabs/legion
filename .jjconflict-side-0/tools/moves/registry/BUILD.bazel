@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_test")
+load(":inputs.bzl", "registry_test_files")
+
+registry_test_files(
+    name = "test_files",
+    srcs = ["inputs.bzl"],
+    registry = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
+)
+
+go_test(
+    name = "registry_test",
+    size = "small",  # keep
+    srcs = [
+        "declared_test.go",
+        "registry_test.go",
+        "report_test.go",
+    ],
+    data = [
+        "//tools/moves/internal/registryinputs",
+        "@registry_inputs//:bun",
+        "@registry_inputs//:comparison.json",
+        "@registry_inputs//:go",
+        "@registry_inputs//:trees.pack",
+        "@registry_inputs//:typescript",
+    ],  # keep
+    deadline = 30,  # keep
+    env = {
+        "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
+        "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath @registry_inputs//:go)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+        "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
+    },  # keep
+    deps = [
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/tsbridge",
+    ],
+)

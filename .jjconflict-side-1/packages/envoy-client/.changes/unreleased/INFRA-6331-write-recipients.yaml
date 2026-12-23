@@ -1,0 +1,7 @@
+kind: Added
+body: |
+  Dispatch write commands report receiving people, sessions and addressed roles, including nobody for a known empty audience and unknown when resolution did not answer.
+  One shared printer preserves recorded attempt states and counts each receiving session once.
+  The recipient line writes a line break, control character or format character in an id as an escape, so no id starts a line of its own; the details and JSON output keep each id as the server sent it.
+  An older server's answer without `write_recipients` prints no recipient line.
+  Array and bodiless writes negotiate a representation without changing write idempotency or breaking older servers.

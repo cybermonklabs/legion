@@ -1,0 +1,123 @@
+{
+  "get": {
+    "description": "What a page draws of one block before it places the document, read from one tree of the live document with no room and no socket: node, the block as ProseMirror's JSON writes it, with every attribute the document holds, server-owned ones such as an ask's invalid and its reason included, which GET /api/v1/artifacts/{id}/text takes off; ask, the block's entry of that route's asks member, null for a block that is no ask; document, sha256: and the lowercase hex SHA-256 of the JSON of that whole tree, server-owned attributes included, one value for one tree; and admission, what the document socket admits this request's caller with a page presenting schema_version and schema_creatable to now, each read as the socket reads its own query: state writable, read_only (a caller that is no person's sign-in, such as a broker-issued token, whose socket never writes; a closed issue; or a page the live server processes or the document's elements do not admit), or refused with code DOCUMENT_RETIRED for a retired document, whose node is still answered. Only refused carries code and otherwise; otherwise is writable or read_only by the same issue, fleet, page and document rule with retirement lifted. An absent otherwise is unknown, not permission for a question action. The room still refuses retirement. The answer grants nothing: the page's socket is admitted when it opens. block_id is the block's whole id or a unique prefix of 8 characters or more, a hex digit and then hex digits and hyphens alone. 404 BLOCK_NOT_FOUND for a block the live document does not hold, 400 NOT_DOCUMENT for a file or an image, 410 ARTIFACT_DELETED for a deleted document, 404 ARTIFACT_NOT_FOUND.",
+    "operationId": "getApiV2ArtifactsByIdBlocksByBlockIdReadiness",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "block_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "schema_version",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "schema_creatable",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BlockReadiness"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
+      "ARTIFACT_NOT_FOUND": 404,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BLOCK_NOT_FOUND": 404,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DOCUMENT_UNLOADABLE": 409,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NOT_DOCUMENT": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

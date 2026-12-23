@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oauthwire",
+    srcs = [
+        "connection.go",
+        "delegation.go",
+        "oauthwire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/contracts",
+    ],
+)
+
+go_test(
+    name = "oauthwire_test",
+    size = "small",
+    srcs = [
+        "oauthwire_test.go",
+        "projects_test.go",
+        "sha256_test.go",
+        "valid_for_test.go",
+    ],
+    deps = [":oauthwire"],
+)

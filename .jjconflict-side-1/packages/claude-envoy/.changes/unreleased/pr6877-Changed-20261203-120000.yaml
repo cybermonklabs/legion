@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Legion plugin's legion-worker skill now says how to run Bazel in a pod, one small target at
+  a time with bounded resources, and sends `bazel test //...` to CI (`tools.md`).
+time: 2026-12-03T12:00:00Z
+custom:
+  Issue: pr6877

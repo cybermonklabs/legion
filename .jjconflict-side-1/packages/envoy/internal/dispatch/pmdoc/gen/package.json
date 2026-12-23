@@ -1,0 +1,20 @@
+{
+  "name": "pmdoc-fixtures",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "bun run gen.ts",
+    "check": "bun run gen.ts --check",
+    "compare": "bun run compare-writers.ts",
+    "capture-main-live": "bun run capture-main-live.ts"
+  },
+  "dependencies": {
+    "@legion/proof-editor": "workspace:*",
+    "happy-dom": "^20.14.0",
+    "prosemirror-model": "catalog:",
+    "prosemirror-transform": "catalog:",
+    "y-prosemirror": "catalog:",
+    "yjs": "catalog:"
+  }
+}

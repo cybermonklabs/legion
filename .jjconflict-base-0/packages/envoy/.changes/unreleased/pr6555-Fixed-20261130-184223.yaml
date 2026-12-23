@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch skips GitHub's changed-file list when checking whether a commit is on a branch
+  or contains a merge. Large file lists no longer cause those checks to fail at the 1 MiB
+  response limit.
+time: 2026-11-30T18:42:23Z
+custom:
+  Issue: pr6555

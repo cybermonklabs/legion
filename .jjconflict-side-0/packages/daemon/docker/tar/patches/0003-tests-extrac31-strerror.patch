@@ -1,0 +1,40 @@
+Description: tests: accept musl's strerror wording for EXDEV in extrac31
+ extrac31 expects tar's diagnostic to carry glibc's strerror text for EXDEV,
+ "Invalid cross-device link". This build links tar statically with musl,
+ whose strerror says "Cross-device link", as Solaris 10's does, so the test
+ fails on that wording alone. Upstream changed the test for Solaris 10: it
+ rewrites "Cross-device link" to glibc's text before the comparison. The
+ upstream commit follows whole, as cgit serves it.
+Origin: upstream, https://cgit.git.savannah.gnu.org/cgit/tar.git/commit/?id=4e548d150cf4d8c8eb55d2aca9d466450dcaf4ba
+
+From 4e548d150cf4d8c8eb55d2aca9d466450dcaf4ba Mon Sep 17 00:00:00 2001
+From: Paul Eggert <eggert@cs.ucla.edu>
+Date: Fri, 14 Nov 2025 23:55:24 -0800
+Subject: Port new tests to Solaris 10 strerror
+
+* tests/extrac31.at: Adjust to Solaris 10 diagnostics.
+---
+ tests/extrac31.at | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/tests/extrac31.at b/tests/extrac31.at
+index 5cc68a47..bc1f926f 100644
+--- a/tests/extrac31.at
++++ b/tests/extrac31.at
+@@ -40,8 +40,12 @@ tar -cf a.tar -C dira sub sym
+ tar -cf b.tar -C dirb sym/file1 sub/sym/file2
+ tar -xf a.tar -C ext
+ echo status1=$?
+-tar -xf b.tar -C ext
++tar -xf b.tar -C ext 2>b.err
+ echo status2=$?
++
++# Solaris 10 says just "Cross-device link".
++sed 's/: Cross-device link/: Invalid cross-device link/' b.err >&2
++
+ diff victimdir victimexp
+ ],
+ [],
+-- 
+cgit v1.3
+

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `events.github_deliveries` keeps a second order of its rows, the projection `by_kind_time`, by
+  repository, kind and the time Envoy received each delivery, so a read of one kind of delivery over
+  a window, such as the pull requests closed since a day, reads that window's granules rather than
+  the whole table, through `events.github_deliveries_public` too. Migration
+  `20261222150031_github_deliveries_by_kind_time`, which Dispatch applies at boot with the store's
+  other migrations, sets the table's `deduplicate_merge_projection_mode` to `rebuild` (a
+  ReplacingMergeTree refuses a projection without it) and adds the projection. Parts inserted after
+  it have the projection; REFERENCE.md gives the one-time statements that build it for the parts
+  written before. The projection holds a second copy of each row (in the store's test, 4.9 MB of the
+  table's 11.2 MB on disk).
+time: 2026-12-22T14:31:26Z
+custom:
+    Issue: INFRA-9398

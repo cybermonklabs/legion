@@ -1,0 +1,140 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "runner",
+    srcs = [
+        "apalache.go",
+        "build.go",
+        "clock.go",
+        "cpus.go",
+        "family.go",
+        "fault.go",
+        "fault_module.go",
+        "go.go",
+        "lanes.go",
+        "limit.go",
+        "owned_endpoint.go",
+        "pool.go",
+        "quint.go",
+        "run.go",
+        "search.go",
+        "search_batch.go",
+        "slots.go",
+        "tlc.go",
+        "tree.go",
+        "usage.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/runner",
+    visibility = ["//tools/models:__subpackages__"],
+    deps = [
+        "//tools/models/internal/buildjob",
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+        "//tools/models/internal/modeltools",
+        "//tools/models/internal/report",
+        "//tools/models/internal/selection",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+go_test(
+    name = "runner_test",
+    size = "medium",  # keep
+    srcs = [
+        "apalache_fake_test.go",
+        "apalache_test.go",
+        "build_test.go",
+        "cpus_test.go",
+        "family_test.go",
+        "fault_module_test.go",
+        "fault_test.go",
+        "faults_ready_test.go",
+        "go_limit_test.go",
+        "interrupt_report_test.go",
+        "lean_test.go",
+        "limit_test.go",
+        "owned_endpoint_test.go",
+        "quint_test.go",
+        "replacement_chain_test.go",
+        "replacements_test.go",
+        "runner_test.go",
+        "search_test.go",
+        "simulate_bound_misses_test.go",
+        "stages_test.go",
+        "temporal_attribution_test.go",
+        "tlc_test.go",
+        "workspace_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(["TestActualNestedModelCommand"]),
+    ],  # keep
+    data = glob(["testdata/**"]),
+    deadline = 120,  # keep
+    embed = [":runner"],
+    deps = [
+        "//packages/envoy/testwait",
+        "//tools/internal/testcheckout",
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+        "//tools/models/internal/modeltools",
+        "//tools/models/internal/report",
+        "//tools/models/internal/selection",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "nested_models_go_srcs",
+    deps = ["//tools/models/cmd/models"],
+)
+
+# keep
+go_srcs(
+    name = "nested_replay_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/modelreplay/fixturelock",
+        "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "runner_nested_command_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestActualNestedModelCommand"]),
+    ],
+    data = [
+        ":nested_models_go_srcs",
+        ":nested_replay_go_srcs",
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//packages/envoy/cmd/dispatch:merge_state.go",
+        "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
+        "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/webhook:github.go",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/roleepoch:tree",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:nested_manifest_paths",
+    ],
+    deadline = 60,
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)

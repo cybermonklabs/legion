@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Worker images use Oh My Pi 18.18.6-sami.20261201-121057, which resolves configured headers for each native OpenAI compaction request and drops a session-stop continuation that a refused hidden turn left queued, so a later prompt does not carry it.
+  The same release preserves cached prompt prefixes while reporting changed tools and settings, and skips unchanged entries in plain diff output.
+time: 2026-12-01T12:24:59Z
+custom:
+  Issue: pr6687

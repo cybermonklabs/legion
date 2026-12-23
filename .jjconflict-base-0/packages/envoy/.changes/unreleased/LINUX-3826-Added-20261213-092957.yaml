@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+    `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness` reads the selected block's live
+    ProseMirror node, with server-owned attributes such as `invalid`, its text-served ask,
+    the document's content version and the page's document-socket admission. It opens no room
+    or socket and grants no later write: a socket opened after the read is admitted afresh.
+    Admission is a tagged union: writable and read-only answers carry only `state`; a retired
+    document answers `refused`, `DOCUMENT_RETIRED` and `otherwise`, while its node stays readable.
+    `otherwise` is writable or read-only by the same issue, fleet, page and document rule with
+    retirement lifted; its absence is unknown, not a permission. The room still refuses retirement.
+    The query carries the page's `schema_version` and `schema_creatable`, read by the same schema
+    admission rule the socket uses. A deleted document answers `410 ARTIFACT_DELETED`, as
+    `GET /api/v2/artifacts/{id}/blocks/{block_id}` does.
+time: 2026-12-13T09:29:57Z
+custom:
+    Issue: LINUX-3826

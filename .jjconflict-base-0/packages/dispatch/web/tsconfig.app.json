@@ -1,0 +1,33 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "../.tsbuild/app"
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "src/**/*.test.*.ts",
+    "src/**/*.test.*.tsx",
+    "src/**/*.spec.ts",
+    "src/**/*.spec.tsx",
+    "src/**/*.spec.*.ts",
+    "src/**/*.spec.*.tsx",
+    "src/**/*.e2e.ts",
+    "src/**/*.e2e.tsx",
+    "src/**/*.e2e.*.ts",
+    "src/**/*.e2e.*.tsx",
+    "src/**/*.coverage.ts",
+    "src/**/*.coverage.tsx",
+    "src/**/*.coverage.*.ts",
+    "src/**/*.coverage.*.tsx",
+    "src/**/*fixture*.ts",
+    "src/**/*fixture*.tsx",
+    "src/**/*-in-build*.ts",
+    "src/**/*-in-build*.tsx",
+    "src/**/__tests__"
+  ]
+}

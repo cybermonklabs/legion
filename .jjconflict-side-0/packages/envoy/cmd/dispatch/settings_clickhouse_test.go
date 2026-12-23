@@ -1,0 +1,114 @@
+package main
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+)
+
+// clickHouseSettings is a whole, valid set of the DISPATCH_CLICKHOUSE_* settings, each case's
+// starting point.
+var clickHouseSettings = map[string]string{
+	"DISPATCH_CLICKHOUSE_URL":         "http://clickhouse.example:8123/",
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema",
+}
+
+// withClickHouse is clickHouseSettings with overrides on top, an empty value unsetting a setting.
+func withClickHouse(overrides map[string]string) map[string]string {
+	values := maps.Clone(clickHouseSettings)
+	for name, value := range overrides {
+		if value == "" {
+			delete(values, name)
+			continue
+		}
+		values[name] = value
+	}
+	return values
+}
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_CLICKHOUSE_URL": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.ClickHouse.Enabled() {
+			t.Errorf("no DISPATCH_CLICKHOUSE_URL: ClickHouse = %+v, want none", boot.ClickHouse)
+		}
+		if boot := resolveWith(t, withClickHouse(nil)); boot.ClickHouse.URL != "http://clickhouse.example:8123" {
+			t.Errorf("DISPATCH_CLICKHOUSE_URL: URL = %q, want the URL with no trailing slash", boot.ClickHouse.URL)
+		}
+		for _, value := range []string{"clickhouse.example:8123", "ftp://clickhouse.example", "http://user:secret@clickhouse.example:8123"} {
+			refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_URL": value}), "DISPATCH_CLICKHOUSE_URL")
+		}
+	},
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER": func(t *testing.T) {
+		if boot := resolveWith(t, withClickHouse(nil)); boot.ClickHouse.Schema.User != "legion_schema" {
+			t.Errorf("DISPATCH_CLICKHOUSE_SCHEMA_USER: user = %q, want legion_schema", boot.ClickHouse.Schema.User)
+		}
+		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": ""}), "DISPATCH_CLICKHOUSE_SCHEMA_USER is required")
+		refusedWith(t, map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}, "read only beside DISPATCH_CLICKHOUSE_URL")
+	},
+	"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": func(t *testing.T) {
+		if boot := resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": "inline"})); boot.ClickHouse.Schema.Password != "inline" {
+			t.Errorf("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD: password = %q, want the value", boot.ClickHouse.Schema.Password)
+		}
+		path := filepath.Join(t.TempDir(), "password")
+		if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		boot := resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": "inline", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE": path}))
+		if boot.ClickHouse.Schema.Password != "from-file" {
+			t.Errorf("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE: password = %q, want the file's trimmed text ahead of the bare variable", boot.ClickHouse.Schema.Password)
+		}
+		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE")
+	},
+	"DISPATCH_CLICKHOUSE_READ_USER": func(t *testing.T) {
+		boot := resolveWith(t, withClickHouse(nil))
+		if boot.ClickHouse.Reads() || boot.ClickHouse.Read != (telemetry.Login{}) {
+			t.Errorf("no DISPATCH_CLICKHOUSE_READ_USER: Read = %+v, Reads() = %t, want no read login and no reads", boot.ClickHouse.Read, boot.ClickHouse.Reads())
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.Telemetry != nil {
+			t.Error("no DISPATCH_CLICKHOUSE_READ_USER: the router was handed a reader, want none, so the board says telemetry is not configured")
+		}
+		boot = resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": " legion_dispatch "}))
+		if boot.ClickHouse.Read.User != "legion_dispatch" || !boot.ClickHouse.Reads() {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_USER: Read = %+v, Reads() = %t, want user legion_dispatch and reads", boot.ClickHouse.Read, boot.ClickHouse.Reads())
+		}
+		if boot.ClickHouse.Schema.User != "legion_schema" {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_USER: schema user = %q, want legion_schema, the migrations' login unchanged", boot.ClickHouse.Schema.User)
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.Telemetry == nil {
+			t.Error("DISPATCH_CLICKHOUSE_READ_USER: the router was handed no reader")
+		}
+		path := filepath.Join(t.TempDir(), "user")
+		if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		boot = resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "inline", "DISPATCH_CLICKHOUSE_READ_USER_FILE": path}))
+		if boot.ClickHouse.Read.User != "from-file" {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_USER_FILE: user = %q, want the file's trimmed text ahead of the bare variable", boot.ClickHouse.Read.User)
+		}
+		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_READ_USER_FILE")
+		refusedWith(t, map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch"}, "DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL")
+		refusedWith(t, map[string]string{"DISPATCH_CLICKHOUSE_READ_USER_FILE": path}, "DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL")
+	},
+	"DISPATCH_CLICKHOUSE_READ_PASSWORD": func(t *testing.T) {
+		reading := map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD": "inline"}
+		if boot := resolveWith(t, withClickHouse(reading)); boot.ClickHouse.Read.Password != "inline" {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_PASSWORD: password = %q, want the value", boot.ClickHouse.Read.Password)
+		}
+		if boot := resolveWith(t, withClickHouse(reading)); boot.ClickHouse.Schema.Password != "" {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_PASSWORD: schema password = %q, want none: the read password is the read user's alone", boot.ClickHouse.Schema.Password)
+		}
+		path := filepath.Join(t.TempDir(), "password")
+		if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		boot := resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD": "inline", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE": path}))
+		if boot.ClickHouse.Read.Password != "from-file" {
+			t.Errorf("DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE: password = %q, want the file's trimmed text ahead of the bare variable", boot.ClickHouse.Read.Password)
+		}
+		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE")
+	},
+})

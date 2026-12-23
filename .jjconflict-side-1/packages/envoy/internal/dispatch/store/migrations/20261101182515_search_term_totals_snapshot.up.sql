@@ -1,0 +1,34 @@
+-- 20261101182515_search_term_totals_snapshot.up.sql
+-- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:7a59c02be3c6bad02cd9e80bb3cc05a5f905b3559d278c62b4580b2bcbe3e03e
+-- What a refresh pass of this release writes beside a project's item count, and what tells a
+-- later pass whether that count is its own work.
+--
+-- Every pass of the new code, whether it rebuilds the project in full or applies
+-- 20261101182508's queue, writes items, refreshed_at, snapshot and snapshot_at in the one
+-- statement that counts: refreshed_at and snapshot_at both from that statement's
+-- statement_timestamp(), and snapshot from the pg_current_snapshot() it takes there. A pass then
+-- drops exactly the queue rows that snapshot sees, so the counts and the drained rows describe
+-- one moment.
+--
+-- The signal that somebody else wrote the row is refreshed_at is distinct from snapshot_at, not a
+-- null snapshot. The release before this one updates items and refreshed_at and nothing else
+-- (api/related_terms.go searchTermStatsRebuild), so during a roll its rebuild leaves this
+-- release's snapshot in place while it moves refreshed_at, and a rule keyed on a null snapshot
+-- would read the row as this release's own and apply the queued changes that rebuild had already
+-- counted. A pass therefore rebuilds a project in full when snapshot is null, which is a project
+-- no pass of this release has ever written, or when refreshed_at is distinct from snapshot_at,
+-- and its rebuild drops the queue rows its own snapshot sees.
+--
+-- Both columns are nullable and have no default, so adding them writes pg_attribute and rewrites
+-- no row: the table holds one row per project, and the rows already there read as the null
+-- snapshot of a project this release has not yet counted, which is what makes the first pass
+-- after the deploy a full build.
+--
+-- The two columns added to `search_term_totals` are `snapshot pg_snapshot` and `snapshot_at
+-- timestamptz`. The migration holds `ACCESS EXCLUSIVE` on the table for the catalog write alone.
+-- It reads, rewrites and refuses no stored row. A step with no visible changes for the project
+-- writes no totals. No operator follow-up.
+-- replaces: 20261101182515_search_term_totals_snapshot.up.sql sha256:27ba5dc89ef3be8bf591f25ef1f45ff802e236ee4497a1af81a8c793d37e03b0
+alter table search_term_totals
+  add column snapshot pg_snapshot,
+  add column snapshot_at timestamptz;

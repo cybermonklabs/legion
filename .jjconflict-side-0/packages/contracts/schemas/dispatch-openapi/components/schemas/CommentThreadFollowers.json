@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "followers": {
+      "items": {
+        "$ref": "#/components/schemas/CommentThreadFollower"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "followers"
+  ],
+  "type": "object"
+}

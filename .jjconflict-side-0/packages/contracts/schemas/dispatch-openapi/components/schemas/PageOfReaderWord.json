@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/ReaderWord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

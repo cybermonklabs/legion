@@ -1,0 +1,3790 @@
+import { TradeRetryingError } from "@legion/cipher-client/token-errors";
+import type {
+  AcceptedMessageDelivery,
+  AcceptSuggestionResponse,
+  Actor,
+  ActorInput,
+  Advised,
+  Agent,
+  AnswerAskInput,
+  ApprovalRequestResponse,
+  ArchitectureSource,
+  Artifact,
+  ArtifactBlock,
+  ArtifactReferences,
+  ArtifactReview,
+  ArtifactText,
+  ArtifactUploadResponse,
+  ArtifactVersionText,
+  AskRead,
+  AskWithTrees,
+  CheckResultDryRun,
+  CheckResultRecorded,
+  CheckResultRetraction,
+  CheckResultRetractionInput,
+  ClaimedIssue,
+  Comment,
+  CommentRead,
+  CommentThreadFollowers,
+  CommentWriteResponse,
+  ConstraintInput,
+  ConstraintRead,
+  CreateAgentMessageInput,
+  CreateArtifactInput,
+  CreateAskInput,
+  CreateCommentInput,
+  CreatedProject,
+  CreateIssueInput,
+  CreateMessageInput,
+  CreateProjectInput,
+  CreateVersionInput,
+  CredentialPendingResponse,
+  DeliveryRankDecision,
+  DeliveryRankOrder,
+  DeliveryRankOrderRequest,
+  DeliveryRankOrderUnread,
+  DeliveryRankRequest,
+  DeliveryRankUnread,
+  DeployInput,
+  DeployResponse,
+  DeploysResponse,
+  DispatchApiMethod,
+  DispatchEvent,
+  DispatchLimits,
+  DispatchServiceErrorShape,
+  DocumentAdvised,
+  EditArtifactInput,
+  EditArtifactResponse,
+  EditAskInput,
+  FileRoundTripInput,
+  GraphEdgeKind,
+  GraphReferences,
+  Handoff,
+  HandoffSummary,
+  Issue,
+  IssueCheckResults,
+  IssueConstraints,
+  IssueCoverage,
+  IssueDetails,
+  IssuePriority,
+  IssueProposed,
+  IssueRead,
+  IssueReferencesAnswer,
+  IssueRouteStatus,
+  IssueSteps,
+  IssueSummary,
+  IssueSummaryPage,
+  ItemBlocks,
+  LensFinding,
+  LensFindingInput,
+  LensInvocationInput,
+  LensInvoked,
+  MarkdownRoundTripInput,
+  MarkdownRoundTripResponse,
+  Message,
+  MessageRead,
+  MessageReplyInput,
+  MessageReplyResult,
+  NodeLenses,
+  NodeStateInput,
+  NodeStateWritten,
+  OpenAsksResponse,
+  PointerInput,
+  PointerWritten,
+  PostHistoryRead,
+  PremortemConvertInput,
+  PremortemReport,
+  Priorities,
+  Project,
+  ProjectPlans,
+  RecordCheckResultInput,
+  RelatedCheckInput,
+  ResolveAskInput,
+  RiskInput,
+  RiskWritten,
+  SearchResponse,
+  SearchResultKind,
+  SessionAnswersResponse,
+  SpecCheckResult,
+  SpecCheckResultInput,
+  SpecCheckResults,
+  SpecFormRead,
+  SpecSource,
+  StatusChangeAnswer,
+  StatusChangeInput,
+  Subscriber,
+  Suggestions,
+  UpdateIssueInput,
+  Version,
+  WhoamiResponse,
+  WithWriteRecipients,
+  WriteValue,
+} from "@legion/contracts";
+import {
+  answerNotKept,
+  CHECK_STATES_UNSETTLED,
+  DEFAULT_ISSUE_READ_EVENTS,
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  DISPATCH_AS_OF_NOT_SERVED,
+  DISPATCH_AS_OF_SEARCH_NOT_FILLED,
+  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_INVALID_AS_OF,
+  everyBuildReadsSearch,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_KEY_REUSED,
+  IDEMPOTENCY_LEASE_MS,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IDEMPOTENCY_RUN_LIMIT_MS,
+  type IdempotencyLandedCode,
+  jitteredDelay,
+  NO_ROUTE_MESSAGE_PREFIX,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  parseAsOfAbsent,
+  retriesUnderKey,
+  retryNoRoute,
+  type Sleep,
+  sleep,
+  TEXT_REFUSAL_HEADER,
+} from "@legion/contracts";
+import type {
+  MeInbox,
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+} from "@legion/contracts/dispatch-api-v2";
+import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
+import {
+  isAttachment,
+  mayHaveReachedServer,
+  outage,
+  retryAfterMs,
+} from "@legion/contracts/http-status";
+import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import type { ZodType } from "zod";
+import { version as envoyClientVersion } from "../package.json" with { type: "json" };
+import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
+import { pathNamesNothingPattern } from "./go-space";
+import { rfc3339Millis } from "./rfc3339";
+import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
+
+const DISPATCH_URL_SETTING = "the configured Dispatch URL";
+
+export type {
+  CredentialPendingResponse,
+  CredentialPendingRow,
+  CredentialSession,
+  DispatchServiceErrorShape,
+} from "@legion/contracts";
+
+function ownerAndName(repo: string): [string, string] {
+  const [owner, name, ...rest] = repo.split("/");
+  if (!owner || !name || rest.length > 0) {
+    throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
+  }
+  return [owner, name];
+}
+
+export interface ArtifactFileVersion {
+  readonly mime: string;
+  readonly bytes: Uint8Array;
+}
+
+export type RouteAnswer =
+  | { readonly status: number; readonly payload: unknown }
+  | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
+
+type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | "mismatches";
+
+type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
+  readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
+};
+
+export class DispatchServiceError extends Error {
+  override readonly name = "DispatchServiceError";
+  readonly fromDispatch: boolean = true;
+  readonly candidates: DispatchServiceErrorShape["candidates"] | undefined;
+  readonly current: DispatchServiceErrorShape["current"] | undefined;
+  readonly mismatches: DispatchServiceErrorShape["mismatches"] | undefined;
+  readonly issues: DispatchServiceErrorShape["issues"] | undefined;
+  readonly changed: DispatchServiceErrorShape["changed"] | undefined;
+  readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
+  readonly textRefusal: boolean;
+  readonly hint: string | undefined;
+
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    message: string,
+    details: {
+      readonly [Member in keyof RefusalMembers]?: RefusalMembers[Member] | undefined;
+    } & {
+      readonly textRefusal?: boolean | undefined;
+    } = {},
+    readonly retryAfterMs: number | null = null
+  ) {
+    super(message);
+    this.candidates = details.candidates;
+    this.current = details.current;
+    this.mismatches = details.mismatches;
+    this.issues = details.issues;
+    this.changed = details.changed;
+    this.unguardedBlocks = details.unguardedBlocks;
+    this.textRefusal = details.textRefusal ?? false;
+    this.hint = details.hint;
+  }
+}
+
+export class DispatchGatewayError extends DispatchServiceError {
+  override readonly fromDispatch = false;
+  readonly transient: boolean;
+  readonly mayHaveReachedDispatch: boolean;
+
+  constructor(
+    status: number,
+    readonly answer: string,
+    readonly advice: string,
+    message = `${answer}, so ${advice}.`
+  ) {
+    super(`HTTP_${status}`, status, message);
+    this.transient = gatewayClears(status);
+    this.mayHaveReachedDispatch = mayHaveReachedServer(status);
+  }
+}
+
+const PROXY_CODE_HEADER = "Cipher-Proxy-Code";
+const PROXY_FORWARDED_HEADER = "Cipher-Proxy-Forwarded";
+
+export class DispatchProxyRefusalError extends DispatchServiceError {
+  override readonly fromDispatch = false;
+}
+
+const PROXY_CODE_FORM = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+interface ProxyOwnAnswer {
+  readonly code: string;
+  readonly left: boolean;
+}
+
+function proxyOwnAnswer(response: Response): ProxyOwnAnswer | undefined {
+  const forwarded = response.headers.get(PROXY_FORWARDED_HEADER)?.trim().toLowerCase();
+  const named = response.headers.get(PROXY_CODE_HEADER)?.trim() ?? "";
+  if (forwarded !== "false" && forwarded !== "unknown" && named === "") return undefined;
+  return { code: named === "" ? `HTTP_${response.status}` : named, left: forwarded !== "false" };
+}
+
+function proxyEvent(status: number, left: boolean): WriteEvent {
+  if (left) return "proxy-unsettled";
+  return outage(status) ? "proxy-failed" : "proxy-refused";
+}
+
+export const CREDENTIAL_ECHOED = "CREDENTIAL_ECHOED";
+
+export class DispatchCredentialEchoError extends DispatchServiceError {
+  override readonly fromDispatch = false;
+
+  constructor(status: number) {
+    super(
+      CREDENTIAL_ECHOED,
+      status,
+      `The answer had HTTP status ${status} (2xx), so a write may have been made. The body held a credential this command presented. It is not printed. Something in Dispatch's place appears to have echoed the request. Check whether any write took effect before sending it again.`
+    );
+  }
+}
+
+export class DispatchWriteUnsettledError extends Error {
+  override readonly name = "DispatchWriteUnsettledError";
+  readonly answer: string;
+
+  constructor(
+    readonly last: Error,
+    readonly attempts: number,
+    readonly key: string | undefined,
+    unanswered?: string,
+    readonly running?: WriteRunning
+  ) {
+    let answer: string;
+    let why =
+      (last instanceof DispatchServiceError && mayHaveReachedServer(last.status)) ||
+      last instanceof DispatchProxyRefusalError
+        ? "an attempt of the write may have reached Dispatch"
+        : "an earlier attempt of the write may have reached Dispatch";
+    if (last instanceof DispatchGatewayError) {
+      answer = last.answer;
+      if (last.status < 300) why = "the write may have reached Dispatch behind what answered it";
+    } else if (last instanceof DispatchServiceError && last.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
+      answer = last.code;
+      why = "Dispatch was still running an earlier attempt of the write";
+    } else if (last instanceof DispatchServiceError) {
+      answer = `${last.code}: ${last.message}`;
+      if (last.status >= 500) {
+        why = "Dispatch answers a 5xx when a write fails, which can be after it committed";
+      }
+    } else {
+      answer = unanswered ?? last.message;
+      why = "an attempt of the write may have reached Dispatch";
+    }
+    const tried = attempts === 1 ? "its only attempt" : `the last of ${attempts} attempts`;
+    const next =
+      key === undefined
+        ? ": check whether it did before retrying it."
+        : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
+          "write back before you send it again: a new command sends it under a new key.";
+    super(
+      running === undefined
+        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+        : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
+            `this side does, and the same request sent again under Idempotency-Key ${key} ` +
+            "returns its outcome once Dispatch's run ends.",
+      { cause: last }
+    );
+    this.answer = answer;
+  }
+}
+
+export interface WriteRunning {
+  readonly told: boolean;
+}
+
+export function writeStillRunning(error: unknown): error is DispatchWriteUnsettledError & {
+  readonly key: string;
+  readonly running: WriteRunning;
+} {
+  return (
+    error instanceof DispatchWriteUnsettledError &&
+    error.key !== undefined &&
+    error.running !== undefined
+  );
+}
+
+export function stillRunningText(told: boolean): string {
+  return told ? "is still running" : "may still be running";
+}
+
+export function finishedWriteText(told: boolean): string {
+  return told ? "the write" : "an attempt of the write it received";
+}
+
+export class DispatchWriteLandedError extends Error {
+  override readonly name = "DispatchWriteLandedError";
+
+  constructor(
+    readonly code: DispatchLandedCode,
+    readonly status: number,
+    method: string,
+    shownUrl: string,
+    options?: ErrorOptions
+  ) {
+    const lost =
+      code === IDEMPOTENCY_ANSWER_NOT_KEPT
+        ? "Dispatch gives no copy of its answer, which was too large to keep or holds a comment " +
+          "or a message that was deleted, or a document version name a delete replaced"
+        : "its answer was lost on the way back";
+    const request = `${method} ${shownUrl}`;
+    super(
+      `${request} was made, but ${lost} (${code}), so this command cannot print what it ` +
+        "made: read it back with `dispatch read`, or with the matching list for something it created.",
+      options
+    );
+  }
+}
+
+export class DispatchAnswerNotKeptError extends Error {
+  override readonly name = "DispatchAnswerNotKeptError";
+  readonly code = IDEMPOTENCY_ANSWER_NOT_KEPT;
+
+  constructor(
+    readonly status: number,
+    method: string,
+    shownUrl: string
+  ) {
+    super(
+      `${method} ${shownUrl} wrote nothing, and Dispatch kept no copy of its answer ` +
+        `(${IDEMPOTENCY_ANSWER_NOT_KEPT}), so this command has no answer to print: run it again, ` +
+        "which asks under a new key."
+    );
+  }
+}
+
+function asErrorShape(value: unknown): DispatchServiceErrorShape {
+  return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
+}
+
+function isJson(response: Response): boolean {
+  const [type = ""] = (response.headers.get("content-type") ?? "").split(";");
+  const mediaType = type.trim().toLowerCase();
+  return (
+    mediaType === "application/json" ||
+    (mediaType.length > "+json".length && mediaType.endsWith("+json"))
+  );
+}
+
+function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>): boolean {
+  const pending: unknown[] = [payload];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      for (const credential of credentials) {
+        if (value.includes(credential)) return true;
+      }
+    } else if (value !== null && typeof value === "object") {
+      const members = value as Record<string, unknown>;
+      for (const key in members) {
+        if (!Object.hasOwn(members, key)) continue;
+        for (const credential of credentials) {
+          if (key.includes(credential)) return true;
+        }
+        pending.push(members[key]);
+      }
+    }
+  }
+  return false;
+}
+
+export function isNoRoute(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
+  );
+}
+
+export class DispatchNoRouteError extends DispatchServiceError {
+  constructor() {
+    super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+  }
+}
+
+export class DispatchUnreachableError extends Error {
+  readonly code: string | undefined;
+
+  constructor(
+    message: string,
+    readonly reachedNothing: boolean,
+    readonly failure: string
+  ) {
+    super(message);
+    this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
+  }
+}
+
+export interface AsOfRead {
+  readonly asOf?: string | undefined;
+  answeredAt?(cut: string): void;
+  absent?(pointers: readonly string[]): void;
+}
+
+export interface DocumentRead extends AsOfRead {
+  retired?(): void;
+}
+
+export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
+
+export interface ArtifactListOptions {
+  readonly includeDeleted?: boolean;
+}
+
+export class AnswerCut implements AsOfRead {
+  #cut: string | undefined;
+  #absent: readonly string[] | undefined;
+
+  answeredAt(cut: string): void {
+    this.#cut = cut;
+    this.#absent = undefined;
+  }
+
+  absent(pointers: readonly string[]): void {
+    this.#absent = pointers;
+  }
+
+  leftOut(pointer: string): boolean {
+    return this.#absent?.includes(pointer) === true;
+  }
+
+  get cut(): string | undefined {
+    return this.#cut;
+  }
+}
+
+export class AsOfNotAnswered extends Error {
+  override readonly name = "AsOfNotAnswered";
+
+  constructor(
+    readonly route: string,
+    readonly cut: string
+  ) {
+    super(
+      `${route} was asked as of ${cut}, and its answer has no ${DISPATCH_AS_OF_HEADER} header: ` +
+        "this Dispatch server is older than as_of, so it ignored the cut and answered the " +
+        "present. Nothing of that answer was used."
+    );
+  }
+}
+
+function asOfRefusalWords(
+  refusal: DispatchServiceError,
+  route: string,
+  cut: string,
+  filledThrough: string | null
+): string | undefined {
+  const said = `Dispatch said: ${refusal.message}`;
+  switch (refusal.code) {
+    case DISPATCH_AS_OF_NOT_SERVED:
+      return `${route} gives no answer as of ${cut}: it holds no history, or it cannot read one of its parameters at a past time. ${said}`;
+    case DISPATCH_INVALID_AS_OF:
+      return `Dispatch cannot read ${cut} as a past time. Give one RFC 3339 time that is not later than the time on the server. ${said}`;
+    case DISPATCH_AS_OF_SEARCH_NOT_FILLED:
+      return filledThrough === null
+        ? `Dispatch cannot search as of ${cut} yet: its table of past text reaches no time yet. Search again later. ${said}`
+        : `Dispatch cannot search as of ${cut} yet: its table of past text reaches ${filledThrough} only. Search as of that time or earlier, or search again later. ${said}`;
+    case DISPATCH_AS_OF_TOKEN_NOT_SERVED:
+      return `This token reads Dispatch as of ${cut}, and ${route} gives no answer as of that time: this Dispatch server answers no read at a past time there. ${said}`;
+    default:
+      return undefined;
+  }
+}
+
+function reviewNoRouteRefusal(
+  baseUrl: string,
+  route: string,
+  version: number
+): DispatchServiceError {
+  const shown = urlForText(baseUrl, DISPATCH_URL_SETTING);
+  const health = isCleanUrl(baseUrl) ? `${baseUrl}/healthz` : "/healthz on that server";
+  return new DispatchServiceError(
+    "NOT_FOUND",
+    404,
+    `Dispatch at ${shown} answered no route for ${route} each time the review was sent, and an ` +
+      "answer of no route records no review. This build is older than that route. No other review " +
+      "route was asked: the review route an older build serves takes no version, and it " +
+      `would record the review at a version that build chooses, which may not be version ${version}. ` +
+      `The no-route answer does not name the build; GET ${health} names the commit of the ` +
+      "build that answers it, when that build was stamped with one."
+  );
+}
+
+function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchServiceError {
+  return new DispatchServiceError(
+    "NOT_FOUND",
+    404,
+    `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
+      "time the dry run was sent: this build is older than a result's dry run, so it cannot show " +
+      "the result line before the record. Nothing was recorded."
+  );
+}
+
+function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchServiceError {
+  return new DispatchServiceError(
+    "NOT_FOUND",
+    404,
+    `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
+      "time the status change was sent. This build is older than that route, so it takes no " +
+      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
+      "place, since a PATCH would write the status without the option."
+  );
+}
+
+export interface ListIssuesOptions {
+  readonly order?: "rank";
+  readonly project?: string;
+  readonly status?: string;
+  readonly parent?: string;
+  readonly label?: string;
+  readonly priority?: readonly (IssuePriority | "none")[];
+  readonly updated_since?: string;
+  readonly route_status?: IssueRouteStatus;
+}
+
+export interface IssuePageRequest {
+  readonly limit: number;
+  readonly offset: number;
+}
+
+export interface SearchOptions {
+  readonly project?: string;
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly kind?: readonly SearchResultKind[];
+}
+
+export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
+  readonly kind?: readonly GraphEdgeKind[];
+  readonly since?: number;
+};
+
+export interface IssueReadOptions {
+  readonly events?: number | "all" | undefined;
+}
+
+const ISSUE_EVENTS_PAGE_MAX = 200;
+
+export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
+
+export const DISPATCH_IN_PROCESS_DEADLINE_MS = DISPATCH_TOOL_DEADLINE_MS;
+
+export const DISPATCH_CLIENT_USER_AGENT = `dispatch-client/${envoyClientVersion}`;
+
+function requestHeaders(
+  headers: Readonly<Record<string, string>>,
+  presented: Readonly<Record<string, string>>,
+  userAgent: string
+): Record<string, string> {
+  const sent: Record<string, string> = { ...headers };
+  for (const [name, value] of Object.entries(presented)) {
+    if (name.toLowerCase() !== "user-agent") sent[name] = value;
+  }
+  sent["User-Agent"] = userAgent;
+  return sent;
+}
+
+function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): AbortSignal {
+  const deadline = AbortSignal.timeout(deadlineMs);
+  return signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+}
+
+export interface DispatchWriteRetry {
+  readonly pausesMs: readonly number[];
+  readonly withinMs: number;
+  readonly silenceMs: number;
+  readonly inFlightPauseMs: number;
+  readonly inFlightWithinMs: number;
+  readonly runPauseMs: number;
+  readonly runWithinMs: number;
+  readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly now?: () => number;
+  readonly armSilence?: (ms: number, cut: () => void) => () => void;
+}
+
+export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
+  pausesMs: [1_000, 2_000, 4_000, 8_000],
+  withinMs: 30_000,
+  silenceMs: 20_000,
+  inFlightPauseMs: 3_000,
+  inFlightWithinMs: 55_000,
+  runPauseMs: 10_000,
+  runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
+};
+
+export interface DispatchRunWait {
+  readonly key: string;
+  readonly withinMs: number;
+  readonly toldRunning: boolean;
+}
+
+function pauseFor(ms: number, signal: AbortSignal): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (signal.aborted) {
+    reject(signal.reason);
+    return promise;
+  }
+  const stop = (): void => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", stop);
+    resolve();
+  }, ms);
+  signal.addEventListener("abort", stop, { once: true });
+  return promise;
+}
+
+function armTimer(ms: number, cut: () => void): () => void {
+  const timer = setTimeout(cut, ms);
+  return () => clearTimeout(timer);
+}
+
+function keyEchoed(response: Response, key: string): boolean {
+  return key !== "" && keyNamedBack(response) === key;
+}
+
+interface EncodedBody {
+  readonly content: string | Uint8Array<ArrayBuffer>;
+  readonly type: string;
+}
+
+interface SentRequest {
+  readonly answer: Response;
+  readonly presented: Readonly<Record<string, string>>;
+  readonly earlierPresentations: readonly Readonly<Record<string, string>>[];
+}
+
+const STREAMED_BODY_MIN = 1 << 20;
+const STREAMED_BODY_CHUNK = 64 << 10;
+
+function attemptBody(
+  body: EncodedBody,
+  headers: Record<string, string>,
+  progress: () => void
+): Pick<RequestInit, "body" | "headers"> {
+  const bytes =
+    typeof body.content === "string" ? new TextEncoder().encode(body.content) : body.content;
+  if (bytes.byteLength < STREAMED_BODY_MIN) return { body: body.content, headers };
+  let sent = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      progress();
+      if (sent >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(sent + STREAMED_BODY_CHUNK, bytes.byteLength);
+      controller.enqueue(bytes.subarray(sent, end));
+      sent = end;
+    },
+  });
+  return { body: stream, headers: { ...headers, "Content-Length": String(bytes.byteLength) } };
+}
+
+class WriteAttemptSilent extends Error {
+  override readonly name = "WriteAttemptSilent";
+
+  constructor(silenceMs: number) {
+    super(`made no progress for ${silenceMs / 1_000} s, so it was cut off`);
+  }
+}
+
+function unansweredClause(
+  event: WriteEvent,
+  request: string,
+  last: Error,
+  running?: WriteRunning
+): string {
+  switch (event) {
+    case "silence":
+      return `${request} ${last.message}`;
+    case "body-broken":
+      return last.message;
+    case "no-credential":
+    case "no-credential-final":
+      return `${request} could not present its credential for another attempt (${last.message})`;
+    case "deadline":
+    case "deadline-in-flight":
+      return running === undefined
+        ? `${request} had no definitive answer when its deadline ended it`
+        : `${request} ${stillRunningText(running.told)} on Dispatch, and its deadline ended the wait for its outcome`;
+    case "cancelled":
+    case "cancelled-in-flight":
+      return `${request} was stopped by its caller with no definitive answer`;
+    default:
+      return `${request} failed on its last attempt (${last.message})`;
+  }
+}
+
+interface WriteProgress {
+  sent: number;
+  running: boolean;
+  toldRunning: boolean;
+}
+
+interface WriteCall {
+  readonly key: string;
+  readonly row: WriteRow;
+  readonly request: string;
+  readonly progress: WriteProgress;
+}
+
+interface ProxyTransport {
+  readonly credential: RequestCredential;
+  readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
+}
+
+function originOf(url: string): string {
+  const parsed = new URL(url);
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+interface WriteAnswer {
+  readonly response: Response;
+  readonly malformed: boolean;
+  readonly notJson: boolean;
+  readonly text: string;
+  readonly json: ParsedJson;
+  readonly code: string | undefined;
+  readonly error: string | undefined;
+  readonly replayed: boolean;
+  readonly echoed: boolean;
+  readonly proxy: ProxyOwnAnswer | undefined;
+}
+
+type ParsedJson = { readonly value: unknown } | undefined;
+
+function parsedJson(response: Response, text: string): ParsedJson {
+  if (text === "" || !isJson(response)) return undefined;
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return undefined;
+  }
+}
+
+interface DispatchRefusal extends RefusalMembers {
+  readonly code: string | undefined;
+  readonly error: string;
+}
+
+function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
+  const shape = asErrorShape(json?.value);
+  if (typeof shape.error !== "string") return undefined;
+  return {
+    code: typeof shape.code === "string" ? shape.code : undefined,
+    error: shape.error,
+    candidates: shape.candidates,
+    changed: shape.changed,
+    current: shape.current,
+    hint: typeof shape.hint === "string" ? shape.hint : undefined,
+    issues: shape.issues,
+    mismatches: shape.mismatches,
+    unguardedBlocks: shape.unguarded_blocks,
+  };
+}
+
+const WAIT_OUT_RETRIES = 2;
+
+const WAIT_OUT_DEFAULT_MS = 1_000;
+
+const WAIT_OUT_JITTER_MS = 250;
+
+const WAIT_OUT_SEND_RESERVE_MS = 1_000;
+
+function refusalError(
+  response: Response,
+  refusal: DispatchRefusal,
+  message = refusal.error
+): DispatchServiceError {
+  return new DispatchServiceError(
+    refusal.code ?? `HTTP_${response.status}`,
+    response.status,
+    message,
+    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
+    retryAfterMs(response.headers) || null
+  );
+}
+
+function waitsOut(method: string, status: number, code: string | undefined): boolean {
+  if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
+  return (
+    status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
+  );
+}
+
+async function refusalToWaitOut(
+  method: string,
+  response: Response
+): Promise<DispatchRefusal | undefined> {
+  const { status } = response;
+  if ((status !== 429 && status !== 503) || !isJson(response)) return undefined;
+  const text = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  const refusal = refusalIn(parsedJson(response, text));
+  return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
+}
+
+interface WriteAttempt {
+  readonly event: WriteEvent;
+  readonly answer?: WriteAnswer;
+  readonly failure?: unknown;
+  readonly presented?: Readonly<Record<string, string>>;
+  readonly credentialFailure?: unknown;
+  readonly sent?: {
+    readonly as: string | undefined;
+    readonly with: Readonly<Record<string, string>>;
+    readonly at: number;
+  };
+  readonly heard?: { readonly retryAfterMs: number };
+}
+
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
+  if (NULL_BODY_STATUSES.has(response.status)) {
+    return {
+      response,
+      malformed: false,
+      notJson: false,
+      text: "",
+      json: undefined,
+      code: undefined,
+      error: undefined,
+      replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
+      echoed,
+      proxy: proxyOwnAnswer(response),
+    };
+  }
+  const text = await response.text();
+  const typed = isJson(response);
+  const json = parsedJson(response, text);
+  const refusal = response.ok ? undefined : refusalIn(json);
+  return {
+    response,
+    malformed: text !== "" && typed && json === undefined,
+    notJson: text === "" || !typed,
+    text,
+    json,
+    code: refusal?.code,
+    error: refusal?.error,
+    replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
+    echoed,
+    proxy: proxyOwnAnswer(response),
+  };
+}
+
+function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
+  return (
+    (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
+    (status === 503 && code === CHECK_STATES_UNSETTLED)
+  );
+}
+
+function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
+  const { status } = answer.response;
+  if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
+  if (status >= 200 && status < 300) {
+    if (answer.notJson) return "foreign-2xx";
+    if (answer.malformed) return "body-malformed";
+    return answer.echoed ? "applied" : "foreign-2xx";
+  }
+  if (status >= 300 && status < 400) return "redirect";
+  if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
+    return canTellDeadToken ? "dead-token" : "unjudged";
+  }
+  if (
+    status === 404 &&
+    answer.code === "NOT_FOUND" &&
+    answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
+  ) {
+    return "no-route";
+  }
+  if (status === 401 && answer.echoed) return "uncommitted-401";
+  if (tokenNotCheckedAnswer(status, answer.code)) return "try-later";
+  const textRefusal =
+    answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
+  if (!textRefusal && retriesUnderKey(status, answer.code)) {
+    if (status === 409) return "in-flight";
+    return mayHaveReachedServer(status) ? "may-have-run" : "try-later";
+  }
+  if (!answer.echoed) return "unjudged";
+  if (answer.replayed || answer.code === IDEMPOTENCY_KEY_COMMITTED) return "judged";
+  if (!isStoredKeyAnswer(status, answer.code)) return "unjudged";
+  if (answer.code === IDEMPOTENCY_KEY_REUSED) return "judged";
+  return answer.code === IDEMPOTENCY_KEY_IN_FLIGHT ? "unjudged" : "judged";
+}
+
+function credentialEvent(error: unknown): WriteEvent {
+  return error instanceof TradeRetryingError ? "no-credential" : "no-credential-final";
+}
+
+function stoppedEvent(
+  limit: AbortSignal,
+  inFlight: boolean,
+  error: unknown
+): WriteEvent | undefined {
+  const reason: unknown = limit.aborted ? limit.reason : error;
+  const name = reason instanceof Error || reason instanceof DOMException ? reason.name : "";
+  if (name === "TimeoutError") return inFlight ? "deadline-in-flight" : "deadline";
+  if (limit.aborted || name === "AbortError") return inFlight ? "cancelled-in-flight" : "cancelled";
+  return undefined;
+}
+
+function bodyInterruption(
+  limit: AbortSignal,
+  error: unknown,
+  request: string,
+  status: number
+): { readonly event: WriteEvent; readonly failure: unknown } {
+  const stop = stoppedEvent(limit, true, error);
+  if (stop !== undefined) return { event: stop, failure: error };
+  return {
+    event: "body-broken",
+    failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
+  };
+}
+
+const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
+
+export async function tokenNotLive(response: Response): Promise<boolean> {
+  if (response.status !== 401 || !isJson(response)) return false;
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => undefined);
+  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+}
+
+function whyNotAPage(answer: unknown): string | undefined {
+  let what: string;
+  if (Array.isArray(answer)) {
+    what =
+      `a bare array of ${answer.length} entries, the unpaged listing, which means that Dispatch ` +
+      "is older than sjawhar/legion#1612 or that change has regressed";
+  } else if (answer === null || typeof answer !== "object") {
+    what = answer === null ? "null" : `a ${typeof answer}`;
+  } else {
+    const fields = answer as Partial<Record<keyof IssueSummaryPage, unknown>>;
+    const lacking = [
+      ...(Array.isArray(fields.issues) ? [] : ["an issues array"]),
+      ...(["total", "limit", "offset"] as const)
+        .filter((name) => typeof fields[name] !== "number")
+        .map((name) => `a numeric ${name}`),
+    ];
+    if (lacking.length === 0) return undefined;
+    what = `an object without ${lacking.join(" or ")}`;
+  }
+  return (
+    `${what}. Retrying will not help: the same request gets the same answer until that ` +
+    "Dispatch is upgraded or fixed."
+  );
+}
+
+function whyNotAnArray(answer: unknown): string {
+  if (answer === null) return "null";
+  if (typeof answer !== "object") return `a ${typeof answer}`;
+  if ("issues" in answer && Array.isArray(answer.issues)) {
+    return "a page, so this Dispatch pages a request that carries no limit and no offset";
+  }
+  return "an object that is not the listing";
+}
+
+const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
+
+function gatewayAdvice(writes: boolean, status: number): string {
+  if (!gatewayClears(status)) {
+    return "a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed";
+  }
+  if (!writes || (status >= 200 && status < 300)) return "a retry may succeed";
+  return mayHaveReachedServer(status)
+    ? "the write may or may not have reached Dispatch: check whether it took effect before retrying it"
+    : "the write did not reach Dispatch, and a retry may succeed";
+}
+
+function gatewayClears(status: number): boolean {
+  return outage(status) || (status >= 200 && status < 300);
+}
+
+interface UnkeyedRequest {
+  readonly method: "GET" | DispatchApiMethod;
+  readonly writes: boolean;
+}
+
+const UNKEYED_REQUESTS = {
+  GET: { method: "GET", writes: false },
+  POST: { method: "POST", writes: true },
+  PUT: { method: "PUT", writes: true },
+  PATCH: { method: "PATCH", writes: true },
+  DELETE: { method: "DELETE", writes: true },
+  deliveryRankAcross: { method: "POST", writes: false },
+  deliveryRank: { method: "POST", writes: false },
+} as const satisfies Readonly<Record<string, UnkeyedRequest>>;
+
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
+
+type WriteMethod = "POST" | "PATCH";
+
+type WriteRow = ZodType;
+
+interface WriteOptions {
+  readonly query?: object | undefined;
+  readonly key?: string | undefined;
+  readonly via?: ProxyTransport | undefined;
+  readonly beforeFirstSend?: (() => void) | undefined;
+}
+
+export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
+
+export type DispatchLandedCode = IdempotencyLandedCode | typeof DISPATCH_ANSWER_LOST;
+
+export class DispatchAnswerMissingError extends Error {
+  override readonly name = "DispatchAnswerMissingError";
+  readonly code = DISPATCH_ANSWER_LOST;
+
+  constructor(
+    readonly status: number,
+    method: string,
+    url: string,
+    options?: ErrorOptions
+  ) {
+    super(
+      `${method} ${url} answered ${status} without the answer it asks for ` +
+        `(${DISPATCH_ANSWER_LOST}); it stores nothing, so nothing was made, and asking again is safe.`,
+      options
+    );
+  }
+}
+
+export class DispatchEmptyPathError extends Error {
+  override readonly name = "DispatchEmptyPathError";
+
+  constructor(path: readonly string[]) {
+    const route = path
+      .map((segment) =>
+        segment === ""
+          ? "{empty}"
+          : pathNamesNothingPattern.test(segment)
+            ? `{${JSON.stringify(segment)}}`
+            : segment
+      )
+      .join("/");
+    super(
+      `/${route} holds a value that names nothing where the call names what it is about (empty, only white space, or only dots and slashes, which name no step of a path), so nothing was sent: a variable that gives it may be empty or unset`
+    );
+  }
+}
+
+const PROXY_TUNNEL_REFUSED = /: (\d{3}) ?(.*)$/;
+
+export class AirlockTunnelRefusedError extends Error {
+  override readonly name = "AirlockTunnelRefusedError";
+  readonly code = "AIRLOCK_TUNNEL_REFUSED";
+
+  constructor(
+    readonly status: number,
+    readonly reason: string,
+    readonly proxyCode: string | undefined,
+    options?: ErrorOptions
+  ) {
+    const said = status === 0 ? reason : `${status}${reason === "" ? "" : ` ${reason}`}`;
+    super(
+      `the airlock proxy refused the connection (${said}); nothing was sent to Dispatch`,
+      options
+    );
+  }
+}
+
+function tunnelRefusal(error: unknown): AirlockTunnelRefusedError | undefined {
+  if (!(error instanceof Error) || Reflect.get(error, "code") !== "ERR_PROXY_TUNNEL") {
+    return undefined;
+  }
+  const headers: unknown = Reflect.get(error, "headers");
+  const named = headers instanceof Headers ? (headers.get(PROXY_CODE_HEADER)?.trim() ?? "") : "";
+  const proxyCode = PROXY_CODE_FORM.test(named) ? named : undefined;
+  const said = PROXY_TUNNEL_REFUSED.exec(error.message);
+  return said === null
+    ? new AirlockTunnelRefusedError(0, error.message, proxyCode, { cause: error })
+    : new AirlockTunnelRefusedError(Number(said[1]), said[2]?.trim() ?? "", proxyCode, {
+        cause: error,
+      });
+}
+
+export class AirlockRefusedError extends Error {
+  override readonly name = "AirlockRefusedError";
+
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly body: string
+  ) {
+    super(`the airlock proxy answered ${status} ${code} itself, and sent nothing on: ${body}`);
+  }
+}
+
+class AirlockOutcomeUnknownError extends Error {
+  override readonly name = "AirlockOutcomeUnknownError";
+
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly body: string
+  ) {
+    super(
+      `the airlock proxy answered ${status} ${code} itself after the write may have reached Dispatch: ${body}`
+    );
+  }
+}
+
+const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
+  BROKER_TOKEN_RATE_LIMITED: 429,
+  BROKER_UNAVAILABLE: 503,
+  PROOF_STORE_UNAVAILABLE: 503,
+};
+
+function tokenNotCheckedAnswer(status: number, code: string | undefined): boolean {
+  return code !== undefined && TOKEN_NOT_CHECKED[code] === status;
+}
+
+export function tokenNotChecked(error: unknown): error is DispatchServiceError {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    tokenNotCheckedAnswer(error.status, error.code)
+  );
+}
+
+export function writeOutcomeUnknown(error: unknown): boolean {
+  if (error instanceof DispatchWriteUnsettledError) return true;
+  if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
+  if (error instanceof DispatchProxyRefusalError) return false;
+  if (error instanceof DispatchServiceError) {
+    return (
+      error.status >= 500 &&
+      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !tokenNotChecked(error)
+    );
+  }
+  return false;
+}
+
+function keyNamedBack(response: Response): string {
+  return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
+}
+
+export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
+
+export interface TokenExpiry {
+  readonly text: string;
+  readonly at: number;
+}
+
+export function tokenExpiryOf(answer: Response): TokenExpiry | undefined {
+  const text = answer.headers.get(TOKEN_EXPIRES_HEADER)?.trim() ?? "";
+  const at = rfc3339Millis(text);
+  return at === undefined ? undefined : { text, at };
+}
+
+export function readingTokenExpiry(
+  fetchImpl: typeof fetch,
+  told: (expiry: TokenExpiry) => void
+): typeof fetch {
+  return Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const answer = await fetchImpl(input, init);
+      const expiry = tokenExpiryOf(answer);
+      if (expiry !== undefined) told(expiry);
+      return answer;
+    },
+    { preconnect: fetchImpl.preconnect }
+  );
+}
+
+const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-recipients"';
+
+export interface DispatchClientOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly deadlineMs?: number | undefined;
+  readonly writeRetry?: DispatchWriteRetry | undefined;
+  readonly sleep?: Sleep | undefined;
+  readonly retryNoRoute?: boolean | undefined;
+  readonly userAgent?: string | undefined;
+  readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+}
+
+export type IssueNeedsMember = "needs_add" | "needs_remove";
+
+export class DispatchClient {
+  readonly #baseUrl: string;
+  readonly #resolvedIssues = new Map<string, Promise<string>>();
+  #signal: AbortSignal;
+  readonly #stop: AbortSignal | undefined;
+  #extendable: boolean;
+  readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
+  readonly #credential: RequestCredential;
+  readonly #sent = new SentTokens();
+  readonly #sleep: Sleep;
+  readonly #retryNoRoute: boolean;
+  readonly #userAgent: string;
+  readonly writeRetry: DispatchWriteRetry;
+  readonly #madeAt: number;
+  #deadlineAt: number;
+  readonly #fetch: typeof fetch;
+
+  constructor(
+    baseUrl: string,
+    credential: RequestCredential,
+    readonly fetchImpl: typeof fetch = fetch,
+    options: DispatchClientOptions = {}
+  ) {
+    this.#credential = credential;
+    this.#baseUrl = holdUrlUserinfo(withoutTrailingSlashes(baseUrl));
+    const shown = urlForText(this.#baseUrl, DISPATCH_URL_SETTING);
+    this.#fetch = Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+        try {
+          return await fetchImpl(input, { ...init, redirect: "manual" });
+        } catch (error) {
+          const tunnel = tunnelRefusal(error);
+          if (tunnel !== undefined) throw tunnel;
+          if (init?.signal?.aborted === true) throw error;
+          if (fetchFailed(error)) {
+            throw new DispatchUnreachableError(
+              `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
+              reachedNothing(error),
+              errorClass(error)
+            );
+          }
+          throw error;
+        }
+      },
+      { preconnect: fetchImpl.preconnect }
+    );
+    const deadlineMs = options.deadlineMs ?? DISPATCH_TOOL_DEADLINE_MS;
+    this.#signal = requestSignal(options.signal, deadlineMs);
+    this.#extendable = options.deadlineMs === undefined;
+    this.#stop = options.signal;
+    this.#onRunWait = options.onRunWait;
+    this.#deadlineAt = performance.now() + deadlineMs;
+    this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
+    this.#sleep = options.sleep ?? sleep;
+    this.#retryNoRoute = options.retryNoRoute ?? true;
+    this.#userAgent = options.userAgent ?? DISPATCH_CLIENT_USER_AGENT;
+    this.#madeAt = this.#now();
+  }
+
+  get token(): string {
+    return this.#credential.secret();
+  }
+
+  async issue(
+    input: CreateIssueInput
+  ): Promise<WithWriteRecipients<Advised<Issue>> & { created: boolean }> {
+    const answer = await this.#writeAnswer<Advised<Issue>>(
+      "POST",
+      ["api", "v1", "issues"],
+      WRITE_ROWS.issue,
+      input
+    );
+    return { ...answer.payload, created: answer.status === 201 };
+  }
+
+  async resolveIssue(issueReference: string, read: AsOfRead = {}): Promise<string> {
+    return this.#resolveIssue(issueReference, read);
+  }
+
+  async listIssuePage(
+    options: ListIssuesOptions,
+    page: IssuePageRequest,
+    read: AsOfRead = {}
+  ): Promise<IssueSummaryPage> {
+    const path = ["api", "v1", "issues"];
+    const query = { ...options, limit: page.limit, offset: page.offset };
+    const answer: unknown = await this.#read(path, query, read);
+    const refusal = whyNotAPage(answer);
+    if (refusal === undefined) return answer as IssueSummaryPage;
+    const url = requestForText(
+      this.#baseUrl,
+      this.#url(path, query, read.asOf),
+      DISPATCH_URL_SETTING
+    );
+    throw new Error(
+      `GET ${url} asked for a page ({issues, total, limit, offset}) and got ${refusal}`
+    );
+  }
+
+  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueSummary[]> {
+    const path = ["api", "v1", "issues"];
+    const query = { ...options };
+    const answer: unknown = await this.#read(path, query, read);
+    if (Array.isArray(answer)) return answer as IssueSummary[];
+    const url = requestForText(
+      this.#baseUrl,
+      this.#url(path, query, read.asOf),
+      DISPATCH_URL_SETTING
+    );
+    throw new Error(`GET ${url} asked for the unpaged listing and got ${whyNotAnArray(answer)}.`);
+  }
+
+  async listIssueArtifacts(
+    issue: string,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
+      includeDeleted ? { include_deleted: "true" } : undefined,
+      read
+    );
+  }
+
+  async markdownRoundTrip(markdown: string, newDocument = false): Promise<string> {
+    return this.#roundTrip(
+      ["api", "v1", "markdown", "round-trip"],
+      WRITE_ROWS.markdownRoundTrip,
+      { markdown },
+      newDocument
+    );
+  }
+
+  async fileRoundTrip(bytes: Uint8Array, newDocument = false): Promise<string> {
+    const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+    return this.#roundTrip(
+      ["api", "v1", "markdown", "file-round-trip"],
+      WRITE_ROWS.fileRoundTrip,
+      { file },
+      newDocument
+    );
+  }
+
+  async #roundTrip(
+    path: readonly string[],
+    row: WriteRow,
+    body: MarkdownRoundTripInput | FileRoundTripInput,
+    newDocument: boolean
+  ): Promise<string> {
+    const answer: MarkdownRoundTripResponse = await this.#writingNothing(
+      path,
+      row,
+      newDocument ? { ...body, new_document: true } : body
+    );
+    return answer.markdown;
+  }
+
+  async listProjectArtifacts(
+    project: string,
+    unlinked = false,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
+    return this.#read(
+      ["api", "v1", "projects", project, "artifacts"],
+      {
+        ...(unlinked ? { unlinked: "true" } : {}),
+        ...(includeDeleted ? { include_deleted: "true" } : {}),
+      },
+      read
+    );
+  }
+
+  async projectArtifact(
+    project: string,
+    input: CreateArtifactInput,
+    key?: string
+  ): Promise<DocumentAdvised<ArtifactUploadResponse>> {
+    return this.#upload(
+      ["api", "v1", "projects", project, "artifacts"],
+      input,
+      WRITE_ROWS.projectArtifact,
+      key
+    );
+  }
+
+  async getProjectArtifact(
+    project: string,
+    slug: string,
+    read: DocumentRead = {}
+  ): Promise<Artifact> {
+    return this.#read(["api", "v1", "projects", project, "artifacts", slug], undefined, read);
+  }
+
+  async agentArtifact(
+    sessionId: string,
+    input: CreateArtifactInput
+  ): Promise<Advised<ArtifactUploadResponse>> {
+    return this.#upload(
+      ["api", "v1", "agents", sessionId, "artifacts"],
+      input,
+      WRITE_ROWS.agentArtifact
+    );
+  }
+
+  async getAgentArtifact(sessionId: string, slug: string, read: AsOfRead = {}): Promise<Artifact> {
+    return this.#read(["api", "v1", "agents", sessionId, "artifacts", slug], undefined, read);
+  }
+
+  async getIssueArtifact(issue: string, slug: string, read: DocumentRead = {}): Promise<Artifact> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts", slug],
+      undefined,
+      read
+    );
+  }
+
+  async search(
+    query: string,
+    options: SearchOptions = {},
+    read: AsOfRead = {}
+  ): Promise<SearchResponse> {
+    const request = { q: query, ...options };
+    const path = everyBuildReadsSearch({ ...request, as_of: read.asOf })
+      ? ["api", "v1", "search"]
+      : ["api", "v1", "search", "results"];
+    return this.#read(path, request, read);
+  }
+
+  async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
+    return this.#writingNothing(
+      ["api", "v1", "projects", project, "related"],
+      WRITE_ROWS.related,
+      input
+    );
+  }
+
+  async deliveryRankAcross(
+    input: DeliveryRankOrderRequest
+  ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
+    return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+  }
+
+  async deliveryRank(
+    project: string,
+    input: DeliveryRankRequest
+  ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
+    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
+  }
+
+  async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
+      { referenced_by_count: "none" },
+      read
+    );
+  }
+
+  async updateIssue(
+    issue: string,
+    input: UpdateIssueInput
+  ): Promise<WithWriteRecipients<Advised<Issue>> & IssueNeedsAnswer> {
+    return this.#write(
+      "PATCH",
+      ["api", "v1", "issues", await this.#resolveIssue(issue)],
+      input.components === undefined ? WRITE_ROWS.updateIssue : WRITE_ROWS.updateIssueComponents,
+      input
+    );
+  }
+
+  async changeIssueStatus(
+    issue: string,
+    input: StatusChangeInput
+  ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    try {
+      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        statusChangeNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
+  async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    try {
+      await this.#writingNothing(path, WRITE_ROWS.dryRunStatusChange, { ...input, dry_run: true });
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        statusChangeNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
+  async claimIssue(
+    issue: string,
+    input: { readonly actor?: Actor } = {}
+  ): Promise<WithWriteRecipients<ClaimedIssue>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "claim"],
+      WRITE_ROWS.claimIssue,
+      input
+    );
+  }
+
+  async releaseIssueClaim(
+    issue: string,
+    input: { readonly actor?: Actor } = {}
+  ): Promise<WithWriteRecipients<ClaimedIssue>> {
+    return this.#json(
+      "DELETE",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "claim"],
+      input
+    );
+  }
+
+  async getIssueEvents(
+    issue: string,
+    after = 0,
+    limit = ISSUE_EVENTS_PAGE_MAX,
+    read: AsOfRead = {}
+  ): Promise<DispatchEvent[]> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "events"],
+      { after, limit },
+      read
+    );
+  }
+
+  async read(
+    issueReference: string,
+    options: IssueReadOptions = {},
+    read: AsOfRead = {}
+  ): Promise<IssueRead> {
+    const issueKey = await this.#resolveIssue(issueReference, read);
+    const issue = await this.getIssue(issueKey, read);
+    const requested = options.events;
+    const count =
+      requested === undefined
+        ? DEFAULT_ISSUE_READ_EVENTS
+        : requested === "all"
+          ? issue.last_seq
+          : Math.min(requested, issue.last_seq);
+    const events: DispatchEvent[] = [];
+    let after = Math.max(0, issue.last_seq - count);
+    while (events.length < count) {
+      const limit = Math.min(ISSUE_EVENTS_PAGE_MAX, count - events.length);
+      const page = await this.getIssueEvents(issueKey, after, limit, read);
+      events.push(...page);
+      const last = page.at(-1);
+      if (page.length < limit || last === undefined || events.length >= count) break;
+      if (last.seq <= after) {
+        throw new Error(
+          `GET /api/v1/issues/${issueKey}/events?after=${after} answered no event after seq ${after}`
+        );
+      }
+      after = last.seq;
+    }
+    return { issue, events };
+  }
+
+  async ask(
+    issue: string,
+    input: CreateAskInput
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
+      WRITE_ROWS.ask,
+      input
+    );
+  }
+
+  async openAsks(
+    sessionID: string,
+    since?: string,
+    read: AsOfRead = {}
+  ): Promise<OpenAsksResponse> {
+    return this.#read(
+      ["api", "v1", "asks", "open"],
+      { author_session: sessionID, ...(since === undefined ? {} : { since }) },
+      read
+    );
+  }
+
+  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsksResponse> {
+    return this.#read(["api", "v1", "asks", "open"], { project }, read);
+  }
+
+  async priorities(projects: readonly string[] = []): Promise<Priorities> {
+    return this.#json("GET", ["api", "v1", "priorities"], undefined, { project: projects });
+  }
+
+  async sessionAnswers(
+    sessionID: string,
+    options: {
+      readonly since?: string;
+      readonly maxChars?: number;
+      readonly commandOutcomes?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+    read: AsOfRead = {}
+  ): Promise<
+    Omit<SessionAnswersResponse, "items" | "total"> &
+      Partial<Pick<SessionAnswersResponse, "items" | "total">>
+  > {
+    return this.#read(
+      ["api", "v1", "agents", sessionID, "answers"],
+      {
+        ...(options.since === undefined ? {} : { since: options.since }),
+        ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
+        ...(options.commandOutcomes === undefined
+          ? {}
+          : { command_outcomes: options.commandOutcomes }),
+      },
+      read,
+      options.signal
+    );
+  }
+
+  async listAgents(): Promise<Agent[]> {
+    return this.#json("GET", ["api", "v1", "agents"]);
+  }
+
+  async whoami(): Promise<WhoamiResponse> {
+    return this.#json("GET", ["api", "v1", "whoami"]);
+  }
+
+  async limits(): Promise<DispatchLimits> {
+    return this.#json("GET", ["api", "v1", "limits"]);
+  }
+
+  async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
+    return this.#route("GET", path, undefined, read);
+  }
+
+  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
+    return this.#route(method, path, body);
+  }
+
+  async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
+    return this.#read(["api", "v2", "me", "inbox"], { state: "unread" }, read);
+  }
+
+  async credentialPending(): Promise<CredentialPendingResponse | null> {
+    return this.#json("GET", ["api", "v1", "credential-requests"], undefined, { approver: "me" });
+  }
+
+  async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<CreatedProject>> {
+    return this.#write("POST", ["api", "v1", "projects"], WRITE_ROWS.createProject, input);
+  }
+
+  async listProjects(): Promise<Project[]> {
+    return this.#json("GET", ["api", "v1", "projects"]);
+  }
+
+  async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
+    try {
+      return await this.#json("GET", ["api", "v1", "projects", project, "architecture-sources"]);
+    } catch (error) {
+      if (!(error instanceof DispatchNoRouteError)) throw error;
+    }
+    try {
+      const source: ArchitectureSource | null = await this.#json("GET", [
+        "api",
+        "v1",
+        "projects",
+        project,
+        "architecture-source",
+      ]);
+      return source === null ? [] : [source];
+    } catch (error) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.status === 404 &&
+        error.code === "SOURCE_NOT_FOUND"
+      ) {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  async syncArchitectureSources(
+    project: string
+  ): Promise<ArchitectureSource[] | WriteValue<ArchitectureSource[]>> {
+    try {
+      return await this.#write(
+        "POST",
+        ["api", "v1", "projects", project, "architecture-sources", "sync"],
+        WRITE_ROWS.syncArchitectureSources
+      );
+    } catch (error) {
+      if (!(error instanceof DispatchNoRouteError)) throw error;
+    }
+    const source: WithWriteRecipients<ArchitectureSource> = await this.#write(
+      "POST",
+      ["api", "v1", "projects", project, "architecture-source", "sync"],
+      WRITE_ROWS.syncArchitectureSource
+    );
+    return source.write_recipients === undefined
+      ? [source]
+      : { value: [source], write_recipients: source.write_recipients };
+  }
+
+  async syncArchitectureSource(
+    project: string,
+    repo: string
+  ): Promise<WithWriteRecipients<ArchitectureSource>> {
+    const [owner, name] = ownerAndName(repo);
+    return this.#write(
+      "POST",
+      ["api", "v1", "projects", project, "architecture-sources", owner, name, "sync"],
+      WRITE_ROWS.syncArchitectureSource
+    );
+  }
+
+  async listSpecSources(project: string): Promise<SpecSource[]> {
+    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+  }
+
+  async resolveAsk(id: string, input: ResolveAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
+    return this.#write("POST", ["api", "v1", "asks", id, "resolve"], WRITE_ROWS.resolveAsk, input);
+  }
+
+  async answerAsk(id: string, input: AnswerAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
+    return this.#write("POST", ["api", "v1", "asks", id, "answer"], WRITE_ROWS.answerAsk, input);
+  }
+
+  async requestApproval(
+    artifactID: string,
+    input: { actor: Actor; summary: string; include_verification?: boolean }
+  ): Promise<WithWriteRecipients<ApprovalRequestResponse> & { recorded: boolean }> {
+    const answer = await this.#writeAnswer<ApprovalRequestResponse>(
+      "POST",
+      ["api", "v1", "artifacts", artifactID, "approval-requests"],
+      WRITE_ROWS.requestApproval,
+      input
+    );
+    return { ...answer.payload, recorded: answer.status === 201 };
+  }
+
+  async planApprove(
+    artifactID: string,
+    input: { actor: Actor; version: number }
+  ): Promise<WithWriteRecipients<ArtifactReview>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", artifactID, "plan-reviews"],
+      WRITE_ROWS.planApprove,
+      input
+    );
+  }
+
+  async reviewArtifact(
+    artifactID: string,
+    version: number,
+    input: {
+      readonly actor?: Actor;
+      readonly state: "approved" | "changes_requested";
+      readonly reason?: string;
+    }
+  ): Promise<WithWriteRecipients<ArtifactReview>> {
+    const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
+    const body = { actor: input.actor, state: input.state, reason: input.reason };
+    try {
+      const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
+      const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
+      return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
+    } catch (error) {
+      throw scrubError(
+        this.#refusalOfNoRoute(error, path, (route) =>
+          reviewNoRouteRefusal(this.#baseUrl, route, version)
+        )
+      );
+    }
+  }
+
+  #throughProxy(route: ApproveRoute, url: string): ProxyTransport {
+    const target = new URL(url);
+    if (
+      target.protocol !== "https:" ||
+      target.port !== "" ||
+      !route.hosts.includes(target.hostname)
+    ) {
+      throw new LoggableError(
+        `a person's review goes through Cipher's proxy, which reaches https://${route.hosts.join(" and https://")} alone, and the Dispatch URL is ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, so no review was sent`
+      );
+    }
+    const proxy = new URL(route.proxyUrl);
+    proxy.username = "agent";
+    proxy.password = route.proxyPassword;
+    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    holdSecret(proxyBasic, Date.now());
+    this.#sent.note({ Authorization: route.proxyPassword });
+    this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
+      secret: () => route.placeholder,
+    };
+    return { credential, init: { proxy: proxy.toString(), tls: { ca: route.caCertificate } } };
+  }
+
+  async recordResult(
+    issue: string,
+    input: RecordCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "results"],
+      WRITE_ROWS.recordResult,
+      input
+    );
+  }
+
+  async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
+    try {
+      return await this.#writingNothing<CheckResultDryRun>(path, WRITE_ROWS.dryRunResult, input);
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        resultDryRunNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
+  async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
+      at === undefined ? undefined : { at },
+      read
+    );
+  }
+
+  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
+    return this.#write("POST", ["api", "v1", "deploys"], WRITE_ROWS.recordDeploy, input);
+  }
+
+  async deploys(repo: string): Promise<DeploysResponse> {
+    return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
+  }
+
+  async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
+    return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
+    return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
+  }
+
+  async retractResult(
+    resultID: string,
+    input: CheckResultRetractionInput
+  ): Promise<WithWriteRecipients<CheckResultRetraction>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "results", resultID, "retract"],
+      WRITE_ROWS.retractResult,
+      input
+    );
+  }
+
+  async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
+    return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
+  }
+
+  async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      WRITE_ROWS.comment,
+      input
+    );
+  }
+
+  async listIssueAsks(
+    issue: string,
+    state?: "all" | "open" | "answered",
+    read: AsOfRead = {}
+  ): Promise<AskWithTrees[]> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "asks"],
+      state === undefined ? undefined : { state },
+      read
+    );
+  }
+
+  async getArtifactAsks(
+    id: string,
+    state?: "all" | "open" | "answered",
+    read: AsOfRead = {}
+  ): Promise<AskWithTrees[]> {
+    return this.#read(
+      ["api", "v1", "artifacts", id, "asks"],
+      state === undefined ? undefined : { state },
+      read
+    );
+  }
+
+  async artifactAsk(
+    id: string,
+    input: CreateAskInput
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "asks"],
+      WRITE_ROWS.artifactAsk,
+      input
+    );
+  }
+
+  async suggest(
+    issue: string,
+    input: Omit<CreateCommentInput, "body" | "suggestion"> & {
+      readonly body?: string;
+      readonly replace_with: string;
+    }
+  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+    const { replace_with, ...comment } = input;
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      WRITE_ROWS.suggest,
+      {
+        ...comment,
+        suggestion: { replace_with },
+      }
+    );
+  }
+
+  async getArtifactComments(id: string, read: AsOfRead = {}): Promise<Comment[]> {
+    return this.#read(["api", "v1", "artifacts", id, "comments"], undefined, read);
+  }
+
+  async artifactComment(
+    id: string,
+    input: CreateCommentInput
+  ): Promise<Advised<CommentWriteResponse>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "comments"],
+      WRITE_ROWS.artifactComment,
+      input
+    );
+  }
+
+  async artifactSuggest(
+    id: string,
+    input: Omit<CreateCommentInput, "body" | "suggestion"> & {
+      readonly body?: string;
+      readonly replace_with: string;
+    }
+  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+    const { replace_with, ...comment } = input;
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "comments"],
+      WRITE_ROWS.artifactSuggest,
+      {
+        ...comment,
+        suggestion: { replace_with },
+      }
+    );
+  }
+
+  async message(
+    issue: string,
+    input: CreateMessageInput
+  ): Promise<WithWriteRecipients<Advised<Message>>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "messages"],
+      WRITE_ROWS.message,
+      input
+    );
+  }
+
+  async agentMessage(
+    sessionId: string,
+    input: CreateAgentMessageInput
+  ): Promise<WithWriteRecipients<Message>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "agents", sessionId, "messages"],
+      WRITE_ROWS.agentMessage,
+      input
+    );
+  }
+
+  async messageReply(
+    id: string,
+    input: MessageReplyInput,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<WithWriteRecipients<MessageReplyResult>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "reply"],
+      WRITE_ROWS.messageReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
+    );
+  }
+
+  async deliveryReply(
+    resource: "message" | "comment",
+    id: string,
+    input: Readonly<Record<string, unknown>>,
+    options: { readonly followUp?: boolean } = {}
+  ): Promise<void> {
+    const collection = resource === "message" ? "messages" : "comments";
+    await this.#write(
+      "POST",
+      ["api", "v1", collection, id, "reply"],
+      WRITE_ROWS.deliveryReply,
+      input,
+      { query: options.followUp === true ? { follow_up: "true" } : undefined }
+    );
+  }
+
+  async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages", id],
+      undefined,
+      read
+    );
+  }
+
+  async getMessageThread(id: string, session?: string, read: AsOfRead = {}): Promise<MessageRead> {
+    return this.#read(
+      ["api", "v1", "messages", id],
+      session === undefined ? undefined : { session },
+      read
+    );
+  }
+
+  async editMessage(
+    id: string,
+    input: { readonly body: string; readonly actor: Actor }
+  ): Promise<WithWriteRecipients<Message>> {
+    return this.#write("PATCH", ["api", "v1", "messages", id], WRITE_ROWS.editMessage, input);
+  }
+
+  async deleteMessage(id: string, actor: Actor): Promise<WithWriteRecipients<Message>> {
+    return this.#json("DELETE", ["api", "v1", "messages", id], { actor });
+  }
+
+  async messageHistory(
+    id: string,
+    session?: string,
+    read: AsOfRead = {}
+  ): Promise<PostHistoryRead> {
+    return this.#read(
+      ["api", "v1", "messages", id, "history"],
+      session === undefined ? undefined : { session },
+      read
+    );
+  }
+
+  async issueMessages(issue: string, read: AsOfRead = {}): Promise<MessageRead[]> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages"],
+      undefined,
+      read
+    );
+  }
+
+  async acceptMessageDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    beforeFirstSend?: () => void,
+    timing?: {
+      readonly envoy_stored_at: string;
+      readonly plugin_receipt_to_accept_ms: number;
+    }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
+      WRITE_ROWS.acceptMessageDelivery,
+      timing === undefined ? input : { ...input, ...timing },
+      { beforeFirstSend }
+    );
+  }
+
+  async artifact(
+    issue: string,
+    input: CreateArtifactInput
+  ): Promise<
+    Advised<ArtifactUploadResponse> & {
+      readonly artifact: Artifact & { readonly issue_key: string };
+    }
+  > {
+    return this.#upload(
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "artifacts"],
+      input,
+      WRITE_ROWS.artifact
+    );
+  }
+
+  async getArtifact(id: string, read: DocumentRead = {}): Promise<Artifact> {
+    return this.#read(["api", "v1", "artifacts", id], undefined, read);
+  }
+
+  async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "artifacts", id],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "restores"],
+      WRITE_ROWS.restoreArtifact,
+      { actor }
+    );
+  }
+
+  async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
+  async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
+  async docRead(
+    id: string,
+    version?: number,
+    read?: AsOfRead
+  ): Promise<ArtifactText | ArtifactVersionText>;
+  async docRead(
+    id: string,
+    version?: number,
+    read: AsOfRead = {}
+  ): Promise<ArtifactText | ArtifactVersionText> {
+    return version === undefined
+      ? this.#liveText(id, undefined, read)
+      : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+  }
+
+  async specForm(id: string, version?: number): Promise<SpecFormRead> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "artifacts", id, "spec-form"],
+      undefined,
+      version === undefined ? undefined : { version }
+    );
+  }
+
+  async docReadWithBlocks(id: string, read: AsOfRead = {}): Promise<ArtifactText> {
+    return this.#liveText(id, { blocks: true }, read);
+  }
+
+  async #liveText(id: string, query: object | undefined, read: AsOfRead): Promise<ArtifactText> {
+    const path = ["api", "v1", "artifacts", id, "text"];
+    const headers = { [DISPATCH_ASKS_HEADER]: "1" };
+    return this.#read<ArtifactText>(path, query, read, undefined, headers);
+  }
+
+  async fileVersion(
+    id: string,
+    version: number,
+    read: AsOfRead = {}
+  ): Promise<ArtifactFileVersion> {
+    const { method, writes } = UNKEYED_REQUESTS.GET;
+    const url = this.#url(
+      ["api", "v1", "artifacts", id, "versions", String(version)],
+      undefined,
+      read.asOf
+    );
+    return this.#noRoute(async () => {
+      const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
+      return this.#answerAtCut(url, response, read, async () => {
+        if (!response.ok) return this.#response<never>(method, url, response, writes);
+        return {
+          mime: response.headers.get("Content-Type") ?? "application/octet-stream",
+          bytes: new Uint8Array(await response.arrayBuffer()),
+        };
+      });
+    });
+  }
+
+  async artifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "blocks"]);
+  }
+
+  async issueArtifactBlocks(
+    issue: string,
+    slug: string,
+    read: AsOfRead = {}
+  ): Promise<ArtifactBlock[]> {
+    return this.#read(["api", "v1", "issues", issue, "artifacts", slug, "blocks"], undefined, read);
+  }
+
+  async projectArtifactBlocks(
+    project: string,
+    slug: string,
+    read: AsOfRead = {}
+  ): Promise<ArtifactBlock[]> {
+    return this.#read(
+      ["api", "v1", "projects", project, "artifacts", slug, "blocks"],
+      undefined,
+      read
+    );
+  }
+
+  async issueCoverage(key: string): Promise<IssueCoverage> {
+    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+  }
+
+  async commentBlocks(id: string): Promise<ItemBlocks> {
+    return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
+  }
+
+  async messageBlocks(id: string, session?: string): Promise<ItemBlocks> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "messages", id, "blocks"],
+      undefined,
+      session === undefined ? undefined : { session }
+    );
+  }
+
+  async docEdit(
+    id: string,
+    input: EditArtifactInput,
+    key?: string
+  ): Promise<Advised<EditArtifactResponse>> {
+    return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
+      key,
+    });
+  }
+
+  async nameArtifactVersion(id: string, input: CreateVersionInput): Promise<Version> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "versions"],
+      WRITE_ROWS.nameArtifactVersion,
+      input
+    );
+  }
+
+  async renameArtifact(
+    id: string,
+    input: { readonly name: string; readonly actor: Actor }
+  ): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write("PATCH", ["api", "v1", "artifacts", id], WRITE_ROWS.renameArtifact, input);
+  }
+
+  async getArtifactEvents(
+    id: string,
+    after = 0,
+    limit = 200,
+    read: AsOfRead = {}
+  ): Promise<DispatchEvent[]> {
+    return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
+  }
+
+  async getArtifactReferences(id: string): Promise<ArtifactReferences> {
+    return this.#json("GET", ["api", "v1", "artifacts", id, "references"]);
+  }
+
+  async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
+    return this.#read(["api", "v1", "asks", id], undefined, read);
+  }
+
+  async followAsk(
+    id: string,
+    sessionId: string,
+    actor: Actor
+  ): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "PUT",
+      ["api", "v1", "asks", id, "followers", sessionId],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  async unfollowAsk(
+    id: string,
+    sessionId: string,
+    actor: Actor
+  ): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "asks", id, "followers", sessionId],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  async followCommentThread(
+    id: string,
+    sessionId: string,
+    actor: Actor
+  ): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "PUT",
+      ["api", "v1", "comments", id, "followers", sessionId],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  async unfollowCommentThread(
+    id: string,
+    sessionId: string,
+    actor: Actor
+  ): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "comments", id, "followers", sessionId],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
+    return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
+  }
+
+  async getComment(
+    id: string,
+    read: AsOfRead = {},
+    delivery?: { readonly session: string; readonly target: string; readonly attempt: number }
+  ): Promise<CommentRead> {
+    return this.#read(
+      ["api", "v1", "comments", id],
+      delivery === undefined
+        ? undefined
+        : {
+            delivery_session: delivery.session,
+            delivery_target: delivery.target,
+            delivery_attempt: delivery.attempt,
+          },
+      read
+    );
+  }
+
+  async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "resolve"],
+      WRITE_ROWS.resolveComment,
+      {
+        actor,
+      }
+    );
+  }
+
+  async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#write("POST", ["api", "v1", "comments", id, "reopen"], WRITE_ROWS.reopenComment, {
+      actor,
+    });
+  }
+
+  async acceptSuggestion(
+    id: string,
+    actor: Actor
+  ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "accept"],
+      WRITE_ROWS.acceptSuggestion,
+      { actor }
+    );
+  }
+
+  async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "comments", id, "reject"],
+      WRITE_ROWS.rejectSuggestion,
+      { actor }
+    );
+  }
+
+  async editComment(
+    id: string,
+    input: { readonly body: string; readonly actor: Actor }
+  ): Promise<WithWriteRecipients<Comment>> {
+    return this.#write("PATCH", ["api", "v1", "comments", id], WRITE_ROWS.editComment, input);
+  }
+
+  async deleteComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
+    return this.#json("DELETE", ["api", "v1", "comments", id], { actor });
+  }
+
+  async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {
+    return this.#read(["api", "v1", "comments", id, "history"], undefined, read);
+  }
+
+  async getComments(issue: string, read: AsOfRead = {}): Promise<Comment[]> {
+    return this.#read(
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "comments"],
+      undefined,
+      read
+    );
+  }
+
+  async writeHandoff(
+    issue: string,
+    phase: string,
+    input: { readonly actor: Actor; readonly body: string }
+  ): Promise<WithWriteRecipients<HandoffSummary>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs", phase],
+      WRITE_ROWS.writeHandoff,
+      input
+    );
+  }
+
+  async listHandoffs(issue: string): Promise<HandoffSummary[]> {
+    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs"]);
+  }
+
+  async latestHandoff(issue: string, phase: string): Promise<Handoff> {
+    return this.#json("GET", [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "handoffs",
+      phase,
+      "latest",
+    ]);
+  }
+
+  async handoff(id: string): Promise<Handoff> {
+    return this.#json("GET", ["api", "v1", "handoffs", id]);
+  }
+
+  async invokeLens(
+    issue: string,
+    input: LensInvocationInput
+  ): Promise<WithWriteRecipients<LensInvoked>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "lenses"],
+      WRITE_ROWS.invokeLens,
+      input
+    );
+  }
+
+  async addLensFinding(
+    issue: string,
+    lens: string,
+    input: LensFindingInput
+  ): Promise<WithWriteRecipients<LensFinding>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
+      WRITE_ROWS.addLensFinding,
+      input
+    );
+  }
+
+  async writeRisk(issue: string, input: RiskInput): Promise<WithWriteRecipients<RiskWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
+      WRITE_ROWS.writeRisk,
+      input
+    );
+  }
+
+  async writeConstraint(
+    issue: string,
+    input: ConstraintInput
+  ): Promise<WithWriteRecipients<ConstraintRead>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
+      WRITE_ROWS.writeConstraint,
+      input
+    );
+  }
+
+  async issueConstraints(issue: string): Promise<IssueConstraints> {
+    return this.#json("GET", [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "constraints",
+    ]);
+  }
+
+  async writePointer(
+    issue: string,
+    node: string,
+    input: PointerInput
+  ): Promise<WithWriteRecipients<PointerWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
+      WRITE_ROWS.writePointer,
+      input
+    );
+  }
+
+  async lenses(on: string): Promise<NodeLenses> {
+    return this.#json("GET", ["api", "v1", "lenses"], undefined, { on });
+  }
+
+  async writeNodeState(
+    issue: string,
+    node: string,
+    input: NodeStateInput
+  ): Promise<WithWriteRecipients<NodeStateWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
+      WRITE_ROWS.writeNodeState,
+      input
+    );
+  }
+
+  async settleNode(
+    issue: string,
+    node: string,
+    input: ActorInput
+  ): Promise<WithWriteRecipients<NodeStateWritten>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
+      WRITE_ROWS.settleNode,
+      input
+    );
+  }
+
+  async issueProposed(issue: string): Promise<IssueProposed> {
+    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
+  }
+
+  async convertPremortem(
+    issue: string,
+    slug: string,
+    input: PremortemConvertInput
+  ): Promise<WithWriteRecipients<PremortemReport>> {
+    return this.#write(
+      "POST",
+      [
+        "api",
+        "v1",
+        "issues",
+        await this.#resolveIssue(issue),
+        "artifacts",
+        slug,
+        "premortem-convert",
+      ],
+      WRITE_ROWS.convertPremortem,
+      input
+    );
+  }
+
+  async listSteps(issue: string): Promise<IssueSteps> {
+    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  }
+
+  async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
+    return this.#json("GET", [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "subscribers",
+    ]);
+  }
+
+  async listProjectPlans(
+    project: string,
+    query: {
+      readonly since?: string | undefined;
+      readonly until?: string | undefined;
+      readonly planned_or_rated?: boolean | undefined;
+      readonly limit?: number | undefined;
+    } = {}
+  ): Promise<ProjectPlans> {
+    return this.#json("GET", ["api", "v1", "projects", project, "plans"], undefined, query);
+  }
+
+  async getIssueReferences(issue: string): Promise<IssueReferencesAnswer> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
+      undefined,
+      { versions: "latest" }
+    );
+  }
+
+  async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
+    return this.#json("GET", ["api", "v1", "references"], undefined, {
+      ...("to" in query ? { to: query.to } : { from: query.from }),
+      ...(query.kind === undefined || query.kind.length === 0
+        ? {}
+        : { kind: query.kind.join(",") }),
+      ...(query.since === undefined ? {} : { since: query.since }),
+    });
+  }
+
+  #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
+    const stores = rowStores(write.row);
+    if (!answer.response.ok) {
+      if (!stores && answer.echoed && answer.code === IDEMPOTENCY_KEY_COMMITTED)
+        throw this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
+      return this.#payloadOf<T>(method, url, answer, stores);
+    }
+    if (NULL_BODY_STATUSES.has(answer.response.status) && !stores)
+      return this.#payloadOf<T>(method, url, answer, stores);
+    const value = answer.json?.value;
+    const replayed = answer.response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1";
+    if (answerNotKept(answer.response.status, replayed, value)) {
+      throw this.#missingWriteAnswer(
+        method,
+        url,
+        answer.response,
+        write,
+        answer.text,
+        undefined,
+        IDEMPOTENCY_ANSWER_NOT_KEPT
+      );
+    }
+    const parsed = write.row.safeParse(value);
+    if (!parsed.success)
+      throw this.#missingWriteAnswer(
+        method,
+        url,
+        answer.response,
+        write,
+        answer.text,
+        parsed.error
+      );
+    return value as T;
+  }
+
+  #missingWriteAnswer(
+    method: string,
+    url: string,
+    response: Response,
+    write: WriteCall,
+    text: string,
+    cause?: unknown,
+    code: DispatchLandedCode = DISPATCH_ANSWER_LOST
+  ): Error {
+    const shown = requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING);
+    if (!rowStores(write.row))
+      return code === IDEMPOTENCY_ANSWER_NOT_KEPT && keyEchoed(response, write.key)
+        ? new DispatchAnswerNotKeptError(response.status, method, shown)
+        : new DispatchAnswerMissingError(response.status, method, shown, { cause });
+    if (keyEchoed(response, write.key))
+      return new DispatchWriteLandedError(code, response.status, method, shown, { cause });
+    const names =
+      keyNamedBack(response) === "" ? "naming no key back" : "naming another request's key back";
+    return new DispatchWriteUnsettledError(
+      this.#gatewayError(method, url, response, text, "the write's answer", true, {
+        advice: "the write may have reached Dispatch behind what answered it",
+        also: `${names}, `,
+      }),
+      write.progress.sent,
+      write.key
+    );
+  }
+
+  async #writeAnswer<T>(
+    method: WriteMethod,
+    path: readonly string[],
+    row: WriteRow,
+    body?: unknown,
+    options: WriteOptions = {}
+  ): Promise<{ readonly status: number; readonly payload: T }> {
+    const url = this.#url(path, options.query);
+    const write = this.#writeCall(method, url, row, options.key);
+    const answer = await this.#sendWrite(
+      method,
+      url,
+      body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" },
+      "application/json",
+      undefined,
+      write,
+      options.via,
+      options.beforeFirstSend
+    );
+    return {
+      status: answer.response.status,
+      payload: this.#writePayload<T>(method, url, answer, write),
+    };
+  }
+
+  async #write<T>(
+    method: WriteMethod,
+    path: readonly string[],
+    row: WriteRow,
+    body?: unknown,
+    options: WriteOptions = {}
+  ): Promise<T> {
+    return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
+  }
+
+  async specCheckResults(
+    project: string,
+    commit: string,
+    check?: string
+  ): Promise<SpecCheckResults> {
+    return this.#json("GET", ["api", "v1", "projects", project, "results"], undefined, {
+      commit,
+      check,
+    });
+  }
+
+  async recordSpecCheckResult(
+    project: string,
+    input: SpecCheckResultInput
+  ): Promise<WithWriteRecipients<SpecCheckResult>> {
+    const { commit, check, verdict, observed } = input;
+    const body = { commit, check, verdict, observed };
+    return this.#write(
+      "POST",
+      ["api", "v1", "projects", project, "results"],
+      WRITE_ROWS.recordSpecCheckResult,
+      body
+    );
+  }
+
+  async #resolveIssue(issueReference: string, read: AsOfRead = {}): Promise<string> {
+    if (!issueReference.includes("#")) return issueReference;
+    const key = `${read.asOf ?? ""}\n${issueReference}`;
+    let resolved = this.#resolvedIssues.get(key);
+    if (!resolved) {
+      resolved = this.#read<{ key: string }>(
+        ["api", "v1", "issues", "resolve"],
+        { ref: issueReference },
+        read
+      ).then((resolution) => resolution.key);
+      this.#resolvedIssues.set(key, resolved);
+    }
+    try {
+      return await resolved;
+    } catch (error) {
+      this.#resolvedIssues.delete(key);
+      throw error;
+    }
+  }
+  async #json<T>(
+    request: JsonRequest,
+    path: readonly string[],
+    body?: unknown,
+    query?: object,
+    signal?: AbortSignal,
+    read: DocumentRead = {},
+    headers?: Readonly<Record<string, string>>
+  ): Promise<T> {
+    const { method, writes } = UNKEYED_REQUESTS[request];
+    const url = this.#url(path, query, read.asOf);
+    const encoded: EncodedBody | undefined =
+      body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    return this.#noRoute(async () => {
+      const { answer: response } = await this.#send(
+        method,
+        url,
+        writes,
+        encoded,
+        undefined,
+        signal,
+        headers
+      );
+      return this.#answerAtCut(url, response, read, () =>
+        this.#response<T>(method, url, response, writes)
+      );
+    }, signal);
+  }
+
+  async #read<T>(
+    path: readonly string[],
+    query: object | undefined,
+    read: DocumentRead,
+    signal?: AbortSignal,
+    headers?: Readonly<Record<string, string>>
+  ): Promise<T> {
+    return await this.#json<T>("GET", path, undefined, query, signal, read, headers);
+  }
+
+  async #answerAtCut<T>(
+    url: string,
+    response: Response,
+    read: DocumentRead,
+    payload: () => Promise<T>
+  ): Promise<T> {
+    const answer = await payload().catch((error: unknown) => {
+      throw this.#refusedAtCut(error, url, response, read.asOf);
+    });
+    this.#answeredAtCut(url, response, read);
+    if (
+      response.headers.get(DISPATCH_DOCUMENT_RETIRED_HEADER)?.trim() ===
+      DISPATCH_DOCUMENT_RETIRED_VALUE
+    ) {
+      read.retired?.();
+    }
+    return answer;
+  }
+
+  #refusedAtCut(
+    error: unknown,
+    url: string,
+    response: Response,
+    asOf: string | undefined
+  ): unknown {
+    if (asOf === undefined || !(error instanceof DispatchServiceError) || !error.fromDispatch) {
+      return error;
+    }
+    const words = asOfRefusalWords(
+      error,
+      `GET ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
+      asOf,
+      response.headers.get(DISPATCH_AS_OF_FILLED_THROUGH_HEADER)
+    );
+    return words === undefined ? error : new DispatchServiceError(error.code, error.status, words);
+  }
+
+  #answeredAtCut(url: string, response: Response, read: AsOfRead): void {
+    const cut = response.headers.get(DISPATCH_AS_OF_HEADER);
+    if (cut === null) {
+      if (read.asOf === undefined) return;
+      throw new AsOfNotAnswered(
+        `GET ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
+        read.asOf
+      );
+    }
+    read.answeredAt?.(cut);
+    const absent = parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER));
+    if (absent.length > 0) read.absent?.(absent);
+  }
+
+  async #noRoute<T>(attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!this.#retryNoRoute) return await attempt();
+    return await retryNoRoute(attempt, isNoRoute, {
+      exhausted: () => new DispatchNoRouteError(),
+      signal: signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]),
+      sleep: this.#sleep,
+    });
+  }
+
+  #refusalOfNoRoute(
+    error: unknown,
+    path: readonly string[],
+    refuse: (route: string) => DispatchServiceError
+  ): unknown {
+    if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
+    return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
+  }
+
+  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+    return {
+      key: key ?? crypto.randomUUID(),
+      request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
+      row,
+      progress: { sent: 0, running: false, toldRunning: false },
+    };
+  }
+
+  async #upload<T>(
+    path: readonly string[],
+    input: CreateArtifactInput,
+    row: WriteRow,
+    key?: string
+  ): Promise<T> {
+    if (input.file === undefined) {
+      return this.#write("POST", path, row, input, { key });
+    }
+    const form = new FormData();
+    form.set("name", input.name);
+    if (input.summary !== undefined) form.set("summary", input.summary);
+    if (input.precondition !== undefined)
+      form.set("precondition", JSON.stringify(input.precondition));
+    if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
+    form.set("file", input.file, input.name);
+    return this.#form(path, form, row, key);
+  }
+
+  async #form<T>(
+    path: readonly string[],
+    form: FormData,
+    row: WriteRow,
+    key: string | undefined
+  ): Promise<T> {
+    const url = this.#url(path);
+    const encoded = new Response(form);
+    const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
+    const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
+    const write = this.#writeCall("POST", url, row, key);
+    const answer = await this.#sendWrite("POST", url, body, "application/json", undefined, write);
+    return this.#writePayload<T>("POST", url, answer, write);
+  }
+
+  async #writingNothing<T>(path: readonly string[], row: WriteRow, body: unknown): Promise<T> {
+    for (let keys = 1; ; keys++) {
+      try {
+        return await this.#write<T>("POST", path, row, body);
+      } catch (error) {
+        if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
+      }
+    }
+  }
+
+  async #route(
+    method: "GET" | DispatchApiMethod,
+    path: string,
+    body?: string,
+    read: CutlessRead = {}
+  ): Promise<RouteAnswer> {
+    const { writes } = UNKEYED_REQUESTS[method];
+    const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
+    const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
+    const {
+      answer: response,
+      presented,
+      earlierPresentations,
+    } = await this.#send(
+      method,
+      url,
+      writes,
+      encoded,
+      undefined,
+      undefined,
+      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
+    );
+    if (!response.ok) {
+      return {
+        status: response.status,
+        payload: await this.#response(method, url, response, writes),
+      };
+    }
+    const answer = await this.#routeAnswer(
+      method,
+      url,
+      response,
+      presented,
+      earlierPresentations,
+      writes
+    );
+    this.#answeredAtCut(url, response, read);
+    return answer;
+  }
+
+  async #routeAnswer(
+    method: "GET" | DispatchApiMethod,
+    url: string,
+    response: Response,
+    presented: Readonly<Record<string, string>>,
+    earlierPresentations: readonly Readonly<Record<string, string>>[],
+    writes: boolean
+  ): Promise<RouteAnswer> {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const credentials = new Set(this.#sent.with(this.token));
+    for (const headers of [presented, ...earlierPresentations]) {
+      for (const [name, value] of Object.entries(headers)) {
+        const header = name.toLowerCase();
+        if (header !== "authorization" && header !== "dpop") continue;
+        const credential = value.trim();
+        if (credential !== "") credentials.add(credential);
+      }
+    }
+    const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (const credential of credentials) {
+      if (raw.includes(credential)) throw new DispatchCredentialEchoError(response.status);
+    }
+    if (!isAttachment(response.headers) && isJson(response)) {
+      const text = new TextDecoder().decode(bytes);
+      const json = parsedJson(response, text);
+      if (json !== undefined) {
+        if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
+          throw new DispatchCredentialEchoError(response.status);
+        }
+        return {
+          status: response.status,
+          payload: this.#payloadOf(method, url, { response, text, json }, writes),
+        };
+      }
+    }
+    return {
+      status: response.status,
+      body: bytes,
+      type: response.headers.get("Content-Type") ?? undefined,
+    };
+  }
+
+  async #send(
+    method: string,
+    url: string,
+    writes: boolean,
+    body?: EncodedBody,
+    accept = "application/json",
+    signal?: AbortSignal,
+    headers?: Readonly<Record<string, string>>
+  ): Promise<SentRequest> {
+    const earlierPresentations: Readonly<Record<string, string>>[] = [];
+    let toldStale = false;
+    let current: SentRequest;
+    for (let attempt = 1; ; attempt++) {
+      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
+        toldStale = true;
+        this.#credential.stale(undefined, sent.presented);
+        earlierPresentations.push(sent.presented);
+        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      }
+      const { answer } = sent;
+      const refusal = await refusalToWaitOut(method, answer);
+      if (refusal === undefined) {
+        current = { ...sent, earlierPresentations };
+        break;
+      }
+      const asked = retryAfterMs(answer.headers);
+      const waitMs = asked || WAIT_OUT_DEFAULT_MS;
+      const seconds = Math.ceil(waitMs / 1_000);
+      const wait = waitMs + Math.random() * WAIT_OUT_JITTER_MS;
+      const refused =
+        `${refusal.error}; Dispatch refused ${attempt === 1 ? "1 attempt" : `${attempt} attempts`} ` +
+        `with ${answer.status} ${refusal.code}`;
+      if (attempt > WAIT_OUT_RETRIES) {
+        throw refusalError(
+          answer,
+          refusal,
+          asked > 0
+            ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
+                "(Retry-After) and try again"
+            : `${refused}, waiting between them, and the last asked for no wait the client ` +
+                `could use, so wait ${seconds} s and try again`
+        );
+      }
+      const pastDeadline =
+        asked > 0
+          ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
+            `client's deadline, so wait ${seconds} s and try again`
+          : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could ` +
+            `use, would pass the client's deadline, so wait ${seconds} s and try again`;
+      if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
+        throw refusalError(answer, refusal, pastDeadline);
+      }
+      try {
+        await (this.writeRetry.pause ?? pauseFor)(
+          wait,
+          signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
+        );
+      } catch (error) {
+        if (signal?.aborted !== true && stoppedEvent(this.#signal, false, error) === "deadline") {
+          throw refusalError(answer, refusal, pastDeadline);
+        }
+        throw error;
+      }
+      earlierPresentations.push(sent.presented);
+    }
+    if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
+    const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
+      (error: unknown) => error
+    );
+    if (
+      refusal instanceof DispatchServiceError &&
+      refusal.fromDispatch &&
+      !isStoredKeyAnswer(refusal.status, refusal.code) &&
+      !tokenNotChecked(refusal)
+    ) {
+      throw new DispatchWriteUnsettledError(refusal, 1, undefined);
+    }
+    throw refusal;
+  }
+
+  async #sendOnce(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    accept: string,
+    signal: AbortSignal | undefined,
+    headers: Readonly<Record<string, string>> | undefined,
+    writes: boolean
+  ): Promise<Pick<SentRequest, "answer" | "presented">> {
+    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    const presented = await this.#credential.headers(
+      method,
+      url,
+      undefined,
+      this.#credentialSignal(limit)
+    );
+    this.#sent.note(presented);
+    const requested = {
+      Accept: accept,
+      ...(body === undefined ? {} : { "Content-Type": body.type }),
+      ...headers,
+    };
+    const request = (): string =>
+      `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
+    let answer: Response;
+    try {
+      answer = await this.#fetch(url, {
+        method,
+        headers: requestHeaders(requested, presented, this.#userAgent),
+        signal: limit,
+        ...(body === undefined ? {} : { body: body.content }),
+      });
+    } catch (error) {
+      if (!writes) throw error;
+      const stop = stoppedEvent(limit, true, error);
+      if (
+        stop === "cancelled-in-flight" ||
+        (error instanceof DispatchUnreachableError && error.reachedNothing) ||
+        error instanceof AirlockTunnelRefusedError
+      ) {
+        throw error;
+      }
+      const last = error instanceof Error ? error : new Error(String(error));
+      throw new DispatchWriteUnsettledError(
+        last,
+        1,
+        undefined,
+        unansweredClause(stop ?? "reset", request(), last)
+      );
+    }
+    const { status, statusText, headers: answerHeaders } = answer;
+    if (!writes || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {
+      return { answer, presented };
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await answer.arrayBuffer();
+    } catch (error) {
+      const { event, failure } = bodyInterruption(limit, error, request(), status);
+      if (event === "cancelled-in-flight") throw error;
+      const last = failure instanceof Error ? failure : new Error(String(failure));
+      throw new DispatchWriteUnsettledError(
+        last,
+        1,
+        undefined,
+        unansweredClause(event, request(), last)
+      );
+    }
+    return {
+      answer: new Response(bytes, { status, statusText, headers: answerHeaders }),
+      presented,
+    };
+  }
+
+  async #sendWrite(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    accept: string,
+    signal: AbortSignal | undefined,
+    write: WriteCall,
+    via?: ProxyTransport,
+    beforeFirstSend?: () => void
+  ): Promise<WriteAnswer> {
+    let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    const { key, progress } = write;
+    const stores = rowStores(write.row);
+    const credential = via?.credential ?? this.#credential;
+    const headers: Record<string, string> = {
+      Accept: accept,
+      [IDEMPOTENCY_KEY_HEADER]: key,
+      ...(write.row === WRITE_ROWS.syncArchitectureSources
+        ? { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+        : {}),
+    };
+    if (body !== undefined) headers["Content-Type"] = body.type;
+    const {
+      pausesMs,
+      withinMs,
+      silenceMs,
+      inFlightPauseMs,
+      inFlightWithinMs,
+      runPauseMs,
+      runWithinMs,
+    } = this.writeRetry;
+    const pause = this.writeRetry.pause ?? pauseFor;
+    const bodyBytes =
+      body === undefined
+        ? 0
+        : typeof body.content === "string"
+          ? Buffer.byteLength(body.content)
+          : body.content.byteLength;
+    const upload = bodyBytes >= STREAMED_BODY_MIN;
+    const lastAsk = this.#madeAt + inFlightWithinMs;
+    const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
+    let state: WriteState = "nothing-sent";
+    let deadTokenTold = false;
+    let started = this.#now();
+    let paced = 1;
+    let mayStartRunAt: number | undefined;
+    let runUntil: number | undefined;
+    let toldRunWait = false;
+    let inFlight = false;
+    let credentialFailure: unknown;
+    let login: string | undefined;
+    const attempt = async (): Promise<WriteAttempt> => {
+      let presented: Readonly<Record<string, string>> | undefined;
+      try {
+        limit.throwIfAborted();
+        presented = await credential.headers(method, url, undefined, this.#credentialSignal(limit));
+        this.#sent.note(presented);
+        limit.throwIfAborted();
+      } catch (error) {
+        return {
+          event: stoppedEvent(limit, false, error) ?? credentialEvent(error),
+          failure: error,
+          ...(presented === undefined ? {} : { presented }),
+          ...(error === limit.reason ? {} : { credentialFailure: error }),
+        };
+      }
+      const identity = credential.identity?.(presented);
+      if (state === "may-have-landed" && identity !== login) {
+        return {
+          event: "no-credential-final",
+          failure: new Error(
+            `${write.request} would present as another identity than the attempt before it (a sign-out, a sign-in or a session switch came between them), which Dispatch may key apart from the write, so it is not sent again`
+          ),
+          presented,
+        };
+      }
+      if (progress.sent === 0) beforeFirstSend?.();
+      const sent = { as: identity, with: presented, at: this.#now() };
+      progress.sent += 1;
+      let response: Response;
+      try {
+        response = await this.#attempt(
+          url,
+          method,
+          requestHeaders(headers, presented, this.#userAgent),
+          body,
+          silenceMs,
+          limit,
+          via?.init
+        );
+      } catch (error) {
+        return {
+          event:
+            stoppedEvent(limit, true, error) ??
+            (error instanceof AirlockTunnelRefusedError
+              ? proxyEvent(error.status, false)
+              : error instanceof WriteAttemptSilent
+                ? "silence"
+                : error instanceof DispatchUnreachableError && error.reachedNothing
+                  ? "unreached"
+                  : "reset"),
+          failure: error,
+          presented,
+          sent,
+        };
+      }
+      const echoed = keyEchoed(response, key);
+      const heard = { retryAfterMs: retryAfterMs(response.headers) };
+      let answer: WriteAnswer;
+      try {
+        answer = await writeAnswer(response, echoed);
+      } catch (error) {
+        return {
+          ...bodyInterruption(limit, error, write.request, response.status),
+          presented,
+          sent,
+          heard,
+        };
+      }
+      return {
+        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold),
+        answer,
+        presented,
+        sent,
+        heard,
+      };
+    };
+    const next = async (): Promise<WriteAttempt> => {
+      const result = await attempt();
+      if (result.presented !== undefined) credentialFailure = undefined;
+      if (result.credentialFailure !== undefined) credentialFailure = result.credentialFailure;
+      if (result.sent !== undefined) {
+        login = result.sent.as;
+        if (result.event !== "in-flight" || mayStartRunAt === undefined) {
+          mayStartRunAt = result.sent.at;
+        }
+      }
+      if (result.event === "in-flight") progress.toldRunning = true;
+      return result;
+    };
+    const waitStopped = (error: unknown): WriteAttempt => ({
+      ...(state === "nothing-sent" && error instanceof Error && error.name === "TimeoutError"
+        ? last
+        : {}),
+      event: stoppedEvent(limit, false, error) ?? "cancelled",
+      failure: error,
+    });
+    let last = await next();
+    let event = last.event;
+    for (;;) {
+      const step = writeStep(state, event, stores);
+      state = step.state;
+      if ((event === "silence" || event === "in-flight") && !upload) {
+        if (!stores) {
+          inFlight = true;
+        } else if (runUntil === undefined && mayStartRunAt !== undefined) {
+          runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
+          progress.running = true;
+          this.#extendOnce(runUntil - this.#now() + silenceMs);
+          limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+        }
+      }
+      switch (step.action) {
+        case "settle":
+          if (last.answer === undefined) {
+            throw new Error(`${write.request}: the write table settled on ${event} with no answer`);
+          }
+          return last.answer;
+        case "end":
+          throw await this.#endWrite(
+            method,
+            url,
+            state,
+            event === "exhausted" ? last.event : event,
+            last.answer,
+            state === "nothing-sent" &&
+              credentialFailure !== undefined &&
+              (event === "deadline" || event === "cancelled")
+              ? credentialFailure
+              : last.failure,
+            write,
+            event === "exhausted" && last.event === "no-route" && this.#retryNoRoute,
+            via
+          );
+        case "retry-at-once":
+          deadTokenTold = true;
+          credential.stale?.(undefined, last.sent?.with);
+          last = await next();
+          event = last.event;
+          continue;
+        case "retry-route": {
+          const delay = routeWaits.shift();
+          if (delay === undefined) {
+            event = "exhausted";
+            continue;
+          }
+          try {
+            await this.#sleep(jitteredDelay(delay), limit);
+          } catch (error) {
+            last = waitStopped(error);
+            event = last.event;
+            continue;
+          }
+          started = this.#now();
+          paced = 1;
+          last = await next();
+          event = last.event;
+          continue;
+        }
+        case "retry": {
+          const now = this.#now();
+          const inFlightPace = Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs);
+          let scheduled: number | undefined;
+          let latest: number;
+          if (runUntil !== undefined) {
+            scheduled = now < lastAsk ? inFlightPace : runPauseMs;
+            latest = runUntil;
+            if (latest > now) scheduled = Math.min(scheduled, latest - now);
+          } else if (inFlight) {
+            scheduled = inFlightPace;
+            latest = lastAsk;
+          } else {
+            scheduled = pausesMs[paced - 1];
+            latest = Math.min(started + withinMs, lastAsk);
+          }
+          const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
+          const again = scheduled !== undefined && now + wait <= latest;
+          if (!again) {
+            event = "exhausted";
+            continue;
+          }
+          if (runUntil !== undefined && !toldRunWait) {
+            toldRunWait = true;
+            this.#onRunWait?.({
+              key,
+              withinMs: Math.max(0, this.#deadlineAt - performance.now()),
+              toldRunning: progress.toldRunning,
+            });
+          }
+          try {
+            await pause(wait, limit);
+          } catch (error) {
+            last = waitStopped(error);
+            event = last.event;
+            continue;
+          }
+          if (this.#now() > latest) {
+            event = "exhausted";
+            continue;
+          }
+          paced += 1;
+          last = await next();
+          event = last.event;
+          continue;
+        }
+      }
+    }
+  }
+
+  #credentialSignal(limit: AbortSignal): AbortSignal {
+    return credentialDeadline(limit, Math.max(1, this.#deadlineAt - performance.now()));
+  }
+
+  #extendOnce(spanMs: number): void {
+    if (!this.#extendable) return;
+    this.#extendable = false;
+    const now = performance.now();
+    this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
+    this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  #now(): number {
+    return this.writeRetry.now?.() ?? performance.now();
+  }
+
+  async #attempt(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: EncodedBody | undefined,
+    silenceMs: number,
+    limit: AbortSignal,
+    transport?: ProxyTransport["init"]
+  ): Promise<Response> {
+    const cut = new AbortController();
+    const silent = (): void => cut.abort(new WriteAttemptSilent(silenceMs));
+    const armSilence = this.writeRetry.armSilence ?? armTimer;
+    let disarm = armSilence(silenceMs, silent);
+    let answered = false;
+    const progress = (): void => {
+      if (answered) return;
+      disarm();
+      disarm = armSilence(silenceMs, silent);
+    };
+    try {
+      return await this.#fetch(url, {
+        method,
+        signal: AbortSignal.any([limit, cut.signal]),
+        ...transport,
+        ...(body === undefined ? { headers } : attemptBody(body, headers, progress)),
+      });
+    } catch (error) {
+      if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
+      throw error;
+    } finally {
+      answered = true;
+      disarm();
+    }
+  }
+
+  async #endWrite(
+    method: string,
+    url: string,
+    state: WriteState,
+    event: WriteEvent,
+    answer: WriteAnswer | undefined,
+    failure: unknown,
+    write: WriteCall,
+    routeSpent: boolean,
+    via: ProxyTransport | undefined
+  ): Promise<unknown> {
+    const { request, progress } = write;
+    if (
+      answer?.response.status === 409 &&
+      answer.code === IDEMPOTENCY_KEY_COMMITTED &&
+      !answer.echoed
+    ) {
+      return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
+    }
+    let own: unknown = failure;
+    if (answer?.proxy !== undefined) {
+      own =
+        via === undefined
+          ? this.#airlockAnswer(answer, answer.proxy)
+          : this.#proxyRefusal(
+              request,
+              via,
+              answer.response.status,
+              answer.proxy.code,
+              answer.text,
+              state,
+              event
+            );
+    } else if (via !== undefined && failure instanceof AirlockTunnelRefusedError) {
+      own = this.#proxyRefusal(
+        request,
+        via,
+        failure.status,
+        failure.proxyCode ?? failure.code,
+        "",
+        state,
+        event
+      );
+    } else if (via !== undefined && failure instanceof DispatchUnreachableError) {
+      own = this.#proxyUnreachable(via, failure, state);
+    } else if (answer?.response.ok === true) {
+      if (!answer.echoed || !rowStores(write.row)) {
+        return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
+      }
+      const { status } = answer.response;
+      own = new Error(
+        answer.notJson
+          ? `${request} answered ${status} with ${bodyForText(answer.text, this.#sent.with(this.token), "JSON")}, though every Dispatch write answers JSON, so something in Dispatch's place answered`
+          : `${request} answered ${status} with a body that is not the JSON its Content-Type says`
+      );
+    } else if (answer !== undefined) {
+      own =
+        event === "no-route" && routeSpent
+          ? new DispatchNoRouteError()
+          : this.#payloadOrError(method, url, answer, rowStores(write.row));
+    }
+    if (state === "nothing-sent" && event === "silence" && own instanceof Error) {
+      return new Error(`${request} ${own.message}.`, { cause: own });
+    }
+    if (own instanceof DispatchWriteLandedError || state === "nothing-sent") return own;
+    const last = own instanceof Error ? own : new Error(String(own));
+    const running =
+      progress.running && (event === "deadline" || event === "deadline-in-flight")
+        ? { told: progress.toldRunning }
+        : undefined;
+    const unanswered =
+      running !== undefined || answer === undefined || answer.proxy !== undefined
+        ? unansweredClause(event, request, last, running)
+        : undefined;
+    return new DispatchWriteUnsettledError(last, progress.sent, write.key, unanswered, running);
+  }
+
+  #proxyUnreachable(
+    via: ProxyTransport,
+    failure: DispatchUnreachableError,
+    state: WriteState
+  ): DispatchUnreachableError {
+    const again =
+      state === "nothing-sent" ? " The review can be sent again once the broker answers." : "";
+    return new DispatchUnreachableError(
+      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
+      failure.reachedNothing,
+      failure.failure
+    );
+  }
+
+  #proxyRefusal(
+    request: string,
+    via: ProxyTransport,
+    status: number,
+    code: string,
+    text: string,
+    state: WriteState,
+    event: WriteEvent
+  ): DispatchProxyRefusalError {
+    const said = excerpt(text, this.#sent.with(this.token));
+    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
+    const message =
+      state !== "nothing-sent"
+        ? event === "proxy-unsettled"
+          ? `${by}, after this attempt may have reached Dispatch`
+          : `${by} before this attempt left the proxy, after an earlier attempt of the review may have reached Dispatch`
+        : event === "proxy-failed"
+          ? `${by} before any of it left the proxy, so nothing reached Dispatch. The proxy is the secrets broker's, and a new \`dispatch review\` trades a new grant once the broker answers.`
+          : `${by} before any of it left the proxy, so nothing reached Dispatch, and a new \`dispatch review\` trades a new grant.`;
+    return new DispatchProxyRefusalError(code, status, message);
+  }
+
+  #airlockAnswer(answer: WriteAnswer, proxy: ProxyOwnAnswer): Error {
+    const body = excerpt(answer.text, this.#sent.with(this.token));
+    const { status } = answer.response;
+    return proxy.left
+      ? new AirlockOutcomeUnknownError(status, proxy.code, body)
+      : new AirlockRefusedError(status, proxy.code, body);
+  }
+
+  #url(path: readonly string[], query?: object, asOf?: string): string {
+    if (path.some((segment) => pathNamesNothingPattern.test(segment))) {
+      throw new DispatchEmptyPathError(path);
+    }
+    const url = new URL(
+      `${path.map((segment) => encodeURIComponent(segment)).join("/")}`,
+      `${this.#baseUrl}/`
+    );
+    if (query) {
+      for (const [name, value] of Object.entries(query)) {
+        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+          url.searchParams.set(name, String(value));
+        } else if (Array.isArray(value)) {
+          for (const item of value) url.searchParams.append(name, String(item));
+        }
+      }
+    }
+    if (asOf !== undefined) url.searchParams.set("as_of", asOf);
+    return url.toString();
+  }
+
+  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
+    if (response.ok && isAttachment(response.headers)) {
+      await response.body?.cancel();
+      throw new Error(
+        `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +
+          `${response.status} with a stored file's bytes (Content-Disposition: attachment), ` +
+          "not Dispatch's JSON, so none of it is read as the answer."
+      );
+    }
+    const text = await response.text();
+    return this.#payloadOf<T>(
+      method,
+      url,
+      { response, text, json: parsedJson(response, text) },
+      writes
+    );
+  }
+
+  #payloadOf<T>(
+    method: string,
+    url: string,
+    answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
+    writes: boolean
+  ): T {
+    const { response, text, json } = answer;
+    const payload: unknown = json === undefined ? text : json.value;
+    if (!response.ok) {
+      const refusal = refusalIn(json);
+      if (refusal !== undefined) {
+        if (response.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
+          throw new DispatchWriteLandedError(
+            IDEMPOTENCY_KEY_COMMITTED,
+            response.status,
+            method,
+            requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
+          );
+        }
+        throw refusalError(response, refusal);
+      }
+      throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes);
+    }
+    if (json === undefined && !NULL_BODY_STATUSES.has(response.status)) {
+      throw this.#gatewayError(method, url, response, text, "JSON", writes);
+    }
+    const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1";
+    if (answerNotKept(response.status, replayed, payload)) {
+      throw new DispatchWriteLandedError(
+        IDEMPOTENCY_ANSWER_NOT_KEPT,
+        response.status,
+        method,
+        requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
+      );
+    }
+    return payload as T;
+  }
+
+  #payloadOrError(method: string, url: string, answer: WriteAnswer, writes: boolean): unknown {
+    try {
+      return this.#payloadOf(method, url, answer, writes);
+    } catch (error) {
+      return error;
+    }
+  }
+
+  #gatewayError(
+    method: string,
+    url: string,
+    response: Response,
+    text: string,
+    notWhat: string,
+    writes: boolean,
+    caller: { readonly advice?: string; readonly also?: string } = {}
+  ): DispatchGatewayError {
+    const tokens = this.#sent.with(this.token);
+    const body = bodyForText(text, tokens, notWhat);
+    const reasonPhrase = excerpt(response.statusText, tokens);
+    const reason = reasonPhrase === "" ? "" : ` ${reasonPhrase}`;
+    const target = redirectOrigin(response, url, tokens);
+    const redirected =
+      target === undefined ? "" : ` (a redirect to ${target}, which this client does not follow)`;
+    const request = `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
+    return new DispatchGatewayError(
+      response.status,
+      `${request} answered ${response.status}${reason}${redirected} with ${body}, ${caller.also ?? ""}${GATEWAY_PAGE}`,
+      caller.advice ?? gatewayAdvice(writes, response.status)
+    );
+  }
+}

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A kept message can start a future role assigned to a live task before its phase opens.
+  The message reaches that worker before later phase work.
+  When no turn has started from the message 3 hours 5 minutes after its start was queued, the longest a message can stay in Envoy's keep, the start stops waiting and the role's phase work runs; the daemon logs it at INFO.
+  An earlier release refuses a queued start that carries the new `firstMessage` key, so before rolling back, with every daemon of the database stopped, take the key off with the SQL in docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md.
+custom:
+  Issue: pr8874

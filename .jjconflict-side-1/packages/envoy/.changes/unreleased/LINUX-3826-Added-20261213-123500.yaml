@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `GET /api/v1/agents/{session_id}/messages` takes `root`, a whole message UUID, and then answers
+    only that conversation, whether or not the newest-fifty-plus-unread window holds it. It keeps
+    the list's membership, reader shaping, unread mark and send correlation. A root outside that
+    session's conversations answers `[]`; an empty or malformed `root` is `400 MESSAGE_ID_INPUT`.
+    Without `root`, the answer is unchanged.
+time: 2026-12-13T12:35:00Z
+custom:
+    Issue: LINUX-3826

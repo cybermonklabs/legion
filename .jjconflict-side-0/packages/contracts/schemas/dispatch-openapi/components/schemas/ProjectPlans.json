@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "finished_total": {
+      "type": "integer"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/FinishedIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "issues"
+  ],
+  "type": "object"
+}

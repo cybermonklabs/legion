@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "threadwrites",
+    srcs = ["threadwrites.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/threadwrites",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "threadwrites_test",
+    size = "small",
+    srcs = ["threadwrites_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":threadwrites"],
+    deps = [
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

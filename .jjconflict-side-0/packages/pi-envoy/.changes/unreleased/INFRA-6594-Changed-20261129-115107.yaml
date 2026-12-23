@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  AskGate no longer lets an ask pass that asks a person whether or when to upgrade Legion or another tool, also when running sessions or pods restart after the upgrade. Such an ask is an authority failure, and its fix is to upgrade, then say what changed and how to roll it back. A move to an older build, a restore of a database and the window of any change that is not an upgrade keep the rules they had.
+time: 2026-11-29T11:51:07Z
+custom:
+    Issue: INFRA-6594

@@ -1,0 +1,57 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["__tests__/*.test.ts"]),
+    bun_args = ["scripts/conflicts/__tests__"],
+    data = [
+        "__fixtures__/after.json",
+        "__fixtures__/window.json",
+        "analyse.ts",
+        "git.ts",
+        "github.ts",
+        "measure.ts",
+        "render.ts",
+        "summary.ts",
+        "types.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/conflicts",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/conflicts",
+    ],
+    data = glob(["**"]),
+    directory = "",
+)
+
+all_files()

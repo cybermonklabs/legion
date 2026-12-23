@@ -1,0 +1,173 @@
+/**
+ * These rows exercise the behavior the dependency patches in the root `package.json` preserve:
+ * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
+ * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
+ * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
+ */
+
+import { expect, test } from "bun:test";
+import { baseKeymap } from "@milkdown/kit/prose/commands";
+import { keymap } from "@milkdown/kit/prose/keymap";
+import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
+import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
+import { EditorView } from "@milkdown/kit/prose/view";
+import { createHeadlessProof } from "../src/lib-headless.js";
+import { withDomWindow } from "./dom-window";
+import { withMarksEditor } from "./marks-editor";
+import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
+
+test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser", async () => {
+  const { parseMarkdown, schema } = await createHeadlessProof();
+  const doc = parseMarkdown("| a | b | c |\n| ---: | --- | :--- |\n| d | e | f |\n");
+  await withDomWindow((window) =>
+    withHTMLElementGlobal(() => {
+      const document = window.document as unknown as Document;
+      const drawn = document.createElement("div");
+      drawn.appendChild(
+        DOMSerializer.fromSchema(schema).serializeFragment(doc.content, { document })
+      );
+      // An inline style is what a strict style-src policy refuses, so the alignment is a data
+      // attribute the stylesheet reads. A column that aligns nowhere (`---`) holds `null`, as the
+      // preset's own Markdown parser reads it, and is drawn with neither.
+      const headers = [...drawn.querySelectorAll("th")].map((header) => ({
+        align: header.getAttribute("data-proof-text-align"),
+        style: header.getAttribute("style"),
+      }));
+      expect(headers).toEqual([
+        { align: "right", style: null },
+        { align: null, style: null },
+        { align: "left", style: null },
+      ]);
+
+      // Read back by the editor's parser, a header cell drawn with neither holds "none", the
+      // schema's default for a cell that aligns nowhere.
+      const parser = DOMParser.fromSchema(schema);
+      expect(cellAlignments(parser.parse(drawn))[0]?.[0]).toEqual(["right", "none", "left"]);
+
+      // Another page's `text-align` is read as the cell's alignment where it is one the editor
+      // draws, and any other value, of the style or of the data attribute, as "none".
+      const foreign = document.createElement("div");
+      foreign.innerHTML =
+        '<table><tr><th style="text-align: center">a</th><th style="text-align: justify">b</th>' +
+        '<th style="text-align: start">c</th><th data-proof-text-align="-webkit-center">d</th>' +
+        '<th data-proof-text-align="none">e</th></tr><tr><td>f</td></tr></table>';
+      expect(cellAlignments(parser.parse(foreign))[0]?.[0]).toEqual([
+        "center",
+        "none",
+        "none",
+        "none",
+        "none",
+      ]);
+    })
+  );
+});
+
+test("@milkdown/preset-gfm tablePasteRule preserves a pasted table whose last row is empty", async () => {
+  await withMarksEditor("Intro end.\n", ({ view }) => {
+    placeCaret(view, 1 + "Intro".length);
+    withHTMLElementGlobal(() =>
+      pasteHtml(view, "<table><tr><th>a</th><th>b</th></tr><tr></tr></table>", "a\tb")
+    );
+
+    // Counted in the last row, the empty one, the table has no columns, and the paste rule puts an
+    // empty paragraph in its place.
+    expect(tableRows(view.state.doc)[0]).toEqual(["table_header:a", "table_header:b"]);
+  });
+});
+
+test("prosemirror-tables fixTables fills an empty table_header_row with table_header nodes in one pass", async () => {
+  const { schema } = await createHeadlessProof();
+  const { paragraph, table, table_cell, table_header_row, table_row } = schema.nodes;
+  const cell = (text: string) => table_cell.create(null, paragraph.create(null, schema.text(text)));
+  const state = EditorState.create({
+    schema,
+    doc: schema.topNodeType.create(
+      null,
+      table.create(null, [
+        table_header_row.create(),
+        table_row.create(null, [cell("a"), cell("b")]),
+      ])
+    ),
+  });
+
+  // One call, never the plugin's appendTransaction: without the patch, the body cells it puts in
+  // the header row are fitted into a row of their own, the header row stays empty, and the plugin
+  // calls it again, forever (tests/paste-matrix-cases.ts).
+  let fixed: Transaction | undefined;
+  expect(() => {
+    fixed = fixTables(state);
+  }).not.toThrow();
+  expect(tableRows((fixed ? state.apply(fixed) : state).doc)).toEqual([
+    ["table_header:", "table_header:"],
+    ["table_cell:a", "table_cell:b"],
+  ]);
+});
+
+test("prosemirror-tables cellsInRect skips a slot no cell fills, so a cell selection across a short row holds no row as a cell", async () => {
+  // The headless engine reads the short row `| x |` as its one cell, so the grid's slot after `x`,
+  // between `h2` and `b`, is no cell's, and the table's map holds it as 0.
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("| h1 | h2 |\n| --- | --- |\n| x |\n| a | b |\n");
+  const cellBefore = (text: string) => {
+    let at: number | undefined;
+    doc.descendants((node, pos) => {
+      const isCell = node.type.name === "table_cell" || node.type.name === "table_header";
+      if (at === undefined && isCell && node.textContent === text) at = pos;
+      return at === undefined;
+    });
+    if (at === undefined) throw new Error(`the table holds no cell ${text}`);
+    return doc.resolve(at);
+  };
+
+  // The cell selection a drag from `h2` to `b` makes: the rectangle of the second column.
+  const selection = new CellSelection(cellBefore("h2"), cellBefore("b"));
+  const cells: string[] = [];
+  selection.forEachCell((cell) => {
+    cells.push(`${cell.type.name}:${cell.textContent}`);
+  });
+  // Without the patch the 0 reads as the cell at offset 0, which is the header row: `h1h2`.
+  expect(cells).toEqual(["table_header:h2", "table_cell:b"]);
+});
+
+test("prosemirror-view editHandlers.keydown reads a caret move the page has not reported before Backspace at a paragraph's start", async () => {
+  const { schema } = await createHeadlessProof();
+  const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
+  // Paragraph 1 spans 8 positions, its six characters and its two ends.
+  const secondStart = 9;
+  await withDomWindow((window) => {
+    const mount = window.document.body.appendChild(window.document.createElement("div"));
+    const view = new EditorView(mount as unknown as HTMLElement, {
+      state: EditorState.create({
+        doc: schema.node("doc", null, [abcdef(), abcdef()]),
+        plugins: [keymap(baseKeymap)],
+      }),
+    });
+    try {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, secondStart)));
+      // The browser moves the caret before paragraph 2's `f`, as five ArrowRight do, and reports
+      // the move later: a capturing listener holds its `selectionchange` back from ProseMirror's.
+      window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+      const { node, offset } = view.domAtPos(secondStart + 5);
+      view.dom.ownerDocument.getSelection()?.collapse(node, offset);
+      view.dom.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Backspace",
+          keyCode: 8,
+        }) as unknown as Event
+      );
+
+      // Without the patch ProseMirror's caret stays at paragraph 2's start, where the base
+      // keymap's Backspace joins the two paragraphs.
+      expect(view.state.doc.childCount, "Backspace joined the two paragraphs").toBe(2);
+      expect(view.state.selection.head, "ProseMirror's caret is not the page's").toBe(
+        secondStart + 5
+      );
+    } finally {
+      view.destroy();
+    }
+  });
+});

@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Carry the useful text changes of #7553, #7027 and #7581 without their extra procedures.
+  Reviews match the delivered work and its risks, while documented deferrals remain unfinished.
+  Planning reuses tests and limits inventories to the requested, affected subjects.
+  A package API may change with every caller in one build without a compatibility shim.
+  Requested plan-task estimates belong in the task body, not an undeclared size attribute.
+  Implementer and merger prompts point to the existing merge evidence procedure.
+  Carry #2827's review flow (INFRA-764) into the roles: a reviewer fixes text-only findings in one commit of its own and requests changes only for another finding.
+  The implementer answers that commit once, in no phase, and the architect signs off only after that answer and the reviewer's approval of the head it leaves.
+  Only a repository's own rule holds a merge for an open review thread.
+  The architect can prototype the approaches when that answers faster than a written choice, and the tester loses the missing agent-browser workaround.
+  Worker texts prefer jj and use git where git does the job better, with `jj git import` after a git write (closed #7032).
+  The architect writes a check only for a real failure and has no plan change of its own reviewed again.
+time: 2026-12-06T23:55:27Z
+custom:
+  Issue: pr7332

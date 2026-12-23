@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An edit of a document whose live state would pass the history decode cap now stores a rebuilt
+  history instead of answering 413, as an upload already did. The live state keeps every item the
+  document's earlier versions deleted, so a document rewritten many times refused every later edit
+  whatever its size. The rebuild keeps the edit, every saved version, block id, comment anchor and
+  margin record. It is refused with 413, `CAP_EXCEEDED` on `/api/v1` and `REQUEST_TOO_LARGE` on
+  `/api/v2`, while this Dispatch process or another that answers holds a room of the document,
+  while a live process does not answer or cannot be asked, while a process of another build is
+  live, and while another rebuild holds the document. The refusal names the next step in the words
+  of an edit.
+time: 2026-12-11T19:18:29Z
+custom:
+    Issue: INFRA-7638

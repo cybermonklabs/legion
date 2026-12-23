@@ -1,0 +1,60 @@
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/test-fixtures:srcs",
+]
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/dispatch"],
+    data = _DATA,
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/dispatch",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/dispatch",
+    ],
+    data = _DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/pi-shared:srcs",
+    ],
+    directory = "",
+    overlay = API_GENERATED,
+)
+
+all_files()

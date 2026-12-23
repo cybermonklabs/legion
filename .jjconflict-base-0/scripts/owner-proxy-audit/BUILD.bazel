@@ -1,0 +1,54 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//packages/test-fixtures:srcs",
+    "//scripts/owner-proxy:all_files",
+]
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/owner-proxy-audit"],
+    data = _DATA,
+    directory = "",
+    script = None,
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/owner-proxy-audit",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/owner-proxy-audit",
+    ],
+    data = _DATA + glob(["**/*.test.ts"]),
+    directory = "",
+)
+
+all_files()

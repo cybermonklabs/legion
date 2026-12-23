@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "cause": {
+      "enum": [
+        "no_responder",
+        "timeout",
+        "unreadable"
+      ],
+      "type": "string"
+    },
+    "code": {
+      "enum": [
+        "AGENT_NO_ANSWER"
+      ],
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

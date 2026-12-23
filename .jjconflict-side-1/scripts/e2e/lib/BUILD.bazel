@@ -1,0 +1,201 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+bun_test(
+    name = "bun_test_worker_tar",
+    size = "small",
+    srcs = ["worker-tar.test.ts"],
+    bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
+    data = glob(["testdata/worker-tar/**"]) + [
+        "script-functions.ts",
+        "//packages/daemon:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/e2e/lib",
+    ],
+    data = glob(["**"]) + [
+        "//packages/claude-envoy:reads_scripts_e2e_lib",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/daemon:docker/omp-plugins/codegraph-text-forbidden.ts",
+        "//packages/dispatch:e2e_files",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-legion:reads_scripts_e2e_lib",
+        "//packages/pi-shared:test_support",
+        "//packages/proof-editor:reads_scripts_e2e_lib",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    overlay = API_GENERATED,
+)
+
+# keep
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
+    data = glob(["*.go"]) + [
+        "//:bazel_pins",
+        "//:go_work",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "gofmt",
+    size = "small",
+    args = ["scripts/e2e/lib"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_stage1_skeleton",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch",
+    srcs = [
+        "held-port.py",
+        "host-tools.sh",
+        "process-tree.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = [
+        "held-port.py",
+        "host-tools.sh",
+        "port-file.sh",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_envoy_loadtest",
+    srcs = [
+        "nats-server.sh",
+        "proof-wait.sh",
+    ],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["held-port.py"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
+# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
+filegroup(
+    name = "reads_live_daemon_proof",
+    srcs = [
+        "go-tests-passed.sh",
+        "live-daemon-proof.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    [
+        "dispatch-read.sh",
+        "host-tools.sh",
+        "pack-plugin.sh",
+        "step-models-check.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+all_files()
+
+# keep
+exports_files(
+    [
+        "held-port.py",
+    ],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["process-tree.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["kind-sandbox.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

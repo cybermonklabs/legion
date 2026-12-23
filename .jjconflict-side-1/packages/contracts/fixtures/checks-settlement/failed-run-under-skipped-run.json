@@ -1,0 +1,96 @@
+{
+  "about": "GitHub's check runs on one head where a job's newest run skipped over an older run of the same name that concluded otherwise, and the settlement Envoy's listener publishes for them. A workflow run of the pull_request event can skip a job that a workflow_dispatch run of the same head runs, and the skipped job's check run can have a higher id than the dispatched run's run of that name, which may arrive first or last. check_runs, the groups and failing_checks name each check's highest-id run as for every other head, so go-tests and lint, whose newest runs skipped, are in the skipped group and in no failed group; concluded_runs names each check whose own run concluded skipped and whose record holds an older run of its name that concluded otherwise, with that run's id, conclusion word and the group the listener's rule (classify) puts it in. go-tests's failed run arrives after its skipped run, lint's before it; both are named. A neutral run is not skipped here: docs's neutral run, newer than its failed one, decides docs alone, and format's neutral run under its newer skipped run is named in concluded_runs in the group skipped, where the listener puts a neutral run. Envoy's listener (packages/envoy/internal/cistore, its webhook handler, CI store and summary loop) is tested against it. A name is a string, or {repeat, times, then}: repeat written times over, then then.",
+  "verdictAppId": "271000",
+  "checkRuns": [
+    {
+      "id": 201,
+      "name": "build",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-10T09:00:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 300,
+      "name": "go-tests",
+      "status": "completed",
+      "conclusion": "skipped",
+      "completed_at": "2026-12-10T09:05:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 200,
+      "name": "go-tests",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-10T09:04:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 210,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-10T09:01:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 310,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "skipped",
+      "completed_at": "2026-12-10T09:06:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 220,
+      "name": "docs",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-10T09:01:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 320,
+      "name": "docs",
+      "status": "completed",
+      "conclusion": "neutral",
+      "completed_at": "2026-12-10T09:06:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 330,
+      "name": "format",
+      "status": "completed",
+      "conclusion": "skipped",
+      "completed_at": "2026-12-10T09:06:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 230,
+      "name": "format",
+      "status": "completed",
+      "conclusion": "neutral",
+      "completed_at": "2026-12-10T09:02:00Z",
+      "app": { "id": 15368 }
+    }
+  ],
+  "settlement": {
+    "check_runs": [
+      { "name": "build", "id": 201, "conclusion": "success", "app_id": 15368 },
+      { "name": "docs", "id": 320, "conclusion": "neutral", "app_id": 15368 },
+      { "name": "format", "id": 330, "conclusion": "skipped", "app_id": 15368 },
+      { "name": "go-tests", "id": 300, "conclusion": "skipped", "app_id": 15368 },
+      { "name": "lint", "id": 310, "conclusion": "skipped", "app_id": 15368 }
+    ],
+    "failed": [],
+    "cancelled": [],
+    "skipped": ["docs", "format", "go-tests", "lint"],
+    "passed": ["build"],
+    "concluded_runs": [
+      { "name": "format", "id": 230, "conclusion": "neutral", "group": "skipped" },
+      { "name": "go-tests", "id": 200, "conclusion": "failure", "group": "failed" },
+      { "name": "lint", "id": 210, "conclusion": "failure", "group": "failed" }
+    ]
+  }
+}

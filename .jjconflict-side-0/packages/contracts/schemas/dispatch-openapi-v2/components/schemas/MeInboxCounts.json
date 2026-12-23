@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "asks_waiting": {
+      "type": "integer"
+    },
+    "by_type": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "needs_you": {
+      "type": "integer"
+    },
+    "threads_unread": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "asks_waiting",
+    "threads_unread",
+    "needs_you",
+    "by_type"
+  ],
+  "type": "object"
+}

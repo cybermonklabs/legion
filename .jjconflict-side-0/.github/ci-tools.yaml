@@ -1,0 +1,1534 @@
+# The tool assets a CI job of this repository installs, one row per asset.
+# Each row names the one pinned digest both of that tool's sources are checked against, where its
+# second source is, and how that source is filled.
+# An hour of 504s on GitHub's release assets holds every merge of this repository, because each of
+# these installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
+# A second source ends that hour; the pinned digest keeps it from widening what a job will run.
+# No unverified byte enters by either path: both are checked against the one `digest` of the row,
+# the same literal, and a refusal names the source that served the bytes.
+#
+# Each row's `version` agrees with the pin that decides which version a job installs.
+# A row that none of the files below pins, and that is no platform variant, is its own pin: its
+# installers, and for the rows a test reads as a declared input the Bazel repository rule that
+# fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
+# read the row and hold no version of their own.
+#
+# The other rows read their pins from these files:
+# the Quint rows' evaluator_version and apalache_version fields for the Quint release pairing,
+# `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
+# `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL` for the two watchman rows, the
+# watchman row's `primary_digest` being `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_SHA256`, because the
+# image's tools stage installs watchman from those two,
+# `packages/daemon/docker/worker.Dockerfile#ARG BAZELISK_VERSION` for the two bazelisk rows,
+# `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
+# `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
+# stage builds uv from those two,
+# `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` for gh, whose `primary_digest` is
+# `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, because the image's tools stage
+# installs gh from those two,
+# `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
+# docker provider plugin the envoy-infra live tests install,
+# the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
+# an installed helm only where that helm answers the version the line names,
+# .bun-version for the three bun rows,
+# .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
+# bazel rows, which .github/actions/setup-bazel hands to bazelisk,
+# and `packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain` for the two lean rows, which
+# bazel/ci_tools.bzl's ci_tools_archive holds equal to that file when it fetches them.
+# A `-aarch64` row is the Linux arm64 build of its base row. The `-darwin-amd64` and
+# `-darwin-arm64` rows are the macOS builds of that same release. Bazel picks the repository
+# by target platform (bazel/tools/BUILD.bazel). The Bun rows name their builds as the release
+# assets do, and all answer to .bun-version.
+# .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
+# shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
+# `.github/workflows/image-publish.yaml#ci-images` job, the one copy path this repository has.
+#
+# Raising a tool is one commit: the row, its platform variants, and the pin they answer to
+# move together.
+# A row that disagrees with its pin installs one version and verifies another, and that is the
+# hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
+#
+# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
+# second one, with .bun-version. That raise takes two because it moves a container image as
+# well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
+# consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
+# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
+# commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
+# it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
+# the way an image row can, because a
+# call site names a row rather than a version: a second row of the same tool for the same machine
+# has no name a call site could use, and this file's gate refuses two rows of one name for that
+# reason.
+#
+# One commit races nothing: `.github/workflows/image-publish.yaml#ci-images` job copies the new row
+# on the push to main that lands it, `.github/workflows/tool-fallback.yaml#tool-fallback` job, the
+# one job that reads every copy, runs on a schedule after that push or on a dispatch, and no other
+# job waits on that copy, because an install reaches the copy only where its primary did not serve
+# the bytes.
+# The one window it leaves, said out loud: a raise merged while that tool's release asset is
+# down and its copy is not yet filled. In that window the tool has exactly the single source it
+# has today, which is what every install of it had before this file existed.
+#
+# WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
+# crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
+# assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
+# already publishes that package and reads it with no login for its container images.
+# Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
+# the npm registry: a different service, one every job already reaches for `bun install`, and one
+# that needs no copy, so it serves the bytes on the day a copy would still be cold.
+# uv takes PyPI, which is deliberately another provider and not another GitHub host: on
+# 2026-11-09 one 504 on uv's single-source install ejected this repository from the merge queue
+# twice, and a ghcr copy is served by a GitHub host, so a copy would answer that outage with the
+# service that caused it. PyPI's wheel and the GitHub tarball package the same binary in two
+# different archives, so the binary is the only literal both sources can be held to: that is
+# what this row's `digest` is of, and the archive the primary serves carries a digest of its own
+# beside it in `primary_digest`.
+# The docker provider plugin and the Pulumi CLI take get.pulumi.com and the GitHub release in
+# opposite orders. Pulumi serves each tarball byte for byte at both addresses, measured on
+# 2026-11-09: the plugin's 24184600 bytes and the CLI's 119816773 bytes each read one sha256
+# from both. Each row writes as its primary the address its install reads today — the live
+# tests' plugin step fetches the GitHub release, install-pulumi fetches the vendor — and the
+# other address, which serves those same bytes, is its second source. Neither tool needs a copy,
+# and both of these sources are warm the day the row lands, which a copy is not.
+# elan takes a copy, as crane and the rest do. The search for a second publisher of these bytes
+# was made on 2026-11-09 and found none: no npm package, no PyPI wheel, no Debian or Homebrew
+# package and no vendor host serving this archive. That is what that search found and not a fact
+# about the world, which is why the claim a copy makes is the narrower one: that the package
+# holds these exact bytes, which .github/scripts/mirror-ci-tools.sh's read-back after the push
+# and the `tool-fallback` job's blob check (.github/workflows/tool-fallback.yaml) are what
+# decide.
+# helm takes a copy for the same reason, and its primary is the vendor's own host and not a
+# GitHub release: get.helm.sh is the one publisher of helm's release tarballs. Helm's GitHub
+# release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and
+# the three that name linux-amd64 each end in .asc. So the second source is the copy, filled from
+# get.helm.sh, and `helm-releases` is the word that host is read with.
+# bazelisk, Bazel, bazel-diff and bazel-remote take a copy, as crane does, and their primary is
+# each one's GitHub release asset. Bazel also serves its release at releases.bazel.build, which
+# bazelisk reads by itself, but no source word of .github/scripts/ci-tools.sh reads that
+# host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
+# hands bazelisk the verified binary, so bazelisk downloads nothing on a runner.
+# nats-server, ShellCheck, actionlint, Squawk, jq, Docker Compose 2.12.2 and Lean take a copy, as
+# crane does: their release assets are GitHub release assets, and the copy holds each asset whole.
+# Their reader is a Bazel repository rule rather than an action, bazel/ci_tools.bzl's
+# ci_tools_archive, which holds the release and the copy to the row's digest as
+# .github/scripts/ci-tools.sh does.
+# That rule reads the jj, changie, helm, pulumi-cli, crane, bazel and Quint rows too, beside the
+# installs that read them, for the tests that run those tools as declared inputs; for a jj row it
+# holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
+# digest.
+# natscli, prometheus-nats-exporter and shfmt take a copy for the same reason: their releases are
+# GitHub release assets and nothing else. Their reader is .github/scripts/fetch-ci-tool.sh, which
+# the scripts and tests that run them outside .github/actions fetch them with.
+# PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
+# its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
+# watchman takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that
+# run watchman as a declared input (bazel/tools/defs.bzl's watchman tool): as for a jj row, it
+# holds the zip the primary serves to the row's `primary_digest` and the member to the row's
+# digest.
+#
+# WHY THE BUN, jj AND watchman ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
+# Each of those rows has two sources that serve different archives of the same program: a GitHub
+# zip and an npm tarball for Bun, a GitHub tarball and a copy of the binary alone for jj, and a
+# GitHub zip and a copy of the binary alone for watchman.
+# The only literal both can be held to is the digest of the binary that ends up installed, so that
+# is what those rows pin, and the check runs on the primary path too.
+# `oven-sh/setup-bun` at the commit .github/actions/setup-bun pins verifies no checksum at all, so
+# that action holds the Bun the third party installed to the same digest as one the second source
+# served. The jj tarball and the watchman zip the primaries serve each carry a digest of their own
+# in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
+# bazel/ci_tools.bzl hold each to it before they take the member out.
+
+# WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
+# Some bytes CI installs are published in one place and nowhere else, and the manifest must be
+# able to state that rather than force a fiction (dispatch://INFRA-1974).
+# A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
+# a row is the statement that two sources serve these bytes, which is the one thing a decline
+# denies. The gate reads that statement as a shape — `.github/workflows/tool-fallback.yaml#tool-fallback` job fails for a
+# row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
+# none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
+# at all — so a row of one source is refused whichever way it is written.
+# So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
+# .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`, and
+# read by the gate alone.
+# The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
+# its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
+# test's fixture, an entry a Dockerfile pins names the ARG that holds its digest in `pinned_as`
+# and that ARG's value is its digest, no row already covers its repository, and its `why` is a
+# sentence.
+# WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
+# are the whole of what a program can check.
+# THE LIST HOLDS TWO ENTRIES TODAY, the release lane's gitleaks and the Oh My Pi archive
+# .github/actions/install-omp fetches. It held elan, uv and the docker provider plugin as well,
+# and dispatch://INFRA-1986 gave each of those three a row with a second source, which is what
+# made each of those entries false and deleted it. gitleaks waits on something else: not a copy
+# of those bytes, but a way for a job holding the release credentials to read one, which its own
+# `why` sets out; Oh My Pi's `why` says why it has no copy. The next entry is for the next install
+# whose bytes one publisher serves and no other: it is written when that install lands, and it is
+# deleted the day a second address for those bytes is found and can be reached, as the three were.
+
+# The package every ghcr-mirror copy lives in: the one .github/ci-images.yaml publishes, which is
+# public and which a job pulls with no login (sjawhar/legion#2512).
+registry: ghcr.io/cybermonklabs/legion/ci
+
+tools:
+  - # The row's key: what a call site names, and what every log line and refusal says.
+    name: crane
+    # The version string, without the leading `v` its release tag carries.
+    version: 0.22.1
+    # The one 64-hex sha256 both paths check, written bare: no `sha256:` prefix, because this one
+    # literal goes into a `sha256sum` line and into a ghcr blob URL alike.
+    digest: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+    digest_of: the release tarball go-containerregistry_Linux_x86_64.tar.gz, whole
+    # The word the row's primary is read with, which every log line and every refusal of it
+    # says: `github-release` for a release asset, `pypi` for a wheel, `pulumi-releases` for a
+    # tarball get.pulumi.com serves, `helm-releases` for a tarball get.helm.sh serves. A copy
+    # this repository fills is no origin of the bytes, so `ghcr-mirror` and `npm` are second
+    # sources and no row's primary.
+    primary_source: github-release
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    # Where the bytes come from when the primary does not serve them: `ghcr-mirror` for a copy in
+    # the package `registry:` names, `npm` for the npm registry, and `github-release`, `pypi`,
+    # `pulumi-releases` or `helm-releases` for a service that serves this row's bytes at an
+    # address of its own.
+    # It is the one word every log line and every refusal of that source says, so a row that
+    # moves to another source moves every sentence about it with one edit.
+    second_source: ghcr-mirror
+    # The per-attempt bound in seconds the helper gives curl. One attempt that hangs past a minute
+    # is the outage the second source answers, so every row carries 60.
+    max_time: 60
+    # ghcr-mirror rows only. The URL .github/scripts/mirror-ci-tools.sh fetches the bytes from to
+    # fill the copy. It is the row's `primary` wherever the primary is the asset itself.
+    mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+    # ghcr-mirror rows only. The member to take out of `mirror_from`'s archive before the digest
+    # is checked and the bytes are pushed, or "" to push the archive whole. A `.whl` or a `.zip`
+    # is read with python3's zipfile and anything else with `tar -xzO`.
+    mirror_member: ""
+
+  # crane for an arm64 runner: the release of the row above, built for aarch64. The digest is the
+  # one the release's own checksums.txt gives for this tarball.
+  - name: crane-aarch64
+    version: 0.22.1
+    digest: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+    digest_of: the release tarball go-containerregistry_Linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz
+    mirror_member: ""
+
+  # changie, which renders the changelog. .github/actions/install-changie installs it.
+  - name: changie
+    version: 1.26.0
+    digest: eab168c8287a6e91912e1c02e5260911232d945bfd3c89d8a0e1ace6bb7b6161
+    digest_of: the release tarball changie_1.26.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # changie for an arm64 runner: the release of the row above, built for aarch64. The digest is
+  # the one the release's own checksums.txt gives for this tarball.
+  - name: changie-aarch64
+    version: 1.26.0
+    digest: ec1e542014b5134f1cf86b3a12e86d566ab5ec9bd3901bf66f42a09cd9865b6e
+    digest_of: the release tarball changie_1.26.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
+  - name: gotestsum
+    version: 1.13.0
+    digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
+    digest_of: the release tarball gotestsum_1.13.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # gotestsum for an arm64 runner: the release of the row above, built for aarch64. The
+  # release's gotestsum-1.13.0-checksums.txt gives the digest of each tarball.
+  - name: gotestsum-aarch64
+    version: 1.13.0
+    digest: 7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d
+    digest_of: the release tarball gotestsum_1.13.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
+  # packages/daemon/docker/worker.Dockerfile after the `@`, and the release tag carries a leading
+  # `v` that tool spec does not.
+  # .github/actions/install-jj fetches `primary` with .github/scripts/ci-tools.sh, as the worker
+  # image's tools stage fetches the same archive. The image holds it to its own `ARG JJ_SHA256`,
+  # which is this row's `primary_digest`: the digest of the tarball the primary serves, which the
+  # helper and bazel/ci_tools.bzl each check before they take `primary_member` out.
+  # The digest is of that member, the binary itself, so the primary and the second source are held
+  # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
+  # which is what the copy holds.
+  - name: jj
+    version: 0.46.0-sami.20261221-085801
+    digest: 3ebc3b88c1e06dcf84a347036cead0391599d07c6a48d9c0c18b1d445231ea05
+    digest_of: the jj binary itself, the 26439104-byte `./jj` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: 50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz, whole
+    primary_member: ./jj
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
+    mirror_member: ./jj
+
+  # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
+  # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
+  # release's own asset digest for that tarball, which this one was read out of.
+  - name: jj-aarch64
+    version: 0.46.0-sami.20261221-085801
+    digest: 5262607a3c1b2d42ac7f121aecee260205628ccb43d96bc8c913d1d2e2326d5e
+    digest_of: the jj binary itself, the 22533792-byte `./jj` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: 8cb87df1a6081ae59e2f091ed72dc369ca75db214cc4cab091522aa5cca0802b
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz, whole
+    primary_member: ./jj
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
+    mirror_member: ./jj
+
+  # watchman, which the worker image ships as jj's filesystem monitor, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL`. The version is the part of it after the `@`, and the
+  # release tag carries a leading `v` that pin does not.
+  # bazel/ci_tools.bzl's ci_tools_archive fetches `primary` for the tests that run watchman as a
+  # declared input, as the worker image's tools stage fetches the same zip. The image holds it to
+  # its own `ARG WATCHMAN_SHA256`, which is this row's `primary_digest`: the digest of the zip the
+  # primary serves, which ci_tools_archive checks before it takes `primary_member` out.
+  # The digest is of that member, the binary itself, so the primary and the second source are held
+  # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
+  # which is what the copy holds. `primary_digest` is the `digest` GitHub's API gives the release
+  # asset, read on 2026-12-19 and equal to the sha256 of the downloaded zip.
+  - name: watchman
+    version: 2026.12.14.00
+    digest: 4eba7ab733debff9806754ce5de29c6e8119b82c143d4fd97a325fc935a899de
+    digest_of: the watchman binary itself, the 19992528-byte `watchman-v2026.12.14.00-linux/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    primary_digest: 89b75c77e8c4a9b1158644bd9c74ab4c2d2cdeb1c279bf02959b59c219542e16
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux.zip
+    mirror_member: watchman-v2026.12.14.00-linux/bin/watchman
+
+  # watchman for an arm64 machine: the same release, its linux-arm64 zip. As on the row above, the
+  # digest is of the binary member of the zip `primary` names; `primary_digest` is the release's
+  # own asset digest for that zip, which this one was read out of.
+  - name: watchman-aarch64
+    version: 2026.12.14.00
+    digest: 05c25fcfbd9d169bd141d9e502d691f08934a32c4a6f559c7f02a01089e64250
+    digest_of: the watchman binary itself, the 18384232-byte `watchman-v2026.12.14.00-linux-arm64/bin/watchman` member of the release zip
+    primary_source: github-release
+    primary: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    primary_digest: 99829dbb1c0d4d99880e2ca711f7c6aee653ec871c29b43f52f4fe4f11642ffd
+    primary_digest_of: the release zip watchman-v2026.12.14.00-linux-arm64.zip, whole
+    primary_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/facebook/watchman/releases/download/v2026.12.14.00/watchman-v2026.12.14.00-linux-arm64.zip
+    mirror_member: watchman-v2026.12.14.00-linux-arm64/bin/watchman
+
+  # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
+  # `oven-sh/setup-bun` fetches the GitHub zip itself, and .github/actions/setup-bun is the one
+  # place this repository calls it from.
+  # The digest is of the binary that ends up installed, which is `package/bin/bun` in the npm
+  # tarball and `bun-linux-x64/bun` in the GitHub zip, 107308936 bytes.
+  #
+  # This row and the baseline row below carry one digest: upstream ships the same binary for both
+  # x64 variants at 1.4.4, measured on npm and on the GitHub zips alike. They stay two rows because
+  # the variant a runner selects is read from /proc/cpuinfo, so which one a job installs is decided
+  # on the runner, and a later Bun may ship two different binaries again.
+  - name: bun-linux-x64
+    version: 1.4.4
+    digest: 10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235
+    digest_of: the installed bun binary, 107308936 bytes
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+    # npm rows only. The package the binary is published in, one per platform variant.
+    npm_package: "@oven/bun-linux-x64"
+    # npm rows only. The member of that package's tarball which is the binary itself.
+    npm_member: package/bin/bun
+
+  # Bun for an x64 runner whose CPU lacks the instructions the row above needs. One binary with the
+  # row above at 1.4.4, two rows for the reason stated there.
+  - name: bun-linux-x64-baseline
+    version: 1.4.4
+    digest: 10702245766b225e70bbf6235fd6b47214fd94b4760d00ffaed8ab0df57ac235
+    digest_of: the installed bun binary, 107308936 bytes
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+    npm_package: "@oven/bun-linux-x64-baseline"
+    npm_member: package/bin/bun
+
+  # Bun for an aarch64 runner. Its own binary, 107339768 bytes.
+  - name: bun-linux-aarch64
+    version: 1.4.4
+    digest: 354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6
+    digest_of: the installed bun binary, 107339768 bytes
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+    npm_package: "@oven/bun-linux-aarch64"
+    npm_member: package/bin/bun
+
+  # elan, the Lean toolchain installer .github/actions/install-elan installs. No second publisher
+  # of these bytes was found, so the second source is a copy in the package `registry:` names,
+  # as crane's and changie's are.
+  - name: elan
+    version: 4.2.4
+    digest: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+    digest_of: the release tarball elan-x86_64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # elan for an arm64 runner: the release of the row above, built for aarch64. The digest is the
+  # one GitHub records for this release asset.
+  - name: elan-aarch64
+    version: 4.2.4
+    digest: 05febd124d84ebf994b2e7479922a5650b1e950c17ae3bd1ddd776b65bb72bf9
+    digest_of: the release tarball elan-aarch64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-aarch64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-aarch64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Quint, the standalone Linux amd64 CLI that .github/actions/install-model-tools installs.
+  - name: quint
+    version: 0.35.0
+    # Read QUINT_EVALUATOR_VERSION in dist/src/rust/binaryManager.js and
+    # DEFAULT_APALACHE_VERSION_TAG in dist/src/apalache.js when raising Quint.
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
+    digest: 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
+    digest_of: the release binary quint-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    mirror_member: ""
+
+  # Quint for arm64 runners, which .github/actions/install-model-tools installs there.
+  - name: quint-aarch64
+    version: 0.35.0
+    pairing_read_from: 0.35.0
+    evaluator_version: 0.8.0
+    apalache_version: 0.62.4
+    digest: 2f0cb3f6715303114b2a36f8c1fbe99bf7163929fd4caea754f5518249bd8ee4
+    digest_of: the release binary quint-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    mirror_member: ""
+
+  # Quint's Rust evaluator for amd64, which .github/actions/install-model-tools installs.
+  - name: quint-evaluator
+    version: 0.8.0
+    digest: 774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
+    digest_of: the release tarball quint_evaluator-x86_64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Quint's Rust evaluator for arm64, which .github/actions/install-model-tools installs there.
+  - name: quint-evaluator-aarch64
+    version: 0.8.0
+    digest: bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef
+    digest_of: the release tarball quint_evaluator-aarch64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Apalache, whose jar Quint uses for TLC. .github/actions/install-model-tools installs it with Java.
+  - name: apalache
+    version: 0.62.4
+    digest: 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+    digest_of: the release tarball apalache.tgz, whole, which is the file Quint 0.35.0 downloads; Apalache's sha256sum.txt gives the same digest
+    primary_source: github-release
+    primary: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    mirror_member: ""
+
+  # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache.
+  - name: temurin-jre
+    version: 21.0.13.1
+    digest: 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
+    digest_of: the release tarball OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    mirror_member: ""
+
+  # Temurin's Java runtime for arm64, which .github/actions/install-model-tools installs there.
+  - name: temurin-jre-aarch64
+    version: 21.0.13.1
+    digest: 52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72
+    digest_of: the release tarball OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+    mirror_member: ""
+
+  # uv, which .github/actions/install-uv installs: the uv the worker image ships, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` and
+  # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, which the
+  # image's own toolchain stage builds uv from.
+  # This is the one row whose `digest` is of a member. PyPI's wheel and GitHub's tarball are two
+  # archives of one binary, so the binary is the only literal both sources can be held to:
+  # `digest` is of it, `primary_member` is where it sits in the tarball, and `primary_digest` is
+  # the tarball itself, which is the `ARG UV_SHA256` the image checks.
+  - name: uv
+    version: 0.13.5
+    digest: 8a70db72685b7138121bfcda71fa1a00cb709ed9f1fdc4ecf1dd871e8e167e52
+    digest_of: the uv binary itself, the 37597160-byte `uv-x86_64-unknown-linux-gnu/uv` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz
+    primary_digest: f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
+    primary_digest_of: the release tarball uv-x86_64-unknown-linux-gnu.tar.gz, whole
+    primary_member: uv-x86_64-unknown-linux-gnu/uv
+    second_source: pypi
+    max_time: 60
+    # github-release, pypi, pulumi-releases and helm-releases second sources only. The whole
+    # address that service serves this row's bytes at, written out, because such a service has
+    # no one prefix every row of it begins with the way a release asset has https://github.com.
+    second_url: https://files.pythonhosted.org/packages/py3/u/uv/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+    # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
+    # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
+    second_member: uv-0.13.5.data/scripts/uv
+
+  # gh, the GitHub CLI the worker image ships, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` and
+  # `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, which the image's tools stage installs
+  # gh from. Bazel gives it to the stand-in GitHub's tests, and the CI tools image installs it
+  # through ci-tools.sh. The row has the jj row's shape: the release publishes the tarball nowhere but
+  # GitHub, so the second source is a copy of the binary, and `digest` is of that binary, the
+  # member both sides hold, while `primary_digest` is the tarball the primary serves, which is the
+  # `ARG GH_SHA256` the image checks.
+  - name: gh
+    version: 2.98.0
+    digest: 62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163
+    digest_of: the gh binary itself, the 41377954-byte `gh_2.98.0_linux_amd64/bin/gh` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
+    primary_digest: 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
+    primary_digest_of: the release tarball gh_2.98.0_linux_amd64.tar.gz, whole
+    primary_member: gh_2.98.0_linux_amd64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
+    mirror_member: gh_2.98.0_linux_amd64/bin/gh
+
+  # The CI tools image's arm64 build uses the same release. Bazel's stand-in tests use gh above.
+  - name: gh-aarch64
+    version: 2.98.0
+    digest: 4077aa6d52198268c228121ca125a92a6e9e319fdd72ac425040bc668b6916f2
+    digest_of: the gh binary itself, the `gh_2.98.0_linux_arm64/bin/gh` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
+    primary_digest: cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
+    primary_digest_of: the release tarball gh_2.98.0_linux_arm64.tar.gz, whole
+    primary_member: gh_2.98.0_linux_arm64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
+    mirror_member: gh_2.98.0_linux_arm64/bin/gh
+
+  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
+  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
+  # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
+  # that address and no copy.
+  - name: pulumi-docker
+    version: 4.11.0
+    digest: 4dbcd9defa0fb03999cdfeab50bd461451b7c65e8566927994f63ee956055ffe
+    digest_of: the release tarball pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/pulumi/pulumi-docker/releases/download/v4.11.0/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: pulumi-releases
+    max_time: 60
+    second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
+    second_member: ""
+
+  # The Pulumi CLI .github/actions/install-pulumi installs. Its two sides are the plugin row's
+  # two sides reversed: the vendor serves the bytes first, because that is the address this
+  # install reads, and the GitHub release serves them second. One tarball at both addresses,
+  # measured on 2026-11-09.
+  - name: pulumi-cli
+    version: 3.268.0
+    digest: 903cafeaa9f6327e4bf53a8b7b99ae660f26198acfa804a2f982bf5de3f1de0b
+    digest_of: the release tarball pulumi-v3.268.0-linux-x64.tar.gz, whole
+    primary_source: pulumi-releases
+    primary: https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-linux-x64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: github-release
+    max_time: 60
+    second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-x64.tar.gz
+    second_member: ""
+
+  # The Pulumi CLI for an arm64 machine: the release of the row above, built for arm64, which
+  # bazel/ci_tools.bzl's ci_tools_archive reads for the repository pulumi_cli_linux_arm64 that
+  # MODULE.bazel names it to, so a test that runs pulumi on an arm64 leg reads a declared CLI.
+  # Its two sides are the row above's: one tarball at both addresses. The digest is the one the
+  # release's own pulumi-3.268.0-checksums.txt gives for it.
+  - name: pulumi-cli-aarch64
+    version: 3.268.0
+    digest: 47c1b9283b7997337b0a373d240f771a6aeb42ee5dd2e213c14604247c7ff15a
+    digest_of: the release tarball pulumi-v3.268.0-linux-arm64.tar.gz, whole
+    primary_source: pulumi-releases
+    primary: https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: github-release
+    max_time: 60
+    second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-arm64.tar.gz
+    second_member: ""
+
+  # helm, which .github/actions/install-helm installs on the test-x86_64 legs of ci.yaml, where
+  # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
+  # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
+  # it answers the version the script's `HELM=` line names, and fetches this row with
+  # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. Under Bazel
+  # the helm it and the natslive tests of packages/envoy/infra/gcp run is the declared one below;
+  # the fetch serves a run outside Bazel.
+  # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
+  # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
+  # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
+  # ci.yaml, which install it, and the `tool-fallback` job, which proves this row's two sources,
+  # both run on ubuntu-24.04. bazel/ci_tools.bzl's ci_tools_archive reads this row and the
+  # helm-aarch64 row below for the repositories helm_linux_amd64 and helm_linux_arm64, the helm a
+  # test reads as a declared input (bazel/tools/defs.bzl's helm tool), on either CPU.
+  - name: helm
+    version: 3.20.2
+    digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
+    digest_of: the release tarball helm-v3.20.2-linux-amd64.tar.gz, whole
+    primary_source: helm-releases
+    primary: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # helm for an arm64 machine: the release of the row above, built for arm64, which
+  # bazel/ci_tools.bzl's ci_tools_archive reads for the repository helm_linux_arm64 that
+  # MODULE.bazel names it to, so a test that renders with helm on an arm64 leg reads a declared
+  # helm, as //packages/envoy/infra/gcp:gcp_natslive_test does; a run of those tests outside Bazel
+  # fetches this row with .github/scripts/fetch-ci-tool.sh. The digest is the one
+  # get.helm.sh publishes in the .sha256sum file beside this tarball, and the tarball holds the
+  # binary at linux-arm64/helm.
+  - name: helm-aarch64
+    version: 3.20.2
+    digest: 5ea2d6bc2cda3f8edf985e028809f5a9278f404fb8ab24044de9b7cb9b79a691
+    digest_of: the release tarball helm-v3.20.2-linux-arm64.tar.gz, whole
+    primary_source: helm-releases
+    primary: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion
+  # and runs the Bazel the bazel row below pins, which that action places in its cache. The
+  # digest is the one GitHub records for this release asset, and the release's own
+  # bazelisk-linux-amd64.sha256 gives the same.
+  - name: bazelisk
+    version: 1.31.0
+    digest: 37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
+    digest_of: the release binary bazelisk-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
+    mirror_member: ""
+
+  # bazelisk for an arm64 runner: the release of the row above, built for arm64. The digest is
+  # the one GitHub records for this release asset, and the release's own .sha256 file agrees.
+  - name: bazelisk-aarch64
+    version: 1.31.0
+    digest: 202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf
+    digest_of: the release binary bazelisk-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-arm64
+    mirror_member: ""
+
+  # Bazel itself, the version .bazelversion pins, which .github/scripts/check-ci-tools.sh holds
+  # equal to this row. .github/actions/setup-bazel fetches it and places it in bazelisk's cache.
+  # The digest is the one the release's bazel-8.9.0-linux-x86_64.sha256 gives, which is also the
+  # one GitHub records for the asset.
+  - name: bazel
+    version: 8.9.0
+    digest: bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
+    digest_of: the release binary bazel-8.9.0-linux-x86_64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-x86_64
+    mirror_member: ""
+
+  # Bazel for an arm64 runner: the release of the row above, built for arm64, whose digest the
+  # release's bazel-8.9.0-linux-arm64.sha256 gives.
+  - name: bazel-aarch64
+    version: 8.9.0
+    digest: db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f
+    digest_of: the release binary bazel-8.9.0-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    mirror_member: ""
+
+  # bazel-diff, which .github/scripts/ci-targets/impacted.sh runs in the targets job of ci.yaml to ask which
+  # targets a pull-request change reaches: the Rust binary of Tinder/bazel-diff's release.
+  # .github/actions/setup-bazel installs it where a job asks for it. The digest is the one GitHub
+  # records for this release asset.
+  - name: bazel-diff
+    version: 81.1.0
+    digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
+    digest_of: the release binary bazel-diff-rust-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    mirror_member: ""
+
+  # bazel-diff for an arm64 runner, which the targets job of ci.yaml runs on: the release of the row
+  # above, built for arm64. The digest is the one GitHub records for this release asset.
+  - name: bazel-diff-aarch64
+    version: 81.1.0
+    digest: aaf12f7872f4f6bae1c5996364652520b325fc5cd92799a42d90c434890987da
+    digest_of: the release binary bazel-diff-rust-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
+    mirror_member: ""
+
+  # bazel-remote, the cache server .github/actions/setup-bazel starts in each job that uses the
+  # remote cache, on 127.0.0.1. Its remote-cache.sh runs it reading and writing the bucket, with 16
+  # uploaders, and Bazel writes to it (--remote_upload_local_results). A version bump re-checks
+  # `.github/actions/setup-bazel/remote-cache.sh#drain_counts` and
+  # `.github/actions/setup-bazel/remote-cache.sh#drain_hits` against the new version's log lines,
+  # which both read, and its ac.v2/<first two digits>/<hash>-* directory layout, which drain_hits
+  # reads.
+  # The release ships bare binaries, no archive. The digest is the one GitHub records for this
+  # release asset.
+  - name: bazel-remote
+    version: 2.6.4
+    digest: 6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
+    digest_of: the release binary bazel-remote-2.6.4-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-amd64
+    mirror_member: ""
+
+  # bazel-remote for an arm64 runner: the release of the row above, built for arm64. The digest is
+  # the one GitHub records for this release asset.
+  - name: bazel-remote-aarch64
+    version: 2.6.4
+    digest: 295e54fd58841211b00fb204cafc13affc6a13d8946a4520c0ecdce22626ef93
+    digest_of: the release binary bazel-remote-2.6.4-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-arm64
+    mirror_member: ""
+
+  # nats-server, the upstream release of the version the Go modules require. The modules replace
+  # nats-server with the nats-server fork's release, and every Bazel test that starts a 2.15.4
+  # nats-server binary and the nats-hub image run that release (//bazel/tools:nats_server_2_15_4,
+  # //bazel/images/nats-hub), so no test or script reads this row: only
+  # .github/scripts/fetch-ci-tool.sh's nats-server tool does, for a person who runs it. The tarball
+  # holds the binary at nats-server-v2.15.4-linux-amd64/nats-server, and the digest is the one the
+  # release's own SHA256SUMS gives for it.
+  - name: nats-server
+    version: 2.15.4
+    digest: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
+    digest_of: the release tarball nats-server-v2.15.4-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # nats-server for an arm64 machine: the release of the row above, built for arm64, which
+  # .github/scripts/fetch-ci-tool.sh's nats-server tool reads on aarch64. The digest is the one the
+  # release's own SHA256SUMS gives for this tarball.
+  - name: nats-server-aarch64
+    version: 2.15.4
+    digest: 8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93
+    digest_of: the release tarball nats-server-v2.15.4-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # nats-server 2.10.29, the older server the nats:2.10 row of .github/ci-images.yaml gives the
+  # refusal tests and the consumer cap's pre-2.15 cases, as a release binary a test runs as a
+  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
+  # A row of its own name, because a second row named nats-server would be a second row of one
+  # name: the version is in the name, and the row is its own pin. The digest is the one the
+  # release's own SHA256SUMS gives for this tarball.
+  - name: nats-server-2.10.29
+    version: 2.10.29
+    digest: e314da74a83a1d3876db8814c27eb990fe729640fd6452025b441bcede8390da
+    digest_of: the release tarball nats-server-v2.10.29-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-amd64.tar.gz
+    mirror_member: ""
+
+  # nats-server 2.10.29 for an arm64 machine: the release of the row above, built for arm64. The
+  # digest is the one the release's own SHA256SUMS gives for this tarball.
+  - name: nats-server-2.10.29-aarch64
+    version: 2.10.29
+    digest: da4b27942ecfb4c5f0c54553d2e7f470ddda9d7581cfe8131b351a0e223ed401
+    digest_of: the release tarball nats-server-v2.10.29-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
+  # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
+  # shellcheck tool), and the one the error gate, //.github/scripts:shellcheck_tree, runs over each
+  # shell file (bazel/shellcheck.bzl). ci_tools_archive reads this row and the -aarch64 row below
+  # for the repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The
+  # release publishes no checksum file; the digest is the one GitHub records for this release
+  # asset. The tarball holds the binary at shellcheck-v0.11.0/shellcheck.
+  - name: shellcheck
+    version: 0.11.0
+    digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+    digest_of: the release tarball shellcheck-v0.11.0.linux.x86_64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+    mirror_member: ""
+
+  # ShellCheck for an arm64 machine: the release of the row above, built for aarch64. The digest
+  # is the one GitHub records for this release asset.
+  - name: shellcheck-aarch64
+    version: 0.11.0
+    digest: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+    digest_of: the release tarball shellcheck-v0.11.0.linux.aarch64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
+    mirror_member: ""
+
+  # The macOS ShellCheck archives, with the asset digests recorded by GitHub.
+  - name: shellcheck-darwin-amd64
+    version: 0.11.0
+    digest: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.x86_64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    mirror_member: ""
+
+  - name: shellcheck-darwin-arm64
+    version: 0.11.0
+    digest: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.aarch64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    mirror_member: ""
+
+  # actionlint 1.7.12, the release of the actionlint image of .github/ci-images.yaml, as a binary a
+  # test runs as a declared input in place of that image (bazel/tools/defs.bzl's actionlint tool).
+  # ci_tools_archive reads this row and the -aarch64 row below for the repositories
+  # actionlint_linux_amd64 and actionlint_linux_arm64. Its own pin. The digest is the one the
+  # release's own actionlint_1.7.12_checksums.txt gives; the tarball holds the binary at its top.
+  - name: actionlint
+    version: 1.7.12
+    digest: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    digest_of: the release tarball actionlint_1.7.12_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # actionlint for an arm64 machine: the release of the row above, built for arm64. The digest is
+  # the one the release's own checksums file gives for this tarball.
+  - name: actionlint-aarch64
+    version: 1.7.12
+    digest: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    digest_of: the release tarball actionlint_1.7.12_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # The macOS actionlint archives, from the same checksums file as the Linux releases.
+  - name: actionlint-darwin-amd64
+    version: 1.7.12
+    digest: 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644
+    digest_of: the release tarball actionlint_1.7.12_darwin_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    mirror_member: ""
+
+  - name: actionlint-darwin-arm64
+    version: 1.7.12
+    digest: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    digest_of: the release tarball actionlint_1.7.12_darwin_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    mirror_member: ""
+
+  # Conftest, with digests from the release's checksums.txt.
+  - name: conftest
+    version: 0.71.1
+    digest: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+    digest_of: the release tarball conftest_0.71.1_Linux_x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-aarch64
+    version: 0.71.1
+    digest: 218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47
+    digest_of: the release tarball conftest_0.71.1_Linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-darwin-amd64
+    version: 0.71.1
+    digest: a309853b5763c18486768157442d440248ee683b20a2aa1f6b28214e818bd780
+    digest_of: the release tarball conftest_0.71.1_Darwin_x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-darwin-arm64
+    version: 0.71.1
+    digest: e1cc50d2590b6c5e3da6912666a71264bae82d60bdd62d7ae2b99971ccc8eedd
+    digest_of: the release tarball conftest_0.71.1_Darwin_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    mirror_member: ""
+
+  # sqruff, with digests from the release's per-archive .sha256 files.
+  - name: sqruff
+    version: 0.44.0
+    digest: 3d0dd223770e99fb17199c16327bdf15bf238261a001815aa172f140817d7e9a
+    digest_of: the release tarball sqruff-linux-x86_64-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-x86_64-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-x86_64-musl.tar.gz
+    mirror_member: ""
+
+  - name: sqruff-aarch64
+    version: 0.44.0
+    digest: 51f7be35efb9585aafd9240323792bedef7e5bd3dd48bcc686c7b7b60be4cc32
+    digest_of: the release tarball sqruff-linux-aarch64-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-aarch64-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-aarch64-musl.tar.gz
+    mirror_member: ""
+
+  # ryl, with digests from the release's SHA256SUMS.
+  - name: ryl
+    version: 0.30.0
+    digest: 998a0fcad96bed7a410f82641b74febfe14f29866b16fb31497f679a3bb311dc
+    digest_of: the release tarball ryl-x86_64-unknown-linux-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-x86_64-unknown-linux-musl.tar.gz
+    mirror_member: ""
+
+  - name: ryl-aarch64
+    version: 0.30.0
+    digest: c13e61723f464e1c0fb3ccef010817d7813f96002cd411a8e797ea3cb840a60d
+    digest_of: the release tarball ryl-aarch64-unknown-linux-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
+    mirror_member: ""
+
+  # Squawk 2.75.0, the release of the squawk image of .github/ci-images.yaml, as a binary a test
+  # runs as a declared input in place of that image (bazel/tools/defs.bzl's squawk tool): the
+  # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
+  # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
+  # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
+  # digest is the one GitHub records for this release asset.
+  - name: squawk
+    version: 2.75.0
+    digest: 52aca7f94616f2fee276d6815ed96d34f307e74227166a20ff3f7318d56369ca
+    digest_of: the release binary squawk-linux-musl-x64, whole
+    primary_source: github-release
+    primary: https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-musl-x64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-musl-x64
+    mirror_member: ""
+
+  # Squawk for an arm64 machine: the release of the row above, the static musl build for arm64.
+  # The digest is the one GitHub records for this release asset.
+  - name: squawk-aarch64
+    version: 2.75.0
+    digest: a41d3d0d4ef76ff2408e03723c90bdd2ee413f51f1103fc0ec2c1f59eee632c0
+    digest_of: the release binary squawk-linux-musl-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-musl-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sbdchd/squawk/releases/download/v2.75.0/squawk-linux-musl-arm64
+    mirror_member: ""
+
+  # jq 1.7.1, the release the ubuntu-24.04 runners' apt jq is, as a binary a test or a build action
+  # runs as a declared input in place of the runner's (bazel/tools/defs.bzl's jq tool):
+  # intake_test runs scripts/e2e/consumer-lag-judge.sh, which reads its sample with jq, and the
+  # plugin packs' build actions (bazel/bun/defs.bzl's bun_output tools) run
+  # scripts/e2e/lib/pack-plugin.sh, which rewrites each manifest with it. The build is statically
+  # linked, so no library of the runner's is read. ci_tools_archive reads this row and the -aarch64
+  # row below for the repositories jq_linux_amd64 and jq_linux_arm64. Its own pin. The release
+  # ships bare binaries; the digest is the one the release's own sha256sum.txt gives.
+  - name: jq
+    version: 1.7.1
+    digest: 5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+    digest_of: the release binary jq-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64
+    mirror_member: ""
+
+  # jq for an arm64 machine: the release of the row above, the static build for arm64. The digest
+  # is the one the release's own sha256sum.txt gives.
+  - name: jq-aarch64
+    version: 1.7.1
+    digest: 4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+    digest_of: the release binary jq-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
+    mirror_member: ""
+
+  # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports
+  # (the compose 2.12.2 image row of .github/ci-images.yaml ships it), as a binary a test runs as a
+  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # below for the repositories docker_compose_2_12_2_linux_amd64 and _linux_arm64. A row of its own
+  # name, the version in it, and its own pin. The release ships bare binaries; the digest is the one
+  # the release's own docker-compose-linux-x86_64.sha256 gives.
+  - name: docker-compose-2.12.2
+    version: 2.12.2
+    digest: 36d1728ce001c7f021294be43bdfa3f508038bb00886c34b0794f7731cc9bf4b
+    digest_of: the release binary docker-compose-linux-x86_64, whole
+    primary_source: github-release
+    primary: https://github.com/docker/compose/releases/download/v2.12.2/docker-compose-linux-x86_64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/docker/compose/releases/download/v2.12.2/docker-compose-linux-x86_64
+    mirror_member: ""
+
+  # Docker Compose 2.12.2 for an arm64 machine: the release of the row above, built for aarch64.
+  # The digest is the one the release's own docker-compose-linux-aarch64.sha256 gives.
+  - name: docker-compose-2.12.2-aarch64
+    version: 2.12.2
+    digest: a2c9819115df18ada4e6a68be37f6515121984189d379456bdfd53058e07128b
+    digest_of: the release binary docker-compose-linux-aarch64, whole
+    primary_source: github-release
+    primary: https://github.com/docker/compose/releases/download/v2.12.2/docker-compose-linux-aarch64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/docker/compose/releases/download/v2.12.2/docker-compose-linux-aarch64
+    mirror_member: ""
+
+  # The Lean toolchain the airlock model builds with, the release
+  # packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain names, as a declared input in
+  # place of the one elan downloads at run time. ci_tools_archive reads this row and the -aarch64
+  # row below for the repositories lean_linux_amd64 and lean_linux_arm64, and refuses the fetch
+  # where lean-toolchain names another release, so the row answers to that file. The digest is the
+  # one GitHub records for this release asset. The tarball holds the toolchain under
+  # lean-4.35.0-linux/.
+  - name: lean
+    version: 4.35.0
+    digest: 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
+    digest_of: the release tarball lean-4.35.0-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    mirror_member: ""
+
+  # The Lean toolchain for an arm64 machine: the release of the row above, built for aarch64. The
+  # digest is the one GitHub records for this release asset.
+  - name: lean-aarch64
+    version: 4.35.0
+    digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
+    digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    mirror_member: ""
+
+  # natscli, the `nats` command packages/daemon/internal/notify/testdata/publish/capture.sh sends its
+  # JetStream API requests with, through .github/scripts/fetch-ci-tool.sh, which takes the binary out
+  # of the zip at nats-0.5.2-linux-amd64/nats. The digest is the one the release's own SHA256SUMS
+  # gives for this zip.
+  - name: natscli
+    version: 0.5.2
+    digest: 9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2
+    digest_of: the release archive nats-0.5.2-linux-amd64.zip, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip
+    mirror_member: ""
+
+  # natscli for an arm64 machine: the release of the row above, built for arm64. The digest is the
+  # one the release's own SHA256SUMS gives for this zip.
+  - name: natscli-aarch64
+    version: 0.5.2
+    digest: 7ecb342d66e67eb236d634cd8e9741ab69c53063dc0020e7e4cde05669533404
+    digest_of: the release archive nats-0.5.2-linux-arm64.zip, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-arm64.zip
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-arm64.zip
+    mirror_member: ""
+
+  # prometheus-nats-exporter, which the natslive tests of packages/envoy/infra/gcp run at the
+  # release chart 2.15.1 runs by default (its values.yaml's promExporter.image.tag, 0.20.2),
+  # through .github/scripts/fetch-ci-tool.sh. The tarball holds the binary at its root, and the
+  # digest is the one the release's own checksums.txt gives for it.
+  - name: prometheus-nats-exporter
+    version: 0.20.2
+    digest: 209c87410e74eb6e9f7705735f5518a8b0459dda77acfe9db8c15021b08383af
+    digest_of: the release tarball prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-x86_64.tar.gz
+    mirror_member: ""
+
+  # prometheus-nats-exporter for an arm64 machine: the release of the row above, built for arm64.
+  # The digest is the one the release's own checksums.txt gives for this tarball.
+  - name: prometheus-nats-exporter-aarch64
+    version: 0.20.2
+    digest: 6858c1324550a2a4775204915b9bc036ee1000b802655389cce57e4950f9463a
+    digest_of: the release tarball prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with
+  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh. The release ships bare binaries
+  # and no checksum file; the digest is the one GitHub records for this release asset, and a
+  # download of it on 2026-12-16 read the same.
+  - name: shfmt
+    version: 3.14.1
+    digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
+    digest_of: the release binary shfmt_v3.14.1_linux_amd64, whole
+    primary_source: github-release
+    primary: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64
+    mirror_member: ""
+
+  # shfmt for an arm64 machine, which the test-arm64 legs of ci.yaml run the source scan on: the
+  # release of the row above, built for arm64. The digest is the one GitHub records for this
+  # release asset, and a download of it on 2026-12-16 read the same.
+  - name: shfmt-aarch64
+    version: 3.14.1
+    digest: 5f2db09dae91fca848f7adbdd014632e921a383863a2ad7e0450ad3aba0c6489
+    digest_of: the release binary shfmt_v3.14.1_linux_arm64, whole
+    primary_source: github-release
+    primary: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_arm64
+    mirror_member: ""
+
+  # PyYAML, the YAML parser the tree checks of .github/scripts import (check-ci-tools.sh,
+  # check-action-pins.sh and the rest, and ci_images.py and workflow_paths.py, which those import),
+  # as a declared input in place of the runner's own python3-yaml (bazel/tools/defs.bzl's pyyaml
+  # tool). It is pure Python, so one source distribution serves both CPUs: ci_tools_archive reads
+  # this row for the repository pyyaml and keeps the distribution's lib/ directory, the yaml
+  # package without the optional libyaml binding, which no script here asks for. Its own pin. The
+  # digest is the one PyPI records for this file.
+  - name: pyyaml
+    version: 6.0.3
+    digest: d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
+    digest_of: the source distribution pyyaml-6.0.3.tar.gz, whole
+    primary_source: pypi
+    primary: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    mirror_member: ""
+
+# The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
+# allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
+no_second_source:
+  # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
+  # rules with before each of its seven writes to a public GitHub repository. The version is the one
+  # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
+  # runs and the library the daemon links are one release.
+  - # The URL exactly as the file that fetches it writes it.
+    url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+    digest: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    pinned_in: .github/scripts/release-push.sh
+    why: >-
+      Nothing copies these bytes anywhere else today, and a copy alone would not be reachable
+      from the job that fetches them: that job is a publish job holding the release credentials,
+      and .github/scripts/check-release-credentials.sh lets such a job run no scripts/ program
+      but release-push.sh itself and no `uses:` outside its five-action allow-list, so it can
+      read neither .github/scripts/ci-tools.sh nor an install action, which is how every second
+      source in this manifest is read. release-push.sh fetches and checks these bytes itself,
+      with curl, sha256sum and tar, which are not dependency commands. A second source here is
+      therefore a ghcr copy and a way for a credentialed job to read it without the helper.
+
+  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the e2e jobs
+  # whose scripts run it; a ci.yaml test leg takes the same archive from MODULE.bazel's
+  # @omp_linux_amd64, through the repository cache. The URL is built from the pin
+  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version), and the digest is
+  # `ARG OMP_SHA256` of the worker image's Dockerfile, which its tools stage checks the same
+  # archive against. `pinned_as` names that ARG,
+  # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
+  # this digest in one commit.
+  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+    digest: 1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
+    pinned_in: packages/daemon/docker/worker.Dockerfile
+    pinned_as: ARG OMP_SHA256
+    why: >-
+      The fork publishes this archive as a release asset of its own repository and nowhere else,
+      and no copy is kept on purpose: a ghcr copy, as jj has, is one more set of bytes to fill and
+      hold in step with every bump of .omp-pin, and the failure it would have answered on
+      2026-11-21 was not this address at all but the GitHub API budget mise spent resolving the
+      pin, which this fetch, from the release's download address with no token, does not spend.
+      An outage of release assets fails this install by name; the job is then re-run, as any job
+      a GitHub outage failed is.
+
+  # yq of the CI tools image (.github/ci-tools/ci-tools.Dockerfile), one entry for each
+  # architecture's address. The amd64 digest matches worker.Dockerfile's ARG YQ_SHA256.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64
+    digest: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256
+    why: >-
+      mikefarah/yq publishes this binary as a GitHub release asset and nowhere else: its container
+      image is another artifact, and Ubuntu's yq package is another program. No copy is kept for
+      this image: its build fetches the binary only when its recipe changes and publishes
+      nothing when a fetch fails.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64
+    digest: 189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256_ARM64
+    why: >-
+      The arm64 binary of the release the amd64 entry above declines a second source for, and
+      for the same reasons: a GitHub release asset alone, which this image's build fetches only
+      when its recipe changes, and a re-run of that build answers an outage.

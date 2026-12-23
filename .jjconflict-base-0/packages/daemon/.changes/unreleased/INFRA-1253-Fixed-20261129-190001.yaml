@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The tester and implementer role prompts now tell a worker carrying an earlier pass to a new head
+  to also pass `--negative-control` carrying the earlier pass's `negative_control` from `dispatch
+  results --issue <issue> --json`, matching the `400 NEGATIVE_CONTROL_REQUIRED` refusal on
+  `before_merge` passes.
+time: 2026-11-29T19:00:01Z
+custom:
+    Issue: INFRA-1253

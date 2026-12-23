@@ -1,0 +1,8 @@
+{
+  "status": 201,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {"ref":"refs/heads/legion-capture/20261128T185413Z/a","node_id":"REF_kwDOUCdo89oALHJlZnMvaGVhZHMvbGVnaW9uLWNhcHR1cmUvMjAyNjExMjhUMTg1NDEzWi9h","url":"https://api.github.com/repos/sjawhar/legion-smoke/git/refs/heads/legion-capture/20261128T185413Z/a","object":{"sha":"6d843f28732dd82163065cb4d2248e488f68ca0b","type":"commit","url":"https://api.github.com/repos/sjawhar/legion-smoke/git/commits/6d843f28732dd82163065cb4d2248e488f68ca0b"}}
+}

@@ -1,0 +1,353 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//bazel/go:sdk_command.bzl", "go_sdk_command")
+load(":defs.bzl", "go_sdk_tool", "linux_tool")
+load(":quint_home.bzl", "quint_home")
+
+exports_files(
+    [
+        "alpine-tools.lock.json",
+        "bun-checkout.sh",
+        "go-module-pinned.sh",
+        "prepush-strace/source.json",
+        "race_memory.py",
+        "tools.MODULE.bazel",
+        "with-tools.sh",
+        "zig-cc.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    glob([
+        "nats-server-modules/**",
+        "served-modules/**",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "publish_bun_checkout",
+    srcs = ["bun-checkout.sh"],
+    args = [
+        "publish",
+        "$(rlocationpath @bun_checkout//:install)",
+    ],
+    data = ["@bun_checkout//:install"],
+    visibility = ["//visibility:public"],
+)
+
+go_sdk_tool(
+    name = "go",
+    visibility = ["//visibility:public"],
+)
+
+go_sdk_command(
+    name = "gofmt",
+    command = "cmd/gofmt",
+    visibility = ["//visibility:public"],
+)
+
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
+go_module_proxy(
+    name = "nats_server_config_reloader_modules",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+go_module_command(
+    name = "nats_server_config_reloader",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    gotags = ["timetzdata"],
+    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+    proxy = ":nats_server_config_reloader_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {"main.Version": "0.24.0"},
+)
+
+linux_tool(
+    name = "actionlint",
+    macos = True,
+    repository = "actionlint",
+    target = "actionlint",
+)
+
+linux_tool(
+    name = "changie",
+    repository = "changie",
+    target = "changie",
+)
+
+linux_tool(
+    name = "claude",
+    repository = "claude_code",
+    target = "claude",
+)
+
+linux_tool(
+    name = "codex",
+    repository = "codex",
+    target = "codex",
+)
+
+linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
+)
+
+linux_tool(
+    name = "helm",
+    repository = "helm",
+    target = "helm",
+)
+
+linux_tool(
+    name = "git",
+    repository = "alpine_tools",
+    row = False,
+    target = "git",
+)
+
+linux_tool(
+    name = "zig",
+    repository = "zig",
+    row = False,
+    target = "zig",
+)
+
+linux_tool(
+    name = "zig_lib",
+    repository = "zig",
+    row = False,
+    target = "lib",
+)
+
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "prepush-strace/hex-table.patch",
+        "prepush-strace/ioctl-const.patch",
+        "prepush-strace/next-event.patch",
+        "prepush-strace/sched-attr.patch",
+        "prepush-strace/source.json",
+        "@prepush_strace_source//:strace.tar.xz",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = " ".join([
+        "bash $(execpath prepush-strace/build.sh)",
+        "$(execpath @prepush_strace_source//:strace.tar.xz)",
+        "$@",
+        "$(execpath @prepush_strace_source//:make)",
+        "$(execpath @prepush_strace_source//:make_loader)",
+        "$(execpath :zig)",
+        "$(execpath :zig-cc.sh)",
+    ]),
+    tools = [
+        "prepush-strace/build.sh",
+        "zig-cc.sh",
+        ":zig",
+        ":zig_lib",
+        "@prepush_strace_source//:make",
+        "@prepush_strace_source//:make_loader",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "jj",
+    repository = "jj",
+    target = "jj",
+)
+
+linux_tool(
+    name = "nats_server_2_10_29",
+    repository = "nats_server_2_10_29",
+    target = "nats-server",
+)
+
+alias(
+    name = "nats_server_2_15_4",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    target = "prometheus-nats-exporter",
+)
+
+linux_tool(
+    name = "omp",
+    arm64 = False,
+    repository = "omp",
+    target = "bin/omp",
+)
+
+linux_tool(
+    name = "uv",
+    arm64 = False,
+    repository = "uv",
+    target = "uv",
+)
+
+linux_tool(
+    name = "gh",
+    arm64 = False,
+    repository = "gh",
+    target = "gh",
+)
+
+linux_tool(
+    name = "pulumi",
+    repository = "pulumi_cli",
+    target = "cli",
+)
+
+linux_tool(
+    name = "bazel",
+    repository = "bazel",
+    target = "bazel",
+)
+
+linux_tool(
+    name = "bazelisk",
+    repository = "bazelisk",
+    target = "bazelisk",
+)
+
+linux_tool(
+    name = "crane",
+    repository = "crane",
+    target = "crane",
+)
+
+linux_tool(
+    name = "docker_compose_2_12_2",
+    repository = "docker_compose_2_12_2",
+    target = "docker-compose",
+)
+
+alias(
+    name = "docker_compose_2_40_3",
+    actual = select({
+        "@rules_go//go/platform:linux_arm64": "@docker_compose_2_40_3_linux_arm64//file",
+        "//conditions:default": "@docker_compose_2_40_3_linux_amd64//file",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "lean",
+    repository = "lean",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lake",
+    repository = "lean",
+    row = False,
+    target = "bin/lake",
+)
+
+linux_tool(
+    name = "lean_toolchain",
+    repository = "lean",
+    row = False,
+    target = "toolchain",
+)
+
+alias(
+    name = "pyyaml_row",
+    actual = "@pyyaml//:ci_tools_row.txt",
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "quint",
+    repository = "quint",
+    target = "quint",
+)
+
+linux_tool(
+    name = "quint_evaluator",
+    repository = "quint_evaluator",
+    target = "evaluator",
+)
+
+linux_tool(
+    name = "quint_home",
+    repository = "quint_evaluator",
+    row = False,
+    target = "ci_tools_row.txt",
+)
+
+linux_tool(
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
+)
+
+linux_tool(
+    name = "apalache_dist",
+    repository = "apalache",
+    target = "dist",
+)
+
+quint_home(
+    name = "model_quint_home",
+    srcs = [
+        ":apalache_dist",
+        ":quint_evaluator",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "temurin_jre",
+    repository = "temurin_jre",
+    target = "release",
+)
+
+linux_tool(
+    name = "temurin_jre_files",
+    repository = "temurin_jre",
+    row = False,
+    target = "jre",
+)
+
+linux_tool(
+    name = "shellcheck",
+    macos = True,
+    repository = "shellcheck",
+    target = "shellcheck",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
+)
+
+linux_tool(
+    name = "squawk",
+    repository = "squawk",
+    target = "squawk",
+)
+
+linux_tool(
+    name = "jq",
+    repository = "jq",
+    target = "jq",
+)
+
+linux_tool(
+    name = "watchman",
+    repository = "watchman",
+    target = "watchman",
+)
+
+all_files()

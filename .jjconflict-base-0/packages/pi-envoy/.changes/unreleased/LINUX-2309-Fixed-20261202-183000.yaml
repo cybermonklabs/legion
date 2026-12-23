@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A person's message delivered through Dispatch no longer ends the session's cooldowns. The
+    Send or Aside that Envoy runs as typed input, or sends as the user's turn, carries no
+    `origin: "outside"` any more, so Oh My Pi's cyber-policy hold of the session's OpenAI routes
+    ends by its time alone, as every fallback's cooldown does.
+time: 2026-12-02T18:30:00Z
+custom:
+    Issue: LINUX-2309

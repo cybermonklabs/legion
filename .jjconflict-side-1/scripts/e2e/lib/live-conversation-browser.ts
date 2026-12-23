@@ -1,0 +1,1014 @@
+import { createRequire } from "node:module";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamTurnFrame,
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  isAgentStreamTurnFrame,
+} from "@legion/contracts";
+import type { BrowserType, Page, Request, Route } from "@playwright/test";
+import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import {
+  type Budget,
+  blocks,
+  type Fields,
+  fields,
+  readObject,
+  text,
+  WaitTimeout,
+  waitFor,
+} from "./live-conversation-runtime";
+
+const rowWatchBinding = "__liveConversationRowWatch";
+
+const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
+const { chromium }: { chromium: BrowserType } = require("@playwright/test");
+const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
+
+export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
+export type HistoryRead = { status: number; frames: number; earlier: boolean };
+export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
+export type SendMode = "steer" | "aside";
+export type HeldAnswer = {
+  readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
+  readonly stop: () => Promise<void>;
+  readonly drop: () => Promise<void>;
+};
+export type SendBinding = {
+  sendId: string;
+  sameElement: boolean;
+  index: number;
+  rows: number;
+  focusKept: boolean;
+  held: boolean;
+};
+export type ReaderTarget = "history" | "inside-send";
+export type ReaderPlace = {
+  anchorId: string;
+  anchorTop: number;
+  anchorBottom: number;
+  scrollTop: number;
+  fromEnd: number;
+};
+type SendWindow = "before-land" | "after-land";
+type Insertion = {
+  id: string;
+  aboveSend: boolean;
+  sameSend: boolean;
+  focusKept: boolean;
+  window: SendWindow | null;
+  anchorTop: number | null;
+  scrollTop: number | null;
+  record?: number;
+  batch?: number;
+  turnOrder?: "before" | "after" | null;
+};
+type TurnChange = {
+  record: number;
+  batch: number;
+  rowId: string;
+  sameElement: boolean;
+  from: string | null;
+  to: string;
+  index: number;
+  rows: number;
+  ids: string[];
+};
+export type SendOrder = {
+  records: number;
+  batches: number;
+  shown: string[];
+  drawn: { record: number | null; batch: number; index: number; rows: number } | null;
+  turn: TurnChange | null;
+};
+export type SendWatch = {
+  readerTarget: ReaderTarget;
+  sendId: string | null;
+  canScroll: boolean;
+  baselines: Record<SendWindow, ReaderPlace | null>;
+  insertions: Insertion[];
+  finalPlace: { window: SendWindow | null; anchorTop: number | null; scrollTop: number | null };
+  order: SendOrder;
+};
+type SendWatchWindow = Window & {
+  __liveConversationSendWatch?: {
+    record: Omit<SendWatch, "finalPlace">;
+    samples: Set<Promise<void>>;
+    afterLayout: () => Promise<void>;
+    place: () => SendWatch["finalPlace"];
+    binding: (id: string, held: boolean) => SendBinding | null;
+    stop: () => void;
+  };
+};
+export type StoredSend = { id: string; body: string; watch?: SendWatch };
+export type Row = {
+  dispatchTurn: string | null;
+  event: { source: string | null; body: string | null; expanded: string | null };
+  foldedBody?: string;
+  id: string;
+  model: string;
+  pending: boolean;
+  reasoning: string[];
+  testId: string;
+  text: string[];
+  tools: { name: string; args: string; output: string }[];
+};
+
+export class ConversationPage {
+  readonly frames: Wire[] = [];
+  readonly replies: { session: string; responding: boolean }[] = [];
+  readonly errors: string[] = [];
+  readonly historyProbeErrors: string[] = [];
+  readonly historyProbeResponses: HistoryProbeResponse[] = [];
+  readonly historyProbeFailures: string[] = [];
+  private readonly probesInFlight = new Map<Request, number>();
+  readonly pages: HistoryRead[] = [];
+  readonly page: Page;
+  readonly url: string;
+  session = "";
+  olderDispatch = false;
+  private document = 0;
+  private readonly foldedBodies = new Map<string, string>();
+  private rowWatch: RowWatch | undefined;
+  private rowWatchBound = false;
+
+  constructor(
+    page: Page,
+    url: string,
+    readonly signal: AbortSignal
+  ) {
+    this.page = page;
+    this.url = url;
+    page.on("pageerror", () => this.errors.push("pageerror"));
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      this.errors.push("browser console error");
+      const at = message.location().url;
+      if (this.isHistoryProbe(at)) this.historyProbeErrors.push(at);
+    });
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      const document = this.document;
+      const subscriptions = new Map<string, string>();
+      socket.on("framesent", ({ payload }) => {
+        const message = readObject(String(payload));
+        const view = fields(message.view);
+        if (message.type === "subscribe" && view.kind === "agent") {
+          subscriptions.set(text(message.sub), text(view.session_id));
+        }
+      });
+      socket.on("framereceived", ({ payload }) => {
+        if (document !== this.document) return;
+        const message = readObject(String(payload));
+        const session = subscriptions.get(text(message.sub));
+        if (!session || session !== this.session) return;
+        if (message.type === "error") this.errors.push(`socket error: ${text(message.code)}`);
+        if (message.type !== "agent") return;
+        const data = fields(message.data);
+        if (message.event === "responder") {
+          this.replies.push({ responding: data.responding === true, session });
+        } else if (message.event === "frame") {
+          this.frames.push({ frame: data, mode: "frame" });
+        } else if (message.event === "replay") {
+          for (const frame of blocks(data.frames)) this.frames.push({ frame, mode: "replay" });
+        }
+      });
+    });
+    page.on("request", (request) => {
+      if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
+    });
+    page.on("response", (response) => {
+      if (this.isHistoryProbe(response.url())) {
+        this.probesInFlight.delete(response.request());
+        this.historyProbeResponses.push({
+          probeHeader: response.request().headers()[probeHeader] === "true",
+          status: response.status(),
+          url: response.url(),
+        });
+        return;
+      }
+      const url = new URL(response.url());
+      const before = url.searchParams.get("before");
+      const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+      if (
+        url.origin !== this.url ||
+        session === undefined ||
+        before === null ||
+        before === AGENT_STREAM_HISTORY_PROBE
+      ) {
+        return;
+      }
+      const document = this.document;
+      void response.json().then(
+        (body: unknown) => this.capturePage(document, session, response.status(), fields(body)),
+        () => this.capturePage(document, session, response.status(), {})
+      );
+    });
+    page.on("requestfailed", (request) => {
+      if (!this.isHistoryProbe(request.url())) return;
+      this.probesInFlight.delete(request);
+      this.historyProbeFailures.push(request.url());
+    });
+  }
+
+  historyProbesOwed(): string[] {
+    const inFlight = [...this.probesInFlight]
+      .filter(([, document]) => document === this.document)
+      .map(([request]) => request.url());
+    return historyProbesOwed(inFlight, this);
+  }
+
+  private isHistoryProbe(address: string): boolean {
+    let url: URL;
+    try {
+      url = new URL(address);
+    } catch {
+      return false;
+    }
+    const session = /^\/api\/v[12]\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+    return (
+      url.origin === this.url &&
+      session !== undefined &&
+      decodeURIComponent(session) === this.session &&
+      url.searchParams.getAll("before").join("\n") === AGENT_STREAM_HISTORY_PROBE
+    );
+  }
+
+  private capturePage(document: number, session: string, status: number, body: Fields): void {
+    if (document !== this.document || decodeURIComponent(session) !== this.session) return;
+    const frames = blocks(body.frames);
+    for (const frame of frames) this.frames.push({ frame, mode: "page" });
+    this.pages.push({ earlier: typeof body.earlier === "string", frames: frames.length, status });
+  }
+
+  async open(session: string, responding = true): Promise<void> {
+    this.document++;
+    this.foldedBodies.clear();
+    this.clearCapture();
+    this.session = session;
+    await this.page.goto(`${this.url}/agents/${encodeURIComponent(session)}/live`, {
+      waitUntil: "domcontentloaded",
+    });
+    await this.page.getByTestId("agent-thread").waitFor({ timeout: 60000 });
+    await this.waitResponder(0, responding);
+  }
+
+  async waitResponder(from: number, responding = true): Promise<void> {
+    await waitFor(
+      "the page's agent responder verdict",
+      async () =>
+        this.replies
+          .slice(from)
+          .find((reply) => reply.responding === responding && reply.session === this.session),
+      60000,
+      this.signal
+    );
+  }
+
+  async reload(): Promise<void> {
+    this.document++;
+    this.foldedBodies.clear();
+    this.clearCapture();
+    await this.page.reload({ waitUntil: "domcontentloaded" });
+    await this.waitResponder(0);
+    await this.replayed();
+  }
+
+  async replayed(): Promise<void> {
+    await waitFor(
+      "the page's nonempty replay",
+      async () => this.frames.find(({ mode }) => mode === "replay"),
+      60000,
+      this.signal
+    );
+  }
+
+  clearCapture(): void {
+    this.frames.length = 0;
+    this.replies.length = 0;
+    this.pages.length = 0;
+  }
+
+  async loadEarlier(): Promise<boolean | undefined> {
+    const thread = this.page.getByTestId("agent-thread");
+    const button = thread.getByRole("button", { exact: true, name: "Load earlier turns" });
+    const ready = await waitFor(
+      "an enabled Load earlier turns",
+      async () => ((await button.isVisible()) && (await button.isEnabled()) ? true : undefined),
+      15000,
+      this.signal
+    ).catch((error: unknown) => {
+      if (error instanceof WaitTimeout) return false;
+      throw error;
+    });
+    if (!ready) return undefined;
+    const shown = thread.locator("[data-message-id]");
+    const before = await shown.count();
+    const read = this.pages.length;
+    await button.click();
+    const page = await waitFor(
+      "the history page Load earlier turns read",
+      async () => this.pages[read],
+      15000,
+      this.signal
+    );
+    if (page.status !== 200) throw new Error(`Load earlier turns: HTTP ${page.status}`);
+    if (page.frames > 0) {
+      await waitFor(
+        "the thread to draw the history page",
+        async () => ((await shown.count()) > before ? true : undefined),
+        15000,
+        this.signal
+      ).catch((error: unknown) => {
+        if (!(error instanceof WaitTimeout)) throw error;
+      });
+    }
+    return page.earlier;
+  }
+
+  async send(
+    message: string,
+    reader: ReaderTarget = "history",
+    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+  ): Promise<StoredSend> {
+    const composer = this.page.getByTestId("agent-composer");
+    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await composer.locator("textarea").fill(message);
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    await this.page.getByTestId("agent-thread").evaluate(
+      (viewport, { url, reader }) => {
+        const host = window as SendWatchWindow;
+        host.__liveConversationSendWatch?.stop();
+        const existing = new Set(
+          Array.from(viewport.querySelectorAll('[data-message-id^="send:"]'), (row) =>
+            row.getAttribute("data-message-id")
+          )
+        );
+        const keyOf = (row: Element) =>
+          row.getAttribute("data-dispatch-turn") ?? row.getAttribute("data-message-id") ?? "";
+        const order: SendOrder = {
+          records: 0,
+          batches: 0,
+          shown: Array.from(viewport.querySelectorAll("[data-message-id]"), keyOf),
+          drawn: null,
+          turn: null,
+        };
+        const record: Omit<SendWatch, "finalPlace"> = {
+          readerTarget: reader,
+          sendId: null,
+          canScroll: false,
+          baselines: { "before-land": null, "after-land": null },
+          insertions: [],
+          order,
+        };
+        const anchors: Record<SendWindow, Element | null> = {
+          "before-land": null,
+          "after-land": null,
+        };
+        const samples = new Set<Promise<void>>();
+        let sendRow: Element | null = null;
+        let landed = false;
+        let stopped = false;
+        const windowNow = (): SendWindow => (landed ? "after-land" : "before-land");
+        const end = () =>
+          (viewport.firstElementChild?.getBoundingClientRect().height ?? 0) -
+          viewport.getBoundingClientRect().height;
+        const placeReader = (at: SendWindow) => {
+          if (stopped) return;
+          const last = end();
+          record.canScroll ||= last > 1;
+          if (last <= 0 || sendRow === null || !sendRow.isConnected) return;
+          const top = viewport.getBoundingClientRect().top;
+          if (reader === "inside-send") {
+            const send = sendRow.getBoundingClientRect();
+            const sendTop = viewport.scrollTop + send.top - top;
+            const room = Math.min(send.height, last - sendTop);
+            if (room <= 2) return;
+            viewport.scrollTop = sendTop + room / 2;
+          } else {
+            const shown = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            const sendIndex = shown.indexOf(sendRow);
+            if (sendIndex < 0) return;
+            let index = Math.max(0, sendIndex - 3);
+            while (
+              index > 0 &&
+              viewport.scrollTop + (shown[index]?.getBoundingClientRect().top ?? top) - top >=
+                last - 1
+            ) {
+              index--;
+            }
+            const target = shown[index];
+            if (!target) return;
+            viewport.scrollTop += target.getBoundingClientRect().top - top;
+          }
+          requestAnimationFrame(() => {
+            if (stopped || windowNow() !== at) return;
+            const fromEnd = end() - viewport.scrollTop;
+            if (fromEnd <= 1) return;
+            const viewportTop = viewport.getBoundingClientRect().top;
+            const anchor =
+              reader === "inside-send"
+                ? sendRow
+                : Array.from(viewport.querySelectorAll("[data-message-id]")).find(
+                    (row) => row.getBoundingClientRect().top >= viewportTop
+                  );
+            if (!anchor?.isConnected) return;
+            const box = anchor.getBoundingClientRect();
+            const anchorTop = box.top - viewportTop;
+            const anchorBottom = box.bottom - viewportTop;
+            if (reader === "inside-send" && (anchorTop >= -1 || anchorBottom <= 1)) return;
+            anchors[at] = anchor;
+            record.baselines[at] = {
+              anchorId: anchor.getAttribute("data-message-id") ?? "",
+              anchorTop,
+              anchorBottom,
+              scrollTop: viewport.scrollTop,
+              fromEnd,
+            };
+          });
+        };
+        const place = () => {
+          const at = windowNow();
+          const anchor = anchors[at];
+          return {
+            window: anchor === null ? null : at,
+            anchorTop: anchor?.isConnected
+              ? anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+              : null,
+            scrollTop: anchor === null ? null : viewport.scrollTop,
+          };
+        };
+        const afterLayout = () => {
+          const laidOut = Promise.withResolvers<void>();
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = () => {
+                channel.port1.close();
+                channel.port2.close();
+                laidOut.resolve();
+              };
+              channel.port2.postMessage(null);
+            })
+          );
+          return laidOut.promise;
+        };
+        const onInserted = (added: Map<Element, number>, batch: number) => {
+          if (added.size === 0) return;
+          const shown =
+            record.sendId === null
+              ? Array.from(viewport.querySelectorAll('[data-message-id^="send:"]')).find(
+                  (row) => !existing.has(row.getAttribute("data-message-id"))
+                )
+              : viewport.querySelector(`[data-message-id="${CSS.escape(record.sendId)}"]`);
+          if (!shown) return;
+          const drawn = sendRow === null;
+          if (drawn) record.sendId = shown.getAttribute("data-message-id");
+          sendRow ??= shown;
+          const sameSend = sendRow.isConnected && sendRow === shown;
+          const focusKept = Boolean(
+            document
+              .querySelector('[data-testid="agent-composer"]')
+              ?.contains(document.activeElement) || shown.contains(document.activeElement)
+          );
+          const at = windowNow();
+          const rows: Insertion[] = [];
+          for (const [row, seq] of added) {
+            if (!viewport.contains(row)) continue;
+            const insertion: Insertion = {
+              id: row.getAttribute("data-message-id") ?? "",
+              aboveSend: Boolean(
+                row.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
+              ),
+              sameSend,
+              focusKept,
+              window: null,
+              anchorTop: null,
+              scrollTop: null,
+              record: seq,
+              batch,
+            };
+            record.insertions.push(insertion);
+            rows.push(insertion);
+          }
+          if (rows.length > 0 && anchors[at] !== null) {
+            const sample = afterLayout().then(() => {
+              if (windowNow() !== at) return;
+              const settled = place();
+              for (const insertion of rows) Object.assign(insertion, settled);
+            });
+            samples.add(sample);
+            void sample.then(() => samples.delete(sample));
+          }
+          if (drawn) placeReader("before-land");
+        };
+        const noteOrder = (
+          added: Map<Element, number>,
+          changes: [MutationRecord, number][],
+          batch: number
+        ) => {
+          if (order.drawn === null && sendRow !== null) {
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            order.drawn = {
+              record: added.get(sendRow) ?? null,
+              batch,
+              index: rows.indexOf(sendRow),
+              rows: rows.length,
+            };
+          }
+          if (order.turn !== null) return;
+          for (const [index, [change, seq]] of changes.entries()) {
+            const row = change.target;
+            if (!(row instanceof Element)) continue;
+            const id = row.getAttribute("data-message-id") ?? "";
+            const watched =
+              row === sendRow ||
+              (record.sendId === null
+                ? id.startsWith("send:") && !existing.has(id)
+                : id === record.sendId);
+            if (!watched) continue;
+            let next: MutationRecord | undefined;
+            for (let later = index + 1; later < changes.length && next === undefined; later++) {
+              const candidate = changes[later]?.[0];
+              if (candidate?.target === row) next = candidate;
+            }
+            const to = next === undefined ? row.getAttribute("data-dispatch-turn") : next.oldValue;
+            if (to === null || to === change.oldValue || !to.startsWith("dispatch:")) continue;
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            order.turn = {
+              record: seq,
+              batch,
+              rowId: id,
+              sameElement: row === sendRow,
+              from: change.oldValue,
+              to,
+              index: rows.indexOf(row),
+              rows: rows.length,
+              ids: rows.map(keyOf),
+            };
+            return;
+          }
+        };
+        const onRows = (mutations: MutationRecord[]) => {
+          if (mutations.length === 0) return;
+          const batch = order.batches++;
+          const added = new Map<Element, number>();
+          const changes: [MutationRecord, number][] = [];
+          for (const mutation of mutations) {
+            const seq = order.records++;
+            if (mutation.type === "attributes") changes.push([mutation, seq]);
+            for (const node of mutation.addedNodes) {
+              if (!(node instanceof Element)) continue;
+              if (node.matches("[data-message-id]") && !added.has(node)) added.set(node, seq);
+              for (const row of node.querySelectorAll("[data-message-id]")) {
+                if (!added.has(row)) added.set(row, seq);
+              }
+            }
+          }
+          onInserted(added, batch);
+          noteOrder(added, changes, batch);
+        };
+        const observer = new MutationObserver(onRows);
+        const onScroll = () => {
+          if (!landed || end() - viewport.scrollTop > 1) return;
+          viewport.removeEventListener("scroll", onScroll);
+          requestAnimationFrame(() => placeReader("after-land"));
+        };
+        const pageFetch = window.fetch;
+        window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = pageFetch(input, init);
+          const request = input instanceof Request ? input : undefined;
+          if (
+            (init?.method ?? request?.method)?.toUpperCase() === "POST" &&
+            new URL(request?.url ?? String(input), location.href).href === url
+          ) {
+            void answer.then(
+              () => {
+                landed = true;
+              },
+              () => {}
+            );
+          }
+          return answer;
+        }) as typeof window.fetch;
+        const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
+          record,
+          samples,
+          afterLayout,
+          place,
+          binding: (id, held) => {
+            if (record.sendId === null) return null;
+            const shown = viewport.querySelector(
+              `[data-message-id="${CSS.escape(record.sendId)}"]`
+            );
+            if (shown?.getAttribute("data-dispatch-turn") !== `dispatch:${id}`) return null;
+            const stillHeld = shown.hasAttribute("data-send-held");
+            if (stillHeld && !held) return null;
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            return {
+              sendId: record.sendId,
+              sameElement: shown === sendRow,
+              index: rows.indexOf(shown),
+              rows: rows.length,
+              focusKept: Boolean(
+                document
+                  .querySelector('[data-testid="agent-composer"]')
+                  ?.contains(document.activeElement) || shown.contains(document.activeElement)
+              ),
+              held: stillHeld,
+            };
+          },
+          stop: () => {
+            stopped = true;
+            onRows(observer.takeRecords());
+            observer.disconnect();
+            viewport.removeEventListener("scroll", onScroll);
+            window.fetch = pageFetch;
+          },
+        };
+        host.__liveConversationSendWatch = state;
+        observer.observe(viewport, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["data-dispatch-turn"],
+          attributeOldValue: true,
+        });
+        viewport.addEventListener("scroll", onScroll, { passive: true });
+      },
+      { url, reader }
+    );
+    try {
+      const answered = async (): Promise<{ status: number; request: Fields; answer: Fields }> => {
+        if (held !== undefined) return held.stored;
+        const response = await this.page.waitForResponse(
+          (response) =>
+            response.url() === url &&
+            response.request().method() === "POST" &&
+            fields(response.request().postDataJSON()).body === message,
+          { timeout: 60000 }
+        );
+        return {
+          status: response.status(),
+          request: fields(response.request().postDataJSON()),
+          answer: fields(await response.json()),
+        };
+      };
+      const [stored] = await Promise.all([
+        answered(),
+        composer.getByRole("button", { name: "Send" }).click(),
+      ]);
+      if (stored.status !== 201) throw new Error(`Dispatch Send: HTTP ${stored.status}`);
+      if (stored.request.delivery !== mode) {
+        throw new Error(`The live page did not send in the ${mode} delivery mode`);
+      }
+      const { id, body, author } = stored.answer;
+      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
+        throw new Error("Dispatch did not store the fixture user's exact Send text");
+      }
+      return { body, id };
+    } catch (error) {
+      await this.endSendWatch().catch(() => {});
+      throw error;
+    }
+  }
+
+  async sendAndEndWatch(message: string): Promise<StoredSend> {
+    const stored = await this.send(message);
+    await this.endSendWatch();
+    return stored;
+  }
+
+  async holdSendAnswer(body: string): Promise<HeldAnswer> {
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
+    const routes: Route[] = [];
+    let holding = true;
+    const hold = async (route: Route): Promise<void> => {
+      const request = route.request();
+      if (!holding || request.method() !== "POST" || fields(request.postDataJSON()).body !== body) {
+        await route.fallback();
+        return;
+      }
+      routes.push(route);
+      if (routes.length > 1) return;
+      try {
+        const response = await route.fetch();
+        stored.resolve({
+          status: response.status(),
+          request: fields(request.postDataJSON()),
+          answer: fields(await response.json()),
+        });
+      } catch (error) {
+        stored.reject(error);
+      }
+    };
+    await this.page.route(url, hold);
+    return {
+      stored: stored.promise,
+      stop: async () => {
+        holding = false;
+        await this.page.unroute(url, hold);
+      },
+      drop: async () => {
+        for (const route of routes.splice(0)) await route.abort().catch(() => {});
+      },
+    };
+  }
+
+  async waitBound(id: string, held = false): Promise<SendBinding> {
+    return waitFor(
+      "the pending Send's binding to its stored message",
+      async () =>
+        (await this.page.evaluate(
+          ({ id, held }) => {
+            const state = (window as SendWatchWindow).__liveConversationSendWatch;
+            if (!state) throw new Error("Dispatch Send watch was not started");
+            return state.binding(id, held);
+          },
+          { id, held }
+        )) ?? undefined,
+      60000,
+      this.signal
+    );
+  }
+
+  async keptTakes(session: string): Promise<string[]> {
+    return this.page.evaluate((session) => {
+      const ids: string[] = [];
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        for (let index = 0; index < storage.length; index++) {
+          const key = storage.key(index) ?? "";
+          if (!key.startsWith("dispatch.agents.takes:") || !key.endsWith(`:${session}`)) continue;
+          try {
+            const kept = JSON.parse(storage.getItem(key) ?? "{}") as {
+              takes?: { messageId?: unknown }[];
+            };
+            for (const take of kept.takes ?? []) {
+              if (typeof take.messageId === "string") ids.push(take.messageId);
+            }
+          } catch {}
+        }
+      }
+      return ids;
+    }, session);
+  }
+
+  async endSendWatch(): Promise<SendWatch> {
+    return this.page.getByTestId("agent-thread").evaluate(async (viewport) => {
+      const host = window as SendWatchWindow;
+      const state = host.__liveConversationSendWatch;
+      if (!state) throw new Error("Dispatch Send watch was not started");
+      state.stop();
+      await Promise.all(state.samples);
+      await state.afterLayout();
+      const finalPlace = state.place();
+      const turn = state.record.order.turn;
+      for (const insertion of state.record.insertions) {
+        if (insertion.record === undefined) continue;
+        insertion.turnOrder = null;
+        if (turn) insertion.turnOrder = insertion.record < turn.record ? "before" : "after";
+      }
+      delete host.__liveConversationSendWatch;
+      viewport.scrollTop = viewport.scrollHeight;
+      return { ...state.record, finalPlace };
+    });
+  }
+
+  async readSendWatch(
+    from = 0
+  ): Promise<{ count: number; afterLand: boolean; checkedAbove: boolean }> {
+    return this.page.evaluate((from) => {
+      const state = (window as SendWatchWindow).__liveConversationSendWatch;
+      if (!state) throw new Error("Dispatch Send watch was not started");
+      const { baselines, insertions } = state.record;
+      return {
+        count: insertions.length,
+        afterLand: baselines["after-land"] !== null,
+        checkedAbove: insertions.slice(from).some((row) => row.aboveSend && row.window !== null),
+      };
+    }, from);
+  }
+
+  async watchRows(markers: readonly string[]): Promise<void> {
+    if (!this.rowWatchBound) {
+      await this.page.exposeBinding(rowWatchBinding, (_source, reported: unknown) => {
+        const watch = this.rowWatch;
+        const { change, at, rows } = fields(reported);
+        if (watch === undefined || typeof change !== "number" || typeof at !== "number") return;
+        const read = blocks(rows).map((row) => ({ id: text(row.id), text: text(row.text) }));
+        noteWatchedRows(watch, change, at, read);
+      });
+      this.rowWatchBound = true;
+    }
+    this.rowWatch = { markers, changes: 0, seen: {}, doubled: [] };
+    await this.page.getByTestId("agent-thread").evaluate((thread, binding) => {
+      const report = Reflect.get(window, binding) as
+        | ((change: unknown) => Promise<void>)
+        | undefined;
+      const start = performance.now();
+      let change = 0;
+      new MutationObserver(() => {
+        change += 1;
+        const rows = Array.from(thread.querySelectorAll("[data-message-id]")).flatMap((row) =>
+          row.getClientRects().length === 0
+            ? []
+            : [{ id: row.getAttribute("data-message-id") ?? "", text: row.textContent ?? "" }]
+        );
+        void report?.({ change, at: performance.now() - start, rows });
+      }).observe(thread, {
+        attributeFilter: ["data-message-id"],
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }, rowWatchBinding);
+  }
+
+  endRowWatch(): RowWatch | undefined {
+    const watch = this.rowWatch;
+    this.rowWatch = undefined;
+    return watch;
+  }
+
+  async stop(): Promise<void> {
+    const button = this.page.getByRole("button", { exact: true, name: "Stop" });
+    await button.waitFor({ timeout: 60000 });
+    let turn: AgentStreamTurnFrame | undefined;
+    for (const { frame } of this.frames) {
+      if (isAgentStreamTurnFrame(frame) && (turn === undefined || frame.seq > turn.seq)) {
+        turn = frame;
+      }
+    }
+    if (!turn?.running || !turn.stoppable) {
+      throw new Error("The page showed Stop without a running turn it may stop");
+    }
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/interrupts`;
+    const [answer] = await Promise.all([
+      this.page.waitForResponse(
+        (response) => response.url() === url && response.request().method() === "POST",
+        { timeout: 15000 }
+      ),
+      button.click(),
+    ]);
+    const { outcome, turn_id } = fields(await answer.json());
+    if (answer.status() !== 200 || outcome !== "stopped" || turn_id !== turn.turnId) {
+      throw new Error(`The live view's Stop answered ${answer.status()} ${text(outcome)}`);
+    }
+    await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
+  }
+
+  async pickModel(): Promise<boolean> {
+    const picker = this.page.getByRole("combobox", { exact: true, name: "Model" });
+    const shown = await picker.waitFor({ timeout: 15000 }).then(
+      () => true,
+      () => false
+    );
+    this.signal.throwIfAborted();
+    if (!shown) return false;
+    const { current, offered } = await picker.evaluate((node) => {
+      const select = node as HTMLSelectElement;
+      return {
+        current: select.value,
+        offered: Array.from(select.options).flatMap((option) =>
+          option.disabled ? [] : [option.value]
+        ),
+      };
+    });
+    const others = offered.filter((model) => model !== current);
+    const model = others.find((value) => value.includes("haiku")) ?? others[0];
+    if (model === undefined) return false;
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const body = `/model ${model}`;
+    const [stored] = await Promise.all([
+      this.page.waitForResponse(
+        (response) =>
+          response.url() === url &&
+          response.request().method() === "POST" &&
+          fields(response.request().postDataJSON()).body === body,
+        { timeout: 60000 }
+      ),
+      picker.selectOption(model),
+    ]);
+    if (stored.status() !== 201) {
+      throw new Error(`The model picker's switch: HTTP ${stored.status()}`);
+    }
+    return true;
+  }
+
+  async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
+    const thread = this.page.getByTestId("agent-thread");
+    if (expandTools) {
+      const collapsed = thread
+        .getByTestId("agent-tool-call")
+        .locator('button[aria-expanded="false"]');
+      while ((await collapsed.count()) > 0) {
+        await collapsed.first().click({ timeout: budget.remaining() });
+      }
+    }
+    if (eventIds.size > 0) {
+      const collapsed = thread
+        .getByTestId("agent-event-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      const ids = await collapsed.evaluateAll((buttons) =>
+        buttons.map((button) =>
+          button.closest("[data-message-id]")?.getAttribute("data-message-id")
+        )
+      );
+      for (const id of ids) {
+        if (!id || !eventIds.has(id)) continue;
+        const row = thread.locator(`[data-message-id=${JSON.stringify(id)}]`);
+        const preview = await row.getByTestId("agent-event-body").textContent({
+          timeout: budget.remaining(),
+        });
+        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+        await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
+      }
+    }
+    const foldedReasoning = thread
+      .getByTestId("agent-reasoning-toggle")
+      .and(thread.locator('[aria-expanded="false"]'));
+    while ((await foldedReasoning.count()) > 0) {
+      await foldedReasoning.first().click({ timeout: budget.remaining() });
+    }
+    const rows = await thread.evaluate(
+      (root) => {
+        const visibleText = (element: Element | null) =>
+          element instanceof HTMLElement && element.getClientRects().length > 0
+            ? element.innerText
+            : "";
+        const exactText = (element: Element | null) =>
+          element !== null && element.getClientRects().length > 0 ? element.textContent : null;
+        return Array.from(root.querySelectorAll("[data-message-id]")).flatMap((node) => {
+          if (node.getClientRects().length === 0) return [];
+          const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
+          const reasoning = '[data-testid="agent-reasoning"]';
+          return [
+            {
+              dispatchTurn: node.getAttribute("data-dispatch-turn"),
+              event: {
+                source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
+                body: exactText(node.querySelector('[data-testid="agent-event-body"]')),
+                expanded:
+                  node
+                    .querySelector('[data-testid="agent-event-toggle"]')
+                    ?.getAttribute("aria-expanded") ?? null,
+              },
+              id: node.getAttribute("data-message-id") ?? "",
+              model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
+              pending: node.querySelector("[data-markdown-pending]") !== null,
+              reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
+              testId: node.getAttribute("data-testid") ?? "",
+              text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
+              tools: Array.from(
+                node.querySelectorAll('[data-testid="agent-tool-call"]'),
+                (card) => ({
+                  args: visibleText(card.querySelector("pre")),
+                  name: visibleText(card.querySelector("button > span:first-child")),
+                  output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                })
+              ),
+            },
+          ];
+        });
+      },
+      undefined,
+      { timeout: budget.remaining() }
+    );
+    return rows.map((row) => ({ ...row, foldedBody: this.foldedBodies.get(row.id) }));
+  }
+}
+
+export async function withBrowser<T>(
+  url: string,
+  person: string,
+  executablePath: string | undefined,
+  trace: string,
+  signal: AbortSignal,
+  run: (view: ConversationPage) => Promise<T>
+): Promise<T> {
+  signal.throwIfAborted();
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
+    context.setDefaultTimeout(15000);
+    await context.route("**/*", async (route) => {
+      if (new URL(route.request().url()).origin === url) await route.continue();
+      else await route.abort();
+    });
+    await context.tracing.start({ snapshots: true, sources: false });
+    const page = await context.newPage();
+    const stop = () => {
+      void page.close().catch(() => {});
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await run(new ConversationPage(page, url, signal));
+    } finally {
+      signal.removeEventListener("abort", stop);
+      await context.tracing.stop({ path: trace });
+    }
+  } finally {
+    await browser.close();
+  }
+}

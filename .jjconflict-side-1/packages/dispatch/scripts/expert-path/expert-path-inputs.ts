@@ -1,0 +1,858 @@
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import {
+  AGENT_LIVE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  ISSUE_PATH,
+} from "../../web/src/app-route-paths";
+import {
+  type DisplayMissingReason,
+  type InboxOpenMissedPaint,
+  isDisplayMissingReason,
+  NAMED_PRESS_NAMES,
+  PRESS_LIMIT_MS,
+  PRESS_REQUEST_FIELDS,
+  type RawTimingContext,
+  RENDER_SOURCE,
+  type RenderSource,
+  RUM_MARKS,
+  TIMED_WRITE_ROUTES,
+  TIMING_MARK,
+  type TimingMarkName,
+  type WritePressName,
+} from "../../web/src/lib/timing-contract";
+import {
+  type MovedIntoView,
+  projectMissedPaint,
+  projectMovedIntoView,
+} from "./expert-path-paint-records";
+
+function allInboxAssets(scope: { everyInboxAsset?: boolean }, name: unknown): boolean {
+  return scope.everyInboxAsset === true && name === TIMING_MARK.inboxOpen;
+}
+
+function projectInboxContext(
+  context: Record<string, unknown>,
+  event: Record<string, unknown>
+): Pick<
+  Mark,
+  "requestStart" | "estimate" | "elementTiming" | "browser" | "missedPaint" | "movedIntoView"
+> {
+  const browser = record(event.browser);
+  const name = text(browser?.name, /^[A-Za-z0-9 ._()-]{1,80}$/);
+  const version = text(browser?.version, /^[A-Za-z0-9 ._-]{1,40}$/);
+  const missedPaint =
+    context.render_source === RENDER_SOURCE.frameBound && context.element_timing !== "unsupported"
+      ? projectMissedPaint(context.missed_paint, number(context.press_to_mark_ms))
+      : undefined;
+  const credited =
+    context.render_source === RENDER_SOURCE.element &&
+    (Object.hasOwn(context, "moved_into_view") || Object.hasOwn(context, "moved_into_view_more"));
+  return {
+    requestStart: number(context.request_start_ms),
+    estimate: context.render_source === "element" ? number(context.estimate_ms) : undefined,
+    elementTiming:
+      context.element_timing === "supported" || context.element_timing === "unsupported"
+        ? context.element_timing
+        : ("unknown" as const),
+    browser:
+      name === undefined ? "unknown" : `${name}${version === undefined ? "" : ` ${version}`}`,
+    ...(missedPaint === undefined ? {} : { missedPaint }),
+    ...(credited
+      ? { movedIntoView: projectMovedIntoView(context) ?? ("out of shape" as const) }
+      : {}),
+  };
+}
+
+const REQUEST = "dispatch: request";
+const FLEET = "dispatch: every live server process serves one build; announced it";
+export const LISTENER_SEND = "listener send";
+
+export const DAY = 86_400_000;
+export const ACCEPT_WINDOW = 60_000;
+export const PRESS_CLOCK_SKEW_MS = 5_000;
+
+export const ROUTES = {
+  inbox: "/api/v1/inbox",
+  replies: "/api/v1/me/replies",
+  issue: "/api/v1/issues/{key}",
+  ...DISPATCH_TIMING_GET_ROUTES,
+  askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
+  sendV2: "/api/v2/agents/{session_id}/messages",
+  accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
+  acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
+} as const;
+
+const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
+
+function isInboxPressRoute(route: unknown): route is (typeof inboxPressRoutes)[number] {
+  return inboxPressRoutes.some((allowed) => route === allowed);
+}
+
+const WRITE_PRESS_VIEWS = {
+  [TIMING_MARK.liveSend]: AGENT_LIVE_PATH,
+  [TIMING_MARK.askAnswer]: ISSUE_PATH,
+  [TIMING_MARK.issueComment]: ISSUE_PATH,
+} as const satisfies Record<WritePressName, typeof AGENT_LIVE_PATH | typeof ISSUE_PATH>;
+
+export function isInboxRumView(view: unknown): view is typeof INBOX_PATH | typeof CREDENTIALS_PATH {
+  return view === INBOX_PATH || view === CREDENTIALS_PATH;
+}
+
+function isWritePressName(name: TimingMarkName): name is WritePressName {
+  return Object.hasOwn(TIMED_WRITE_ROUTES, name);
+}
+
+const pressRequestFields = Object.keys(PRESS_REQUEST_FIELDS);
+
+export interface Window {
+  from: number;
+  to: number;
+}
+
+export function namedPressLogWindow({ from, to }: Window): Window {
+  return { from: from - PRESS_LIMIT_MS - PRESS_CLOCK_SKEW_MS, to: to + PRESS_CLOCK_SKEW_MS };
+}
+
+export class TimingError extends Error {}
+
+export function fail(message: string): never {
+  throw new TimingError(message);
+}
+
+export function stamp(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+export function inWindow(at: number, { from, to }: Window): boolean {
+  return at >= from && at < to;
+}
+
+export function record(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+}
+
+export function parseJSON(text: string, source: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new TimingError(`${source} returned invalid JSON.`);
+  }
+}
+
+export function timestamp(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) {
+    return;
+  }
+  const ms = Date.parse(value);
+  if (Number.isFinite(ms) && stamp(ms).slice(0, 19) === value.slice(0, 19)) return ms;
+}
+
+function listenerTime(value: string): string | undefined {
+  const zone = /([+-])([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  const local = zone === null ? value : `${value.slice(0, -6)}Z`;
+  const at = timestamp(local);
+  if (at === undefined) return;
+  if (zone === null) return local;
+  const minutes = 60 * Number(zone[2]) + Number(zone[3]);
+  const utc = stamp(at + (zone[1] === "+" ? -minutes : minutes) * 60_000);
+  if (utc.length === 24) return utc.slice(0, 19) + local.slice(19);
+}
+
+export function logElapsed(later: string, earlier: string): number {
+  const second = (at: string) => Date.parse(`${at.slice(0, 19)}Z`);
+  const nanos = (at: string) => Number(at.slice(20, -1).padEnd(9, "0"));
+  return second(later) - second(earlier) + (nanos(later) - nanos(earlier)) / 1_000_000;
+}
+
+function number(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+}
+
+function integer(value: unknown): number | undefined {
+  const n = number(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
+  if (n !== undefined && Number.isSafeInteger(n)) return n;
+}
+
+function attemptCount(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+}
+
+export function text(value: unknown, pattern: RegExp): string | undefined {
+  if (typeof value === "string" && pattern.test(value)) return value;
+}
+
+export const loginPattern = /^[A-Za-z0-9][A-Za-z0-9._+@-]{0,254}$/;
+const buildPattern = /^(?:\/assets\/index-[A-Za-z0-9_.-]+\.js|[0-9]{10,16})$/;
+export const assetPattern = /^\/assets\/index-[A-Za-z0-9_.-]+\.js$/;
+export const commitPattern = /^[0-9a-f]{40}$/;
+export const issuePattern = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
+export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const timingIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
+const envelopePattern = /^[0-9a-f]{32}$/;
+const sourceIdPattern = /^[A-Za-z0-9_.:+/=-]{1,512}$/;
+export const podPattern = /^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$/;
+
+export function addIssueAskAttribution(
+  response: unknown,
+  issue: string,
+  askIssues: Map<string, string>
+): void {
+  if (!Array.isArray(response)) throw new TimingError("Dispatch did not return an issue ask list.");
+  for (const raw of response) {
+    const row = record(raw);
+    const id = text(row?.id, uuidPattern)?.toLowerCase();
+    if (id === undefined || row?.issue_key !== issue) {
+      throw new TimingError("A Dispatch issue ask list has invalid ID or issue evidence.");
+    }
+    const previous = askIssues.get(id);
+    if (previous !== undefined && previous !== issue) {
+      throw new TimingError("The Dispatch issue ask lists disagree on which issue owns an ask.");
+    }
+    askIssues.set(id, issue);
+  }
+}
+
+function slogFields(line: string): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  const token = /(?:^|\s)([a-zA-Z][\w.-]*)=("(?:[^"\\]|\\.)*"|[^\s"]*)/gy;
+  for (let start = 0; start < line.length; ) {
+    token.lastIndex = start;
+    const match = token.exec(line);
+    if (match === null) break;
+    start = token.lastIndex;
+    const [, key, raw] = match;
+    if (key === undefined || raw === undefined || !Object.hasOwn(LOG_FIELDS, key)) continue;
+    try {
+      if (raw.startsWith('"')) fields[key] = JSON.parse(raw);
+      else if (
+        key === "plugin_receipt_to_accept_ms" &&
+        /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw)
+      )
+        fields[key] = Number(raw);
+      else fields[key] = raw;
+    } catch {
+      if (key === "envoy_stored_at" || key === "plugin_receipt_to_accept_ms") fields[key] = null;
+    }
+  }
+  return fields;
+}
+
+const LOG_FIELDS = {
+  msg: true,
+  time: true,
+  method: true,
+  route: true,
+  path: true,
+  caller_kind: true,
+  caller: true,
+  status: true,
+  elapsed_ms: true,
+  db_ms: true,
+  db_calls: true,
+  db_wait_ms: true,
+  roster_wait_ms: true,
+  web_build: true,
+  aborted: true,
+  message_id: true,
+  request_id: true,
+  envoy_envelope_id: true,
+  envoy_stored_at: true,
+  plugin_receipt_to_accept_ms: true,
+  event_id: true,
+  target_session: true,
+  source: true,
+  outcome: true,
+  commit: true,
+};
+
+interface LogFields {
+  fields: Record<string, unknown> | undefined;
+  entry: Record<string, unknown> | undefined;
+}
+
+function unwrapLog(raw: unknown): LogFields {
+  const entry = record(raw);
+  const line = typeof raw === "string" ? raw : entry?.textPayload;
+  const fields =
+    typeof line === "string" ? slogFields(line.trim()) : (record(entry?.jsonPayload) ?? entry);
+  return { fields, entry };
+}
+
+function logPod(entry: Record<string, unknown> | undefined): string | undefined {
+  return text(record(record(entry?.resource)?.labels)?.pod_name, podPattern);
+}
+
+type AcceptTiming = "missing" | "malformed" | { storedAt: string; receiptToAccept: number };
+
+function projectAcceptTiming(fields: Record<string, unknown>): AcceptTiming {
+  const { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: rawMs } = fields;
+  if (storedAt === undefined && rawMs === undefined) return "missing";
+  const ms = number(rawMs);
+  if (
+    typeof storedAt !== "string" ||
+    timestamp(storedAt) === undefined ||
+    ms === undefined ||
+    ms > ACCEPT_WINDOW
+  )
+    return "malformed";
+  return { storedAt, receiptToAccept: ms };
+}
+
+export interface RequestRow {
+  at: number;
+  handlerTime: string;
+  loggedAt: string | undefined;
+  insertId: string | undefined;
+  route: string;
+  method: "GET" | "POST" | "PUT";
+  issue: string | undefined;
+  askId: string | undefined;
+  requestId: string | undefined;
+  caller: string;
+  build: string | undefined;
+  pod: string | undefined;
+  elapsed: number;
+  db: number | undefined;
+  dbCalls: number | undefined;
+  dbWait: number | undefined;
+  rosterWait: number | undefined;
+  kind: "read" | "revalidation" | "write" | "send" | "accept";
+  session: string | undefined;
+  message: string | undefined;
+  envelope: string | undefined;
+  committed: boolean;
+  acceptTiming: AcceptTiming | undefined;
+}
+
+export function projectRequest(raw: unknown): RequestRow | undefined {
+  return requestLog(unwrapLog(raw));
+}
+
+function requestSession(segment: string | undefined): string | undefined {
+  return text(segment?.replaceAll(/%3a/gi, ":"), sessionPattern);
+}
+
+function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
+  if (fields?.msg !== REQUEST || fields.aborted === true || fields.aborted === "true") return;
+  const { route, path, method } = fields;
+  const status = integer(fields.status);
+  if (typeof route !== "string" || typeof path !== "string") return;
+  if (method !== "GET" && method !== "POST" && method !== "PUT") return;
+  let kind: RequestRow["kind"];
+  let issue: string | undefined;
+  let askId: string | undefined;
+  let session: string | undefined;
+  let message: string | undefined;
+  const timingId = text(fields.request_id, timingIdPattern);
+  const revalidated = status === 304 && timingId !== undefined && isInboxPressRoute(route);
+  if (method === "GET" && (status === 200 || revalidated) && fields.caller_kind === "user") {
+    switch (route) {
+      case ROUTES.inbox:
+      case ROUTES.replies:
+        if (path !== route) return;
+        break;
+      case ROUTES.issue:
+      case ROUTES.issueComments:
+      case ROUTES.issueMessages: {
+        const prefix = "/api/v1/issues/";
+        const suffix = route.slice(`${prefix}{key}`.length);
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) return;
+        issue = text(
+          path.slice(prefix.length, path.length - suffix.length).toUpperCase(),
+          issuePattern
+        );
+        if (issue === undefined) return;
+        break;
+      }
+      case ROUTES.live:
+        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
+        break;
+      case ROUTES.ask:
+        if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        break;
+      case ROUTES.comment:
+        if (!text(/^\/api\/v1\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        break;
+      case ROUTES.artifactComments:
+        if (!text(/^\/api\/v1\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
+        break;
+      default: {
+        if (!isInboxPressRoute(route)) return;
+        const expected = route.split("/");
+        const actual = path.split("/");
+        if (expected.length !== actual.length) return;
+        for (let i = 0; i < expected.length; ++i) {
+          const segment = expected[i];
+          if (segment === "{key}") {
+            issue = text(actual[i]?.toUpperCase(), issuePattern);
+            if (issue === undefined) return;
+          } else if (segment === "{block_id}") {
+            // The dashboard escapes a block id whole, so `/` and `@` in one stay in its segment.
+            if (decodeBlockId(actual[i] ?? "") === undefined) return;
+          } else if (segment === "{session_id}") {
+            if (!requestSession(actual[i])) return;
+          } else if (segment?.startsWith("{")) {
+            if (!text(actual[i], uuidPattern)) return;
+          } else if (segment !== actual[i]) return;
+        }
+      }
+    }
+    kind = revalidated ? "revalidation" : "read";
+  } else if (method === "POST" && fields.caller_kind === "user") {
+    if (route === ROUTES.askAnswer && status === 200) {
+      askId = text(
+        /^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1],
+        uuidPattern
+      )?.toLowerCase();
+      if (askId === undefined) return;
+      kind = "write";
+    } else if (route === ROUTES.issueComments && status === 201) {
+      issue = text(
+        /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
+        issuePattern
+      );
+      if (issue === undefined) return;
+      kind = "write";
+    } else if ((route === ROUTES.live || route === ROUTES.sendV2) && status === 201) {
+      const version = route === ROUTES.live ? "v1" : "v2";
+      const match = /^\/api\/(v[12])\/agents\/([^/]+)\/messages$/.exec(path);
+      const target = requestSession(match?.[2]);
+      message = text(fields.message_id, uuidPattern);
+      if (match?.[1] !== version || target === undefined) return;
+      if (message === undefined && (route !== ROUTES.live || fields.message_id !== undefined))
+        return;
+      session = message === undefined ? undefined : target;
+      kind = "send";
+    } else return;
+  } else if (
+    status === 200 &&
+    fields.caller_kind === "session" &&
+    ((method === "POST" && route === ROUTES.accept) ||
+      (method === "PUT" && route === ROUTES.acceptV2))
+  ) {
+    const match = /^\/api\/(v[12])\/messages\/([^/]+)\/deliveries\/1\/(accept|state)$/.exec(path);
+    message = text(match?.[2], uuidPattern);
+    session = text(fields.caller, sessionPattern);
+    if (
+      message === undefined ||
+      session === undefined ||
+      (fields.message_id !== undefined && fields.message_id !== message) ||
+      (method === "POST"
+        ? match?.[1] !== "v1" || match[3] !== "accept"
+        : match?.[1] !== "v2" || match[3] !== "state")
+    )
+      return;
+    kind = "accept";
+  } else return;
+  const caller = text(fields.caller, kind === "accept" ? sessionPattern : loginPattern);
+  const handlerTime =
+    typeof fields.time === "string" && timestamp(fields.time) !== undefined
+      ? fields.time
+      : typeof entry?.timestamp === "string"
+        ? entry.timestamp
+        : "";
+  const at = timestamp(handlerTime);
+  const elapsed = integer(fields.elapsed_ms);
+  if (at === undefined || elapsed === undefined || caller === undefined) {
+    throw new TimingError(
+      "A supported Dispatch request lacks its time, elapsed milliseconds or caller."
+    );
+  }
+  return {
+    at,
+    handlerTime,
+    caller,
+    elapsed,
+    kind,
+    method,
+    issue,
+    askId,
+    requestId:
+      (kind === "read" && isInboxPressRoute(route)) ||
+      kind === "revalidation" ||
+      kind === "write" ||
+      (kind === "send" && route === ROUTES.live)
+        ? timingId
+        : undefined,
+    route,
+    session,
+    message: message?.toLowerCase(),
+    envelope: kind === "send" ? text(fields.envoy_envelope_id, envelopePattern) : undefined,
+    committed: kind === "accept" && fields.message_id !== undefined,
+    acceptTiming: kind === "accept" ? projectAcceptTiming(fields) : undefined,
+    build: text(fields.web_build, buildPattern),
+    pod: logPod(entry),
+    loggedAt: timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp),
+    insertId: text(entry?.insertId, sourceIdPattern),
+    db: integer(fields.db_ms),
+    dbCalls: integer(fields.db_calls),
+    dbWait: integer(fields.db_wait_ms),
+    rosterWait: integer(fields.roster_wait_ms),
+  };
+}
+
+export interface ListenerRow {
+  completedAt: string;
+  loggedAt: string | undefined;
+  insertId: string | undefined;
+  envelope: string;
+  session: string;
+}
+
+export function projectListener(raw: unknown): ListenerRow | undefined {
+  return listenerLog(unwrapLog(raw));
+}
+
+function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
+  if (
+    fields?.msg !== LISTENER_SEND ||
+    fields.source !== "dispatch" ||
+    fields.outcome !== "accepted" ||
+    integer(fields.status) !== 200
+  )
+    return;
+  const envelope = text(fields.event_id, envelopePattern);
+  const session = text(fields.target_session, sessionPattern);
+  const loggedAt = timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp);
+  const completedAt = typeof fields.time === "string" ? listenerTime(fields.time) : loggedAt;
+  if (envelope === undefined || session === undefined || completedAt === undefined) return;
+  return {
+    completedAt,
+    loggedAt,
+    insertId: text(entry?.insertId, sourceIdPattern),
+    envelope,
+    session,
+  };
+}
+
+export interface FleetAnnouncement {
+  commit: string;
+  at: number;
+}
+
+export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
+  const { entry, fields } = unwrapLog(raw);
+  if (fields?.msg !== FLEET) return;
+  const commit = text(fields.commit, commitPattern);
+  const at = timestamp(fields.time) ?? timestamp(entry?.timestamp);
+  if (commit && at !== undefined) return { commit, at };
+}
+
+export type LogRow = RequestRow | ListenerRow;
+
+function projectLogEntry(entry: unknown): LogRow | undefined {
+  const log = unwrapLog(entry);
+  if (log.fields?.msg === REQUEST) return requestLog(log);
+  if (log.fields?.msg === LISTENER_SEND) return listenerLog(log);
+}
+
+export function projectLogLine(source: string): LogRow | undefined {
+  return projectLogEntry(source.startsWith("{") ? parseJSON(source, "The log file") : source);
+}
+
+function* projectLogEntries(entries: unknown[]): Generator<LogRow> {
+  for (const entry of entries) {
+    const row = projectLogEntry(entry);
+    if (row !== undefined) yield row;
+  }
+}
+
+export function projectLogArray(source: string): Generator<LogRow> {
+  const entries = parseJSON(source, "The log file");
+  if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
+  return projectLogEntries(entries);
+}
+
+export type JournalEvent = { id: number; at: number; message: string; session: string } & (
+  | { kind: "send"; login: string }
+  | { kind: "receipt"; attempt: number; mode: "steer" | "aside" | "btw" | undefined }
+  | { kind: "accept"; attempt: number }
+);
+
+export function journalPosition(raw: unknown): { id: number; at: number } {
+  const event = record(raw);
+  const id = integer(event?.id);
+  const at = timestamp(event?.created_at);
+  if (id === undefined || id < 1 || at === undefined) {
+    throw new TimingError("A Dispatch event lacks a supported ID or creation time.");
+  }
+  return { id, at };
+}
+
+export function projectJournal(
+  raw: unknown,
+  position = journalPosition(raw)
+): JournalEvent | undefined {
+  const event = record(raw);
+  const payload = record(event?.payload);
+  const actor = record(event?.actor);
+  const target = typeof payload?.target === "string" ? payload.target : "";
+  const session = target.startsWith("session:") ? text(target.slice(8), sessionPattern) : undefined;
+  if (
+    event?.issue_key != null ||
+    payload?.issue_key != null ||
+    payload?.broadcast_id != null ||
+    !session
+  )
+    return;
+  const kind = event?.type;
+  if (kind === "message.created" || kind === "message.answered") {
+    const login = text(actor?.id, loginPattern);
+    const message = text(payload?.id, uuidPattern)?.toLowerCase();
+    if (actor?.kind === "user" && actor.act == null && login && message) {
+      return { ...position, kind: "send", message, session, login };
+    }
+  } else if (kind === "message.delivery" || kind === "message.accepted") {
+    const message = text(payload?.message_id, uuidPattern)?.toLowerCase();
+    const attempt = integer(payload?.attempt);
+    if (!message || attempt === undefined || attempt < 1 || payload?.session_id !== session) return;
+    const base = { ...position, message, session, attempt };
+    if (kind === "message.delivery") {
+      const mode = payload.delivery;
+      return {
+        ...base,
+        kind: "receipt",
+        mode: mode === "steer" || mode === "aside" || mode === "btw" ? mode : undefined,
+      };
+    }
+    if (payload.accepted_as === "user_turn" && actor?.kind === "session" && actor.id === session) {
+      return { ...base, kind: "accept" };
+    }
+  }
+}
+
+export interface Turn {
+  session: string;
+  host: string;
+  seq: number;
+  at: number;
+}
+
+export function projectTurn(raw: unknown): Turn {
+  const row = record(raw);
+  const session = text(row?.session_id, sessionPattern);
+  const host = text(row?.host, sessionPattern);
+  const seq = integer(row?.seq);
+  const at = integer(row?.ts_ms);
+  if (
+    !session ||
+    !host ||
+    seq === undefined ||
+    at === undefined ||
+    at > 8.64e15 ||
+    row?.role !== "user" ||
+    row.kind !== "user"
+  ) {
+    throw new TimingError("The transcript query returned an invalid user-turn row.");
+  }
+  return { session, host, seq, at };
+}
+
+export function projectLoad(raw: unknown): { host: string; at: number } {
+  const row = record(raw);
+  const host = text(row?.host, sessionPattern);
+  const at = integer(row?.loaded_ms);
+  if (host === undefined || at === undefined || at > 8.64e15) {
+    throw new TimingError("The transcript freshness query returned an invalid host or load time.");
+  }
+  return { host, at };
+}
+
+export interface RumScope {
+  application: string;
+  environment: string;
+  builds: readonly string[];
+  everyInboxAsset?: boolean;
+  site: string;
+}
+
+export interface Mark {
+  id: string;
+  requestStart?: number | undefined;
+  estimate?: number | undefined;
+  elementTiming?: "supported" | "unsupported" | "unknown" | undefined;
+  browser?: string | undefined;
+  // Only an Inbox open's frame estimate whose page did not measure Element Timing as unsupported.
+  missedPaint?: InboxOpenMissedPaint;
+  // Only an Inbox open's element end: the elements it credited, or `out of shape` where its page's
+  // record of them is, which cannot be told from a direct end.
+  movedIntoView?: MovedIntoView | "out of shape";
+  assetIdentityUnknown?: true;
+  action: string | undefined;
+  at: number;
+  name: TimingMarkName;
+  view: string;
+  login: string;
+  build: string;
+  issue: string | undefined;
+  requestId: string | undefined;
+  requestRoute: string | undefined;
+  requestMs: number | undefined;
+  requestlessInbox?: true;
+  requestPending?: true;
+  requestReplayed?: true;
+  pressToMark: number | undefined;
+  overBound?: true;
+  render: RenderSource | undefined;
+  renderBound: number | undefined;
+  elapsed: number | undefined;
+  inputDelay: number | undefined;
+  processing: number | undefined;
+  presentation: number | undefined;
+  eventDuration: number | undefined;
+  message: string | undefined;
+  requestAttempts: number | undefined;
+  published: number | undefined;
+  publishMissing: boolean;
+  relayed: number | undefined;
+  roundTrip: number | undefined;
+  arrivalToDraw: number | undefined;
+  missing: DisplayMissingReason | undefined;
+}
+
+export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
+  const data = record(raw);
+  const outer = record(data?.attributes);
+  const event = record(outer?.attributes);
+  const context: RawTimingContext | undefined = record(event?.context);
+  const action = record(event?.action);
+  const named = record(action?.target)?.name;
+  const name = RUM_MARKS.find((mark) => mark === named);
+  const sdkView = record(event?.view)?.name;
+  const namedPress = NAMED_PRESS_NAMES.some((press) => press === name);
+  const pressView = namedPress ? context?.press_view : undefined;
+  const view =
+    name === TIMING_MARK.send ? context?.send_view : pressView === undefined ? sdkView : pressView;
+  const everyInbox = allInboxAssets(scope, name);
+  const build = context?.web_build;
+  const identified =
+    typeof build === "string" &&
+    Array.isArray(outer?.tags) &&
+    outer.tags.includes(`version:${build.toLowerCase()}`) &&
+    (scope.builds.includes(build) || (everyInbox && assetPattern.test(build)));
+  if (
+    data?.type !== "rum" ||
+    event?.type !== "action" ||
+    action?.type !== "custom" ||
+    record(event.application)?.id !== scope.application ||
+    !Array.isArray(outer?.tags) ||
+    !outer.tags.includes(`env:${scope.environment}`) ||
+    context === undefined ||
+    (!identified && !everyInbox) ||
+    name === undefined ||
+    typeof view !== "string" ||
+    (name === TIMING_MARK.send
+      ? view !== AGENT_LIVE_PATH
+      : !isInboxRumView(view) && view !== ISSUE_PATH && view !== AGENT_LIVE_PATH)
+  )
+    return;
+  const id = text(data.id, sourceIdPattern);
+  const at = timestamp(outer.timestamp);
+  const login = text(record(event.usr)?.id, loginPattern);
+  if (id === undefined || at === undefined || login === undefined) {
+    throw new TimingError(
+      "A matching Dispatch RUM action lacks its ID, UTC time or signed-in login."
+    );
+  }
+  const boundClaim =
+    (namedPress || name === TIMING_MARK.firstScreen) && Object.hasOwn(context, "over_bound_ms");
+  const overBound =
+    boundClaim &&
+    context.over_bound_ms === PRESS_LIMIT_MS &&
+    !Object.hasOwn(context, "duration_ms") &&
+    !Object.hasOwn(context, "render_source") &&
+    !Object.hasOwn(context, "render_bound_ms");
+  const render = boundClaim ? undefined : context.render_source;
+  const reason = context.reason;
+  const requestRoute = context.request_route;
+  const pendingClaim = Object.hasOwn(context, "request_pending");
+  const replayClaim = Object.hasOwn(context, "request_replayed");
+  const attemptsClaim = Object.hasOwn(context, "request_attempts");
+  const attempts = attemptCount(context.request_attempts);
+  const timingId = text(context.request_id, timingIdPattern);
+  const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
+  const requestlessInbox =
+    inboxPress && !pressRequestFields.some((field) => Object.hasOwn(context, field));
+  const validClaim =
+    (!attemptsClaim || (attempts !== undefined && !boundClaim)) &&
+    (!replayClaim ||
+      (context.request_replayed === true &&
+        !pendingClaim &&
+        Object.hasOwn(context, "request_ms") &&
+        (boundClaim || attemptsClaim) &&
+        (!Object.hasOwn(context, "request_id") || timingId !== undefined)));
+  const namedRequest =
+    validClaim &&
+    (name === TIMING_MARK.inboxOpen
+      ? inboxPress && isInboxPressRoute(requestRoute)
+      : isWritePressName(name) &&
+        view === WRITE_PRESS_VIEWS[name] &&
+        requestRoute === TIMED_WRITE_ROUTES[name]);
+  const requestPending =
+    namedRequest &&
+    context.request_pending === true &&
+    !Object.hasOwn(context, "request_id") &&
+    !Object.hasOwn(context, "request_ms");
+  return {
+    id,
+    at,
+    view,
+    login,
+    name,
+    build: identified ? build : "unknown client asset",
+    ...(identified ? {} : { assetIdentityUnknown: true as const }),
+    action: text(action?.id, uuidPattern),
+    issue: text(context.issue_key, issuePattern),
+    requestId: namedRequest && !pendingClaim ? timingId : undefined,
+    requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
+    requestMs: namedRequest && !pendingClaim ? number(context.request_ms) : undefined,
+    ...(requestlessInbox ? { requestlessInbox: true as const } : {}),
+    ...(requestPending ? { requestPending: true as const } : {}),
+    ...(namedRequest && replayClaim ? { requestReplayed: true as const } : {}),
+    pressToMark: namedRequest || requestlessInbox ? number(context.press_to_mark_ms) : undefined,
+    ...(overBound ? { overBound: true as const } : {}),
+    render:
+      render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
+    renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,
+    elapsed: boundClaim ? undefined : number(context.duration_ms),
+    ...(name === TIMING_MARK.inboxOpen ? projectInboxContext(context, event) : {}),
+    inputDelay: number(context.input_delay_ms),
+    processing: number(context.processing_ms),
+    presentation: number(context.presentation_ms),
+    eventDuration: number(context.event_duration_ms),
+    message: text(context.message_id, uuidPattern)?.toLowerCase(),
+    requestAttempts:
+      name === TIMING_MARK.send
+        ? integer(context.request_attempts)
+        : namedRequest
+          ? attempts
+          : undefined,
+    published:
+      typeof context.published_at_ms === "number" ? integer(context.published_at_ms) : undefined,
+    publishMissing: context.published_at_ms === undefined,
+    relayed: typeof context.relayed_at_ms === "number" ? integer(context.relayed_at_ms) : undefined,
+    roundTrip: number(context.round_trip_ms),
+    arrivalToDraw: number(context.arrival_to_draw_ms),
+    missing: context.count === 1 && isDisplayMissingReason(reason) ? reason : undefined,
+  };
+}
+
+export function transcriptQuery(sessions: readonly string[], window: Window): string {
+  if (sessions.length === 0 || sessions.some((id) => !sessionPattern.test(id))) {
+    throw new TimingError("The transcript query needs valid session IDs.");
+  }
+  const dates = `ts >= fromUnixTimestamp64Milli(${window.from}, 'UTC') AND ts < fromUnixTimestamp64Milli(${window.to}, 'UTC')`;
+  return `SELECT session_id, host, seq, toUnixTimestamp64Milli(ts) AS ts_ms, role, kind FROM messages WHERE ${dates} AND session_id IN (${sessions.map((id) => `'${id}'`).join(", ")}) AND role = 'user' AND kind = 'user' ORDER BY session_id, ts, seq`;
+}
+
+export function transcriptLoadsQuery(hosts: readonly string[]): string {
+  if (hosts.length === 0 || hosts.some((host) => !sessionPattern.test(host))) {
+    throw new TimingError("The transcript freshness query needs valid host IDs.");
+  }
+  return `SELECT host, toUnixTimestamp64Milli(max(loaded_at)) AS loaded_ms FROM loads WHERE host IN (${hosts.map((host) => `'${host}'`).join(", ")}) GROUP BY host ORDER BY host`;
+}

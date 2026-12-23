@@ -1,0 +1,48 @@
+package routes
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+var authStartPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/start", "Starts browser sign-in with the configured issuer.")
+var authCallbackPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/callback", "Completes issuer sign-in and sets the session cookie.")
+var authLogoutPath = routing.Mount(routing.RouterMux, http.MethodPost, "/auth/logout", "Revokes the browser session and clears its cookie.")
+var authWhoamiPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/whoami", "Returns the browser's sign-in status and identity.")
+var githubLinkStartRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkStartPath,
+	"Starts linking the signed-in person's GitHub account through GitHub's OAuth web flow, apart from Dispatch sign-in.")
+var githubLinkCallbackRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCallbackPath,
+	"Takes GitHub's OAuth callback at the canonical origin and relays the code to the origin the link started at, exchanging nothing.")
+var githubLinkRelayRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCompletePath,
+	"Serves the relay document that hands GitHub's code from the address's fragment to the link's completion.")
+var githubLinkCompleteRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkCompletePath,
+	"Completes a GitHub account link for the person who started it, storing the sealed tokens of the verified GitHub account.")
+var cspReportsPath = routing.Mount(routing.RouterMux, http.MethodPost, cspReportsRoute,
+	fmt.Sprintf("Takes browser CSP reports without reading a credential or writing as anyone. "+
+		"The cookie-origin guard permits any cookie, Origin or Sec-Fetch-Site. "+
+		"Accepts application/csp-report and application/json as one {\"csp-report\": {...}} object, "+
+		"or application/reports+json as a list; only entries of type csp-violation count. "+
+		"A csp-report body's directive is effective-directive, else the first word of violated-directive. "+
+		"An application/reports+json entry's directive is effectiveDirective, and the reader skips an entry without it. "+
+		"Each report logs one INFO line, dispatch: CSP report, and increments envoy_dispatch_csp_reports_total{directive, format}. "+
+		"blocked_origin is an http, https, ws or wss origin, a blocked keyword such as inline, eval, data or blob, "+
+		"another URL's scheme without a colon, none for an empty value, or other. "+
+		"page is the page URL's path, at most %d bytes; disposition is report, enforce or other. "+
+		"No line includes a whole URL, query, fragment, userinfo, sample, source file or policy, which can hold a reader's data. "+
+		"The process admits at most %g reports a second from all callers, with a burst of %d. "+
+		"After reading a body it takes all its reports together or none. "+
+		"Answers 204 without a body; 415 CSP_REPORT_TYPE_UNSUPPORTED for any other or missing Content-Type; "+
+		"413 CSP_REPORT_TOO_LARGE above %d KiB or %d reports; 400 CSP_REPORT_INVALID for the wrong shape or no report; "+
+		"429 CSP_REPORTS_RATE_LIMITED with Retry-After in whole seconds, at least 1, when no room remains. "+
+		"A refusal logs and counts no report and increments envoy_dispatch_csp_reports_refused_total{reason} once. "+
+		"A flood therefore writes one access-log line per request "+
+		"and no report lines, and the refused count shows whether the report count is complete. "+
+		"Other methods receive the unknown /api path's JSON 404.",
+		maxCSPReportPageBytes, float64(cspReportsPerSecond), cspReportBurst, maxCSPReportBytes>>10, cspReportBurst))
+var rumForwardRoute = routing.Mount(routing.RouterMux, http.MethodPost, rumForwardPath, "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
+var githubRESTPath = routing.Mount(routing.RouterMux, "", githubapi.Prefix, "Proxies GitHub REST reads.")
+var dashboardPath = routing.Mount(routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
+var devSignInPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")

@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/SearchArtifactRef"
+    },
+    "ask": {
+      "$ref": "#/components/schemas/RelatedAsk"
+    },
+    "href": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/components/schemas/SearchOwner"
+    },
+    "snippet": {
+      "type": "string"
+    },
+    "snippet_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "kind",
+    "owner",
+    "id",
+    "snippet",
+    "href"
+  ],
+  "type": "object"
+}

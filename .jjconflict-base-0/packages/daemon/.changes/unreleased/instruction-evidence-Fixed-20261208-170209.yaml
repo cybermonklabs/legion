@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Role instructions now share check provenance and neutral-cleanup procedures. Testers own first-head checks and independently reviewed later-head run-or-carry decisions. Reviewers obtain missing independent evidence at the reviewed head and push permitted cleanup through the GitHub remote. Shared-workspace and base-merge instructions preserve local and fetched issue heads. Parent acceptance uses independent evidence with the needed child merges, and production looks distinguish a missing deploy from an observed behaviour failure.
+time: 2026-12-08T17:02:09Z
+custom:
+    Issue: instruction-evidence

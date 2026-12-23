@@ -1,0 +1,84 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_queries.go b/packages/envoy/internal/dispatch/api/comment_queries.go
+index 96374a2a0a..e9f0912c3d 100644
+--- a/packages/envoy/internal/dispatch/api/comment_queries.go
++++ b/packages/envoy/internal/dispatch/api/comment_queries.go
+@@ -541,20 +541,17 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment,
+ 	return read, nil
+ }
+ 
+-// OFFSET 0 keeps each recursive lookup parameterized by its parent instead of letting
+-// PostgreSQL hash all comments at each depth. UNION terminates cycles and merges paths.
++// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
++// oldest first. It carries comment rows through the walk rather than fetching them again.
++// UNION keeps each row once, even when a cycle or multiple paths reach it.
++// query_plan_test.go explains this exact statement.
+ const replyChainQuery = `
+ 		with recursive replies as (
+ 			select ` + inboxsql.CommentThreadColumns + `
+ 			from comments c where c.%s = $1
+ 			union
+ 			select ` + inboxsql.CommentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + inboxsql.CommentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + inboxsql.CommentColumns + `
+ 		from replies
+diff --git a/packages/envoy/internal/dispatch/api/messages.go b/packages/envoy/internal/dispatch/api/messages.go
+index 80ddf13de1..fa86b08a0c 100644
+--- a/packages/envoy/internal/dispatch/api/messages.go
++++ b/packages/envoy/internal/dispatch/api/messages.go
+@@ -1606,19 +1606,13 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs
+ 	if len(seedIDs) == 0 {
+ 		return chains, nil
+ 	}
+-	// OFFSET 0 prevents a hash join that scans unrelated messages at every depth.
+ 	rows, err := q.Query(ctx, `
+ 		with recursive replies as (
+ 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+ 			from messages where in_reply_to = any($1::uuid[])
+ 			union all
+ 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+-			from replies r
+-			join lateral (
+-				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+-				from messages m where m.in_reply_to = r.id
+-				offset 0
+-			) m on true
++			from messages m join replies r on m.in_reply_to = r.id
+ 		)
+ 		select `+messageColumns+`, seed_id::text
+ 		from replies
+diff --git a/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go b/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
+index e33f45f127..cd6536b5fc 100644
+--- a/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
++++ b/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
+@@ -21,9 +21,7 @@ const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body
+ 
+ // AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
+ // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
+-// comment under two asks yields one row per ask and UNION ends a cycle within each ask. OFFSET 0
+-// keeps each recursive lookup parameterized by its parent, as in replyChainQuery, instead of
+-// letting PostgreSQL hash all comments at each depth. Planned by query_plan_test.go too.
++// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+ const AskReplyChains = `
+ 		with recursive replies as (
+ 			select c.ask_id as thread_id, ` + CommentThreadColumns + `
+@@ -31,12 +29,7 @@ const AskReplyChains = `
+ 			where c.ask_id = any($1::uuid[])
+ 			union
+ 			select r.thread_id, ` + CommentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + CommentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + CommentColumns + `, thread_id::text
+ 		from replies

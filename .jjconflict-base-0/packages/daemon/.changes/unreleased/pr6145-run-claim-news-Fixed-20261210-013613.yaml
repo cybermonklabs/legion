@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Preserve role-specific claims when a shared agent key crosses roles.
+    Send design-change notices to the worker stored on each step run,
+    including existing runs whose claim differs from the plan's assigned name.
+time: 2026-12-10T01:36:13Z
+custom:
+    Issue: pr6145

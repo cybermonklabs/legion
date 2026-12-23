@@ -1,0 +1,394 @@
+import { usesTokenFile } from "@legion/cipher-client/environment";
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
+import {
+  type BrokerSessionName,
+  brokerCredential,
+  brokerRouteConfigured,
+} from "./broker-credential";
+import {
+  type EnvoyConfig,
+  type EnvoyConfigEnvironment,
+  type EnvoyFileSettings,
+  fileValue,
+  httpUrl,
+  missingConfigNotice,
+  nonEmpty,
+  offWithError,
+  offWithNotice,
+  type SectionOff,
+} from "./envoy-config";
+import { messageFor } from "./errors";
+import {
+  NATS_AUTH_VAR,
+  type NatsCredential,
+  NoSessionNamedError,
+  sessionNatsCredential,
+} from "./nats-credential";
+import { readSecretFile } from "./secret-file";
+
+export const DEFAULT_ENVOY_URL = "http://127.0.0.1:9020";
+export const DEFAULT_HEARTBEAT_MS = SESSION_HEARTBEAT_MS;
+export const MIN_PASS_DEADLINE_MS = 30_000;
+export const DEFAULT_TMUX_PLACE_CACHE_MS = 30_000;
+const MIN_INTERVAL_MS = 25;
+const MAX_INTERVAL_MS = 2_147_483_647;
+
+export const REGISTRATION_SETTLE_MS = 5_000;
+
+export const SHUTDOWN_SETTLE_MS = 250;
+
+export const HEARTBEAT_RETRY_MIN_MS = 20_000;
+export const HEARTBEAT_RETRY_MAX_MS = 40_000;
+
+export function heartbeatRetryDelayMs(draw: () => number = Math.random): number {
+  return Math.round(
+    HEARTBEAT_RETRY_MIN_MS + draw() * (HEARTBEAT_RETRY_MAX_MS - HEARTBEAT_RETRY_MIN_MS)
+  );
+}
+
+function namedInterval(raw: string | undefined): number | undefined {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function resolvedInterval(raw: string | undefined, fallback: number): number {
+  const named = namedInterval(raw);
+  return named === undefined
+    ? fallback
+    : Math.min(Math.max(named, MIN_INTERVAL_MS), MAX_INTERVAL_MS);
+}
+
+export type EnvoyEnvironment = EnvoyConfigEnvironment & {
+  readonly ENVOY_URL?: string | undefined;
+  readonly ENVOY_NATS_URL?: string | undefined;
+  readonly ENVOY_TOKEN?: string | undefined;
+  readonly ENVOY_TOKEN_FILE?: string | undefined;
+  readonly NATS_NKEY_SEED?: string | undefined;
+  readonly NATS_NKEY_SEED_FILE?: string | undefined;
+  readonly NATS_AUTH?: string | undefined;
+  readonly ENVOY_HEARTBEAT_MS?: string | undefined;
+  readonly ENVOY_PASS_DEADLINE_MS?: string | undefined;
+  readonly ENVOY_TMUX_PLACE_CACHE_MS?: string | undefined;
+  readonly ENVOY_INBOUND?: string | undefined;
+};
+
+export const ENVOY_INBOUND_VAR = "ENVOY_INBOUND";
+
+export interface NatsSeed {
+  readonly value: string;
+  readonly source: string;
+}
+
+export async function natsSeedFromEnvironment(
+  env: EnvoyEnvironment
+): Promise<NatsSeed | undefined> {
+  const { NATS_NKEY_SEED_FILE: file, NATS_NKEY_SEED: plain } = env;
+  if (file !== undefined) {
+    if (file === "") throw new Error("NATS_NKEY_SEED_FILE is set but empty");
+    return {
+      value: await readSecretFile("NATS_NKEY_SEED_FILE", file),
+      source: "the file NATS_NKEY_SEED_FILE names",
+    };
+  }
+  if (plain === undefined) return undefined;
+  const value = plain.trim();
+  if (value.length === 0) throw new Error("NATS_NKEY_SEED is set but empty");
+  return { value, source: "NATS_NKEY_SEED" };
+}
+
+const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
+const NO_NATS_CONNECTION = "this session opens no NATS connection";
+
+export type EnvoyInbound =
+  | {
+      readonly natsUrls: readonly string[];
+      readonly natsServersSetting: string;
+      readonly natsCredential: NatsCredential;
+    }
+  | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
+  | { readonly off: string; readonly noSessionNamed?: true };
+
+export interface EnabledEnvoySettings {
+  readonly enabled: true;
+  readonly url: string;
+  readonly credential: RequestCredential | undefined;
+  readonly noCredential?: string | undefined;
+  readonly inbound: EnvoyInbound;
+  readonly heartbeatMs: number;
+  readonly tmuxPlaceCacheMs: number;
+  readonly passDeadlineMs: number;
+  readonly passDeadlineRaisedFrom: number | undefined;
+}
+
+export type DisabledEnvoySettings = SectionOff;
+
+export type EnvoySettings = EnabledEnvoySettings | DisabledEnvoySettings;
+
+function natsServerKey(url: string): string {
+  const match = /^([a-z][a-z0-9+.-]*):\/\/([^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::(\d+))?(\/.*)?$/i.exec(
+    url
+  );
+  if (match === null) return url;
+  const [
+    ,
+    scheme = "",
+    userinfo = "",
+    host = "",
+    port = scheme.toLowerCase() === "wss" ? "443" : "4222",
+    rest = "",
+  ] = match;
+  return `${scheme.toLowerCase()}://${userinfo}${host.toLowerCase()}:${port}${withoutTrailingSlashes(rest)}`;
+}
+
+function requireFileServers(
+  section: EnvoyFileSettings,
+  namedNatsUrls: readonly string[],
+  filePath: string,
+  remedy: string
+): void {
+  if (namedNatsUrls.length === 0) return;
+  const servers = new Set((section.natsUrls ?? []).map(natsServerKey));
+  const named = new Set(namedNatsUrls.map(natsServerKey));
+  if (named.size !== servers.size || ![...named].every((server) => servers.has(server))) {
+    throw new Error(
+      `ENVOY_NATS_URL names other servers than ${filePath}'s envoy.natsUrls; set ${remedy} for them`
+    );
+  }
+}
+
+async function natsSeed(
+  env: EnvoyEnvironment,
+  section: EnvoyFileSettings,
+  namedNatsUrls: readonly string[],
+  filePath: string
+): Promise<NatsSeed | undefined> {
+  const fromEnvironment = await natsSeedFromEnvironment(env);
+  if (fromEnvironment !== undefined || section.natsSeed === undefined) return fromEnvironment;
+  requireFileServers(section, namedNatsUrls, filePath, "NATS_NKEY_SEED_FILE");
+  return {
+    value: await fileValue(section.natsSeed, "envoy.natsSeed", filePath, env),
+    source: `envoy.natsSeed in ${filePath}`,
+  };
+}
+
+async function natsCredential(
+  env: EnvoyEnvironment,
+  section: EnvoyFileSettings,
+  namedNatsUrls: readonly string[],
+  filePath: string,
+  session: BrokerSessionName | undefined
+): Promise<NatsCredential> {
+  const named = nonEmpty(env.NATS_AUTH);
+  const auth =
+    named !== undefined
+      ? { value: named, source: NATS_AUTH_VAR }
+      : section.natsAuth === undefined
+        ? undefined
+        : { value: section.natsAuth, source: `envoy.natsAuth in ${filePath}` };
+  if (auth !== undefined && auth.value !== "broker" && auth.value !== "none") {
+    throw new Error(`${auth.source} is neither broker nor none`);
+  }
+  const seed = await natsSeed(env, section, namedNatsUrls, filePath);
+  if (seed !== undefined) {
+    if (auth?.value === "broker") {
+      throw new Error(
+        `${auth.source} is ${auth.value}, and ${seed.source} names an nkey seed: set one of the two`
+      );
+    }
+    return { kind: "seed", seed };
+  }
+  if (auth?.value !== "broker") return { kind: "none" };
+  const route = brokerRouteConfigured(env);
+  if (!route.traded) throw new Error(`${auth.source} is broker, but ${route.gap}`);
+  if (named === undefined) requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
+  if (session === undefined) throw new NoSessionNamedError(auth.source);
+  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
+}
+
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
+
+function natsConflictText(source: string, natsSetting: string): string {
+  return `${source} is listener, and ${natsSetting} names NATS servers: set one of the two`;
+}
+
+function listenerInbound(
+  source: string,
+  natsSetting: string | undefined,
+  credential: RequestCredential | { readonly noBrokerRoute: string },
+  session: BrokerSessionName | undefined
+): EnvoyInbound {
+  if (natsSetting !== undefined) return { off: natsConflictText(source, natsSetting) };
+  if ("noBrokerRoute" in credential) {
+    return { off: `${source} is listener, but ${credential.noBrokerRoute}` };
+  }
+  if (credential.scheme !== "DPoP") {
+    return {
+      off: `${source} is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token`,
+    };
+  }
+  if (session === undefined) {
+    return {
+      off: `${source} is listener, but this process names no session for its relay socket's token`,
+      noSessionNamed: true,
+    };
+  }
+  return { relaySetting: source, relayCredential: credential };
+}
+
+function plainHttpOffMachine(url: string): string | undefined {
+  const host = URL.canParse(url) ? new URL(url) : undefined;
+  return host?.protocol === "http:" && !LOOPBACK_HOST.test(host.hostname)
+    ? host.hostname
+    : undefined;
+}
+
+export async function envoySettings(
+  env: EnvoyEnvironment,
+  config: EnvoyConfig,
+  options: {
+    readonly nats?: boolean | undefined;
+    readonly session?: BrokerSessionName | undefined;
+  } = {}
+): Promise<EnvoySettings> {
+  if (config.kind === "failed") return offWithError(config.error);
+  const section = config.envoy;
+  if (section.enabled === false) {
+    return offWithNotice(`${config.path} sets envoy.enabled to false: Envoy is off`);
+  }
+  const namedUrl = nonEmpty(env.ENVOY_URL);
+  const namedNatsUrls = (env.ENVOY_NATS_URL ?? "")
+    .split(",")
+    .map((url) => url.trim())
+    .filter((url) => url.length > 0);
+  const addressed =
+    namedUrl !== undefined ||
+    namedNatsUrls.length > 0 ||
+    section.url !== undefined ||
+    (section.natsUrls ?? []).length > 0 ||
+    section.enabled === true;
+  if (!addressed) {
+    return offWithNotice(
+      config.missing === null
+        ? `${config.path} names no Envoy listener or NATS server, and neither ENVOY_URL nor ENVOY_NATS_URL is set: Envoy is off`
+        : missingConfigNotice(config.path, config.missing, "Envoy is off")
+    );
+  }
+  if (namedUrl !== undefined && httpUrl(namedUrl) === undefined) {
+    return offWithError("ENVOY_URL must be an http or https URL");
+  }
+  const listener = section.url ?? DEFAULT_ENVOY_URL;
+  const url = namedUrl ?? listener;
+  const namedInbound = nonEmpty(env.ENVOY_INBOUND);
+  const choice =
+    namedInbound !== undefined
+      ? { value: namedInbound, source: ENVOY_INBOUND_VAR }
+      : section.inbound === undefined
+        ? undefined
+        : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
+  const natsSetting =
+    namedNatsUrls.length > 0
+      ? "ENVOY_NATS_URL"
+      : (section.natsUrls ?? []).length > 0
+        ? `envoy.natsUrls in ${config.path}`
+        : undefined;
+  if (choice?.value === "listener") {
+    const host = plainHttpOffMachine(url);
+    if (host !== undefined) {
+      const plainHttp = `the listener's address is plain http to ${host}, which is not this machine, so the session's token would cross the network unencrypted; use an https address`;
+      return offWithError(
+        natsSetting === undefined
+          ? `${choice.source} is listener, but ${plainHttp}`
+          : `${natsConflictText(choice.source, natsSetting)}. And ${plainHttp}`
+      );
+    }
+  }
+  let credential: RequestCredential | undefined;
+  let noBrokerRoute = "";
+  try {
+    const source = usesTokenFile(env)
+      ? ({ kind: "none" } as const)
+      : await bearerSource(env, "ENVOY", () =>
+          section.token === undefined
+            ? undefined
+            : {
+                token: section.token,
+                field: "envoy.token",
+                path: config.path,
+                server: listener,
+                checkout: false,
+              }
+        );
+    if (source.kind === "none") {
+      const route = brokerRouteConfigured(env);
+      credential = route.traded ? brokerCredential(env, options.session) : undefined;
+      if (!route.traded) noBrokerRoute = route.gap;
+    } else {
+      credential = bearerCredential(
+        source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
+      );
+    }
+  } catch (error) {
+    return offWithError(messageFor(error));
+  }
+  const natsUrls = namedNatsUrls.length > 0 ? namedNatsUrls : (section.natsUrls ?? []);
+  let inbound: EnvoyInbound;
+  if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
+  else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
+    inbound = { off: `${choice.source} is neither nats nor listener` };
+  } else if (choice?.value === "listener") {
+    inbound = listenerInbound(
+      choice.source,
+      natsSetting,
+      credential ?? { noBrokerRoute },
+      options.session
+    );
+  } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
+  else {
+    try {
+      inbound = {
+        natsUrls,
+        natsServersSetting: natsSetting,
+        natsCredential: await natsCredential(
+          env,
+          section,
+          namedNatsUrls,
+          config.path,
+          options.session
+        ),
+      };
+    } catch (error) {
+      inbound =
+        error instanceof NoSessionNamedError
+          ? { off: messageFor(error), noSessionNamed: true }
+          : { off: messageFor(error) };
+    }
+  }
+  const heartbeatMs = resolvedInterval(env.ENVOY_HEARTBEAT_MS, DEFAULT_HEARTBEAT_MS);
+  const tmuxPlaceCacheMs = resolvedInterval(
+    env.ENVOY_TMUX_PLACE_CACHE_MS,
+    DEFAULT_TMUX_PLACE_CACHE_MS
+  );
+  const namedPassDeadlineMs = namedInterval(env.ENVOY_PASS_DEADLINE_MS);
+  return {
+    enabled: true,
+    url: withoutTrailingSlashes(url),
+    credential,
+    noCredential:
+      noBrokerRoute === ""
+        ? undefined
+        : `ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and ${noBrokerRoute}`,
+    inbound,
+    heartbeatMs,
+    tmuxPlaceCacheMs,
+    passDeadlineMs: Math.min(
+      Math.max(namedPassDeadlineMs ?? MIN_PASS_DEADLINE_MS, heartbeatMs),
+      MAX_INTERVAL_MS
+    ),
+    passDeadlineRaisedFrom:
+      namedPassDeadlineMs !== undefined && namedPassDeadlineMs < heartbeatMs
+        ? namedPassDeadlineMs
+        : undefined,
+  };
+}

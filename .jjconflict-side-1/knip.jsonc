@@ -1,0 +1,191 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  "ignore": [
+    "docs/research/**",
+    "**/testdata/**",
+    "**/fixtures/**",
+    "**/__fixtures__/**",
+    "**/__recordings__/**"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "packages/daemon/docker/resolve-playwright-core.mjs",
+        "packages/daemon/docker/webkit-launch.mjs",
+        "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
+        "packages/daemon/internal/daemon/probe.mjs",
+        "packages/daemon/internal/daemon/agents-probe.mjs",
+        "tools/moves/internal/tsbridge/bridge.ts",
+        "packages/envoy/scripts/airlock/slack.ts",
+        "packages/envoy/scripts/approve/*.test.ts",
+        "packages/envoy/scripts/approve/scan.ts",
+        "packages/envoy/scripts/approve/session.ts",
+        "packages/envoy/scripts/count-filters/run.ts",
+        "packages/envoy/scripts/count-filters/count-filters.ts"
+      ]
+    },
+    "scripts": {
+      "entry": [
+        "**/*.test.ts",
+        "conflicts/measure.ts",
+        "dispatch/comment-delivery/report.ts",
+        "e2e/codegraph-text.ts",
+        "e2e/completion-head.ts",
+        "e2e/dispatch-broker-clients.ts",
+        "e2e/dispatch-claimant-delivery.ts",
+        "e2e/owner-steps-client.ts",
+        "e2e/plan-pointer-drive.ts",
+        "e2e/verification-results.ts",
+        "e2e/claude-bridge-stop.ts",
+        "e2e/claude-bridge-stop-probe.ts",
+        "e2e/issue-create-receiver.ts",
+        "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/dispatch-live-events.ts",
+        "e2e/lib/nats-stream.ts",
+        "e2e/lib/dispatch-keyed-comment.ts",
+        "e2e/lib/dispatch-thread-pages.ts",
+        "e2e/lib/h2-settings.ts",
+        "github-apps/create.ts",
+        "semantic-line-breaks.ts",
+        "sessions/message-wait.ts"
+      ]
+    },
+    "docs/site": {
+      "entry": [
+        "generators/*.ts",
+        "media/shots.config.ts",
+        "media/*/shots.config.ts",
+        "media/walkthrough.ts",
+        "media/walkthroughs/*.ts",
+        "media/broker/playwright.config.ts",
+        "media/broker/walkthrough.record.ts",
+        "media/broker/seed.ts",
+        "media/broker/walkthrough/narrate.ts"
+      ]
+    },
+    "packages/dispatch": {
+      "entry": [
+        "web/src/__tests__/hold-lazy-loads.ts",
+        "web/src/__tests__/hold-read-answers.ts",
+        "scripts/expert-path/expert-path-timing.ts",
+        "web/scripts/page-weight.vite.config.ts"
+      ]
+    },
+    "packages/dispatch/e2e": {
+      "entry": [
+        "acceptance/broker-session.ts",
+        "acceptance/outside-agent-codex-model.ts",
+        "acceptance/outside-agent-codex-provenance.ts",
+        "acceptance/outside-agent-probe.ts",
+        "acceptance/socket-scope.ts",
+        "fake-github.ts",
+        "acceptance/writer-refusals-broker.ts",
+        "acceptance/writer-refusals-dpop-pem.ts",
+        "harness-up.ts",
+        "visual-seed.ts",
+        "job-token-live.ts",
+        "read-token-live.ts",
+        "served-hosts-proxy.ts",
+        "tools/check-table-controls-coverage.ts",
+        "tools/leg-rows.ts",
+        "tools/module-timing-preload.cjs",
+        "tools/module-timing-records.ts",
+        "tools/row-map.ts",
+        "acceptance/page-reads-verdict.ts",
+        "browser-imports.ts",
+        "delivery-live-probe.ts",
+        "fake-envoy.ts",
+        "pg-notify-relay.ts",
+        "tools/check-slow-rows.ts",
+        "tools/dispatch-browser-target-rows.ts",
+        "tools/excerpt-log-lines.ts",
+        "tools/shard-weights.ts",
+        "tools/lane-cost.ts",
+        "tools/selection-replay.ts",
+        "witness/report.ts",
+        "tools/measure-summary.ts",
+        "tools/planted-fault.ts",
+        "tools/row-diff.ts",
+        "row-moves.ts"
+      ],
+      "playwright": {
+        "config": ["playwright.config.ts"],
+        "entry": ["**/*.e2e.ts"]
+      }
+    },
+    "packages/claude-envoy": {
+      "entry": [
+        "hooks/session-hook.ts",
+        "hooks/session-title-hook.ts",
+        "hooks/codex-hook.ts",
+        "hooks/codex-tool-hook.ts",
+        "bin/envoy-send.ts",
+        "tests/delivery-rank-clients.ts"
+      ]
+    },
+    "packages/pi-envoy": {
+      "entry": [
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/listener-proxy.ts",
+        "scripts/role-takeover/omp-client.ts",
+        "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
+        "scripts/stall-fixture.ts",
+        "scripts/host-exports-probe.ts",
+        "test/relay-session-process.ts",
+        "test/session-pod-process.ts",
+        "test/stopping-session.ts"
+      ]
+    },
+    "packages/pi-legion": {
+      "entry": [
+        "scripts/skill-scenarios/worker-pane.ts",
+        "scripts/skill-scenarios/gh-standin.ts",
+        "scripts/skill-scenarios/daemon-standin.ts",
+        "scripts/skill-scenarios/dispatch-proxy.ts",
+        "scripts/skill-scenarios/served-parsers.ts",
+        "test/host-stop-pane.ts",
+        "test/register-gate-basis-driver.ts"
+      ]
+    },
+    "packages/envoy-client": {
+      "entry": [
+        "bin/stand-in-gateway.ts",
+        "test/actions-result-proof.ts",
+        "test/session-stall.ts",
+        "test/stack-commands-bundle.ts",
+        "test/kind-at-cut/capture.ts",
+        "test/kind-at-cut/replay.ts"
+      ]
+    },
+    "packages/cipher-client": {
+      "entry": ["scripts/connection-proof-fixture.ts", "scripts/print-trade.ts"]
+    },
+    "packages/contracts": {
+      "entry": ["src/dispatch-api-owned.ts"]
+    },
+    "packages/design": {
+      "entry": [
+        "checks/rules/*.ts",
+        "consumer/main.tsx",
+        "consumer/pages/*.tsx",
+        "scripts/row-lists.ts"
+      ]
+    },
+    "packages/proof-editor": {
+      "entry": ["tests/upstream-boundary.ts"]
+    },
+    "packages/envoy/internal/dispatch/pmdoc/gen": {
+      "entry": [
+        "differential.ts",
+        "delimiter-corpus.ts",
+        "exhaustive-corpus.ts",
+        "indented-code-corpus.ts",
+        "leaf-marks-corpus.ts",
+        "reference-corpus.ts",
+        "url-corpus.ts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The merge bot has a `drain` mode (`DISPATCH_MERGE_BOT_MODES`, and the
+  infrastructure component's `mergeBotModes`), the handover out of `land`: the
+  bot merges nothing new and posts no new `merge-bot` success. A landing in
+  flight waits while GitHub still runs a stack merge it asked for, then ends:
+  as landed when every member merged, else discarded, with `merge-bot` set back
+  to failure on each head where the bot posted success and has no confirmed
+  merge. A staging that passes in drain lands nothing. Drain records no group
+  and starts no staging. Before moving a repository from `land` to `off` or
+  `print`, move it to `drain` and wait until no staging is in flight and the
+  latest merge journal action is `drained`, which drain writes only after a
+  read shows no `merge-bot` success standing on a head it did not merge: `off`
+  and `print` run no landing step.
+time: 2026-12-15T11:14:50Z
+custom:
+  Issue: pr9506

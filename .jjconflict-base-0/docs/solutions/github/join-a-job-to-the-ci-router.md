@@ -1,0 +1,76 @@
+---
+title: "Join a Test to CI: Make It a Bazel Test Target"
+category: github
+tags:
+  - github-actions
+  - bazel
+  - ci
+  - merge-queue
+date: 2026-10-27
+status: active
+module: ci
+related_issues: []
+symptoms:
+  - "a new test never runs in CI"
+  - "a test runs in CI on the wrong machine"
+---
+
+# Join a Test to CI: Make It a Bazel Test Target
+
+`.github/workflows/ci.yaml` (name `CI`) is the one workflow every pull request and every
+merge-queue group runs, and the bypass check dispatches. No list in it names a test, and no path
+filter picks a job: its `targets` job asks the Bazel graph which tests to run, on a pull request
+the tests the change reaches whose timeout is short or moderate and that are not tagged
+`external`, and on a merge group every test, which Bazel's test cache answers where the test's
+inputs did not change, and splits each machine class across the legs of that class's test job.
+So a test joins CI by being a Bazel test target, and by nothing else.
+
+## What a test needs
+
+1. A test target. Gazelle writes the Go targets (`bazel run //:gazelle`); the Bun and shell
+   macros (`bazel/bun/defs.bzl`, `bazel/sh/defs.bzl`) write the others. `bazel/test-inventory.sh`,
+   which `.github/scripts/graph-checks.sh` runs once in each run that selects tests, fails while a
+   tracked test file is in no test target.
+2. Its inputs as Bazel inputs: every file it reads in its `srcs`, `data` or `deps`. The graph
+   reaches a test only through what its target declares, so a change to a file the test reads but
+   does not declare does not run it.
+3. Its machine class, as a tag: `x86_64` for a test that needs an x86_64 runner, `browser` for one
+   that runs in the browser image; a test with neither runs on arm64. The class picks the job:
+   `test-arm64`, `test-x86_64` or `test-browser`.
+4. The attributes and tags that change where or when it runs:
+   - its `timeout`, or the one its `size` implies, and `external`: a pull request runs a reached
+     test only where its timeout is short or moderate and it is not `external` (which
+     `requires-network` adds, and `no-sandbox` or `local` without `cacheable`); the merge group,
+     the train and the daily run run the others.
+     A run's `ci-targets` artifact holds `pr-left-out.json`, each reached test the pull request
+     left out and why.
+   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches.
+   - `exclusive`: Bazel runs it alone on its runner.
+   - `ci-inner`: an inner test, which only its wrapper runs.
+   - `release-comparison`: run on the release route, which a release dispatches.
+   - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
+     row accounting reads.
+5. Its environment through Bazel: a test that reads history declares
+   `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach an `external` test
+   without its own services through the `env_inherit` its macro adds
+   (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
+   (`.github/scripts/ci-leg.sh`, its `service` step) keys no job service: a test that reads one
+   must be `external`. A container job's own container (test-browser's image and options) keys
+   every test of that job.
+6. Nothing for its time. The legs are packed by each test's measured time: the checked-in
+   `.github/ci/test-times.json` with the live test times over it, which fold every group run in
+   each hour,
+   so a new test has its row within the hour after the first group run that executes it, and no
+   pull request edits the table to keep it current. Until then it still runs: it is packed at the
+   90th percentile of the measured tests its job selected (or of the whole table's, or at 60 s),
+   and the `targets` job names it in a notice.
+
+## What a test does not need
+
+No edit of `ci.yaml`: no job, no filter and no list. `ci-ok` judges every job's result and the
+browser rows.
+
+## Prevention
+
+- Run the test through Bazel before you push: `bazel test --config=ci <label>`.
+- Run `bazel/test-inventory.sh`.

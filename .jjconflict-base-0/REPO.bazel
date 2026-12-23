@@ -1,0 +1,26 @@
+# The directories Bazel does not read as part of this repository. None holds a file git tracks:
+# a file Bazel does not read reaches no target, so a change to it would select no test, though a
+# step or a test may read it (spec-check guard reads every file under scripts). The Go modules no
+# job tests (scripts/nats-census, docs/research's temporal-evaluation-2026-11/prototype and
+# specgraph's testdata/citations/repo) are therefore
+# read: their files are source files of the package that holds them, and the gazelle:exclude
+# directives of //:BUILD.bazel keep Gazelle from writing Go rules for them.
+# bazel/test-inventory.sh holds this (its check that git tracks no file under these directories).
+ignore_directories([
+    # Version control: no package lives there, and a walk of //... would read every object.
+    ".git",
+    ".jj",
+    # The linked worktrees some setups keep at the repository's root (.gitignore's /.worktrees/):
+    # each is a whole checkout, whose BUILD files would otherwise be packages of this one, and so
+    # subpackages of the root's tree aggregates (bazel/go/defs.bzl).
+    ".worktrees",
+    # bun install's output, on a developer's machine; the Bun targets read the install that
+    # bazel/bun/repositories.bzl makes.
+    "**/node_modules",
+    # What lake build writes beside the airlock model's sources in lean/, so a build leaves the
+    # package's files as they were: a developer's own lake build there, and the k15 check of
+    # packages/envoy/scripts/airlock-check.sh, which runs lake build in the checkout.
+    # `models run airlock` and //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
+    # build in copies.
+    "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+])

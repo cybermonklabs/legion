@@ -1,0 +1,409 @@
+// Package program summarises the programs of the module for the code rules that are about the
+// Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
+// route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
+// the projected tables a store write covers, and the fixture writers the server
+// imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
+// method and function literal of the module's packages in the root's closure, read from their
+// non-test files. The closure of a main package is every package its non-test files import,
+// directly or through another; the closure of a package's test variant or external test package
+// holds besides every package its test files import, test helpers among them, so a rule judged
+// there reads those helpers' functions too. Each call is resolved to what the type checker says
+// it names, an interface method call to the method of every type of the closure that implements
+// it, and a call through a variable or a field to every function the closure stores in it; and
+// each function body is read in path order.
+//
+// A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
+// package of the module exports a Summary of its own non-test files and of every package the
+// facts of its imports carry. A package fact reaches only the direct importers of its package, so
+// each package carries its whole closure forward. A summary keeps a function only where it holds
+// an effect a rule reads, calls a function a summary keeps, calls an interface method or a
+// function value, or serves a route, so it grows with what the rules read rather than with the
+// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
+// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
+// names the literal. A file whose name ends _test.go adds nothing to a
+// summary, since the rules about the program judge non-test files alone, and a package of another
+// module has none.
+//
+// The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
+// whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
+// root reads the merged program of its closure from the Result (Result.Program), with each
+// interface call and each call through a variable or field resolved to what that closure holds.
+//
+// Analyzer holds no rule and reports nothing. It stays out of lint.Analyzers: the multichecker
+// runs it because the rules about the program require it.
+package program
+
+import (
+	"go/token"
+	"reflect"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+)
+
+// Analyzer summarises each package of the module and carries the summaries of its closure to the
+// packages that import it.
+var Analyzer = &analysis.Analyzer{
+	Name:       "program",
+	Doc:        "summarises the server program's functions, calls and effects for the code rules about the program as a whole; it holds no rule and reports nothing",
+	Requires:   []*analysis.Analyzer{sqltext.Analyzer, routes.Analyzer},
+	Run:        run,
+	FactTypes:  []analysis.Fact{new(Summary)},
+	ResultType: reflect.TypeFor[*Result](),
+}
+
+// IsRoot reports whether the pass is a root of the program rules: the pass of a main package, or
+// a pass whose files hold a _test.go file. go vet runs a package's diagnostics on its test
+// variant (the package with its internal test files) and on its external test package, each of
+// which holds a _test.go file, and on a package that has no test file, and it runs every other
+// variant for its facts alone. A pass none of whose files sits in the module's directory is no
+// root: go vet never runs the main package a test binary generates, and a rule can place no
+// report in its files.
+func IsRoot(pass *analysis.Pass) bool {
+	inModule, test := false, false
+	for _, file := range pass.Files {
+		if _, ok := report.SiteOf(pass, file.Package); ok {
+			inModule = true
+		}
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			test = true
+		}
+	}
+	return inModule && (pass.Pkg.Name() == "main" || test)
+}
+
+// Report reports, in a root pass, a diagnostic at site, a place in a file of any package of the
+// closure, through report.At; where site names no place report.At can put a diagnostic at (the
+// zero Site of a Pos that names no file), it reports at the package clause of the pass's first
+// file (report.Absence).
+func Report(pass *analysis.Pass, site report.Site, format string, args ...any) {
+	if err := report.At(pass, site, format, args...); err != nil {
+		report.Absence(pass, token.NoPos, format, args...)
+	}
+}
+
+// ReportUnread reports, in a root pass, each declaration of the route table the route reader
+// could not read at all and each field it could not read of one that is one of fields
+// (routes.Table.Unread), at its site: a rule that reads those fields from the table cannot judge
+// such a route, and never passes it over. cannot is what the rule cannot tell then, as plain
+// text that names the route as "the route" ("whether the route is keyed or what serves it"),
+// which ends both messages.
+func ReportUnread(pass *analysis.Pass, table *routes.Table, cannot string, fields ...string) {
+	for unread := range table.Unread(fields...) {
+		if unread.Field == "" {
+			Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell %s", unread.Why, cannot)
+			continue
+		}
+		Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell %s", unread.Field, unread.Why, cannot)
+	}
+}
+
+// Result is what the summary gives the rules of one pass.
+type Result struct {
+	Root    bool
+	Summary *Summary
+	Routes  *routes.Table
+
+	once    sync.Once
+	program *Program
+}
+
+// Program is the merged program of the pass's closure, its calls resolved, built on the first
+// call. A root pass reads it; any other pass need not build it.
+func (r *Result) Program() *Program {
+	r.once.Do(func() { r.program = newProgram(r.Summary.Packages) })
+	return r.program
+}
+
+// Summary is the package fact: the summary of the package whose pass exports it and of every
+// package of the module the facts of its imports carry. It holds no map, so it encodes to the
+// same bytes on every run, which the vet driver's cached fact files and the analysis checker's
+// check of a fact's encoding both need.
+type Summary struct {
+	Packages []*Package
+}
+
+func (*Summary) AFact() {}
+
+// String renders the merged program the summary holds (Program.String), so a fact row of a test
+// names what each function calls, what each call reaches through the packages the fact carries,
+// and what each function does.
+func (s *Summary) String() string {
+	return newProgram(s.Packages).String()
+}
+
+// Package is the summary of one package of the module, read from its non-test files.
+type Package struct {
+	Path       string
+	Name       string
+	Files      []string
+	Refs       []Ref
+	Strings    []string
+	Imports    []Import
+	Declared   int
+	Clause     Pos
+	CopyLock   string
+	CopyLockAt Pos
+	Bodies     []string
+	Functions  []Function
+	Types      []Type
+	Interfaces []Interface
+	Stores     []Store
+}
+
+// Pos is a place in one of the package's files, Files[File], its line and its column as
+// token.Position counts them. Package.Site names it as a report.Site.
+type Pos struct {
+	File, Line, Column int
+}
+
+// Ref is a function of a package by its package's path and its name in that package: "F", or
+// "Recv.M" for a method, Recv its receiver's type name.
+type Ref struct {
+	Path, Name string
+}
+
+// Import is one import of a package of the module.
+type Import struct {
+	Path string
+	At   Pos
+}
+
+// Function is one function the summary keeps: a function or method with a body, or a function
+// literal.
+type Function struct {
+	Name           string
+	Receiver       string
+	Declaring      int
+	At             Pos
+	Calls          []Call
+	Statements     []Statement
+	Pools          []Pool
+	Interfaces     []InterfaceStatement
+	Assigned       []int
+	Uses           []ParameterUse
+	Carries        []int
+	RawQueries     []Selector
+	Builds         []Selector
+	Projections    []Literal
+	RuntimeWrites  []RuntimeWrite
+	StoreWrites    []Selector
+	DecisionChecks []Pos
+}
+
+// Value is what a call names or a value is: a function (Func), or an interface method
+// (Interface and Method).
+type Value struct {
+	Func      int
+	Interface int
+	Method    int
+}
+
+// Call is one call of a function's body.
+type Call struct {
+	At       Pos
+	Names    Value
+	Var      int
+	Expr     string
+	Passed   []Value
+	PassedAt []int
+	Handed   []int
+	HandedAt []int
+	Field    int
+	Flags    Flags
+	After    []int
+	Args     []Arg
+	Arity    int
+	Inside   []int
+	Holds    []Held
+}
+
+// Held is an argument of a call, by its index, that is the calling function's parameter Param.
+type Held struct {
+	Arg, Param int
+}
+
+// InterfaceStatement is one statement sent through an interface that may hold a bare pool.
+type InterfaceStatement struct {
+	At       Pos
+	Method   int
+	Receiver int
+	SQL      SQL
+}
+
+// ParameterUse is how a declared function's body uses its parameter Param.
+type ParameterUse struct {
+	Param    int
+	Calls    []int
+	Hands    []Hand
+	Followed bool
+}
+
+// Hand is a call of a function's Calls, by its index, and the argument, by its index, that hands
+// it the parameter.
+type Hand struct {
+	Call, Arg int
+}
+
+// Flags are the marks of a call.
+type Flags uint8
+
+const (
+	// InGo marks a call of a go statement: the go'd call, and every call in its arguments.
+	InGo Flags = 1 << iota
+	// InDefer marks a call of a defer statement, likewise.
+	InDefer
+	// Unordered marks a call the path walk does not read: one of a go or a defer statement, or
+	// one in a range statement's key or value.
+	Unordered
+	// ReadArgs marks a call whose string arguments Args holds.
+	ReadArgs
+)
+
+// Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
+// whitespace collapsed; Known is false for an argument the fold cannot read. Param is the calling
+// function's parameter the argument is, one the function never assigns, and -1 for any other.
+type Arg struct {
+	Index int
+	Text  string
+	Known bool
+	Param int
+}
+
+// StatementKind marks what a statement does.
+type StatementKind uint8
+
+const (
+	// AdvisoryLock is a statement that takes an advisory lock (pg_advisory…), which the copy
+	// lock is one of: a rule tells it by Package.CopyLock of docs.
+	AdvisoryLock StatementKind = 1 << iota
+	// PendingRow is an insert into, an update of or a delete from doc_settlements_pending.
+	PendingRow
+	// EventInsert is an insert into events.
+	EventInsert
+)
+
+// Statement is one statement of a function, as package sqltext folds it.
+type Statement struct {
+	At    Pos
+	Kinds StatementKind
+	Text  string
+}
+
+// Pool is one call of a statement method on a pool or a connection.
+type Pool struct {
+	At       Pos
+	Receiver string
+	Method   string
+	ReadOnly bool
+	SQL      *SQL
+}
+
+// SQL is the statement a call runs: one of its function's parameters that the function never
+// assigns (Param, counted from 0, of a declared function), or its text as package sqltext folds
+// it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it.
+type SQL struct {
+	Param int
+	Text  string
+	Known bool
+}
+
+// Selector is a place and a name read there.
+type Selector struct {
+	At   Pos
+	Name string
+}
+
+// Literal is one string literal, its text unquoted; Raw marks a raw literal, whose text spans
+// lines from At.
+type Literal struct {
+	At   Pos
+	Text string
+	Raw  bool
+}
+
+// RuntimeWrite is one write whose table is built at run time: its verb ("insert into", "delete
+// from", "update"), the expression its table is named by, and the text after that table, each
+// runtime part of it written as {expression}. At is the line of the write's head.
+type RuntimeWrite struct {
+	At    Pos
+	Verb  string
+	Table string
+	Rest  string
+}
+
+// Type is one named type of the package and its pointer's method set.
+type Type struct {
+	Name    string
+	Methods []Method
+}
+
+// Method is one method of a method set, by its Id (its name, qualified by its package's path
+// where it is not exported) and its signature, Strings[Sig]. Func is the declared function that
+// implements it on a Type, a Value's Func; 0 for a method of an Interface, and for one no
+// summary keeps.
+type Method struct {
+	ID   string
+	Sig  int
+	Func int
+}
+
+// Interface is one interface whose methods a Value names.
+type Interface struct {
+	Key     string
+	Name    string
+	Methods []Method
+}
+
+// Store is one variable or field, Strings[Var] its key, and each function the package stores in
+// it.
+type Store struct {
+	Var    int
+	Values []Value
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	result := &Result{Root: IsRoot(pass), Summary: &Summary{}}
+	if read, ok := pass.ResultOf[routes.Analyzer].(*routes.Result); ok {
+		result.Routes = read.Table
+	}
+	if !report.InModule(pass.Pkg.Path()) {
+		return result, nil
+	}
+	closure := carried(pass)
+	own := summarise(pass, closure)
+	packages := make([]*Package, 0, len(closure)+1)
+	for _, carried := range closure {
+		packages = append(packages, carried)
+	}
+	if own != nil {
+		packages = append(packages, own)
+	}
+	sortPackages(packages)
+	result.Summary = &Summary{Packages: packages}
+	if own != nil {
+		pass.ExportPackageFact(result.Summary)
+	}
+	return result, nil
+}
+
+func carried(pass *analysis.Pass) map[string]*Package {
+	closure := map[string]*Package{}
+	for _, imported := range pass.Pkg.Imports() {
+		var summary Summary
+		if !pass.ImportPackageFact(imported, &summary) {
+			continue
+		}
+		for _, pkg := range summary.Packages {
+			if _, held := closure[pkg.Path]; !held {
+				closure[pkg.Path] = pkg
+			}
+		}
+	}
+	return closure
+}

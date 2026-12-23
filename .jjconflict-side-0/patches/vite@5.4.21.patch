@@ -1,0 +1,32 @@
+diff --git a/dist/node/chunks/dep-BK3b2jBa.js b/dist/node/chunks/dep-BK3b2jBa.js
+index 7992b2f430e08577b7b4ae9e9d28c0d306707ca7..652b89787f662b59e551a3f8047db1a2070dfb8f 100644
+--- a/dist/node/chunks/dep-BK3b2jBa.js
++++ b/dist/node/chunks/dep-BK3b2jBa.js
+@@ -66967,15 +66967,23 @@ async function bundleConfigFile(fileName, isESM) {
+ const _require = createRequire$1(import.meta.url);
+ async function loadConfigFromBundledFile(fileName, bundledCode, isESM) {
+   if (isESM) {
+-    const fileBase = `${fileName}.timestamp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
++    // Patched by legion (patches/vite@5.4.21.patch). Beside the config, the bundled config is an
++    // untracked file of the checkout while it exists, which a Go build reading `git status` then
++    // stamps as a modified tree; under node_modules it is an entry the Bun install check
++    // (bazel/tools/bun-checkout.sh) refuses. The bundle imports its dependencies by absolute file URL
++    // and carries the config's own location (bundleConfigFile), so it loads the same from here.
++    const tempDir = await fsp.mkdtemp(path$n.join(os$5.tmpdir(), "vite-config-"));
++    const fileBase = path$n.join(
++      tempDir,
++      `${path$n.basename(fileName)}.timestamp-${Date.now()}-${Math.random().toString(16).slice(2)}`
++    );
+     const fileNameTmp = `${fileBase}.mjs`;
+     const fileUrl = `${pathToFileURL(fileBase)}.mjs`;
+-    await fsp.writeFile(fileNameTmp, bundledCode);
+     try {
++      await fsp.writeFile(fileNameTmp, bundledCode);
+       return (await import(fileUrl)).default;
+     } finally {
+-      fs__default.unlink(fileNameTmp, () => {
+-      });
++      await fsp.rm(tempDir, { recursive: true, force: true });
+     }
+   } else {
+     const extension = path$n.extname(fileName);

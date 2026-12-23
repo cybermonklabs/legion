@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Skill-scenario worlds, all but brainstorm's, now seed the Dispatch project `ORBIT` ("Orbit"), read from `rig-world.json` through `WORLD_PROJECT`. The old key and name, `LWEVAL` and "skill scenarios", told each agent it was being evaluated. A stored owner-walk run still scores under the key it recorded.
+    Owner-walk refuses a plans capture made before this change because it maps the recorded project to `LWEVAL`, not `ORBIT`; run `rig.sh plans-capture` to make a new one.
+time: 2026-12-02T23:06:39Z
+custom:
+    Issue: INFRA-6538

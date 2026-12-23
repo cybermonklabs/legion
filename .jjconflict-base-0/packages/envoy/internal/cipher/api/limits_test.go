@@ -1,0 +1,48 @@
+package api
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+)
+
+// mountedRereadBuckets are the two stores' shared reread sizings at MinReplicas: cmd/cipherd
+// divides the Secret Manager fleet budget under gcp-secret-manager and the default one
+// otherwise, and RereadOverallFor derives each pod's own bucket from whichever of the two the
+// process has. The per-address limit must protect the shared bucket for both configurations.
+var mountedRereadBuckets = []struct {
+	name    string
+	overall ratelimit.Limit
+}{
+	{"DefaultRereadOverallLimit", DefaultRereadOverallLimit},
+	{"the GCP store's budget at MinReplicas", RereadOverallFor(gcp.RereadBudget, MinReplicas)},
+}
+
+// TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket asserts the safety property on
+// its own, written blind to perAddressFactor: one address's bucket refills at most half as fast
+// as the shared bucket this process mounts, so no single address can hold the fleet's reread
+// budget at zero by merely keeping up with the shared refill.
+//
+// It is a floor on safety and not a pin on the number. A later factor of three is tighter than
+// this asks and passes; anything below two is looser and fails. That asymmetry is the whole
+// point: this is the one thing in the tree that goes red if someone makes perAddressFactor 0.5,
+// which would put the one-address starve back. A row that recomputed the production formula from
+// the production inputs would pass for any factor at all and would prove only that Go's
+// arithmetic is deterministic.
+//
+// handlers_secrets_test.go's TestOneAddressNeverOutlastsTheSharedRereadBucket proves the other
+// half, that Register actually mounts this derivation; this row is about the derivation's own
+// output.
+func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T) {
+	t.Parallel()
+	for _, mounted := range mountedRereadBuckets {
+		t.Run(mounted.name, func(t *testing.T) {
+			address := RereadLimitFor(mounted.overall)
+			if address.Every < 2*mounted.overall.Every {
+				t.Fatalf("a process mounting %s (one reread every %s) gives one address one every %s; want at least %s — an address that refills faster than half the shared bucket can hold the fleet's reread budget at zero on its own, and the route takes no credential",
+					mounted.name, mounted.overall.Every, address.Every, 2*mounted.overall.Every)
+			}
+		})
+	}
+}

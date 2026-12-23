@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startup",
+    srcs = ["started.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "startup_test",
+    srcs = [
+        "delivery_rank_cutover_test.go",
+        "started_loop_test.go",
+        "started_test.go",
+    ],
+    data = [
+        "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",  # keep
+        # delivery_rank_cutover_test.go runs the cutover migration's rollback script by hand.
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":startup"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

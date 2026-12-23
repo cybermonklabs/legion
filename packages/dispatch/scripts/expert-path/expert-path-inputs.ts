@@ -543,11 +543,6 @@ export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   if (commit && at !== undefined) return { commit, at };
 }
 
-interface LogRows {
-  requests: RequestRow[];
-  listeners: ListenerRow[];
-}
-
 export type LogRow = RequestRow | ListenerRow;
 
 function projectLogEntry(entry: unknown): LogRow | undefined {
@@ -571,22 +566,6 @@ export function projectLogArray(source: string): Generator<LogRow> {
   const entries = parseJSON(source, "The log file");
   if (!Array.isArray(entries)) throw new TimingError("Expected a log array.");
   return projectLogEntries(entries);
-}
-
-export function logsFromFile(input: string): LogRows {
-  const rows: LogRows = { requests: [], listeners: [] };
-  const append = (row: LogRow | undefined) => {
-    if (row === undefined) return;
-    if ("kind" in row) rows.requests.push(row);
-    else rows.listeners.push(row);
-  };
-  const value = input.trim();
-  if (value.startsWith("[")) {
-    for (const row of projectLogArray(value)) append(row);
-  } else {
-    for (const line of value.split(/\r?\n/)) append(projectLogLine(line.trimStart()));
-  }
-  return rows;
 }
 
 export type JournalEvent = { id: number; at: number; message: string; session: string } & (

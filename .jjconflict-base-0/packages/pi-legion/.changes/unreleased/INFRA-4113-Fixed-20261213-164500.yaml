@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The phase reminder counts a turn as running from the run's `agent_start`, not from every `message_start`.
+  A message the host stores while the session is idle, such as the workspace-recreated notice after a relaunch, starts no run, and it no longer cancels the resume reminder that a worker who owes work is due.
+time: 2026-12-13T16:45:00Z
+custom:
+    Issue: INFRA-4113

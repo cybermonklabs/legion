@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/components/DataTable.tsx b/packages/dispatch/web/src/components/DataTable.tsx
+--- a/packages/dispatch/web/src/components/DataTable.tsx
++++ b/packages/dispatch/web/src/components/DataTable.tsx
+@@ -607,7 +607,7 @@
+         {column.getCanFilter() && !sortOnly
+           ? renderFilter({
+               column,
+-              onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
++              onOpenChange: (open) => setOpenFilter(open && column.id !== "status" ? column.id : undefined),
+               open: openFilter === column.id,
+               waits,
+             })

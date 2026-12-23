@@ -1,0 +1,39 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    data = [
+        ":srcs",
+        "//packages/test-fixtures/sleep-rule:check-package.ts",
+        "//packages/test-fixtures/sleep-rule:check-policy.ts",
+        "//packages/test-fixtures/sleep-rule:list.ts",
+        "//packages/test-fixtures/sleep-rule:listed.ts",
+    ],
+)
+
+# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
+# exports map names them, and its tsconfig.json.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

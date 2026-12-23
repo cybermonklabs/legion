@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch event union now includes github_repository.invalidated.
+  Its payload lists numeric repository ids as decimal strings and indicates when
+  every repository is affected. The payload schema accepts additional fields for
+  rolling releases. The event grants no source access and changes no document.
+  GitHub authority subjects and their flat string payloads are documented beside
+  the existing subjects. Older event kinds and unknown optional fields remain readable.
+time: 2026-12-09T01:19:51Z
+custom:
+    Issue: github-authority-events

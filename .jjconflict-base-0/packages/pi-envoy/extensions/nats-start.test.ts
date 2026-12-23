@@ -1,0 +1,933 @@
+import { describe, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { natsFailureReason } from "@legion/envoy-client/errors";
+import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
+import { NATS_DIAL_PLAN } from "@legion/envoy-client/nats-connection";
+import { until } from "@legion/test-fixtures/wait";
+import {
+  type ConnectionOptions,
+  ErrorCode,
+  NatsError,
+  nkeys,
+  type connect as realConnect,
+} from "nats";
+import { version as packageVersion } from "../package.json" with { type: "json" };
+import type { EnvoyModule } from "../test/envoy-module";
+import {
+  createPi,
+  forwardedRoleEnvelope,
+  onPassClock,
+  type PassClock,
+  rowLogSink,
+  rowProbe,
+  rowSessionShutdown,
+  sessionContext,
+  setNatsConnectForTests,
+  settle,
+  topLevelSession,
+  useExtensionHarness,
+  withEnvoyTimings,
+} from "../test/extension-harness";
+import {
+  inRow,
+  natsStandIn,
+  natsState,
+  responseWithRegistration,
+  rowCheck,
+  standInFetch,
+  stillOn,
+} from "../test/listener-stand-in";
+import type { SessionContext } from "../test/stand-in-host";
+
+useExtensionHarness();
+
+describe("envoy OMP extension", () => {
+  test(
+    "retries NATS in the background when the initial connection fails",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      natsState.failConnects = 1;
+      const notifications: string[] = [];
+      const intervals: { callback: () => void; intervalMs: number }[] = [];
+      const context: SessionContext = {
+        cwd: "/tmp/envoy-omp-test",
+        hasUI: false,
+        setTimeout: () => undefined,
+        sessionManager: { ...topLevelSession, getSessionId: () => "ses_retry" },
+        setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+        ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?retry");
+      const fixture = createPi();
+
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+
+      expect(notifications.some((message) => message.includes("retrying in the background"))).toBe(
+        true
+      );
+      expect(
+        notifications.some((message) => message.includes("inbound messages are unavailable"))
+      ).toBe(false);
+      expect(
+        notifications.some((message) =>
+          message.includes("because its relay subject could not be opened: CONNECTION_REFUSED")
+        )
+      ).toBe(true);
+      expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_retry")).toBe(false);
+      const retry = intervals.at(-1);
+      if (retry === undefined) throw new Error("retry interval was not registered");
+
+      retry.callback();
+      await until(
+        "the retry's connection to open the relay subject and register the session",
+        rowProbe(
+          () =>
+            natsState.subscriptions.has("notifications.envoy.deliver.ses_retry") &&
+            notifications.some((message) => message.includes("this session is registered"))
+        )
+      );
+      expect(notifications.filter((message) => message.includes("inbound messages are"))).toEqual(
+        []
+      );
+      const connectionsAfterRecovery = natsState.connectedNames.length;
+
+      retry.callback();
+      await settle();
+
+      expect(natsState.connectedNames.length).toBe(connectionsAfterRecovery);
+    })
+  );
+
+  test(
+    "a NATS failure notice never names an address the log would not",
+    inRow(async () => {
+      const seed = new TextDecoder().decode(nkeys.createUser().getSeed());
+      process.env.ENVOY_NATS_URL = seed;
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      natsState.failConnects = 1;
+      natsState.failError = () =>
+        Object.assign(new Error(`getaddrinfo EAI_AGAIN ${seed.toLowerCase()}`), {
+          name: "DNSException",
+          code: "EAI_AGAIN",
+          syscall: "getaddrinfo",
+        });
+      const notifications: string[] = [];
+      const context: SessionContext = {
+        ...sessionContext("ses_seed_notice"),
+        ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?seed-notice");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(
+        notifications.some((message) =>
+          message.includes(
+            "because its relay subject could not be opened: getaddrinfo EAI_AGAIN); retrying in the background"
+          )
+        )
+      ).toBe(true);
+      expect(notifications.join("\n").toLowerCase()).not.toContain(seed.toLowerCase());
+    })
+  );
+
+  test(
+    "a first NATS dial that fails once is dialed again, and the session_start pass registers with its relay",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      natsState.failConnects = 1;
+      natsState.failError = () =>
+        new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
+      setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
+      try {
+        const notifications: string[] = [];
+        const context: SessionContext = {
+          ...sessionContext("ses_redial"),
+          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?redial-first-dial"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        await onPassClock((clock) =>
+          clock.stepping(
+            "the start",
+            fixture.handlers.get("session_start")?.({}, context),
+            1_000,
+            5
+          )
+        );
+
+        expect(natsState.failConnects).toBe(0);
+        expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_redial")).toBe(true);
+        expect(
+          notifications.filter((message) => message.includes("inbound messages are unavailable"))
+        ).toEqual([]);
+        expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
+      } finally {
+        setNatsConnectForTests(natsStandIn);
+      }
+    })
+  );
+
+  test(
+    "a session resumed in a new pod, whose first dial the hub closes, is dialed again and registers with its relay in its session_start pass",
+    inRow(async () => {
+      const registrations: { readonly consumer: boolean }[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const url = new URL(input.toString());
+        if (url.pathname === "/v1/interests/subscribe") {
+          const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+            readonly delivery?: { readonly consumer?: boolean };
+          };
+          registrations.push({ consumer: body.delivery?.consumer === true });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      natsState.failConnects = 1;
+      natsState.failError = () =>
+        new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout);
+      setNatsConnectForTests(natsStandIn, { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 5_000 });
+      try {
+        const notifications: string[] = [];
+        const earlier = [
+          { type: "message", message: { role: "user", content: "the task", timestamp: 1 } },
+          {
+            type: "message",
+            message: { role: "assistant", content: "working on it", timestamp: 2 },
+          },
+        ];
+        const context: SessionContext = {
+          ...sessionContext("ses_woken"),
+          sessionManager: {
+            ...topLevelSession,
+            getSessionId: () => "ses_woken",
+            getBranch: () => earlier,
+            getEntries: () => earlier,
+          },
+          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?redial-resumed-start"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        await onPassClock((clock) =>
+          clock.stepping(
+            "the start",
+            fixture.handlers.get("session_start")?.({}, context),
+            1_000,
+            5
+          )
+        );
+
+        expect(natsState.failConnects).toBe(0);
+        expect(natsState.subscriptions.has("notifications.envoy.deliver.ses_woken")).toBe(true);
+        expect(registrations.length).toBeGreaterThan(0);
+        expect(registrations.every((one) => one.consumer)).toBe(true);
+        expect(
+          notifications.filter((message) => message.includes("inbound messages are unavailable"))
+        ).toEqual([]);
+        expect(notifications.filter((message) => message.includes("not registered"))).toEqual([]);
+      } finally {
+        setNatsConnectForTests(natsStandIn);
+      }
+    })
+  );
+
+  test(
+    "a session told it receives nothing is told once it receives again, in every part of the notice",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      natsState.failConnects = 99;
+      const infos: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "info") infos.push(entry.message);
+      });
+      try {
+        const notifications: string[] = [];
+        const intervals: (() => void)[] = [];
+        const context: SessionContext = {
+          ...sessionContext("ses_restored"),
+          setInterval: (callback) => intervals.push(callback),
+          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?inbound-restored"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+        const transcript = () =>
+          fixture.entries
+            .map((entry) => ("data" in entry ? entry.data : undefined))
+            .map((data) =>
+              typeof data === "object" &&
+              data !== null &&
+              "content" in data &&
+              typeof data.content === "string"
+                ? data.content
+                : ""
+            );
+        expect(
+          transcript().filter((content) => content.includes("Envoy inbound restored"))
+        ).toEqual([]);
+
+        setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000));
+        await until(
+          "the outage notice",
+          rowProbe(() => {
+            intervals.at(-1)?.();
+            return notifications.some((m) => m.includes("inbound messages are unavailable"));
+          })
+        );
+
+        natsState.failConnects = 0;
+        await until(
+          "the restored notice",
+          rowProbe(() => {
+            intervals.at(-1)?.();
+            return notifications.some((m) => m.includes("inbound messages are back"));
+          })
+        );
+        expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
+        expect(
+          transcript().filter((content) => content.includes("Envoy inbound restored"))
+        ).toHaveLength(1);
+      } finally {
+        setSystemTime();
+        stopSink();
+      }
+    })
+  );
+
+  test(
+    "a relay lost after the start names its failure in the refused registration, and the next heartbeat opens it again and says so once",
+    inRow(async () => {
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_relay_lost";
+      const relay = deliverSubject(id);
+      const control = `agentstream.${id}.control`;
+      const reason = "because its relay subject could not be opened: CONNECTION_REFUSED";
+      const warnings: string[] = [];
+      const infos: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "warn") warnings.push(entry.message);
+        if (entry.level === "info") infos.push(entry.message);
+      });
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const notifications: string[] = [];
+        const intervals: { readonly callback: () => void; readonly intervalMs: number }[] = [];
+        const context: SessionContext = {
+          ...sessionContext(id),
+          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+          ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?relay-lost-mid-session"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        const heartbeat = () => {
+          for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+        };
+        const transcript = () =>
+          fixture.entries
+            .map((entry) => ("data" in entry ? entry.data : undefined))
+            .map((data) =>
+              typeof data === "object" &&
+              data !== null &&
+              "content" in data &&
+              typeof data.content === "string"
+                ? data.content
+                : ""
+            );
+        try {
+          await fixture.handlers.get("session_start")?.({}, context);
+          expect(natsState.controls.get(relay)?.active()).toBe(true);
+          expect(natsState.controls.get(control)?.active()).toBe(true);
+          expect(natsState.connectedNames).toHaveLength(1);
+
+          await onPassClock(async (clock) => {
+            natsState.failConnects = 99;
+            await natsState.connections[0]?.close();
+            natsState.controls.get(relay)?.end();
+            natsState.controls.get(control)?.end();
+            await stepUntil(clock, () => natsState.failConnects < 99, "the relay did not redial");
+            await settle();
+
+            const told = () => ({
+              logged: warnings.filter((m) => m.includes("this session receives nothing")),
+              shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
+              written: transcript().filter((content) =>
+                content.includes("Envoy inbound unavailable")
+              ),
+            });
+            const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+            if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+            const followed = await clock.run(
+              "the follow",
+              subscribe.execute("", { topics: ["team.relay-lost"] })
+            );
+            expect(String(followed.details.registrationError)).toContain(reason);
+            for (const part of Object.values(told())) {
+              expect(part).toHaveLength(1);
+              expect(part[0]).toContain(reason);
+            }
+
+            const beforeHeartbeat = natsState.failConnects;
+            heartbeat();
+            await clock.hold(
+              "the heartbeat's dial and its failure",
+              () =>
+                natsState.failConnects < beforeHeartbeat &&
+                notifications.some((m) => m.includes("registry heartbeat failed"))
+            );
+            await settle();
+            for (const part of Object.values(told())) expect(part).toHaveLength(1);
+            expect(
+              transcript().filter((content) => content.includes("Envoy inbound restored"))
+            ).toEqual([]);
+
+            natsState.failConnects = 0;
+            heartbeat();
+            await clock.hold("the restored notice", () =>
+              notifications.some((m) => m.includes("inbound messages are back"))
+            );
+            await settle();
+            expect(natsState.connectedNames).toHaveLength(2);
+            expect(natsState.controls.get(relay)?.active()).toBe(true);
+            expect(natsState.controls.get(control)?.active()).toBe(true);
+            expect(infos.filter((m) => m.includes("this session receives again"))).toHaveLength(1);
+            expect(
+              transcript().filter((content) => content.includes("Envoy inbound restored"))
+            ).toHaveLength(1);
+
+            natsState.controls
+              .get(`notifications.agent.${id}`)
+              ?.push(
+                forwardedRoleEnvelope("legion-controller", "after the relay came back", "back")
+              );
+            await clock.hold("the message relayed on the new connection", () =>
+              fixture.messages.some((m) => m.includes("after the relay came back"))
+            );
+          });
+        } finally {
+          stopSink();
+          await stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "a live view control subject whose own resubscribe failed is opened again by the next heartbeat",
+    inRow(async () => {
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_control_lost";
+      const control = `agentstream.${id}.control`;
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const intervals: { readonly callback: () => void; readonly intervalMs: number }[] = [];
+        const context: SessionContext = {
+          ...sessionContext(id),
+          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+        };
+        const { default: envoyExtension }: EnvoyModule = await import(
+          "./envoy.ts?control-lost-mid-session"
+        );
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        try {
+          await fixture.handlers.get("session_start")?.({}, context);
+          const first = natsState.controls.get(control);
+          expect(first?.active()).toBe(true);
+
+          natsState.failSubscribes = 1;
+          first?.end();
+          await until(
+            "the control subject's own resubscribe",
+            rowProbe(() => natsState.failSubscribes === 0)
+          );
+          await settle();
+          expect(natsState.controls.get(control)).toBe(first);
+
+          for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+          await until(
+            "the heartbeat's open of the control subject",
+            rowProbe(() => natsState.controls.get(control) !== first)
+          );
+          expect(natsState.controls.get(control)?.active()).toBe(true);
+          expect(natsState.connectedNames).toHaveLength(1);
+        } finally {
+          await stop();
+        }
+      });
+    })
+  );
+
+  async function relayLossSession(id: string, query: string) {
+    const ownRow = rowCheck();
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const stopSink = rowLogSink((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+      if (entry.level === "info") infos.push(entry.message);
+    });
+    const notifications: string[] = [];
+    const intervals: { readonly callback: () => void; readonly intervalMs: number }[] = [];
+    const context: SessionContext = {
+      ...sessionContext(id),
+      setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+    };
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    const shutdown = rowSessionShutdown(fixture, context);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const written = (word: string) =>
+      fixture.entries
+        .map((entry) => ("data" in entry ? entry.data : undefined))
+        .map((data) =>
+          typeof data === "object" &&
+          data !== null &&
+          "content" in data &&
+          typeof data.content === "string"
+            ? data.content
+            : ""
+        )
+        .filter((content) => content.includes(word));
+    return {
+      fixture,
+      outage: () => ({
+        logged: warnings.filter((m) => m.includes("this session receives nothing")),
+        shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),
+        written: written("Envoy inbound unavailable"),
+      }),
+      restored: () => ({
+        logged: infos.filter((m) => m.includes("this session receives again")),
+        shown: notifications.filter((m) => m.includes("inbound messages are back")),
+        written: written("Envoy inbound restored"),
+      }),
+      heartbeat: () => {
+        stillOn(ownRow, "ticking the relay-loss session's heartbeat");
+        for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+      },
+      follow: async (topic: string) => {
+        stillOn(ownRow, `following ${topic}`);
+        const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+        if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+        return String((await subscribe.execute("", { topics: [topic] })).details.registrationError);
+      },
+      stop: async () => {
+        stopSink();
+        await shutdown();
+      },
+    };
+  }
+
+  async function stepUntil(clock: PassClock, done: () => boolean, failure: string): Promise<void> {
+    for (let step = 0; step < 100 && !done(); step += 1) await clock.advance(10);
+    if (!done()) throw new Error(`${failure} within 1 s of the test's clock`);
+  }
+
+  async function redialParked(clock: PassClock): Promise<void> {
+    await stepUntil(clock, () => natsState.connectedNames.length >= 2, "no redial began");
+  }
+
+  test(
+    "a registration sent right after the connection closed names the close",
+    inRow(async () => {
+      const ownRow = rowCheck();
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_relay_closed";
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const session = await relayLossSession(id, "relay-closed-reason");
+        const parked = Promise.withResolvers<void>();
+        try {
+          expect(natsState.controls.get(deliverSubject(id))?.active()).toBe(true);
+          const reason =
+            "because its relay subject could not be opened: the NATS connection closed";
+          await onPassClock(async (clock) => {
+            natsState.heldConnect = parked.promise;
+            await natsState.connections[0]?.close();
+            natsState.controls.get(deliverSubject(id))?.end();
+            await redialParked(clock);
+            expect(await clock.run("the follow", session.follow("team.relay-closed"))).toContain(
+              reason
+            );
+            for (const part of Object.values(session.outage())) {
+              expect(part).toHaveLength(1);
+              expect(part[0]).toContain(reason);
+            }
+          });
+        } finally {
+          if (ownRow()) {
+            natsState.heldConnect = undefined;
+            parked.resolve();
+          }
+          await session.stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "a registration sent after a start whose dial failed names the dial's failure, though no relay exists yet",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      natsState.failConnects = 99;
+      const id = "ses_start_dial_failed";
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const session = await relayLossSession(id, "start-dial-failed-reason");
+        try {
+          expect(await session.follow("team.start-dial-failed")).toContain(
+            "because its relay subject could not be opened: CONNECTION_REFUSED"
+          );
+        } finally {
+          await session.stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "a registration sent once the connection closed with an error of its own names that error",
+    inRow(async () => {
+      const ownRow = rowCheck();
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_relay_closed_error";
+      const closeError = NatsError.errorForCode(ErrorCode.AuthenticationExpired);
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const session = await relayLossSession(id, "relay-closed-error");
+        const parked = Promise.withResolvers<void>();
+        try {
+          const reason = `because its relay subject could not be opened: ${natsFailureReason(closeError)}`;
+          expect(natsFailureReason(closeError)).not.toBe("the NATS connection closed");
+          await onPassClock(async (clock) => {
+            natsState.heldConnect = parked.promise;
+            natsState.closeError = closeError;
+            await natsState.connections[0]?.close();
+            natsState.controls.get(deliverSubject(id))?.end();
+            await redialParked(clock);
+            expect(
+              await clock.run("the follow", session.follow("team.relay-closed-error"))
+            ).toContain(reason);
+          });
+        } finally {
+          if (ownRow()) {
+            natsState.heldConnect = undefined;
+            parked.resolve();
+          }
+          await session.stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "a relay subscription that ends with its own error names that error, and the next heartbeat opens it again",
+    inRow(async () => {
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_relay_errored";
+      const relay = deliverSubject(id);
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const session = await relayLossSession(id, "relay-own-error");
+        try {
+          const first = natsState.controls.get(relay);
+          await onPassClock(async (clock) => {
+            natsState.failSubscribes = 1;
+            first?.fail(NatsError.errorForCode(ErrorCode.Disconnect));
+            await stepUntil(
+              clock,
+              () => natsState.failSubscribes <= 0,
+              "the relay did not resubscribe"
+            );
+            const reason = "because its relay subject could not be opened: DISCONNECT";
+            expect(await clock.run("the follow", session.follow("team.relay-errored"))).toContain(
+              reason
+            );
+            for (const part of Object.values(session.outage())) {
+              expect(part).toHaveLength(1);
+              expect(part[0]).toContain(reason);
+            }
+            session.heartbeat();
+            const reopened = () =>
+              natsState.controls.get(relay) !== first &&
+              natsState.controls.get(relay)?.active() === true;
+            await clock.hold("the heartbeat's reopening of the relay subject", reopened);
+            await clock.hold(
+              "the transcript's note that inbound is restored",
+              () => session.restored().written.length === 1
+            );
+            for (const part of Object.values(session.restored())) expect(part).toHaveLength(1);
+            expect(natsState.connectedNames).toHaveLength(1);
+          });
+        } finally {
+          await session.stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "two opens of the live view's control subject that race each other take it once",
+    inRow(async () => {
+      const ownRow = rowCheck();
+      process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const id = "ses_control_race";
+      const control = `agentstream.${id}.control`;
+      await withEnvoyTimings({ heartbeatMs: 45_000 }, async () => {
+        const session = await relayLossSession(id, "control-open-race");
+        const parked = Promise.withResolvers<void>();
+        try {
+          await onPassClock(async (clock) => {
+            natsState.heldConnect = parked.promise;
+            await natsState.connections[0]?.close();
+            natsState.controls.get(control)?.end();
+            await redialParked(clock);
+            session.heartbeat();
+            const raced = () => natsState.connectedNames.length === 3;
+            await clock.hold("the heartbeat's dial beside the parked redial", raced);
+            natsState.heldConnect = undefined;
+            parked.resolve();
+            await clock.hold("a live subscription of the control subject after its first", () =>
+              (natsState.controlsByTopic.get(control) ?? []).some((c, i) => i > 0 && c.active())
+            );
+            await settle();
+            const live = (natsState.controlsByTopic.get(control) ?? [])
+              .slice(1)
+              .filter((c) => c.active());
+            expect(live).toHaveLength(1);
+          });
+        } finally {
+          if (ownRow()) {
+            natsState.heldConnect = undefined;
+            parked.resolve();
+          }
+          await session.stop();
+        }
+      });
+    })
+  );
+
+  test(
+    "the budget of the pass: a pass whose deadline is 7.5 s dials once, bounded by that deadline",
+    inRow(async () => {
+      await withEnvoyTimings({ heartbeatMs: 5_000, passDeadlineMs: 7_500 }, () =>
+        onPassClock(async (clock) => {
+          globalThis.fetch = standInFetch(async (input, init) =>
+            responseWithRegistration(input, init, {})
+          );
+          const bounds: number[] = [];
+          setNatsConnectForTests(
+            (async (options: ConnectionOptions) => {
+              bounds.push(options.timeout ?? Number.NaN);
+              throw NatsError.errorForCode(ErrorCode.ConnectionRefused);
+            }) as unknown as typeof realConnect,
+            NATS_DIAL_PLAN
+          );
+          try {
+            const context: SessionContext = sessionContext("ses_pass_budget");
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pass-budget");
+            const fixture = createPi();
+            await envoyExtension(fixture.pi);
+            await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
+            expect(bounds).toEqual([7_500]);
+          } finally {
+            setNatsConnectForTests(natsStandIn);
+          }
+        })
+      );
+    })
+  );
+
+  test(
+    "the connection name the server sees ends with the plugin's build",
+    inRow(async () => {
+      const ownRow = rowCheck();
+      await withEnvoyTimings({ heartbeatMs: 5_000, passDeadlineMs: 7_500 }, async () => {
+        globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
+        const names: string[] = [];
+        setNatsConnectForTests(
+          (async (options: ConnectionOptions) => {
+            names.push(options.name ?? "");
+            throw NatsError.errorForCode(ErrorCode.ConnectionRefused);
+          }) as unknown as typeof realConnect,
+          NATS_DIAL_PLAN
+        );
+        const stampDirectory = mkdtempSync(join(tmpdir(), "pi-envoy-build-"));
+        try {
+          const entry: EnvoyModule & {
+            readonly setBuildSourceForTests: (source: {
+              readonly stamp: string;
+              readonly packed: boolean;
+            }) => void;
+          } = await import("./envoy.ts?connection-build");
+          const { default: envoyExtension }: EnvoyModule = entry;
+          const commit = "0123456789abcdef0123456789abcdef01234567";
+          const rows = [
+            { stamp: `${commit}\n`, packed: true, want: `omp-ses_build legion@${commit}` },
+            {
+              stamp: undefined,
+              packed: true,
+              want: `omp-ses_build @sjawhar/pi-envoy@${packageVersion}`,
+            },
+            { stamp: undefined, packed: false, want: "omp-ses_build" },
+          ];
+          await onPassClock(async (clock) => {
+            for (const [index, row] of rows.entries()) {
+              stillOn(ownRow, "starting a turn of the connection-name loop");
+              const stamp = join(stampDirectory, `build-commit-${index}`);
+              if (row.stamp !== undefined) writeFileSync(stamp, row.stamp);
+              entry.setBuildSourceForTests({ stamp, packed: row.packed });
+              const context: SessionContext = {
+                cwd: "/tmp/envoy-omp-test",
+                sessionManager: { ...topLevelSession, getSessionId: () => "ses_build" },
+                setInterval: () => {},
+                ui: sessionContext().ui,
+              };
+              const fixture = createPi();
+              await envoyExtension(fixture.pi);
+              const shutdown = rowSessionShutdown(fixture, context);
+              names.length = 0;
+              await clock.run(
+                "a session's start in the connection-name loop",
+                fixture.handlers.get("session_start")?.({}, context)
+              );
+              stillOn(ownRow, "shutting down a session of the connection-name loop");
+              await clock.run("a session's shutdown in the connection-name loop", shutdown());
+              stillOn(ownRow, "reading the connection name of the loop's session");
+              expect(names[0]).toBe(row.want);
+            }
+          });
+        } finally {
+          rmSync(stampDirectory, { recursive: true, force: true });
+          setNatsConnectForTests(natsStandIn);
+        }
+      });
+    })
+  );
+
+  for (const { row, error, shown, withheld } of [
+    {
+      row: "names the NATS failure in the refused registration and in every part of the notice",
+      error: () => new NatsError("'Authentication Timeout'", ErrorCode.AuthenticationTimeout),
+      shown: "Authentication Timeout",
+      withheld: [] as string[],
+    },
+    {
+      row: "withholds the text of a NATS failure that carries no code, in every part of the notice",
+      error: () => new Error("bad INFO from 10.9.8.7:4222 MARKER-7f3a"),
+      shown: "because its relay subject could not be opened:",
+      withheld: ["10.9.8.7", "MARKER-7f3a"],
+    },
+  ]) {
+    test(
+      `a session whose dial fails ${row}`,
+      inRow(async () => {
+        globalThis.fetch = standInFetch(async (input, init) =>
+          responseWithRegistration(input, init, {})
+        );
+        natsState.failConnects = 99;
+        natsState.failError = error;
+        const warnings: string[] = [];
+        const stopSink = rowLogSink((entry) => {
+          if (entry.level === "warn") warnings.push(entry.message);
+        });
+        try {
+          const notifications: string[] = [];
+          const intervals: (() => void)[] = [];
+          const context: SessionContext = {
+            ...sessionContext("ses_named_failure"),
+            setInterval: (callback) => intervals.push(callback),
+            ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+          };
+          const { default: envoyExtension }: EnvoyModule = await import(
+            `./envoy.ts?named-failure-${withheld.length}`
+          );
+          const fixture = createPi();
+          await envoyExtension(fixture.pi);
+          await fixture.handlers.get("session_start")?.({}, context);
+          setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000));
+          await until(
+            "the outage notice",
+            rowProbe(() => {
+              intervals.at(-1)?.();
+              return notifications.some((m) => m.includes("inbound messages are unavailable"));
+            })
+          );
+
+          const parts = {
+            "the session_start notice": notifications.find((m) =>
+              m.includes("this session is not registered")
+            ),
+            "the UI notice": notifications.find((m) =>
+              m.includes("inbound messages are unavailable")
+            ),
+            "the transcript notice": fixture.entries
+              .map((entry) => ("data" in entry ? entry.data : undefined))
+              .map((data) =>
+                typeof data === "object" &&
+                data !== null &&
+                "content" in data &&
+                typeof data.content === "string"
+                  ? data.content
+                  : ""
+              )
+              .find((content) => content.includes("Envoy inbound unavailable")),
+            "the log line": warnings.find((m) => m.includes("this session receives nothing")),
+          };
+          for (const [part, text] of Object.entries(parts)) {
+            expect(text, `${part} was not given`).toBeDefined();
+            expect(text, `${part} does not name the failure`).toContain(shown);
+            expect(
+              text?.split("because its relay subject could not be opened").length,
+              `${part} names the failure more than once`
+            ).toBe(2);
+            for (const secret of withheld)
+              expect(text, `${part} printed ${secret}`).not.toContain(secret);
+          }
+        } finally {
+          setSystemTime();
+          stopSink();
+        }
+      })
+    );
+  }
+});

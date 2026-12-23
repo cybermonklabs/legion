@@ -1,0 +1,11 @@
+{
+  "packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql": [
+    {
+      "range": { "start": { "line": 77, "character": 1 }, "end": { "line": 77, "character": 1 } },
+      "message": "Unparsable section",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": null
+    }
+  ]
+}

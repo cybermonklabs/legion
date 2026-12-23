@@ -1,0 +1,196 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+)
+
+// The spec sources of a project: the repositories whose approved spec the project holds, one row
+// of spec_sources per project and repository, with the branch The Spec of that repository is read
+// from. A project names several, as it names several architecture sources, and a source stays on
+// until it is removed: every write stores enabled true, as an architecture source's does. This
+// file holds the setting alone.
+
+// putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.
+type putSpecSourceInput struct {
+	Branch string       `json:"branch" required:"true"`
+	Actor  *model.Actor `json:"actor"`
+}
+
+// specSourceColumns selects one spec_sources row in the order scanSpecSource reads it.
+const specSourceColumns = `project_key, repo, branch, enabled, created_by, created_at, updated_at`
+
+func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
+	var source specsource.SpecSource
+	var createdBy []byte
+	if err := row.Scan(&source.Project, &source.Repo, &source.Branch, &source.Enabled, &createdBy, &source.CreatedAt, &source.UpdatedAt); err != nil {
+		return specsource.SpecSource{}, err
+	}
+	if err := json.Unmarshal(createdBy, &source.CreatedBy); err != nil {
+		return specsource.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
+	}
+	return source, nil
+}
+
+// putSpecSource names the repository in the path a spec source of the project, or changes the
+// branch of the one it is, once the GitHub App has proved it reads the repository and that branch
+// is the name of a branch it has (checkSourceAccess, as an architecture source's save proves it):
+// a missing branch, a commit SHA, HEAD or a refs/ path is 409 SOURCE_ACCESS, and nothing is
+// written.
+func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var input putSpecSourceInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	owner, name, err := sourcePathRepo(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	branch := strings.TrimSpace(input.Branch)
+	if branch == "" {
+		writeError(w, r, apicode.SourceInput, "branch is required")
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, err := s.checkSourceAccess(r.Context(), owner, name, branch); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actorJSON, err := encodeJSON(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	repo := owner + "/" + name
+	tx, err := s.begin(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
+		insert into spec_sources (project_key, repo, branch, enabled, created_by)
+		values ($1, $2, $3, true, $4)
+		on conflict (project_key, repo) do update set branch = excluded.branch, enabled = true, updated_at = now()
+		returning `+specSourceColumns, key, repo, branch, actorJSON))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": false},
+	))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(r.Context(), event)
+	WriteJSON(w, http.StatusOK, source)
+}
+
+// listProjectSpecSources answers the project's spec sources by repository. A project with none
+// answers [], and one that does not exist is still a 404, as listProjectArchitectureSources
+// answers it.
+func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	key := r.PathValue("key")
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := pool.Query(r.Context(), `select `+specSourceColumns+` from spec_sources where project_key = $1 order by repo`, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (specsource.SpecSource, error) { return scanSpecSource(row) })
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(sources) == 0 {
+		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	WriteJSON(w, http.StatusOK, sources)
+}
+
+// deleteSpecSource removes the repository in the path from the project's spec sources, recording
+// its writer as settingsWriter does. A credential that proves no session and holds no person
+// scope names its session in the session query parameter.
+func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.settingsWriter(w, r, nil)
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	owner, name, err := sourcePathRepo(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	repo := owner + "/" + name
+	tx, err := s.begin(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	source, err := scanSpecSource(tx.QueryRow(r.Context(), `
+		delete from spec_sources where project_key = $1 and repo = $2
+		returning `+specSourceColumns, key, repo))
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.SourceNotFound, "no spec source from "+repo+" configured for "+key)
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	event, err := s.appendEvent(r.Context(), tx, projectOwner(key).event(
+		"settings.spec_source.updated", actor, map[string]any{"source": source, "deleted": true},
+	))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(r.Context(), event)
+	w.WriteHeader(http.StatusNoContent)
+}

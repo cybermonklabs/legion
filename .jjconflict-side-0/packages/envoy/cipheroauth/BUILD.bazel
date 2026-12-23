@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cipheroauth",
+    srcs = ["cipheroauth.go"],
+    importpath = "github.com/sjawhar/envoy/cipheroauth",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/oauthrefusal",
+    ],
+)

@@ -1,0 +1,417 @@
+import {
+  DELIVERY_DUPLICATE_WINDOW_HOURS,
+  NO_LIVE_SESSION,
+  RECEIPT_TIMEOUT_CAUSE,
+  SETTLED_DELIVERY_STATES,
+} from "../../../packages/contracts/src/dispatch-api";
+import {
+  COUNT_KEYS,
+  type Comment,
+  type CommentDraft,
+  type CommentRow,
+  type CountKey,
+  commentsFrom,
+  compare,
+  type NumberKey,
+  type Pair,
+  parseCommentsCsv,
+  parseCounts,
+  parseReceiptsTsv,
+  type Receipt,
+  type ReceiptCounts,
+  ReportRefusal,
+  receiptsFrom,
+  type Status,
+  type UnknownReason,
+} from "./inputs.ts";
+import { join } from "./join.ts";
+
+function countProblems(
+  counts: ReceiptCounts,
+  rows: readonly CommentRow[],
+  comments: readonly CommentDraft[],
+  receipts: readonly Receipt[]
+): string[] {
+  const line = (key: CountKey) => `receipts-counts.txt line ${COUNT_KEYS.indexOf(key) + 1}`;
+  const problems: string[] = [];
+  const sums: readonly [NumberKey, readonly NumberKey[]][] = [
+    ["listed_pairs", ["received", "not_received", "unknown"]],
+    ["unknown", ["unknown_session_not_in_store", "unknown_role", "unknown_btw"]],
+    ["comments", ["comments_with_receipt", "comments_without_receipt"]],
+  ];
+  for (const [total, parts] of sums) {
+    const sum = parts.reduce((value, part) => value + counts[part], 0);
+    if (sum !== counts[total]) {
+      problems.push(
+        `${line(total)}: ${total} is ${counts[total]}, but ` +
+          `${parts.map((part) => `${part} ${counts[part]}`).join(" + ")} is ${sum}`
+      );
+    }
+  }
+  if (counts.listed_pairs !== rows.length - counts.empty_target_pairs) {
+    problems.push(
+      `${line("listed_pairs")}: listed_pairs is ${counts.listed_pairs}, but comments.csv's ` +
+        `${rows.length} rows - empty_target_pairs ${counts.empty_target_pairs} is ` +
+        `${rows.length - counts.empty_target_pairs}`
+    );
+  }
+  const listed = receipts.filter((receipt) => receipt.listed);
+  const status = (value: Status) => listed.filter((receipt) => receipt.status === value).length;
+  const reason = (value: UnknownReason) =>
+    listed.filter((receipt) => receipt.unknownReason === value).length;
+  const withReceipt = new Set(
+    receipts.filter((receipt) => receipt.status === "received").map((receipt) => receipt.commentId)
+  ).size;
+  const counted: Readonly<Record<Exclude<NumberKey, "rows_without_id">, number>> = {
+    listed_pairs: listed.length,
+    received: status("received"),
+    not_received: status("not_received"),
+    unknown: status("unknown"),
+    unknown_session_not_in_store: reason("session_not_in_store"),
+    unknown_role: reason("role"),
+    unknown_btw: reason("btw"),
+    unlisted_rows: receipts.length - listed.length,
+    comments: comments.length,
+    comments_with_receipt: withReceipt,
+    comments_without_receipt: comments.length - withReceipt,
+    empty_target_pairs: rows.filter((row) => row.target === "").length,
+  };
+  for (const [key, number] of Object.entries(counted) as [NumberKey, number][]) {
+    if (counts[key] !== number) {
+      problems.push(
+        `${line(key)}: ${key} is ${counts[key]}, but receipts.tsv and comments.csv give ${number}`
+      );
+    }
+  }
+  if (counts.rows_without_id !== 0) {
+    problems.push(
+      `${line("rows_without_id")}: rows_without_id is ${counts.rows_without_id}: tq receipts ` +
+        "read no event id, envelope id or comment id from that many of a person's " +
+        "comment.created rows, so receipts.tsv can miss receipts"
+    );
+  }
+  return problems;
+}
+
+export type ClassName = "delivered" | "not-delivered" | "unknown";
+
+export interface Verdict {
+  readonly class: ClassName;
+  readonly cause: string;
+  readonly why?: string;
+  readonly evidence?: string;
+}
+
+const DELIVERED: Verdict = { class: "delivered", cause: "" };
+
+function notDelivered(cause: string): Verdict {
+  return { class: "not-delivered", cause };
+}
+
+export interface CauseEntry {
+  readonly meaning: string;
+  readonly fix: string;
+}
+
+const CLAIMANT_TEST = "packages/envoy/internal/dispatch/outbox/publisher_claimant_test.go";
+const CLAIMANT_FIX =
+  "#2225, on main: a person's comment on a claimed issue goes to the session holding the claim, " +
+  `routed or not. Its test is ${CLAIMANT_TEST}.`;
+const LAST_HOP_FIX =
+  "The last-hop fix, outside this pull request: sessions take every event addressed to them, " +
+  "also when it was published while they were down.";
+
+export const CAUSES: Readonly<Record<string, CauseEntry>> = {
+  "never-published": {
+    meaning: "Dispatch's outbox never published the comment's event.",
+    fix:
+      "No fix yet. The Dispatch outbox (packages/envoy/internal/dispatch/outbox) must find why " +
+      "it did not publish the event.",
+  },
+  "no-target": {
+    meaning: "No session was owed the comment, and Dispatch sent it to no session or role.",
+    fix:
+      "#2366: a reply in a thread on a document goes to every session in the " +
+      "thread and to the document's session authors, and a comment on an issue with no route " +
+      "and no session claim goes to the session authors of the issue's primary document. A " +
+      "Legion issue before admission, and an issue that nobody routes or claims and whose " +
+      "document's author has stopped (the controller's report issue), still reach no session; " +
+      "the findings give each comment's cause.",
+  },
+  "not-addressed:claimant": {
+    meaning: "Dispatch did not send the comment to the issue's claimant session.",
+    fix: CLAIMANT_FIX,
+  },
+  "not-addressed:route": {
+    meaning:
+      "Dispatch did not send the comment to the session or role that the issue's route names.",
+    fix:
+      "No fix yet. The outbox sends each comment to the issue's route (addRoute); a route " +
+      "it did not reach needs its own fix.",
+  },
+  "not-addressed:follower": {
+    meaning: "Dispatch did not send the reply to a session that followed the ask.",
+    fix:
+      "No fix yet. The outbox sends an ask's replies to its followers; a follower it did not " +
+      "reach needs its own fix.",
+  },
+  "not-addressed:asker": {
+    meaning: "Dispatch did not send the reply to the session that opened the ask.",
+    fix:
+      "No fix yet. The outbox sends an ask's replies to its asker; an asker it did not reach " +
+      "needs its own fix.",
+  },
+  "not-addressed:mention": {
+    meaning:
+      "The comment mentions the session or role, and Dispatch has no sent, queued or failed " +
+      "delivery of the mention.",
+    fix: "No fix yet. A mention that Dispatch did not try to deliver needs its own fix.",
+  },
+  "mention-failed:session-not-live": {
+    meaning: "Dispatch tried to deliver the mention, and the session was not live.",
+    fix: LAST_HOP_FIX,
+  },
+  "mention-failed:receipt-timeout": {
+    meaning:
+      "Dispatch tried to deliver the mention, and the listener did not answer in time. The " +
+      "mention can have arrived.",
+    fix: "No fix yet. A mention delivery that times out needs its own fix.",
+  },
+  "mention-failed:other": {
+    meaning:
+      "Dispatch tried to deliver the mention, and it failed with another error. The pair rows " +
+      "give the error.",
+    fix: "No fix yet. Each such error needs its own fix.",
+  },
+  "mention-queued": {
+    meaning:
+      "The Envoy listener took the mention and stored it for the session, which was not " +
+      "running. The session reads it when it runs again.",
+    fix:
+      "Nothing to fix: the mention is stored, not thrown away. It is lost only when the " +
+      `session does not run again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, since the ` +
+      `stream drops a message ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours old.`,
+  },
+  "mention-kept": {
+    meaning:
+      "The mention is of a role that no live session held. The Envoy listener took it and kept " +
+      "it on the role's kept lane for the first session that holds the role live, within one " +
+      "hour of keeping it. That session reads it when it takes the role.",
+    fix:
+      "Nothing to fix: the mention is kept for the role, not thrown away. When no session takes " +
+      "it within that hour, the listener drops it, and Dispatch records the attempt failed with " +
+      "no envelope, so a person can retry it.",
+  },
+  "not-running": {
+    meaning:
+      "Dispatch sent the comment to the session, and the transcript store's recorded start and " +
+      "end of the session's file do not include the time Dispatch published it.",
+    fix: LAST_HOP_FIX,
+  },
+  "running-no-row": {
+    meaning:
+      "Dispatch sent the comment to the session within the store's recorded start and end of " +
+      "the session's file, and the transcript has no record of it. The process can still have " +
+      "been down inside that span; the loss is in the last hop or in the plugin.",
+    fix: LAST_HOP_FIX,
+  },
+};
+
+const SESSION_NOT_LIVE = new RegExp(`^${NO_LIVE_SESSION}\\b|session not found|not live`, "i");
+
+export function mentionErrorClass(error: string): "session-not-live" | "receipt-timeout" | "other" {
+  if (SESSION_NOT_LIVE.test(error)) return "session-not-live";
+  if (error === RECEIPT_TIMEOUT_CAUSE) return "receipt-timeout";
+  return "other";
+}
+
+function causeParts(cause: string): string[] {
+  return cause.startsWith("not-addressed:")
+    ? cause
+        .slice("not-addressed:".length)
+        .split("+")
+        .map((rule) => `not-addressed:${rule}`)
+    : [cause];
+}
+
+const CAUSE_RANKS = new Map(Object.keys(CAUSES).map((cause, index) => [cause, index]));
+
+function causePart(part: string): { rank: number; entry: CauseEntry } {
+  const rank = CAUSE_RANKS.get(part);
+  const entry = CAUSES[part];
+  if (rank === undefined || entry === undefined) throw new Error(`no CAUSES entry for ${part}`);
+  return { rank, entry };
+}
+
+export function compareCauses(left: string, right: string): number {
+  const a = causeParts(left).map((part) => causePart(part).rank);
+  const b = causeParts(right).map((part) => causePart(part).rank);
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] ?? -1) - (b[index] ?? -1);
+    if (difference !== 0) return difference;
+  }
+  return compare(left, right);
+}
+
+export function describeCause(cause: string): CauseEntry {
+  const found = causeParts(cause).map((part) => causePart(part).entry);
+  return {
+    meaning: found.map((entry) => entry.meaning).join(" "),
+    fix: [...new Set(found.map((entry) => entry.fix))].join(" "),
+  };
+}
+
+function judgePair(comment: Comment, pair: Pair): Verdict {
+  const { receipt } = pair;
+  if (receipt.status === "received") return { ...DELIVERED, evidence: receipt.evidence };
+  if (receipt.status === "unknown")
+    return { class: "unknown", cause: "", why: receipt.unknownReason };
+  if (comment.publishedAt === "") return notDelivered("never-published");
+  const settled = (SETTLED_DELIVERY_STATES as readonly string[]).includes(pair.mentionState);
+  if (pair.reasons.length > 0 && !pair.addressed && !settled) {
+    return notDelivered(`not-addressed:${pair.reasons.join("+")}`);
+  }
+  if (pair.mentionState === "failed") {
+    return notDelivered(`mention-failed:${mentionErrorClass(pair.mentionError)}`);
+  }
+  if (pair.mentionState === "queued") {
+    const kept = pair.target.startsWith("role:") && pair.mentionAttemptSessionId === "";
+    return notDelivered(kept ? "mention-kept" : "mention-queued");
+  }
+  const at = comment.publishedUs ?? 0;
+  const running =
+    receipt.startedUs !== undefined &&
+    receipt.startedUs <= at &&
+    (receipt.endedUs === undefined || at <= receipt.endedUs);
+  return notDelivered(running ? "running-no-row" : "not-running");
+}
+
+export interface CommentFacts {
+  readonly comment: Comment;
+  readonly receipts: readonly Receipt[];
+  readonly pairs: readonly { readonly pair: Pair; readonly verdict: Verdict }[];
+}
+
+function primaryCause(facts: CommentFacts): string {
+  const causes = facts.pairs
+    .map(({ verdict }) => verdict.cause)
+    .filter((cause) => cause !== "")
+    .sort(compareCauses);
+  return causes[0] ?? "";
+}
+
+function classify(facts: CommentFacts): Verdict {
+  if (facts.receipts.some((receipt) => receipt.status === "received")) return DELIVERED;
+  if (facts.comment.publishedAt === "") return notDelivered("never-published");
+  if (facts.pairs.length === 0) return notDelivered("no-target");
+  const unknown = facts.pairs.filter(({ verdict }) => verdict.class === "unknown");
+  if (unknown.length > 0) {
+    return {
+      class: "unknown",
+      cause: "",
+      why: unknown.map(({ pair, verdict }) => `${pair.target}: ${verdict.why ?? ""}`).join("; "),
+    };
+  }
+  return notDelivered(primaryCause(facts));
+}
+
+export interface Judged extends CommentFacts {
+  readonly verdict: Verdict;
+}
+
+export interface Counts {
+  readonly total: number;
+  readonly delivered: number;
+  readonly notDelivered: number;
+  readonly unknown: number;
+  readonly causes: ReadonlyMap<string, number>;
+}
+
+function countVerdicts(verdicts: readonly Verdict[]): Counts {
+  const byCause = new Map<string, number>(Object.keys(CAUSES).map((cause) => [cause, 0]));
+  for (const verdict of verdicts) {
+    if (verdict.class === "not-delivered") {
+      byCause.set(verdict.cause, (byCause.get(verdict.cause) ?? 0) + 1);
+    }
+  }
+  return {
+    total: verdicts.length,
+    delivered: verdicts.filter((verdict) => verdict.class === "delivered").length,
+    notDelivered: verdicts.filter((verdict) => verdict.class === "not-delivered").length,
+    unknown: verdicts.filter((verdict) => verdict.class === "unknown").length,
+    causes: new Map([...byCause].sort(([left], [right]) => compareCauses(left, right))),
+  };
+}
+
+export function identityLine(counts: Counts): string {
+  const causes = [...counts.causes].map(([cause, count]) => `${cause} ${count}`).join(", ");
+  return (
+    `Total ${counts.total} = delivered ${counts.delivered} + not delivered ` +
+    `${counts.notDelivered} (${causes}) + unknown ${counts.unknown}`
+  );
+}
+
+export interface ReportInput {
+  readonly comments: string;
+  readonly receipts: string;
+  readonly counts: string;
+}
+
+export interface Report {
+  readonly window: { readonly from: string; readonly to: string };
+  readonly receiptCounts: ReceiptCounts;
+  readonly comments: readonly Judged[];
+  readonly commentCounts: Counts;
+  readonly pairCounts: Counts;
+  readonly unlisted: readonly Receipt[];
+}
+
+export function judge(input: ReportInput): Report {
+  const problems: string[] = [];
+  const rows = parseCommentsCsv(input.comments, problems);
+  const drafts = commentsFrom(rows, problems);
+  const receipts = receiptsFrom(parseReceiptsTsv(input.receipts, problems), problems);
+  const receiptCounts = parseCounts(input.counts, problems);
+  if (problems.length > 0 || receiptCounts === undefined) throw new ReportRefusal(problems);
+  const comments = join(drafts, receipts, problems);
+  problems.push(...countProblems(receiptCounts, rows, drafts, receipts));
+  if (problems.length > 0) throw new ReportRefusal(problems);
+
+  const receiptsOf = new Map<string, Receipt[]>();
+  for (const receipt of receipts) {
+    const list = receiptsOf.get(receipt.commentId);
+    if (list === undefined) receiptsOf.set(receipt.commentId, [receipt]);
+    else list.push(receipt);
+  }
+  const judged: Judged[] = [];
+  for (const comment of comments) {
+    const facts: CommentFacts = {
+      comment,
+      receipts: receiptsOf.get(comment.id) ?? [],
+      pairs: comment.pairs.map((pair) => ({ pair, verdict: judgePair(comment, pair) })),
+    };
+    judged.push({ ...facts, verdict: classify(facts) });
+  }
+
+  const commentVerdicts = judged.map((comment) => comment.verdict);
+  const pairVerdicts = judged.flatMap((comment) =>
+    comment.pairs.length === 0 ? [comment.verdict] : comment.pairs.map(({ verdict }) => verdict)
+  );
+  const commentCounts = countVerdicts(commentVerdicts);
+  const pairCounts = countVerdicts(pairVerdicts);
+  const order = new Map(judged.map((comment, index) => [comment.comment.id, index]));
+  return {
+    window: { from: receiptCounts.from, to: receiptCounts.to },
+    receiptCounts,
+    comments: judged,
+    commentCounts,
+    pairCounts,
+    unlisted: receipts
+      .filter((receipt) => !receipt.listed)
+      .sort(
+        (left, right) =>
+          (order.get(left.commentId) ?? 0) - (order.get(right.commentId) ?? 0) ||
+          compare(left.target, right.target)
+      ),
+  };
+}

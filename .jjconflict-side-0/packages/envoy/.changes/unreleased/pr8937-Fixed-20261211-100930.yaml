@@ -1,0 +1,5 @@
+kind: Fixed
+body: Listener send and publish requests whose encoded envelope is past the NATS server's max payload receive 413 before bus requests or sender charging, including when the request deadline has expired. The limit is the one the connection advertises, read within a short wait for the connection's lock; when that read does not answer, the last limit the connection reported decides, and a listener that knows no limit refuses nothing early. The final publish still checks bytes added by sender enrichment and headers.
+time: 2026-12-11T10:09:30Z
+custom:
+    Issue: pr8937

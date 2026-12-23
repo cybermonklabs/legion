@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "type": "string"
+    },
+    "original": {
+      "$ref": "#/components/schemas/TextWording"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "by",
+    "at",
+    "original"
+  ],
+  "type": "object"
+}

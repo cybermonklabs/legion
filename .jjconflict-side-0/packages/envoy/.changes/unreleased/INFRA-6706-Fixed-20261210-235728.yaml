@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Saving an edit of a comment no longer reads the issue's comments twice when the live update of
+  that edit arrives while the page is still reading the comments after the save. The page keeps
+  that read and writes the edit's mark into what it brings back, so an edit reads the comments
+  the same number of times however late its live update arrives.
+time: 2026-12-10T23:57:28Z
+custom:
+    Issue: INFRA-6706

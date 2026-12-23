@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Legion stops a task when a step needs a model that the deployment no longer lists.
+  The stop names the model and step.
+time: 2026-12-02T13:11:26Z
+custom:
+    Issue: INFRA-4333

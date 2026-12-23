@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StepPlanDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "planned": {
+      "items": {
+        "$ref": "#/components/schemas/PlannedStep"
+      },
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/StepRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "document",
+    "task",
+    "needs",
+    "steps"
+  ],
+  "type": "object"
+}

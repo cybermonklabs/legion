@@ -1,0 +1,73 @@
+-- packages/envoy/internal/cipher/store/migrations/0063_oauth_refresh_tokens_redeemable.up.sql
+-- replaces: 0063_oauth_refresh_tokens_redeemable.up.sql sha256:a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201
+-- oauth_refresh_tokens_redeemable serves the family check of the refresh sweep's delete
+-- (oauthstore's sweepRefreshDelete): for each candidate token, whether a row of its family (the
+-- rows sharing its request_id) is active, unexpired, and in its rotation's grace or never rotated.
+-- RotateRefreshToken leaves a rotated row active with its grace set, so a live family gains one
+-- active row each rotation, and an index on request_id alone, even one partial on active, would
+-- read all of them for every candidate of the family.
+--
+-- After request_id, the keys are active and coalesce(grace_until, 'infinity'). A null grace, a row
+-- never rotated, sorts as infinity, after every time, so the one range of request_id equal, active
+-- true and coalesce(grace_until, 'infinity') >= now() holds exactly a family's active rows that
+-- are never rotated or still in their grace. The planner matches the statement's bare r.active to
+-- the boolean key as active = true, so the statement needs no `= true`. `grace_until is null or
+-- grace_until >= now()`, which asks the same of a row, cannot be one index condition. The
+-- statement writes the expression exactly as the index does, since the planner matches an
+-- expression index only to the same expression.
+--
+-- active is a key because a retry inside the grace ends the earlier branch: RotateRefreshToken,
+-- redeeming a token again within its grace, sets every other row of the family inactive. That
+-- leaves the successor the first redemption wrote in the family inactive and never rotated, one
+-- such row for each retry, for as long as the family lives. With active in the key those rows fall
+-- outside the range, so a family's retries add nothing to the check.
+--
+-- The index is not partial on active, because it replaces oauth_refresh_tokens_request for every
+-- read by request_id, and RevokeRefreshToken's read of a family's credential reads its inactive
+-- rows too. The key keeps the inactive rows, a revoked family's and the ended branches, out of the
+-- family check's range as a predicate would.
+--
+-- With families whose client retried a refresh at every tenth rotation, as RotateRefreshToken
+-- leaves them (9 ended branches in a 100-row family, 999 in the 10,000-row one), and the same
+-- 1,000 candidates and one call, the delete read 12,210 and 1,003,209 shared blocks for families
+-- of 100 and 10,000 rows with the index keyed on request_id and the grace alone, and 3,210 and
+-- 3,209 with active in the key, under the custom and the generic plan alike.
+--
+-- The migration drops oauth_refresh_tokens_request (0016_oauth_machine_login.up.sql), which keys
+-- request_id alone. This index leads with request_id and holds every row, so it serves every read
+-- that one served: RotateRefreshToken's and RevokeRefreshToken's reads of a family. Left in place,
+-- the old index competes for the family check: where families of one row far outnumber the large
+-- ones, the planner prices a family's probe at about one row through either index and takes the
+-- narrower old one, which reads every row of the family. Measured with 50,000 families of one row
+-- beside eleven of 100 rows and one of 10,000, all as rotation leaves them: 1,209,324 shared blocks
+-- for one call over 1,000 candidates of the 10,000-row family with both indexes, and 4,324 with the
+-- old one dropped, under the custom and the generic plan alike. With it dropped, the plan also
+-- needs none of this index's expression statistics, which no ANALYZE has gathered when the
+-- migration commits: on a table analyzed before the index existed, both plans read this index at
+-- once.
+--
+-- The drop does not wait a release. A migration must leave the release before it able to read and
+-- write the schema (packages/envoy/internal/dispatch/store/README.md, "Rolling releases"), and that release
+-- still can: no statement names oauth_refresh_tokens_request, no on conflict infers it, and the
+-- previous release's reads by request_id read this index's leading key instead.
+--
+-- Take ACCESS EXCLUSIVE before the build. Building first takes SHARE, which lets a refresh read
+-- the table but blocks its later write; upgrading to ACCESS EXCLUSIVE would then wait for that
+-- refresh and deadlock. The drop's lock holds off reads and writes through the build and commit.
+-- Acquiring it waits for transactions already using the table under the runner's lock_timeout;
+-- a timeout fails the broker's start.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists oauth_refresh_tokens_request;
+--
+-- Build the index itself rather than keeping a prebuilt one: a failed CREATE INDEX CONCURRENTLY
+-- can leave an INVALID index, and an index of the name built another way can have other keys.
+-- Neither can replace the dropped request_id index.
+-- squawk-ignore require-concurrent-index-deletion
+drop index if exists oauth_refresh_tokens_redeemable;
+--
+-- The runner applies this migration in a transaction, where CONCURRENTLY is refused, so the drops
+-- and the build commit together (0056_grants_live_expiry.up.sql and
+-- 0057_grants_request_and_live_expiry.up.sql build in a transaction too). A non-transactional
+-- migration holds exactly one concurrent index statement, so it cannot drop and build together.
+-- squawk-ignore require-concurrent-index-creation
+create index oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, active, coalesce(grace_until, 'infinity'::timestamptz));

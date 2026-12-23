@@ -1,0 +1,52 @@
+import { describe, expect, test } from "bun:test";
+import { NotUtf8Error, readFileText, unstorableBytes } from "../dispatch-file-text";
+
+const bytesOf = (...parts: (string | number)[]): Uint8Array =>
+  Buffer.concat(
+    parts.map((part) => (typeof part === "string" ? Buffer.from(part) : Buffer.of(part)))
+  );
+
+const nul = (character: number) =>
+  `NUL_CHARACTER: content holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store`;
+const notUtf8 = (byte: string, character: number) =>
+  `INVALID_UTF8: content holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store`;
+
+describe("unstorableBytes", () => {
+  test.each([
+    ["a NUL before a byte that is not UTF-8", bytesOf("A", 0x00, "B", 0xff), nul(2)],
+    ["a byte that is not UTF-8 before a NUL", bytesOf("A", 0xff, "B", 0x00), notUtf8("0xFF", 2)],
+    [
+      "a byte order mark and a four-byte character before a NUL",
+      bytesOf("\uFEFF😀", 0x00, 0xff),
+      nul(4),
+    ],
+    [
+      "a byte order mark and a four-byte character before a byte that is not UTF-8",
+      bytesOf("\uFEFF😀", 0xfe, 0x00),
+      notUtf8("0xFE", 4),
+    ],
+    ["a NUL that cuts a sequence short", bytesOf("A", 0xe2, 0x82, 0x00), notUtf8("0xE2", 2)],
+  ])("refuses %s at the first of them", (_name, bytes, refusal) => {
+    expect(unstorableBytes("content", bytes)?.message).toBe(refusal);
+  });
+
+  test("refuses nothing in UTF-8 without a NUL, a byte order mark and U+FFFD among it", () => {
+    expect(unstorableBytes("content", bytesOf("\uFEFFCafé 😀 \uFFFD\n"))).toBeUndefined();
+    expect(unstorableBytes("content", bytesOf())).toBeUndefined();
+  });
+});
+
+describe("readFileText", () => {
+  test("throws NotUtf8Error with every byte it read for bytes that are not UTF-8, and decodes UTF-8 with a NUL", () => {
+    const bytes = bytesOf("A", 0x00, "B", 0xff);
+    let thrown: unknown;
+    try {
+      readFileText("-", () => bytes);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(NotUtf8Error);
+    expect((thrown as NotUtf8Error).bytes).toEqual(bytes);
+    expect(readFileText("-", () => bytesOf("\uFEFFA", 0x00, "B"))).toBe("\uFEFFA\u0000B");
+  });
+});

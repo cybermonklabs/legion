@@ -1,0 +1,336 @@
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_SRCS = glob(
+    [
+        "bin/**",
+        "extensions/**",
+        "scripts/**",
+        "src/**",
+        "test/**",
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
+    exclude = [
+        "**/*.md",
+        "**/*.test.ts",
+    ],
+)
+
+_PACK_DATA = _SRCS + [
+    "README.md",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//packages/pi-shared:srcs",
+    "//scripts:bundled-dependencies.ts",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//skills:tree",
+]
+
+_PACKS = ["//:bun_install_inputs"]
+
+_TEST_DATA = _PACK_DATA + [
+    "//packages/contracts:reads_pi_envoy",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/pi-shared:test_support",
+]
+
+_TIMEOUT = [
+    "--timeout",
+    "266000",
+]
+
+_ENVOY = "extensions/envoy.test.ts"
+
+_ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every establishment stage "
+
+_ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
+
+_OMP = glob(["extensions/*-omp.test.ts"])
+
+_OMP_NATS = [
+    "extensions/card-answer-lists-omp.test.ts",
+    "extensions/card-delivery-omp.test.ts",
+    "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/live-stop-omp.test.ts",
+    "extensions/session-surface-context-omp.test.ts",
+    "extensions/session-surface-omp.test.ts",
+    "extensions/tmux-place-omp.test.ts",
+]
+
+_OMP_PARTS = {
+    "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
+    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
+}
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _OMP + [
+            _ENVOY,
+            "extensions/role-topics.test.ts",
+            "scripts/prepack.test.ts",
+        ],
+    ),
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_envoy_host_switches",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % _ENVOY_HOST_SWITCHES,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy_a_rows",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^%s'" % _ENVOY_A_ROWS,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'^(?!%s|%s)'" % (_ENVOY_HOST_SWITCHES, _ENVOY_A_ROWS),
+    ],
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+    tools = ["nats_servers"],
+)
+
+[bun_test(
+    name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
+    size = "small",
+    srcs = [src],
+    bun_args = _TIMEOUT + rows,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    services = ["nats"] if src in _OMP_NATS else [],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
+) for src in _OMP for part, rows in ([
+    (
+        "_" + _OMP_PARTS[src][0],
+        [
+            "-t",
+            "'^%s'" % _OMP_PARTS[src][1],
+        ],
+    ),
+    (
+        "",
+        [
+            "-t",
+            "'^(?!%s)'" % _OMP_PARTS[src][1],
+        ],
+    ),
+] if src in _OMP_PARTS else [("", [])])]
+
+bun_test(
+    name = "bun_test_pack",
+    size = "small",
+    srcs = ["scripts/prepack.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    script = None,
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+    ],
+)
+
+bun_script_test(
+    name = "pack",
+    size = "small",
+    command = [
+        "bash",
+        "scripts/pack-check.sh",
+    ],
+    data = _PACK_DATA + _PACKS,
+)
+
+_STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
+
+_STACK_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    "LEGION_E2E_DISPATCH_STACK": "1",
+    "LEGION_E2E_ENVOY_STACK": "1",
+}
+
+bun_test(
+    name = "bun_test_stall",
+    size = "medium",
+    srcs = [_ENVOY],
+    bun_args = [
+        "--timeout",
+        "310000",
+        "-t",
+        "'NATS path freezes'",
+    ],
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+bun_test(
+    name = "bun_test_role_topics",
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tools = ["envoy_stack"],
+)
+
+[bun_script_test(
+    name = "smoke_role_takeover_" + group,
+    size = "small",
+    command = [
+        "bash",
+        "packages/pi-envoy/scripts/smoke-role-takeover.sh",
+        "--rows",
+        ",".join(rows),
+    ],
+    data = _STACK_DATA + [
+        "//packages/claude-envoy:channel_server",
+        "//packages/contracts:daemon_api_fixtures",
+        "//scripts/e2e/lib:host-tools.sh",
+    ],
+    directory = "",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    tools = [
+        "envoy_stack",
+        "jq",
+    ],
+) for group, rows in {
+    "claude_claims": [
+        "row1_claude",
+        "row4_handoff",
+    ],
+    "handbacks": [
+        "row7_handback_mark",
+        "row8_handback_frees",
+        "row10_live_restart",
+    ],
+    "no_instance": ["row9_no_instance"],
+    "omp_claims": [
+        "row1_omp",
+        "row2_fork",
+        "row3_move",
+    ],
+    "refusals": [
+        "row5_omp",
+        "row6_predecessor",
+        "row5_claude",
+    ],
+}.items()]
+
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "src/dispatch-session.ts",
+        "src/stop-withdrawn.ts",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_e2e_lib_shell",
+    srcs = ["scripts/role-takeover/clients.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "callout_clients",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "extensions/envoy.ts",
+        "extensions/envoy-message-renderer.ts",
+        "extensions/envoy-whoami-command.ts",
+        "package.json",
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/clients.sh",
+        "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/omp-client.ts",
+        "test/stand-in-host.ts",
+        "//packages/pi-shared:test_support",
+        "//skills:skill_files",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "wss_test_support",
+    srcs = _SRCS + [
+        "//packages/pi-shared:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+all_files()
+
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//scripts:__pkg__"],
+)

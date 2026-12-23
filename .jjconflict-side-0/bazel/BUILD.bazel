@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    [
+        "bazel_patterns.py",
+        "cache-fill.sh",
+        "ci-tools-excerpt.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files([
+    "archives.MODULE.bazel",
+    "chromium-runtime.lock.json",
+    "firefox-runtime.lock.json",
+    "webkit-runtime.lock.json",
+])
+
+all_files()

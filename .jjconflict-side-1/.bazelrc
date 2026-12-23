@@ -1,0 +1,55 @@
+build --symlink_prefix=/
+
+startup --host_jvm_args=-Xmx1g
+build --nosandbox_default_allow_network
+
+build --@rules_itest//:allow_configuring_tmpdir
+
+common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
+
+test --test_env=PATH
+test --test_env=LEGION_GH_PATH
+test --test_env=HOME=
+test --run_under=//bazel/sh:test_path
+test --test_output=errors
+
+build:ci --verbose_failures
+build:ci --lockfile_mode=error
+build:ci --rewind_lost_inputs
+build:ci --keep_going
+build:ci --local_resources=memory=9600
+test:ci --experimental_ui_max_stdouterr_bytes=-1
+test:ci --test_env=GO_TEST_WRAP_TESTV=1
+test:ci --test_timeout=60,300,900,4200
+test:ci --test_env=CI
+test:ci --test_env=GITHUB_ACTIONS
+test:ci --test_env=LEGION_RUNNER_TOOLS
+test:ci --test_env=LEGION_SERVICE_IMAGES
+test:ci --test_env=LEGION_SERVICE_SETTINGS
+test:ci --test_env=GOMODCACHE
+test:ci --test_env=GOCACHE
+test:ci --test_env=GOPATH
+test:ci --test_env=GOPROXY
+test:ci --test_env=GOROOT
+test:ci --test_env=LEGION_BASE_REQUIRED=1
+
+build:remote --keep_going
+build:remote --noremote_local_fallback
+build:remote --remote_download_regex=.*testlogs/.*
+build:remote --experimental_remote_merkle_tree_cache
+build:remote --remote_timeout=120s
+build:remote --remote_retries=3
+build:remote --build_event_publish_all_actions
+build:remote --jobs=256
+
+build:race --@rules_go//go/config:race
+
+build:basebuild --@rules_go//go/config:tags=basebuild
+build:e2e --@rules_go//go/config:tags=e2e
+build:memory --@rules_go//go/config:tags=memory
+build:multiprocess --@rules_go//go/config:tags=multiprocess
+build:natslive --@rules_go//go/config:tags=natslive
+build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:serverchange --@rules_go//go/config:tags=serverchange
+build:smoke --@rules_go//go/config:tags=smoke
+build:twobuild --@rules_go//go/config:tags=twobuild

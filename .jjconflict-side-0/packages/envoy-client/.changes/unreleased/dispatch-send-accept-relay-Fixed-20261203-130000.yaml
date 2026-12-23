@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Delivery acceptance checks whether the recipient is still open after reading credentials and before its first POST. The check does not interrupt an acceptance whose POST already started.
+time: 2026-12-03T13:00:00Z
+custom:
+    Issue: dispatch-send-accept

@@ -1,0 +1,426 @@
+name: E2E proofs
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+
+# One live proof of scripts/e2e/ or one package's named Go tests per job, on a GitHub-hosted runner.
+#
+# Most of those scripts need a devbox, a throwaway kind cluster or the production cluster, and
+# each says so in its own header. .github/e2e-scripts.json holds both lists: the scripts a hosted
+# runner can run, with what each one takes, and every other script with what its header says it
+# needs. The select job refuses a script of the second list by name, with that text, and that
+# refusal is a failed job, never a silent pass. Both lists together must name every
+# scripts/e2e/*.sh, so a new script joins one of them or the select job fails.
+#
+# Starts:
+#
+#   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
+#     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
+#   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
+#     requested commit, with PostgreSQL and NATS JetStream only by request.
+#   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
+#     a scheduled run from the default branch alone, so the nightly is main's copy of this file, of
+#     the list beside it and of the scripts, never a pull request's.
+#
+# A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
+# --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
+# main's head. release.yaml builds the worker image on every main push, but pushes its `sha-` tag
+# only for a tested tree. The tag may not exist when the nightly starts. A proof that uses its
+# checkout's own image (shared-clone-kind.sh) therefore needs a dispatch. A proof that holds
+# the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
+# dispatch. An intended change of that answer on main is not a defect.
+# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+#
+# No hosted proof here needs a secret, and none may: no API key goes into
+# cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on
+# workload identity federation.
+# dispatch-session-settings.sh, which drives two real models, is therefore in the refused list
+# with that reason, not in the hosted one.
+#
+# Every job uploads its evidence directory as an artifact, `if: always()`, so a failed run
+# uploads its evidence too. A reader takes the result with `gh run view` and the directory with
+# `gh run download` (scripts/e2e/docs/github-hosted-runner.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
+        type: string
+        required: false
+        default: ""
+      go_test:
+        description: One module:./package:TestName[,OtherName]; do not set script
+        type: string
+        required: false
+        default: ""
+      expected_sha:
+        description: Full commit SHA that the pushed ref must resolve to for go_test
+        type: string
+        required: false
+        default: ""
+      services:
+        description: Give named Go tests PostgreSQL 18 and NATS JetStream
+        type: boolean
+        required: false
+        default: false
+      race:
+        description: Build named Go tests or a proof's daemon test driver with the Go race detector
+        type: boolean
+        required: false
+        default: false
+      request_id:
+        description: Optional unique request ID carried in the run title, also used by legion gh
+        type: string
+        required: false
+        default: ""
+  schedule:
+    # Nightly at 04:41 UTC, hours from the crons of dispatch-browser-nightly.yaml's full lane
+    # (02:17 daily), ci.yaml (16:37 daily) and dispatch-unit-repeat.yaml (09:23 on Saturdays),
+    # whose runs also start many machines at once, so that two such runs do not start together.
+    # GitHub can start a scheduled run hours late, and pull requests and merge groups use the
+    # account's runners too, so the spacing does not prevent a run from waiting for a runner.
+    - cron: "41 4 * * *"
+
+# The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.
+permissions:
+  contents: read
+
+# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
+# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
+# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
+# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
+# straight from the source and checks them against go.sum, so this is a second path, not a weaker
+# check. Each proof here builds Go binaries, a pinned nats-server among them.
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  # Which proofs this run makes, read from .github/e2e-scripts.json: the one the dispatch input
+  # names, or, for the nightly, every hosted proof that is not marked `dispatch_only`.
+  #
+  # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
+  # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
+  # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, is the Bazel test
+  # //.github/scripts:select_e2e_proofs_test, which a test leg of ci.yaml runs.
+  select:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.go_test == '' && inputs.expected_sha == '' && !inputs.services) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      proofs: ${{ steps.read.outputs.proofs }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+      head_worker_image: ${{ steps.read.outputs.head_worker_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: read
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.script }}
+        run: .github/scripts/select-e2e-proofs.sh
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+  head-worker-image:
+    needs: select
+    if: needs.select.outputs.head_worker_image == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45 # the build step's 42 and the checkout's 3
+    env:
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Build this head's worker image
+        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
+        env:
+          STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: .github/scripts/dispatch-worker-image.sh
+
+  # One job per proof. Its limit is the script's own row, measured from that script's header with
+  # headroom: child-adoption drives eleven steps of a whole booted daemon through its envelopes
+  # and routes, and every proof builds its driver first.
+  proof:
+    # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
+    needs: [select, head-worker-image]
+    if: ${{ !cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped') }}
+    name: ${{ matrix.proof }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      # One failing proof hides no other, and the nightly names each one it ran. `include` alone,
+      # with no other matrix key: GitHub then makes one job of each entry the select job emitted.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.proofs) }}
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
+        # row), the same image ci.yaml's test legs use.
+        # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # One service for every proof here. Each script names the PostgreSQL it migrates with a
+      # variable of its own, and reads no other, so the three names below are one service, as
+      # ci.yaml's test legs give four names to their one service. Each job takes a runner and a
+      # service of its own, so two proofs never share a database. dispatch-claimant-delivery.sh
+      # resets the `public` schema of the database DATABASE_URL names, which is why it insists on a
+      # loopback host.
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The directory the upload step takes. A script that reads an evidence variable writes its
+      # transcript and logs here; the run's own output goes to output.log beside them, which is
+      # what a script that takes no such variable (it keeps its work directory and prints its
+      # path) leaves a reader.
+      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
+      # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs
+      # psql, which it resets its schema with. A proof with no package installs none.
+      - name: Install this proof's packages
+        if: matrix.apt != ''
+        env:
+          PACKAGES: ${{ matrix.apt }}
+        run: |
+          sudo apt-get update
+          # Each word is one package name of .github/e2e-scripts.json.
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $PACKAGES
+
+      # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
+      # both import this repository's packages.
+      - if: matrix.bun
+        uses: ./.github/actions/setup-bun
+      - if: matrix.bun
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      # Each proof that starts the Go daemon: it refuses to boot without jj, and names it
+      # (`missing required daemon tools: jj`), as run 40957651922 showed. This installs the jj the
+      # worker image ships, which is the one the daemon is written for.
+      - if: matrix.jj
+        uses: ./.github/actions/install-jj
+
+      # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
+      # its driver's own, so it needs the Oh My Pi .omp-pin names and no model route. This installs
+      # that build, held to its pinned sha256, and exports its path as LEGION_TEST_OMP, which the
+      # run step names to the script as LEGION_OMP_PATH.
+      - if: matrix.omp
+        uses: ./.github/actions/install-omp
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # The module the proof builds: packages/daemon's driver, or packages/envoy's dispatch
+          # and natsd.
+          go-version-file: ${{ matrix.go_version_file }}
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          # Only a workflow that runs on a push to main writes an Actions cache entry here, and
+          # this workflow saves none.
+          cache: false
+
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+
+      - name: Run the proof
+        env:
+          SCRIPT: ${{ matrix.script }}
+          EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+        run: |
+          set -o pipefail
+          if [ '${{ inputs.race }}' = 'true' ]; then
+            export LEGION_E2E_RACE=1
+          fi
+          mkdir -p "$EVIDENCE_DIR"
+          if [ -n "$EVIDENCE_VARIABLE" ]; then
+            export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
+          fi
+          if [ -n "${LEGION_TEST_OMP:-}" ]; then
+            export LEGION_OMP_PATH="$LEGION_TEST_OMP"
+          fi
+          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+
+      # `always()`: a failed proof is the run whose evidence a reader wants most.
+      - name: Upload this proof's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.proof }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
+
+  named-go-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.go_test != '' || inputs.expected_sha != '' || inputs.services) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # A dispatch can write Actions caches by default, even with a read-only repository token.
+    cache-mode: none
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      # The image pin checker reads an optional service's literal image through a matrix flag.
+      matrix:
+        fixtures: ${{ fromJSON(inputs.services && '[{"enabled":true}]' || '[{"enabled":false}]') }}
+    services:
+      postgres:
+        image: ${{ matrix.fixtures.enabled && 'ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      nats:
+        image: ${{ matrix.fixtures.enabled && 'ghcr.io:443/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d' || '' }}
+        ports: ["4222:4222", "8222:8222"]
+        command: -js -m 8222
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify the requested commit before running checkout code
+        id: verify
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          evidence="$RUNNER_TEMP/named-go-test"
+          mkdir -p "$evidence"
+          actual=$(git rev-parse HEAD)
+          expected=''
+          if [[ $EXPECTED_SHA =~ ^[0-9a-f]{40}$ ]]; then expected=$EXPECTED_SHA; fi
+          jq -n --arg expected "$expected" --arg event "$GITHUB_SHA" --arg checkout "$actual" \
+            '{expected_sha: (if $expected == "" then null else $expected end), event_sha: $event, checkout_sha: $checkout}' \
+            > "$evidence/checkout.json"
+          if [[ -z $expected ]]; then
+            echo "::error::Set expected_sha to the full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if ! [[ $expected == "$GITHUB_SHA" && $expected == "$actual" ]]; then
+            echo "::error::expected_sha does not match both the dispatch event and the checked-out HEAD."
+            exit 1
+          fi
+
+      - name: Validate the requested package and tests
+        id: selection
+        env:
+          GO_TEST: ${{ inputs.go_test }}
+          SCRIPT: ${{ inputs.script }}
+          RACE: ${{ inputs.race }}
+          SERVICES: ${{ inputs.services }}
+        run: .github/scripts/named-go-test.sh prepare
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: ${{ steps.selection.outputs.module }}/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - uses: ./.github/actions/install-jj
+
+      - uses: ./.github/actions/setup-bazel
+        if: steps.selection.outputs.module == 'packages/envoy'
+        with:
+          restore-cache: "false"
+
+      - name: Record toolchain versions
+        run: |
+          {
+            go version
+            jj --version
+          } | tee "$RUNNER_TEMP/named-go-test/toolchain.log"
+
+      - name: Read the service's settings back
+        if: inputs.services
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres | tee "$RUNNER_TEMP/named-go-test/postgres-settings.log"
+
+      - name: Record PostgreSQL extensions and JetStream readiness
+        if: inputs.services
+        timeout-minutes: 2
+        env:
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_ID" psql -U postgres -XAt -v ON_ERROR_STOP=1 \
+            -c 'SHOW server_version' \
+            -c "SELECT name, default_version FROM pg_available_extensions WHERE name IN ('vector', 'pg_textsearch') ORDER BY name" \
+            | tee "$RUNNER_TEMP/named-go-test/postgres-version.log"
+          curl --fail --silent --show-error --max-time 2 --retry 20 --retry-all-errors --retry-max-time 50 \
+            'http://127.0.0.1:8222/healthz?js-enabled-only=true' > "$RUNNER_TEMP/named-go-test/nats-health.json"
+          curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8222/varz \
+            | jq -e '{version}' > "$RUNNER_TEMP/named-go-test/nats-version.json"
+          pg_dsn='postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable'
+          cat >> "$GITHUB_ENV" <<EOF
+          DISPATCH_TEST_DATABASE_URL=$pg_dsn
+          BROKER_TEST_DATABASE_URL=$pg_dsn
+          LEGION_TEST_PG_DSN=$pg_dsn
+          LEGION_E2E_PG_DSN=$pg_dsn
+          LEGION_TEST_NATS_URL=nats://127.0.0.1:4222
+          LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222
+          EOF
+
+      - name: Run the named Go tests
+        env:
+          GO_MODULE_DIR: ${{ steps.selection.outputs.module }}
+          GO_PACKAGE_ARG: ${{ steps.selection.outputs.package }}
+          GO_TEST_NAMES: ${{ steps.selection.outputs.tests }}
+          RACE: ${{ inputs.race }}
+        run: .github/scripts/named-go-test.sh run
+
+      - name: Upload named Go test evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: named-go-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/named-go-test/

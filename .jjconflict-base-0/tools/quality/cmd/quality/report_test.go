@@ -1,0 +1,1011 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/report"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+type failingOutput struct{ err error }
+
+func (w failingOutput) Write([]byte) (int, error) { return 0, w.err }
+
+func TestCensusCommandExitsOneWhenStdoutFails(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		".gitattributes": ".gitattributes quality-class=config\n*.sh quality-class=shell\n",
+		"x.sh":           "echo\n",
+	})
+	writeErr := errors.New("stdout write failed")
+	var stderr bytes.Buffer
+	code := execute([]string{"census", "--repo", repo}, failingOutput{err: writeErr}, &stderr)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), writeErr.Error()) {
+		t.Errorf("stderr %q does not name the write error %v", stderr.String(), writeErr)
+	}
+}
+
+type fakeTool struct {
+	name  string
+	units []string
+	run   func(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error)
+}
+
+func (f *fakeTool) Name() string       { return f.name }
+func (f *fakeTool) Triggers() []string { return nil }
+func (f *fakeTool) Configs() []string  { return nil }
+func (f *fakeTool) Plan(_ context.Context, _ run.Env, _, _ []string, whole bool) (run.Plan, error) {
+	return run.Plan{Pin: "1.0.0", Units: f.units, Whole: whole}, nil
+}
+func (f *fakeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+	if f.run != nil {
+		return f.run(ctx, env, side, plan)
+	}
+	res := run.Result{Version: "1.0.0", Inputs: max(len(side.Files), len(plan.Units))}
+	for _, p := range side.Files {
+		res.Findings = append(res.Findings, diag.Finding{Tool: f.name, Rule: "R1", Path: p, Line: 1, Message: "planted"})
+	}
+	return res, nil
+}
+
+func useTools(t *testing.T, ts ...run.Tool) {
+	t.Helper()
+	saved := toolSet
+	toolSet = func() []run.Tool { return ts }
+	t.Cleanup(func() { toolSet = saved })
+	t.Setenv("QUALITY_CACHE", t.TempDir())
+}
+
+const testCensus = ".gitattributes quality-class=config\n*.md quality-class=markdown\n*.txt quality-class=text\n*.go quality-class=go\n*.yaml quality-class=yaml\n*.sh quality-class=shell\n"
+
+func mergeRepo(t *testing.T, change map[string]string) (repo, base string) {
+	t.Helper()
+	repo = testgit.Init(t, map[string]string{".gitattributes": testCensus, "README.md": "# r\n"})
+	base = testgit.Git(t, repo, "rev-parse", "HEAD")
+	testgit.Git(t, repo, "checkout", "-q", "-b", "feature")
+	testgit.Commit(t, repo, change, nil, "change")
+	testgit.Git(t, repo, "checkout", "-q", "main")
+	testgit.Git(t, repo, "merge", "-q", "--no-ff", "-m", "merge", "feature")
+	return repo, base
+}
+
+func noEnv(string) string { return "" }
+
+func reportIn(t *testing.T, repo string, f reportFlags, getenv func(string) string, client *http.Client) (bool, string, report.Report, error) {
+	t.Helper()
+	f.repo = repo
+	if f.out == "" {
+		f.out = t.TempDir()
+	}
+	if f.head == "" {
+		f.head = "HEAD"
+	}
+	if f.deadline == 0 {
+		f.deadline = time.Minute
+	}
+	var stdout bytes.Buffer
+	failedRow, err := runReport(context.Background(), f, &stdout, getenv, client)
+	var r report.Report
+	if data, readErr := os.ReadFile(filepath.Join(f.out, "report.json")); readErr == nil {
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return failedRow, stdout.String(), r, err
+}
+
+func rowOf(t *testing.T, r report.Report, tool string) run.Row {
+	t.Helper()
+	for _, row := range r.Rows {
+		if row.Tool == tool {
+			return row
+		}
+	}
+	t.Fatalf("the report has no row for %s: %+v", tool, r.Rows)
+	return run.Row{}
+}
+
+func TestReportWithNoToolSelectedInstallsNothing(t *testing.T) {
+	refuse := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
+		t.Error("a tool ran although the change selects none")
+		return run.Result{}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: refuse})
+	repo, _ := mergeRepo(t, map[string]string{"notes.txt": "a\n"})
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	if err != nil || failedRow {
+		t.Fatalf("failed %v, err %v", failedRow, err)
+	}
+	row := rowOf(t, r, census.ShellCheck)
+	if row.Status != run.StatusNotApplicable || !strings.Contains(row.Reason, "shell") {
+		t.Fatalf("row %+v, want not applicable naming the class shell", row)
+	}
+	if !slices.ContainsFunc(r.Unread, func(s string) bool { return strings.HasPrefix(s, "text: ") }) {
+		t.Fatalf("Unread %v does not name the class text, which no tool reads", r.Unread)
+	}
+}
+
+func TestReportReadsTheBaseFromTheMergeCommit(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo, base := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	_, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Base != base {
+		t.Fatalf("Base %s, want the merge's first parent %s", r.Base, base)
+	}
+	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusRan || len(row.Delta.New) != 1 {
+		t.Fatalf("row %+v, want ran with one new finding", row)
+	}
+}
+
+func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo := testgit.Init(t, map[string]string{".gitattributes": testCensus, "a.sh": "echo\n"})
+	out := t.TempDir()
+	_, _, _, err := reportIn(t, repo, reportFlags{out: out}, noEnv, nil)
+	if err == nil || !strings.Contains(err.Error(), "--base") {
+		t.Fatalf("err = %v, want a refusal that names --base", err)
+	}
+	for _, name := range []string{"summary.md", "check-summary.md"} {
+		got, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil || string(got) != placeholder {
+			t.Fatalf("after the early failure, %s held %q (%v), want %q", name, got, err, placeholder)
+		}
+	}
+}
+
+// TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
+// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
+// report would make a developer's whole clone shallow (with a depth) or hide a job whose history
+// step did not run (without one). The origin holds every commit each case names: a one-commit
+// clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
+// commit of another branch named with --base; and a partial clone of main without file contents,
+// as the history step leaves a CI checkout, lacks that commit too, where git would fetch it from
+// origin the moment a read names it. Each is refused, naming the base, and leaves its clone
+// without that commit and as shallow or whole as it was.
+func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	origin, mainTip := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	testgit.Git(t, origin, "checkout", "-q", "-b", "side", mainTip)
+	side := testgit.Commit(t, origin, map[string]string{"b.sh": "echo\n"}, nil, "side")
+	testgit.Git(t, origin, "checkout", "-q", "main")
+	testgit.Git(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
+	stored := func(clone, object string) bool {
+		all := testgit.Git(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+		return slices.Contains(strings.Split(all, "\n"), object)
+	}
+	for _, c := range []struct {
+		name, filter, depth, base, missing, shallow string
+	}{
+		{name: "a one-commit clone, the merge's first parent", depth: "--depth=1", missing: mainTip, shallow: "true"},
+		{name: "a whole clone, a commit of another branch", base: side, missing: side, shallow: "false"},
+		{name: "a partial clone, a commit of another branch", filter: "--filter=blob:none", base: side, missing: side, shallow: "false"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clone := t.TempDir()
+			args := []string{"clone", "-q", "--no-tags", "--single-branch", "--branch", "main"}
+			for _, arg := range []string{c.depth, c.filter} {
+				if arg != "" {
+					args = append(args, arg)
+				}
+			}
+			testgit.Git(t, clone, append(args, "file://"+origin, ".")...)
+			if stored(clone, c.missing) {
+				t.Fatalf("the fixture: the clone holds %s already, so no case could refuse it", c.missing)
+			}
+			if c.filter != "" && testgit.Git(t, clone, "config", "remote.origin.promisor") != "true" {
+				t.Fatalf("the fixture: the clone is not a partial clone of origin, so no lazy fetch could reach the base")
+			}
+			_, _, _, err := reportIn(t, clone, reportFlags{base: c.base}, noEnv, nil)
+			if err == nil || !strings.Contains(err.Error(), "the base "+c.missing+" is not in this clone, and the report fetches nothing") {
+				t.Fatalf("err = %v, want a refusal that names the base %s", err, c.missing)
+			}
+			if stored(clone, c.missing) {
+				t.Fatalf("the clone holds %s after the report: it fetched the base", c.missing)
+			}
+			if got := testgit.Git(t, clone, "rev-parse", "--is-shallow-repository"); got != c.shallow {
+				t.Fatalf("the clone's shallow state is %s after the report, want %s", got, c.shallow)
+			}
+		})
+	}
+}
+
+func TestReportExitsOneOnAFailedRow(t *testing.T) {
+	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
+		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: unreadable})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir())
+	if code != 1 {
+		t.Fatalf("exit %d, want 1; stdout %q stderr %q", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "planted: cannot read") {
+		t.Fatalf("summary %q does not name the reason", stdout)
+	}
+}
+
+// TestReportWritesTheChecksConclusion: the post step reads conclusion beside check-summary.md. A
+// PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
+// failure and exits 1, and so is a path with no class.
+func TestReportWritesTheChecksConclusion(t *testing.T) {
+	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
+	}
+	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
+		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
+	}
+	for _, c := range []struct {
+		name   string
+		run    func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
+		change map[string]string
+		code   int
+		want   string
+	}{
+		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
+		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
+		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
+		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			useTools(t, &fakeTool{name: census.ShellCheck, run: c.run})
+			repo, _ := mergeRepo(t, c.change)
+			out := t.TempDir()
+			code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", out)
+			if code != c.code {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, c.code, stdout, stderr)
+			}
+			got, err := os.ReadFile(filepath.Join(out, "conclusion"))
+			if err != nil || string(got) != c.want+"\n" {
+				t.Fatalf("conclusion = %q (%v), want %q", got, err, c.want)
+			}
+		})
+	}
+}
+
+func TestReportWritesJSONAndSummary(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Ryl})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	out := t.TempDir()
+	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+	failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
+	if err != nil || failedRow {
+		t.Fatalf("failed %v, err %v", failedRow, err)
+	}
+	if r.Schema != report.Schema || len(r.Rows) != 2 || r.Census.Tracked != 3 {
+		t.Fatalf("report.json %+v", r)
+	}
+	summary, err := os.ReadFile(filepath.Join(out, "summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended, err := os.ReadFile(summaryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(summary) != string(appended) || !strings.Contains(string(summary), "Quality report") {
+		t.Fatalf("summary.md %q and the step summary %q differ, or lack the heading", summary, appended)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout %q, want nothing when --summary and --out are given", stdout)
+	}
+}
+
+// TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
+// finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
+// that fits it, and for one that does not the findings that fit and how many it left out.
+func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
+	const githubCheckSummaryChars = 65_535
+	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
+	for _, c := range []struct {
+		name     string
+		findings int
+		cut      bool
+	}{
+		{"fits", 3, false},
+		{"truncates", 2000, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			findings := make([]diag.Finding, c.findings)
+			for i := range findings {
+				findings[i] = diag.Finding{Tool: census.ShellCheck, Rule: "SC2086", Path: "a.sh", Line: i + 1, Message: message, Anchor: fmt.Sprintf("finding %d", i)}
+			}
+			useTools(t, &fakeTool{name: census.ShellCheck, run: func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+				result := run.Result{Version: "1.0.0", Inputs: len(side.Files)}
+				if side.Name == "head" {
+					result.Findings = findings
+				}
+				return result, nil
+			}})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+			out := t.TempDir()
+			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+			failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
+			if err != nil || failedRow {
+				t.Fatalf("failed %v, err %v", failedRow, err)
+			}
+			read := func(path string) string {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			step, check := read(filepath.Join(out, "summary.md")), read(filepath.Join(out, "check-summary.md"))
+			if appended := read(summaryFile); appended != step || stdout != "" {
+				t.Fatalf("the step summary appended %d bytes and stdout %q; want summary.md's %d bytes and nothing", len(appended), stdout, len(step))
+			}
+			shown := func(s string) int { return strings.Count(s, " SC2086 "+message+"\n") }
+			if shown(step) != c.findings {
+				t.Fatalf("summary.md shows %d findings, want all %d", shown(step), c.findings)
+			}
+			if len(check) > githubCheckSummaryChars || !utf8.ValidString(check) {
+				t.Fatalf("check-summary.md is %d bytes, valid UTF-8 %v; want valid text within GitHub's %d characters", len(check), utf8.ValidString(check), githubCheckSummaryChars)
+			}
+			if !c.cut {
+				if check != step {
+					t.Fatalf("check-summary.md %q differs from summary.md %q, which fits GitHub's limit", check, step)
+				}
+			} else {
+				if len(step) <= githubCheckSummaryChars {
+					t.Fatalf("summary.md is %d bytes, too few to exceed GitHub's %d characters", len(step), githubCheckSummaryChars)
+				}
+				lines := strings.Split(strings.TrimSuffix(check, "\n"), "\n")
+				var more int
+				if _, err := fmt.Sscanf(lines[len(lines)-1], "%d more findings are in the artifact quality-report.", &more); err != nil || shown(check) == 0 || shown(check)+more != c.findings {
+					t.Fatalf("check-summary.md shows %d findings and ends %q (%v); want some shown and the rest of %d counted", shown(check), lines[len(lines)-1], err, c.findings)
+				}
+			}
+			row := rowOf(t, r, census.ShellCheck)
+			if len(row.Delta.New) != c.findings || row.Delta.New[c.findings-1].Message != message {
+				t.Fatalf("report.json kept %d findings; want all %d with the whole message", len(row.Delta.New), c.findings)
+			}
+		})
+	}
+}
+
+func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
+	block := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+		<-ctx.Done()
+		return run.Result{}, ctx.Err()
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
+	synctest.Test(t, func(t *testing.T) {
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !failedRow {
+			t.Fatal("the report did not fail although a tool ran past its deadline")
+		}
+		passed := "the report's 5s deadline passed"
+		for tool, want := range map[string]string{census.ShellCheck: "head: " + passed, census.Ryl: passed} {
+			if row := rowOf(t, r, tool); row.Status != run.StatusFailed || row.Reason != want {
+				t.Errorf("%s row %+v, want FAILED: %s", tool, row, want)
+			}
+		}
+	})
+}
+
+func TestReportRemovesTheBaseWorktree(t *testing.T) {
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	if _, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil); err != nil {
+		t.Fatal(err)
+	} else if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+		t.Fatalf("row %+v, want ran", row)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list %q, want the repository's own work tree alone", list)
+	}
+}
+
+func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
+	t.Helper()
+	saved := removeWorktree
+	removeWorktree = remove
+	t.Cleanup(func() { removeWorktree = saved })
+}
+
+func TestReportNormalTeardownRemovesPreparedWorktreeAfterCleanupGrace(t *testing.T) {
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	var baseRoot string
+	prepare := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		if side.Name == "base" {
+			baseRoot = side.Root
+			testgit.Write(t, baseRoot, map[string]string{"node_modules/fixture/index.js": "module.exports = {};\n"})
+		}
+		return run.Result{Version: "1.0.0", Inputs: 1}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: prepare})
+	synctest.Test(t, func(t *testing.T) {
+		removed := false
+		realRemove := removeWorktree
+		useWorktreeRemoval(t, func(ctx context.Context, dir, root string) error {
+			if root != baseRoot || baseRoot == "" {
+				t.Fatalf("removal got %q, want prepared base %q", root, baseRoot)
+			}
+			timer := time.NewTimer(reportCleanupTimeout + time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+			err := realRemove(ctx, dir, root)
+			removed = err == nil
+			return err
+		})
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: time.Minute}, noEnv, nil)
+		if err != nil || failedRow || !removed {
+			t.Fatalf("report = failed %v, %v, removed %v; want successful normal teardown", failedRow, err, removed)
+		}
+		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+			t.Fatalf("row %+v, want ran", row)
+		}
+	})
+	if _, err := os.Stat(baseRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("prepared worktree remains: %v", err)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list %q, want only the original worktree", list)
+	}
+}
+
+func TestReportNormalTeardownObservesEarlierJobDeadline(t *testing.T) {
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
+	synctest.Test(t, func(t *testing.T) {
+		const jobTimeout, jobTimeLeft = 30 * time.Minute, 5 * time.Second
+		started := time.Now()
+		stubWorker(t, started.Add(-jobTimeout+jobMargin+jobTimeLeft), nil)
+		jobEnds := started.Add(jobTimeLeft)
+		var logs bytes.Buffer
+		previous := log.Writer()
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(previous) })
+		removalErr := errors.New("fixture removal blocked")
+		removing := false
+		useWorktreeRemoval(t, func(ctx context.Context, _, _ string) error {
+			removing = true
+			if ctx.Err() != nil || !time.Now().Before(jobEnds) {
+				t.Errorf("removal began at %v with %v; want active before %v", time.Now(), ctx.Err(), jobEnds)
+			}
+			guard := time.NewTimer(time.Until(jobEnds.Add(reportCleanupTimeout + time.Second)))
+			defer guard.Stop()
+			select {
+			case <-ctx.Done():
+				if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) || time.Now() != jobEnds.Add(reportCleanupTimeout) {
+					t.Errorf("removal ended at %v with %v; want job deadline plus cleanup grace", time.Now(), cause)
+				}
+			case <-guard.C:
+				t.Error("removal did not observe the job deadline")
+			}
+			return removalErr
+		})
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: jobTimeout}, noEnv, nil)
+		if err != nil || failedRow || !removing {
+			t.Fatalf("report = failed %v, %v, removing %v; want successful rows before deferred removal", failedRow, err, removing)
+		}
+		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+			t.Fatalf("row %+v, want ran", row)
+		}
+		if !strings.Contains(logs.String(), removalErr.Error()) {
+			t.Fatalf("cleanup failure did not reach the caller: %q", logs.String())
+		}
+	})
+}
+
+func TestReportRemovesTheBaseWorktreeAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopReport := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+		cancel()
+		return run.Result{}, ctx.Err()
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: stopReport})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	var stdout bytes.Buffer
+	f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: time.Minute}
+	if failedRow, err := runReport(ctx, f, &stdout, noEnv, nil); err != nil || !failedRow {
+		t.Fatalf("cancelled report = failed %v, %v; want a failed row and no output error", failedRow, err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("report context ended with %v, want context.Canceled", ctx.Err())
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list after cancellation %q, want the repository's own worktree alone", list)
+	}
+}
+
+// TestReportKeepsTheWorktreesOnARunner: a GitHub runner is thrown away after the job, so the
+// report spends none of its step's limit removing its worktrees there.
+func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	onRunner := func(k string) string {
+		if k == "GITHUB_ACTIONS" {
+			return "true"
+		}
+		return ""
+	}
+	if _, _, _, err := reportIn(t, repo, reportFlags{}, onRunner, nil); err != nil {
+		t.Fatal(err)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
+		t.Fatalf("worktree list %q, want the base worktree kept beside the repository's own", list)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
+	for _, phase := range []string{"already cancelled", "during removal", "report deadline"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkCleanupGrace(t, phase) })
+		})
+	}
+}
+
+func checkCleanupGrace(t *testing.T, phase string) {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	type cleanupKey struct{}
+	parent := context.WithValue(context.Background(), cleanupKey{}, "kept")
+	var reportCtx context.Context
+	var cancel context.CancelFunc
+	if phase == "report deadline" {
+		reportCtx, cancel = context.WithTimeout(parent, 100*time.Millisecond)
+	} else {
+		reportCtx, cancel = context.WithCancel(parent)
+	}
+	defer cancel()
+	if phase == "already cancelled" {
+		cancel()
+	}
+	cleanup := &cleanups{}
+	var order []string
+	var removalCtx context.Context
+	cleanupErr := errors.New("next removal failed")
+	cleanup.add("earlier removal", func(ctx context.Context) error {
+		order = append(order, "earlier")
+		if ctx != removalCtx || !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			t.Errorf("later cleanup did not share the exhausted context: %v", context.Cause(ctx))
+		}
+		return cleanupErr
+	})
+	cleanup.add("blocked removal", func(ctx context.Context) error {
+		order = append(order, "blocked")
+		removalCtx = ctx
+		if ctx.Err() != nil || ctx.Value(cleanupKey{}) != "kept" {
+			t.Errorf("cleanup inherited cancellation or lost context values: %v", ctx.Err())
+		}
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("cleanup inherited a fixed deadline before cancellation")
+		}
+		if phase == "during removal" {
+			cancel()
+		}
+		<-reportCtx.Done()
+		cancelled := time.Now()
+		guard := time.NewTimer(reportCleanupTimeout + time.Second)
+		defer guard.Stop()
+		select {
+		case <-ctx.Done():
+			if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) {
+				t.Errorf("cleanup cause = %v, want exhausted cancellation grace", cause)
+			}
+			if elapsed := time.Since(cancelled); elapsed != reportCleanupTimeout {
+				t.Errorf("cleanup stopped %v after cancellation, want %v", elapsed, reportCleanupTimeout)
+			}
+			return ctx.Err()
+		case <-guard.C:
+			t.Error("blocked cleanup never exhausted its shared cancellation grace")
+			return errors.New("cleanup test guard expired")
+		}
+	})
+	cleanup.run(reportCtx)
+	if phase == "report deadline" && !errors.Is(reportCtx.Err(), context.DeadlineExceeded) {
+		t.Errorf("report context ended with %v, want its deadline", reportCtx.Err())
+	}
+	if !slices.Equal(order, []string{"blocked", "earlier"}) {
+		t.Fatalf("cleanup order = %v, want last-made first and continuation after failure", order)
+	}
+	if !strings.Contains(logs.String(), "blocked removal") || !strings.Contains(logs.String(), cleanupErr.Error()) {
+		t.Errorf("cleanup log %q does not report both removal failures", logs.String())
+	}
+}
+
+func TestReportCleanupsStopGraceWhenNormalRemovalFinishes(t *testing.T) {
+	for _, cancelDuringRemoval := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			reportCtx, cancel := context.WithCancel(context.Background())
+			var removalCtx context.Context
+			cleanup := &cleanups{}
+			cleanup.add("normal removal", func(ctx context.Context) error {
+				removalCtx = ctx
+				if _, ok := ctx.Deadline(); ok || ctx.Err() != nil {
+					t.Errorf("normal removal started with a deadline or cancellation: %v", ctx.Err())
+				}
+				if cancelDuringRemoval {
+					cancel()
+					synctest.Wait()
+				}
+				return nil
+			})
+			cleanup.run(reportCtx)
+			cancel()
+			select {
+			case <-removalCtx.Done():
+				if cause := context.Cause(removalCtx); !errors.Is(cause, context.Canceled) {
+					t.Fatalf("finished removal cause = %v, want released context without grace expiry", cause)
+				}
+			default:
+				t.Fatal("finished removal kept its cleanup context live")
+			}
+		})
+	}
+}
+
+func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
+	cleanup := &cleanups{skip: true}
+	cleanup.add("runner worktree", func(context.Context) error {
+		t.Error("runner cleanup ran")
+		return errors.New("runner cleanup must be skipped")
+	})
+	cleanup.run(context.Background())
+}
+
+type reportTransport func(*http.Request) (*http.Response, error)
+
+func (f reportTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	stubWorker(t, jobStarted, nil)
+	atJobMinute(t, 0)
+	env := map[string]string{
+		"GITHUB_API_URL": "https://job-record.test", "GH_TOKEN": "t", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
+	}
+	synctest.Test(t, func(t *testing.T) {
+		read := false
+		client := &http.Client{Transport: reportTransport(func(req *http.Request) (*http.Response, error) {
+			read = true
+			timer := time.NewTimer(6 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-req.Context().Done():
+				if err := req.Context().Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("record read ended with %v, want the report deadline", err)
+				}
+				return nil, req.Context().Err()
+			case <-timer.C:
+				t.Error("record read outlived the report deadline")
+				return nil, errors.New("fixture request did not get the report deadline")
+			}
+		})}
+		failed, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second, jobTimeout: 30 * time.Minute}, func(k string) string { return env[k] }, client)
+		if err != nil || !failed || !read {
+			t.Fatalf("report = failed %t, read %t, %v; want failure after reading the job record", failed, read, err)
+		}
+		if !strings.Contains(out, "job record unknown") {
+			t.Errorf("summary %q does not say the job's record is unknown", out)
+		}
+		if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
+			t.Errorf("row %+v, want FAILED: the report's 5s deadline passed", row)
+		}
+	})
+}
+
+var (
+	jobCreated = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	jobStarted = jobCreated.Add(time.Minute)
+)
+
+func atJobMinute(t *testing.T, minutes int) { atMinuteAfter(t, jobStarted, minutes) }
+
+func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
+	t.Helper()
+	saved := nowFunc
+	t.Cleanup(func() { nowFunc = saved })
+	nowFunc = func() time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+}
+
+// TestReportDeadlineIsTheJobsTimeLeft: with --job-timeout, the report ends where the job's limit
+// leaves the steps after it their margin, and names that deadline. The limit counts from when a
+// runner took the job, however long the job waited for one, and a whole-tree tool runs either way:
+// that wait says how full the shared pool was, not anything about the change.
+func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Golangci, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "a.go": "package a\n"})
+	for _, wait := range []time.Duration{time.Minute, 7*time.Minute + 12*time.Second} {
+		t.Run(fmt.Sprintf("waited %s", wait), func(t *testing.T) {
+			started := jobCreated.Add(wait)
+			atMinuteAfter(t, started, 20)
+			getenv, client := waitAPI(t, wait, http.StatusOK)
+			failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+			if err != nil || failedRow {
+				t.Fatalf("failed %v, err %v: a job with 7m left fails nothing", failedRow, err)
+			}
+			for _, tool := range []string{census.ShellCheck, census.Golangci} {
+				if row := rowOf(t, r, tool); row.Status != run.StatusRan {
+					t.Fatalf("%s row %+v, want ran with 7m left", tool, row)
+				}
+			}
+			if !strings.Contains(out, "the report's deadline is 7m, what the job's 30m limit leaves less 3m") {
+				t.Errorf("summary %q does not name the deadline the job's limit sets", out)
+			}
+
+			atMinuteAfter(t, started, 28)
+			getenv, client = waitAPI(t, wait, http.StatusOK)
+			_, _, r, err = reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
+				t.Fatalf("row %+v, want FAILED naming the job's 30m limit", row)
+			}
+		})
+	}
+}
+
+func stubWorker(t *testing.T, started time.Time, err error) {
+	t.Helper()
+	saved := workerStart
+	workerStart = func() (time.Time, error) { return started, err }
+	t.Cleanup(func() { workerStart = saved })
+}
+
+// TestReportDeadlineFallsBackToTheWorkersStart: with the job's record unread, the job's start is
+// its Runner.Worker's, so a late job still ends inside its limit.
+func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	stubWorker(t, jobStarted, nil)
+	atJobMinute(t, 28)
+	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
+	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "job record unknown") {
+		t.Errorf("summary %q does not say the job's record is unknown", out)
+	}
+	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
+		t.Fatalf("row %+v, want FAILED naming the job's 30m limit: the Runner.Worker started 28m ago", row)
+	}
+}
+
+// TestReportJobDeadlineCancelsMemoizedGitReads: Env is made before jobLimits narrows the
+// report's context, but an uncached class or configuration read must stop at the job's deadline.
+func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		read func(run.Env) error
+	}{
+		{"classes", func(env run.Env) error {
+			_, err := env.Classes("head", []string{"README.md"})
+			return err
+		}},
+		{"configuration", func(env run.Env) error {
+			_, _, err := env.ConfigSource("README.md")
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			readErr := make(chan error, 1)
+			block := func(ctx context.Context, env run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+				<-ctx.Done()
+				readErr <- c.read(env)
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					t.Errorf("the narrowed context ended with %v, want deadline exceeded", ctx.Err())
+				}
+				return run.Result{}, ctx.Err()
+			}
+			useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
+			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
+			stubWorker(t, jobStarted, nil)
+			atJobMinute(t, 27)
+			clock := nowFunc
+			nowFunc = func() time.Time { return clock().Add(-time.Second) }
+			synctest.Test(t, func(t *testing.T) {
+				failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !failedRow {
+					t.Fatal("the report did not fail at the job's deadline")
+				}
+				select {
+				case err := <-readErr:
+					if err == nil {
+						t.Fatal("an uncached Git read succeeded after the job's deadline")
+					}
+				default:
+					t.Fatal("the memoized Git read did not return before the report ended")
+				}
+				for _, tool := range []string{census.ShellCheck, census.Ryl} {
+					row := rowOf(t, r, tool)
+					if row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 1s deadline passed, what the job's 30m limit leaves less 3m") {
+						t.Errorf("%s row %+v, want FAILED naming the narrowed job deadline", tool, row)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestReportWithNoJobStartFailsTheWholeTreeTools: with neither the job's record nor its
+// Runner.Worker to read, nothing keeps a late job inside its limit, so the whole-tree tools do not
+// run, their rows are FAILED and fail the report, and the others run.
+func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
+	stubWorker(t, time.Time{}, errors.New("no Runner.Worker process is among this process's parents"))
+	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
+	}
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job's start is unknown, so the time its limit leaves is too" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the unknown start", row)
+	}
+	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
+		t.Fatalf("ryl row %+v, want ran", row)
+	}
+}
+
+// TestReportStartsNoProcessWithTheToken: the read of the job's record alone needs GH_TOKEN, so the
+// report takes it out of its environment before it starts a tool, git or docker, and still reads
+// the record with it.
+func TestReportStartsNoProcessWithTheToken(t *testing.T) {
+	seen := "unread"
+	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		seen = os.Getenv("GH_TOKEN")
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		if _, err := fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
+			jobStarted.Format(time.RFC3339), jobStarted.Format(time.RFC3339)); err != nil {
+			t.Errorf("write jobs response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	for k, v := range map[string]string{
+		"GITHUB_API_URL": srv.URL, "GH_TOKEN": "secret", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
+	} {
+		t.Setenv(k, v)
+	}
+	atJobMinute(t, 0)
+	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir(), "--job-timeout", "30m")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stdout %q stderr %q", code, stdout, stderr)
+	}
+	if seen != "" {
+		t.Fatalf("a tool ran with GH_TOKEN=%q in its environment, want none", seen)
+	}
+	if auth != "Bearer secret" {
+		t.Fatalf("the record read sent Authorization %q, want the token", auth)
+	}
+}
+
+// TestReportMarksACensusEdit: a census edit can move a changed file out of a tool's class and
+// turn its base findings Fixed, so the report marks it on its own, apart from the tools'
+// configuration files.
+func TestReportMarksACensusEdit(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo, _ := mergeRepo(t, map[string]string{".gitattributes": testCensus + "notes/** quality-class=text\n", "a.sh": "echo\n"})
+	_, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.CensusChanged || slices.Contains(r.ChangedConfigs, ".gitattributes") {
+		t.Fatalf("CensusChanged %v, ChangedConfigs %v; want the census edit marked, and no configuration named for it", r.CensusChanged, r.ChangedConfigs)
+	}
+}
+
+func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			http.Error(w, "refused", status)
+			return
+		}
+		if _, err := fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
+			jobCreated.Format(time.RFC3339), jobCreated.Add(wait).Format(time.RFC3339)); err != nil {
+			t.Errorf("write jobs response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	env := map[string]string{
+		"GITHUB_API_URL": srv.URL, "GH_TOKEN": "t", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
+	}
+	return func(k string) string { return env[k] }, srv.Client()
+}
+
+// TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and
+// tsc relates the absolute paths its programs list to that root, so `--repo .` gives the tools
+// the repository's absolute path.
+func TestReportReadsARelativeRepoAsItsAbsolutePath(t *testing.T) {
+	var roots []string
+	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		roots = append(roots, side.Root)
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	t.Chdir(repo)
+	code, stdout, stderr := runQuality(t, "report", "--repo", ".", "--out", t.TempDir())
+	if code != 0 {
+		t.Fatalf("exit %d; stdout %q stderr %q", code, stdout, stderr)
+	}
+	if len(roots) == 0 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(r) }) {
+		t.Fatalf("the tool read the roots %q, want each an absolute path", roots)
+	}
+}
+
+// TestReportGivesAbsoluteRootsUnderARelativeTMPDIR: os.MkdirTemp under a relative TMPDIR returns
+// a relative directory, and the report makes its head and base worktrees in it, so the report
+// makes that directory absolute and each tool reads both sides from absolute roots (run.Side).
+func TestReportGivesAbsoluteRootsUnderARelativeTMPDIR(t *testing.T) {
+	var roots []string
+	look := func(_ context.Context, _ run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+		roots = append(roots, side.Name+" "+side.Root)
+		return run.Result{Version: "1.0.0", Inputs: len(plan.Units)}, nil
+	}
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	head := testgit.Git(t, repo, "rev-parse", "HEAD")
+	testgit.Git(t, repo, "checkout", "-q", "--detach", "HEAD~1")
+	out := t.TempDir()
+	t.Chdir(repo)
+	if err := os.Mkdir("tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "tmp")
+	if _, _, _, err := reportIn(t, repo, reportFlags{head: head, out: out}, noEnv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 2 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(strings.SplitN(r, " ", 2)[1]) }) {
+		t.Fatalf("the tool read the sides %q, want the base and the head each at an absolute root", roots)
+	}
+}

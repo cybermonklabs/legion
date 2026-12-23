@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  When new search results arrive in the agent composer, the reference picker keeps the highlighted
+  block if it is still listed. Enter inserts the block’s link, not its parent’s link.
+time: 2026-12-02T00:37:25Z

@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The skill-scenarios rig no longer has the `ctl-take-back` control's manifest
+  (`controls/forward-take-back.txt`) or its drop texts. The daemon now starts a ready child
+  beneath a signed-off ancestor, and no prompt, tool description or refusal tells an architect to
+  take that ancestor back, so the control had no rule to remove. `rig.sh label-tree` now refuses
+  a `drop` or `replace` line whose target file the label's commit does not hold by naming that
+  file.
+time: 2026-12-22T09:37:20Z
+custom:
+  Issue: pr9520

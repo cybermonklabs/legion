@@ -1,0 +1,54 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func loopSeedCheckResolve(t *testing.T, args ...string) (loopSeedCheckFlags, error) {
+	t.Helper()
+	fs := flag.NewFlagSet("loop-seed-check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var f loopSeedCheckFlags
+	f.register(fs)
+	if err := parseArgs(fs, args); err != nil {
+		return f, err
+	}
+	return f, f.resolve()
+}
+
+func TestLoopSeedCheckReadsItsPostgresURLFromAFile(t *testing.T) {
+	isolatePG(t)
+	const pg = "postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require"
+	path := credentialFileAt(t, "pg-url", pg+"\n")
+	f, err := loopSeedCheckResolve(t, "-plan", "loopseed.plan.json", "-pg-file", path)
+	if err != nil {
+		t.Fatalf("-pg-file was refused: %v", err)
+	}
+	if f.pg != pg {
+		t.Errorf("-pg is %q, want the file's content with its trailing white space trimmed", redactPG(f.pg))
+	}
+
+	_, err = loopSeedCheckResolve(t, "-plan", "loopseed.plan.json", "-pg", "postgres://dispatch@10.139.0.3:5432/dispatch", "-pg-file", path)
+	var both *bothCredentialFormsError
+	if !errors.As(err, &both) || both.Flag != "-pg" || both.FileFlag != "-pg-file" {
+		t.Errorf("-pg given with -pg-file too: refusal %v, want one naming the two forms", err)
+	}
+
+	absent := filepath.Join(t.TempDir(), "absent-pg")
+	for _, bad := range []string{absent, credentialFileAt(t, "empty-pg", "\n")} {
+		_, err := loopSeedCheckResolve(t, "-plan", "loopseed.plan.json", "-pg-file", bad)
+		if err == nil || !strings.Contains(err.Error(), "-pg-file") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("-pg-file %s: refusal %v, want one naming the flag and the path", bad, err)
+		}
+	}
+
+	if _, err := loopSeedCheckResolve(t, "-plan", "loopseed.plan.json"); err == nil ||
+		!strings.Contains(err.Error(), "-pg (or -pg-file)") {
+		t.Errorf("no -pg and no -pg-file: refusal %v, want one naming both forms", err)
+	}
+}

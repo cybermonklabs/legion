@@ -1,0 +1,610 @@
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { scrubProcessStreams } from "@legion/contracts/held-secrets"
+import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
+import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
+import {
+  dispatchFirstSkillFile,
+  readDispatchFirstContext,
+} from "@legion/envoy-client/dispatch-first"
+import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { offWithError } from "@legion/envoy-client/envoy-config"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import {
+  hasFinalCommandOutcome,
+  readSessionAnswers,
+  recoverSessionAnswersSnapshot,
+  SESSION_ANSWERS_DEADLINE_MS,
+  SESSION_ANSWERS_MARKER,
+  SESSION_ANSWERS_READ_TIMEOUT_MS,
+  type SessionAnswersFilterable,
+  type SessionAnswersSnapshot,
+  sessionAnswersAfterTakes,
+  sessionAnswersPrintedTargeted,
+  sessionAnswersReadLineFailure,
+  sessionAnswersSettled,
+} from "@legion/envoy-client/session-answers"
+import {
+  sessionConfigFile,
+  sessionDispatchSettings,
+  sessionDispatchUrl,
+} from "@legion/envoy-client/session-settings"
+import {
+  evaluateStaleAsks,
+  readStaleAskLedger,
+  staleAskThresholdSeconds,
+  writeStaleAskLedger,
+} from "@legion/envoy-client/stale-asks"
+import {
+  exportJjSessionAttribution,
+  paneAttributionOptions,
+  userConfigChain,
+} from "@legion/pi-shared/jj-attribution"
+import { z } from "zod"
+import { version as packageVersion } from "../package.json" with { type: "json" }
+import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { recordChosenTitle } from "../src/session-state"
+import { shorterInterval } from "../src/shorter-interval"
+import { readTakenMessages } from "../src/taken-messages"
+import { updateAnsweredMarked } from "../src/update-answered-marker"
+import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  awaitReader,
+  DEVICE_LOGIN_READ,
+  leavesReadToReader,
+  type OpenAsksRead,
+  openAsksFromReader,
+  READER_LOCK,
+  READER_OUTCOME,
+  READER_POLL_MS,
+  type ReaderOutcome,
+  readOpenAsks,
+  takeReaderLock,
+} from "./detached-reader"
+import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
+import { parseHookArguments } from "./hook-arguments"
+import {
+  JJ_BASE_CHAIN_TIMEOUT_MS,
+  JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
+  OPEN_ASKS_TIMEOUT_MS,
+  OPEN_ASKS_TIMEOUT_VARIABLE,
+} from "./open-asks-bounds"
+
+scrubProcessStreams()
+
+const HOOKS_USER_AGENT = `claude-envoy-hooks/${packageVersion}`
+
+const OpenAsksInput = z.object({
+  session_id: z.string().min(1),
+  cwd: z.string().optional(),
+  session_title: z.string().optional(),
+})
+const DispatchFirstInput = z.object({
+  hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
+  cwd: z.string().optional(),
+})
+const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
+
+const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
+const ANSWERS_LEAST_WAIT_MS = 150
+const ANSWERS_SETTLE_MS = 50
+const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
+
+const REFRESH_READ_MS = 12_000
+const ANSWERS_TIMING_FILE = "ENVOY_ANSWERS_TIMING_FILE"
+let startedRefresher: { readonly pid: number; readonly started: string | null } | null = null
+const armedWaits: {
+  readonly kind: "refresher" | "read" | "settle"
+  readonly at: number
+  readonly ms: number
+  readonly limit: number
+}[] = []
+
+function armedWait(
+  kind: "refresher" | "read" | "settle",
+  limit: number,
+  { capMs = Number.POSITIVE_INFINITY, leastMs = 0, at = performance.now() } = {},
+): number {
+  const ms = Math.max(leastMs, Math.min(capMs, Math.max(0, Math.round(limit - at))))
+  if (process.env[ANSWERS_TIMING_FILE] !== undefined) armedWaits.push({ kind, at, ms, limit })
+  return ms
+}
+
+function writeAnswersTiming(timing: Record<string, number | null>): void {
+  const timingFile = process.env[ANSWERS_TIMING_FILE]
+  if (timingFile === undefined) return
+  try {
+    writeAtomically(
+      timingFile,
+      JSON.stringify({ ...timing, waits: armedWaits, refresher: startedRefresher }),
+    )
+  } catch {}
+}
+
+function nameRefresher(pid: number): void {
+  if (process.env[ANSWERS_TIMING_FILE] === undefined) return
+  startedRefresher = { pid, started: procStarted(pid) ?? null }
+  writeAnswersTiming({})
+}
+
+const DISPATCH_HOST_LINE = "export DISPATCH_HOST=claude"
+const JJ_CONFIG_EXPORT = "export JJ_CONFIG="
+
+function singleQuoted(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function envFileText(envFile: string): string {
+  try {
+    return readFileSync(envFile, "utf8")
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return ""
+  }
+}
+
+function appendLine(envFile: string, written: string, line: string): void {
+  const separator = written === "" || written.endsWith("\n") ? "" : "\n"
+  appendFileSync(envFile, `${separator}${line}\n`)
+}
+
+function appendOnce(envFile: string, line: string): void {
+  const written = envFileText(envFile)
+  if (written.split("\n").includes(line)) return
+  appendLine(envFile, written, line)
+}
+
+function replaceOnce(envFile: string, prefix: string, line: string): void {
+  const written = envFileText(envFile)
+  const lines = written.split("\n")
+  const at = lines.findIndex((existing) => existing.startsWith(prefix))
+  if (at === -1) {
+    appendLine(envFile, written, line)
+    return
+  }
+  if (lines[at] === line) return
+  lines[at] = line
+  writeAtomically(envFile, lines.join("\n"))
+}
+
+async function openAsks(raw: unknown): Promise<void> {
+  const input = OpenAsksInput.parse(raw)
+  const envFile = process.env["CLAUDE_ENV_FILE"]
+  const chosen = sessionConfigFile(HOST, process.env)
+  if (envFile) {
+    appendOnce(envFile, DISPATCH_HOST_LINE)
+    if (chosen.path !== null) {
+      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(chosen.path)}`)
+    }
+    const stateDir = process.env["LEGION_STATE_DIR"]
+    if (stateDir) {
+      try {
+        const chain = await exportJjSessionAttribution(input.session_id, stateDir, {
+          ...paneAttributionOptions(process.env),
+          resolveBase: () =>
+            userConfigChain(
+              shorterInterval(
+                process.env,
+                JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
+                JJ_BASE_CHAIN_TIMEOUT_MS,
+                warnOnStderr,
+              ),
+            ),
+        })
+        if (chain !== undefined) {
+          replaceOnce(envFile, JJ_CONFIG_EXPORT, `${JJ_CONFIG_EXPORT}${singleQuoted(chain)}`)
+        }
+      } catch (error) {
+        process.stderr.write(`envoy: could not export the jj attribution — ${messageFor(error)}\n`)
+      }
+    }
+  }
+  const pluginData = process.env["CLAUDE_PLUGIN_DATA"]
+  if (pluginData !== undefined && pluginData.trim().length > 0) {
+    try {
+      await writeSessionHandoff(sessionHandoffFile(pluginData, process.ppid), input.session_id)
+    } catch (error) {
+      process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
+    }
+  }
+  try {
+    await recordChosenTitle(input.session_id, input.session_title)
+  } catch (error) {
+    process.stderr.write(`envoy: could not record the session title — ${messageFor(error)}\n`)
+  }
+
+  const directory = claudeProjectDirectory(
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+    input.cwd ?? process.cwd(),
+  )
+  const { dispatch, warnings, missing } = await sessionDispatchSettings(chosen, process.env, {
+    cwd: directory,
+    session: input.session_id,
+  })
+  for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
+  if (dispatch.enabled) {
+    const read = await openAsksRead(dispatch, input.session_id, directory)
+    process.stdout.write(
+      "snapshot" in read
+        ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: read.asOf })}\n`
+        : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
+    )
+  } else if (dispatch.error !== null) {
+    process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
+  } else if (
+    missing?.oldUserFileNotice !== undefined &&
+    dispatch.notice.endsWith(missing.oldUserFileNotice)
+  ) {
+    process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.notice}\n`)
+  }
+}
+
+async function dispatchFirst(raw: unknown): Promise<void> {
+  const input = DispatchFirstInput.parse(raw)
+  const directory = claudeProjectDirectory(
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+    input.cwd ?? process.cwd(),
+  )
+  const chosen = sessionConfigFile(HOST, process.env)
+  if (!(await sessionDispatchSettings(chosen, process.env, { cwd: directory })).dispatch.enabled) {
+    return
+  }
+  const pluginRoot = configuredValue(process.env["CLAUDE_PLUGIN_ROOT"])
+  if (pluginRoot === undefined) {
+    throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
+  }
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: input.hook_event_name,
+        additionalContext: readDispatchFirstContext(
+          dispatchFirstSkillFile(join(pluginRoot, "skills")),
+        ),
+      },
+    }),
+  )
+}
+
+function warnOnStderr(text: string): void {
+  process.stderr.write(`envoy: ${text}\n`)
+}
+
+const StopInput = z.object({
+  session_id: z.string().min(1),
+  cwd: z.string().optional().catch(undefined),
+  stop_hook_active: z.unknown(),
+})
+
+async function stopOpenAsks(text: string): Promise<void> {
+  try {
+    const input = StopInput.parse(JSON.parse(text))
+    if (input.stop_hook_active === true) return
+    const thresholdSeconds = staleAskThresholdSeconds(process.env)
+    if (thresholdSeconds === 0) return
+    const stateDirectory = sessionDirectory(process.env, input.session_id)
+    if (updateAnsweredMarked(stateDirectory)) return
+    const directory = claudeProjectDirectory(
+      { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+      input.cwd ?? process.cwd(),
+    )
+    const { dispatch } = await sessionDispatchSettings(
+      sessionConfigFile(HOST, process.env),
+      process.env,
+      { cwd: directory, session: input.session_id },
+    )
+    if (!dispatch.enabled) {
+      if (dispatch.error !== null) {
+        process.stderr.write(
+          `envoy: the turn-end stale-ask check has no Dispatch — ${dispatch.error}\n`,
+        )
+      }
+      return
+    }
+    const read = await openAsksRead(dispatch, input.session_id, directory)
+    if ("reason" in read) {
+      process.stderr.write(
+        `envoy: the turn-end stale-ask check sent no reminder — ${read.reason}\n`,
+      )
+      return
+    }
+    const { snapshot } = read
+    const ledger = readStaleAskLedger(stateDirectory)
+    const { prompt, nextLedger } = evaluateStaleAsks(snapshot, ledger, {
+      thresholdSeconds,
+      linkBase: linkBaseOf(dispatch.publicUrl ?? dispatch.url),
+      nowMs: Date.now(),
+      host: HOST,
+    })
+    if (!isDeepStrictEqual(ledger.prompted, nextLedger.prompted)) {
+      writeStaleAskLedger(stateDirectory, nextLedger)
+    }
+    if (prompt !== null) {
+      process.stdout.write(JSON.stringify({ decision: "block", reason: prompt }))
+    }
+  } catch (error) {
+    process.stderr.write(
+      `envoy: the turn-end stale-ask check sent no reminder — ${messageFor(error)}\n`,
+    )
+  }
+}
+
+function openAsksBoundMs(): number {
+  return shorterInterval(
+    process.env,
+    OPEN_ASKS_TIMEOUT_VARIABLE,
+    OPEN_ASKS_TIMEOUT_MS,
+    warnOnStderr,
+  )
+}
+
+async function openAsksRead(
+  dispatch: ActiveDispatchConfig,
+  session: string,
+  cwd: string,
+): Promise<OpenAsksRead> {
+  if (leavesReadToReader(dispatch)) {
+    return openAsksFromReader({
+      entry: Bun.main,
+      session,
+      cwd,
+      host: HOST,
+      dispatchUrl: dispatch.url,
+      waitMs: openAsksBoundMs(),
+    })
+  }
+  return readOpenAsks(dispatch, session, {
+    deadlineMs: openAsksBoundMs(),
+    userAgent: HOOKS_USER_AGENT,
+  })
+}
+
+type Refreshed =
+  | {
+      readonly text: string | undefined
+      readonly notice: string | undefined
+      readonly snapshot?: SessionAnswersSnapshot | undefined
+      readonly reason?: string | undefined
+    }
+  | { readonly reason: string }
+
+async function refreshedAnswers(
+  session: string,
+  cwd: string,
+  left: { readonly url: string; readonly what: string; readonly deviceLogin: boolean },
+  startedAt: number,
+  by: number,
+): Promise<Refreshed> {
+  const waited = await awaitReader({
+    entry: Bun.main,
+    session,
+    cwd,
+    host: HOST,
+    leaveTree: left.deviceLogin,
+    dispatchUrl: left.url,
+    since: startedAt,
+    by,
+    what: left.what,
+    pause: (now) => armedWait("refresher", by, { capMs: READER_POLL_MS, at: now }),
+    started: nameRefresher,
+  })
+  if ("reason" in waited) return waited
+  const { outcome } = waited
+  const text = outcome.text ?? undefined
+  const notice = outcome.notice ?? undefined
+  const reason =
+    outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
+  if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+    return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
+  }
+  const snapshot = recoverSessionAnswersSnapshot(text, {
+    session,
+    url: left.url,
+    env: process.env,
+    reason,
+  })
+  if (snapshot !== undefined) return { text, notice, snapshot, reason }
+  return {
+    reason:
+      "the refresher's list came from an earlier release and could not be checked against this session's takes",
+  }
+}
+
+async function answersAfterTakes<Read extends SessionAnswersFilterable>(
+  read: Read,
+  session: string,
+): Promise<Read> {
+  if (read.snapshot === undefined) return read
+  const candidates = new Set<string>()
+  for (const item of sessionAnswersPrintedTargeted(read.snapshot)) {
+    if (!hasFinalCommandOutcome(item)) candidates.add(item.id)
+  }
+  if (candidates.size === 0) return read
+  let taken = new Set<string>()
+  try {
+    const directory = pluginDataDirectory(process.env, HOST)
+    if (directory === undefined) throw new Error("the plugin's state directory is unset")
+    const [markers, legacy] = await Promise.all([
+      readTakenMessages(directory, session, candidates),
+      readUserTurnState(userTurnStateFile(directory, session)),
+    ])
+    taken = markers
+    for (const row of legacy.rows) taken.add(row.message_id)
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,
+    )
+  }
+  return sessionAnswersAfterTakes(read, taken)
+}
+
+async function answersMessage(
+  session: string,
+  cwd: string,
+  startedAt: number,
+  by: number,
+): Promise<{ readonly text: string | undefined; readonly notice?: string | undefined }> {
+  const file = sessionConfigFile(HOST, process.env)
+  let { dispatch } = await sessionDispatchSettings(file, process.env, {
+    cwd,
+    commands: "kept",
+    session,
+  })
+  let left:
+    | { readonly url: string; readonly what: string; readonly deviceLogin: boolean }
+    | undefined
+  if (dispatch.enabled) {
+    if (leavesReadToReader(dispatch)) {
+      left = { url: dispatch.url, what: DEVICE_LOGIN_READ, deviceLogin: true }
+    }
+  } else if (dispatch.error !== null) {
+    const url = await sessionDispatchUrl(file, process.env, { cwd })
+    if (url !== undefined) left = { url, what: `a "!" command in envoy.json`, deviceLogin: false }
+  }
+  if (left !== undefined) {
+    const refreshed = await refreshedAnswers(session, cwd, left, startedAt, by)
+    if ("text" in refreshed) return answersAfterTakes(refreshed, session)
+    dispatch = offWithError(refreshed.reason)
+  }
+  const read = await readSessionAnswers({
+    session,
+    dispatch,
+    dispatchUrl: left?.url,
+    env: process.env,
+    userAgent: HOOKS_USER_AGENT,
+    includeSnapshot: true,
+    deadlineMs: armedWait("read", by, { leastMs: ANSWERS_LEAST_WAIT_MS }),
+  })
+  return answersAfterTakes(read, session)
+}
+
+async function answers(text: string): Promise<never> {
+  const began = performance.now()
+  const by = Math.max(ANSWERS_BY_MS, began + ANSWERS_LEAST_WAIT_MS)
+  const startedAt = Date.now() - performance.now()
+  let printed: number | null = null
+  try {
+    const input = AnswersInput.parse(JSON.parse(text))
+    const directory = claudeProjectDirectory(
+      { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+      input.cwd ?? process.cwd(),
+    )
+    const { text: message, notice } = await answersMessage(
+      input.session_id,
+      directory,
+      startedAt,
+      by,
+    )
+    if (notice !== undefined) process.stderr.write(`envoy: ${notice}\n`)
+    if (message !== undefined) {
+      await Bun.write(
+        Bun.stdout,
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: input.hook_event_name,
+            additionalContext: message,
+          },
+        }),
+      )
+    }
+    printed = performance.now()
+    await Promise.race([
+      sessionAnswersSettled(input.session_id),
+      Bun.sleep(armedWait("settle", by + ANSWERS_SETTLE_MS)),
+    ])
+  } catch (error) {
+    process.stderr.write(`envoy: people's answers were not added — ${messageFor(error)}\n`)
+  }
+  writeAnswersTiming({ began, printed, ended: performance.now(), deadline: by })
+  process.exit(0)
+}
+
+async function readerOpenAsks(
+  dispatch: ActiveDispatchConfig,
+  session: string,
+): Promise<NonNullable<ReaderOutcome["open_asks"]>> {
+  const startedAt = Date.now()
+  const read = await readOpenAsks(dispatch, session, {
+    deadlineMs: SESSION_ANSWERS_READ_TIMEOUT_MS,
+    userAgent: HOOKS_USER_AGENT,
+  })
+  return "reason" in read
+    ? { failure: read.reason, started_at: startedAt }
+    : { snapshot: read.snapshot, as_of: read.asOf ?? null, started_at: startedAt }
+}
+
+async function answersRefresh(session: string, cwd: string): Promise<void> {
+  process.on("SIGTERM", () => {
+    if (!holdsDeviceLoginLock()) process.exit(143)
+  })
+  try {
+    const directory = sessionDirectory(process.env, session)
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const lock = join(directory, READER_LOCK)
+    if (takeReaderLock(lock)) {
+      try {
+        const file = sessionConfigFile(HOST, process.env)
+        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
+        const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
+        const [read, openAsksRead] = await Promise.all([
+          readSessionAnswers({
+            session,
+            dispatch,
+            env: process.env,
+            userAgent: HOOKS_USER_AGENT,
+            deadlineMs: REFRESH_READ_MS,
+            includeSnapshot: true,
+          }),
+          dispatch.enabled && leavesReadToReader(dispatch)
+            ? readerOpenAsks(dispatch, session)
+            : null,
+        ])
+        const outcome: ReaderOutcome = {
+          finished_at: Date.now(),
+          dispatch_url: dispatchUrl,
+          text: read.text ?? null,
+          notice: read.notice ?? null,
+          snapshot: read.snapshot ?? null,
+          reason: read.reason ?? null,
+          open_asks: openAsksRead,
+        }
+        writeAtomically(join(directory, READER_OUTCOME), JSON.stringify(outcome))
+      } finally {
+        rmSync(lock, { force: true })
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`envoy: answers-refresh: ${messageFor(error)}\n`)
+  } finally {
+    await endOnceWritten()
+  }
+}
+
+if (mode === "answers-refresh") {
+  const [session, cwd] = modeArguments
+  if (session === undefined || cwd === undefined) {
+    throw new Error("session-hook: answers-refresh takes a session id and a directory")
+  }
+  await answersRefresh(session, cwd)
+} else {
+  if (
+    mode !== "open-asks" &&
+    mode !== "dispatch-first" &&
+    mode !== "answers" &&
+    mode !== "stop-open-asks"
+  ) {
+    throw new Error(
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+    )
+  }
+  const text = await Bun.stdin.text()
+  if (mode === "answers") await answers(text)
+  if (mode === "dispatch-first") {
+    await dispatchFirst(JSON.parse(text))
+  } else {
+    if (mode === "stop-open-asks") await stopOpenAsks(text)
+    else await openAsks(JSON.parse(text))
+    await endOnceWritten()
+  }
+}

@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "podsafety",
+    srcs = ["podsafety.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/podsafety",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/ompdirs"],
+)
+
+go_test(
+    name = "podsafety_test",
+    srcs = ["podsafety_test.go"],
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+    ],
+    deadline = 900,  # keep
+    embed = [":podsafety"],
+    env_inherit = [
+        # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.
+        "LEGION_TEST_OMP",
+    ],  # keep
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
+    ],
+)

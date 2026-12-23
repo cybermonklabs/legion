@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "census",
+    srcs = [
+        "census.go",
+        "classes.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/census",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//tools/quality/internal/gitx"],
+)
+
+go_test(
+    name = "census_test",
+    size = "small",  # keep
+    srcs = [
+        "census_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 30,  # keep
+    embed = [":census"],
+    deps = ["//tools/quality/internal/testgit"],
+)

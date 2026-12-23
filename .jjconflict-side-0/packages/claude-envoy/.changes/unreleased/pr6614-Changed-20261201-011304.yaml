@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The Legion plugin's worker and architect skills no longer name `full-ci`, which a pull-request
+    push on cybermonklabs/legion no longer honours. A pull request runs a slow suite only under
+    that suite's own `lane:<output>` label, and the merge queue runs every held-back suite before
+    the change merges.
+time: 2026-12-01T01:13:04.720912201Z
+custom:
+    Issue: pr6614

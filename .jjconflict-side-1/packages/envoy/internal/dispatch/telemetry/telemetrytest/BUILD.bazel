@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "telemetrytest",
+    srcs = [
+        "barrier.go",
+        "cases.go",
+        "github_rate.go",
+        "github_use.go",
+        "reader.go",
+        "store.go",
+        "storeimage.go",
+    ],
+    embedsrcs = [
+        "clickhouse/keeper.xml",
+        "clickhouse/legion.xml",
+        "clickhouse/replica.xml",
+        "clickhouse/users.xml",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/eventstoreimage/helper",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "telemetrytest_test",
+    srcs = [
+        "barrier_test.go",
+        "cases_test.go",
+    ],
+    embed = [":telemetrytest"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/eventstoreimage/helper",
+    ],
+)

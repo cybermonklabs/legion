@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `ENVOY_CI_LANE=on` makes the webhook listener store each GitHub `workflow_job` delivery, of every
+  action, on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, in the new topology row
+  `ENVOY_CI_EVENTS` (72 hours, discard old, three replicas), keyed on GitHub's delivery GUID. The
+  listener creates the stream at its start when the hub lacks it and never updates it. Only the
+  webhook listener's user may publish the lane: every other grant built on the listener grant
+  denies it, except Dispatch's for now, and Host's user may not subscribe to it. An envelope past
+  the hub's maximum payload is stored as a marker whose payload holds `body_omitted`. Unset, the
+  listener stores no `workflow_job`, as before.
+time: 2026-12-16T23:26:16Z
+custom:
+  Issue: INFRA-3663

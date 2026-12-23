@@ -1,0 +1,82 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:f194fd5412a26e3bf4f8d28b21caf4cd9294cc2b996bf2049b9e1911d2274f2d
+--
+-- 20261118011208_embeddings_window_embedded.up.sql — the first of the two indexes the search
+-- coverage statement reads the window kinds through, built concurrently.
+--
+-- Why it exists. GET /api/v1/search/coverage and the boot pass's log line counted, for every row
+-- of a window kind whose text has something to embed, its kind, whether its vector is current,
+-- whether it is dead and how long it has waited (embedqueue's coverageQuery, since replaced by
+-- the counts 20261124011834 keeps; 20261124011837 drops this index). The statement before this
+-- one ran the blank test over every window's whole
+-- text, about 10 µs a row because the regex engine converts the whole string before it matches,
+-- and joined every window back to its own row: 10 to 30 s in production, reaching the coverage
+-- probe's 30 s limit (dispatch://INFRA-4241). Every such row is in exactly one of two halves,
+-- embedded at its current text (this index) or not (20261118011258_embeddings_window_unembedded),
+-- and the two predicates are each other's negation over those rows, content_hash being NOT NULL.
+-- The statement reads this half by a bitmap index scan of this index, ORed with the other half's
+-- (a BitmapOr of both indexes), and one bitmap heap scan over the two then visits each heap page
+-- holding window rows once, whatever the visibility map holds, testing no window's text
+-- (embedqueue's planCoverage says why that is the plan always).
+--
+-- Why the key is kind alone and nothing is included. The bitmap heap scan reads every column the
+-- statement reads of a row (model, dead and pending_since) from the heap anyway, so a column
+-- carried here would save no read. kind is the smallest key there is, and btree deduplication
+-- stores each kind once for a run of row pointers: at 0.3 x production's size this index was
+-- 2,032 kB, where the covering shape an earlier version of this migration built, keyed on
+-- (kind, model) and including dead and pending_since, was 27 MB. And with no column included, an
+-- update of model or pending_since alone, columns no other index of embeddings holds, changes no
+-- column of this index, so the index does not keep that update from being HOT.
+--
+-- The predicate must stay the coverage statement's word for word. The statement repeats it
+-- (embedqueue's windowEmbedded, built from windowCoverageKinds and somethingToEmbed, the negation
+-- of nothingToEmbed, the one test of a text with nothing to embed) so that the planner can prove
+-- this index applies and drop those conditions from the scan. The kind is tested by a regex
+-- anchored at both ends, not by kind in (...): other indexes of embeddings read a list of kinds,
+-- and it proves their predicates, so the planner chose among those indexes by its estimates; no
+-- btree reads this regex and it proves no other index's predicate, so this index and
+-- 20261118011258_embeddings_window_unembedded are the statement's one way to the window rows
+-- (embedqueue's windowItems and planCoverage). A predicate that drifts from the statement's -
+-- another kind list, another regex - leaves the answer right and the statement reading every
+-- window's text again. Postgres evaluates the regexes at each insert and update of a row, not at
+-- each read, so the blank test stays exact.
+--
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- TestCoverageStatementScale (embedqueue)
+-- drops both indexes and builds them again with these files' own statements at each scale it
+-- measures, and logs each build's time: in two runs of the builds Job scripts/coverage-scale.sh
+-- runs (8 CPUs, 16 GiB each, on 2026-11-18), this build took 3.9 to 5.8 s and 20261118011258's
+-- 7.5 to 10.6 s on a synthetic corpus of production's size (about 1,000,000 window rows), and 7.3
+-- to 8.4 s and 15.2 to 17.6 s on one of twice it. The time depends on the machine.
+--
+-- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
+-- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE,
+-- which no ordinary read or write of the table waits on; what it costs instead is two passes
+-- over the table and a wait for every older snapshot between them.
+-- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:2ca9a646f56825b281e8a6736a60c7738bc79d3ab010d026b7507d874ce6dcda
+-- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:6e93b4f58ffc3e872de4a59d6151bbfa33016ec1f98e564c8ee03f4bd5938bc6
+--
+-- What a failed build leaves, which a transactional one cannot leave at all. CREATE INDEX
+-- CONCURRENTLY commits its catalog rows before it scans, so a build that fails, is cancelled or
+-- is killed leaves an index of this name marked invalid: the planner ignores an invalid index
+-- for every query, while Postgres goes on maintaining it on each write once the build has
+-- reached its second phase, so it costs the writes and buys no read. The coverage statement
+-- loses no row over that: its conditions stand on the row itself, so it answers the same counts
+-- by reading this half's rows from the heap and running the regex over their text again, the cost
+-- this index exists to save, and may reach its own statement_timeout and answer 503 until the
+-- index is built.
+--
+-- Nothing has to be repaired by hand. The version is recorded only after a build that finished,
+-- so the next boot runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone
+-- would not cure it: Postgres skips the statement for any relation of that name, an invalid
+-- index included, and a boot that skipped it that way would record the version over a
+-- half-built index for good. A build that keeps failing is a lock or an old snapshot the boot's
+-- log names, not an index to drop by hand.
+create index concurrently if not exists embeddings_window_embedded
+    on embeddings (kind)
+    where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The reader of register_plan's answer takes the optional `added` of the plan and `needs` of each task (contract entry 20261204223640, several-tasks).
+    An answer from an earlier daemon still parses without them.
+time: 2026-12-04T22:57:03.624314008Z
+custom:
+    Issue: pr6145

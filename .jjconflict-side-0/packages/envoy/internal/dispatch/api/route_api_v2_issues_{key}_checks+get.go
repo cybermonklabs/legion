@@ -1,0 +1,121 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/commitid"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
+		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
+			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
+			"where the block names none), serves (the references of the statements its " +
+			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
+			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
+			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
+			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
+			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
+			"for the check's issue on a branch the check applies to, with merged true " +
+			"on a merged pull request's final head: the open and merged " +
+			"pull requests attributed to the issue, and those its external links name " +
+			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
+			"carrying that repository as repo (owner/name); for an after_merge check, " +
+			"merge_commit where Dispatch holds the work's merge on that branch, for the branch the " +
+			"issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows " +
+			"the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch " +
+			"cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch " +
+			"check the repository's default branch; a repository in which the issue links a merged pull request " +
+			"adds its own such branches after them, each carrying repo. " +
+			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
+			"including the merge required on a branch and the current deploy of a production or graph check. " +
+			"Names ignore case and strip one trailing .git. " +
+			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
+			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
+			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
+			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
+			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
+			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
+			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
+			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
+			"one it names, or, for a check that names none, one that no check names; its pass_stands answers no " +
+			"with that reason). A branch name in branches matches in every repository " +
+			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
+			"Branch names match exactly. Each check carries " +
+			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
+			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
+			"before_merge check compared " +
+			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
+			"request in scope, or with none open the final head of the newest merged one in scope, the one that merged " +
+			"last; its state from the results at its own commit " +
+			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
+			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
+			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
+			"merged last, it names no subject and answers unknown for read_failed. A before_merge check whose " +
+			"heads a failed discovery of a result commit's pull requests could add to also answers unknown for " +
+			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
+			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
+			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
+			"For an after_merge or default_branch check with no known merge in any repository, a failed " +
+			"discovery in any repository leaves every result and pass_stands unknown for read_failed, also where " +
+			"the check holds no result, except a result of an unreadable linked repository keeps " +
+			"repository_unreadable; the check keeps every basis it would name, and an after_merge check, which " +
+			"names none then, carries compared_nothing read_failed in place of not_merged. A branch check whose " +
+			"ci_repo names the issue's own repository counts only that repository's merges and failed discoveries. " +
+			"With a known merge, only results of a repository whose discovery failed become unknown for " +
+			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
+			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"repository in repo only where the result is of that repository and its discovery failed, " +
+			"and names none for the issue's own repository. " +
+			"Each result carries commit_stands " +
+			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
+			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
+			"an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged " +
+			"linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as " +
+			"repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can " +
+			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
+			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
+			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
+			"and retracted where a " +
+			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
+			"read from that check run at the head of each open pull request of " +
+			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
+			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
+			"that repository alone, compared without case: the head of each open one there, or with none open " +
+			"there the final head of the one that merged last there; those heads alone are what it is compared " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
+			"of the open pull request of the highest number among its heads, each subject carries " +
+			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
+			"the head it was read at. A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +
+			", or carries no started_at, derives no result and reads as case absent: a check names the job or the test " +
+			"target that proves it, and ci-ok, which judges every job of its run, names neither. Of a head's runs of " +
+			"ci-ok's, the newest that started before then decides, whatever later run " +
+			"of the name the head holds. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"dropped words with one … in its place. A check takes these reads only at the heads of the pull requests " +
+			"it applies to. Where Dispatch holds no head of " +
+			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
+			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
+			"checks with that one commit, " + commitid.Words + " (400 INVALID_QUERY " +
+			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
+			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
+			"carries as ci the read at the first head that commit is " +
+			"(pass_stands, not ci, is the verdict at that commit), " +
+			"or where the commit is none of its heads no_result for the case " +
+			"not_derived_at, whose commit is that commit and whose detail names each head the check is derived at " +
+			"and no other, and where the check's pull requests hold no open or merged head at all no_result for the " +
+			"case no_head: either way Dispatch reads no check run at that commit. limit 1 to 200 (default 50) and offset; " +
+			"an issue with no Verification document answers no checks. A caller that sent " +
+			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
+			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
+			"404 ISSUE_NOT_FOUND.",
+		Handler:  s.listIssueChecksV2,
+		Resource: "checks", Kind: kindCollection,
+		Query:    issueChecksV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
+	}
+})

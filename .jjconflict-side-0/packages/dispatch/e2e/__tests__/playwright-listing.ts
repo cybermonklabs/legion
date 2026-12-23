@@ -1,0 +1,119 @@
+/** The one `playwright test --list` subprocess the bun tests of this directory read a listing
+ *  from, the one runner argv the tests of a command-line reader write their rows as, and the
+ *  helper that keeps a listing started ahead of its test from being reported as an unhandled
+ *  rejection.
+ *
+ * It lives here rather than in `e2e/configurations.ts` because that module's header promises it
+ * imports no Playwright and spawns nothing, and the contract this file holds is one subprocess's
+ * own: the argv, the working directory, the environment floor and what a non-zero exit says. How
+ * the pipes are read, the bound and the cost line are `runBounded`'s, in
+ * `e2e/__tests__/bounded-subprocess.ts`. Two copies of the argv drift apart the next time the
+ * config refuses a run.
+ *
+ * `bun test` collects only `*.test.ts` and its kin, so a plain `.ts` module under `__tests__/`
+ * runs nowhere — the same thing `e2e/__tests__/fixtures/` relies on for the configs and specs it
+ * holds.
+ */
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import type { Listing } from "../configurations";
+import { runBounded } from "./bounded-subprocess";
+
+/** The working directory every listing runs in, and what a config path is read against. */
+const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+
+/** What `playwright test --list` reports for the config at `configPath`, relative to
+ *  packages/dispatch, run under `environment` and nothing else of the shell's, with `extra`
+ *  before the `--list`. The run starts no server and no browser. What one listing cost is in the
+ *  line this run prints on its own stderr.
+ *
+ *  `from` is the caller's `import.meta.url`, which is the file that cost line names. It is
+ *  needed because several callers start the same default listing with the same config path and
+ *  the same empty environment, and nothing else in the command tells them apart.
+ *
+ *  `extra` is where a caller names the projects or the grep whose selection it is reading. It goes before
+ *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value. */
+export async function listing(
+  from: string,
+  configPath: string,
+  environment: Record<string, string>,
+  extra: readonly string[] = []
+): Promise<Listing> {
+  const { code, named, stderr, stdout } = await runBounded({
+    argv: [
+      "bunx",
+      "playwright",
+      "test",
+      "--config",
+      configPath,
+      ...extra,
+      "--list",
+      "--reporter=json",
+    ],
+    bound: "listing",
+    cwd: dispatchPackage,
+    // Nothing of the shell's environment reaches the listing, and nothing needs to: a listing
+    // runs no `globalSetup`, so it starts no stack and reads no port.
+    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment },
+    from,
+  });
+  if (code !== 0) {
+    throw new Error(`listing ${named} exited ${code}:\n${stderr}\n${stdout}`);
+  }
+  return JSON.parse(stdout) as Listing;
+}
+
+/** The `--project` arguments naming `projects` on such a command line, in the list's own order.
+ *  The arguments are attached because the option is variadic, so
+ *  `--project <name>` reads whatever follows it as a second name
+ *  (`packages/dispatch/e2e/README.md`, "Projects"). */
+export function projectArguments(projects: readonly string[]): string[] {
+  return projects.map((project) => `--project=${project}`);
+}
+
+/** The `--project=` names of the full browser lane runner's `projects="..."` assignment
+ *  (`.github/scripts/dispatch-browser-shard-suite.sh`, its text `script`). The runner must make
+ *  exactly one: with a second, this would read a selection the runner may not run. */
+export function suiteProjects(script: string): string[] {
+  const assignments = [...script.matchAll(/^\s*projects="([^"]*)"/gmu)];
+  if (assignments.length !== 1) {
+    throw new Error(
+      `dispatch-browser-shard-suite.sh makes ${assignments.length} projects="..." assignments, not one`
+    );
+  }
+  return [...assignments[0][1].matchAll(/--project=(\S+)/gu)].map((match) => match[1]);
+}
+
+/** The full browser lane's projects, as its runner names them. */
+export function fullLaneProjects(): string[] {
+  return suiteProjects(
+    readFileSync(
+      new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
+      "utf8"
+    )
+  );
+}
+
+/** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the runner, the process
+ *  that evaluates the configuration, reads it: the whole `process.argv`, with the executable, the
+ *  script, the `test` command word and the rest. */
+export function playwrightArgv(...rest: readonly string[]): readonly string[] {
+  return [
+    "/usr/local/bin/bun",
+    "node_modules/.bun/playwright@1.64.1/node_modules/playwright/cli.js",
+    "test",
+    "--config",
+    "e2e/playwright.config.ts",
+    ...rest,
+  ];
+}
+
+/** Keeps a rejection of `promise` from being reported as unhandled before the test that awaits
+ *  it runs: the handler is attached the moment the promise is made, and the promise itself, which
+ *  still rejects for whoever awaits it, is what this answers. */
+export function retained<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
+}

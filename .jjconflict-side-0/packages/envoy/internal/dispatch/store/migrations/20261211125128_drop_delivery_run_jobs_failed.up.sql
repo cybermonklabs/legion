@@ -1,0 +1,18 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261211125128_drop_delivery_run_jobs_failed.up.sql sha256:edcd37de50ef8ae114065f2c858f9f0ede84bcec62fc3bbbc2e5858f2443a99e
+-- delivery_run_jobs_failing (20261211100639) holds both failure and timed_out jobs. The earlier
+-- release's literal conclusion = 'failure' implies that wider predicate, so its unchanged read
+-- can use the replacement in this release and still answer only failure jobs.
+-- TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale checks that earlier statement's exact
+-- answers, and its indexed custom and generic plans, over 20,000 runs and 100,000 jobs.
+--
+-- A plain drop takes ACCESS EXCLUSIVE on delivery_run_jobs; while it waits behind an older
+-- transaction, new reads and writes queue behind it. Dropping concurrently instead takes
+-- SHARE UPDATE EXCLUSIVE on the table, which ordinary reads and writes do not wait on, and waits
+-- for older transactions holding a lock on it. ACCESS EXCLUSIVE is taken on the index alone once
+-- no session can use it. The first line runs the drop outside a transaction, and the runner bounds
+-- each lock wait by pgmigrate.IndexBuildLockTimeout (five minutes).
+--
+-- IF EXISTS makes a repeat after a successful drop whose version record failed drop nothing.
+-- If an interrupted drop leaves the index standing INVALID, the next attempt's drop finishes it.
+drop index concurrently if exists delivery_run_jobs_failed;

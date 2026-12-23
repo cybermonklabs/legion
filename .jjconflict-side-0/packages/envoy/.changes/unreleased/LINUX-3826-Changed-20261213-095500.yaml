@@ -1,0 +1,80 @@
+kind: Changed
+body: |-
+  The Inbox opens a comment thread from `GET /api/v1/comments/{id}` and an issue-message
+  conversation from `GET /api/v1/issues/{key}/messages/{id}`, so opening one thread no longer
+  reads every comment or message of its issue or document. A row that names a reply opens that
+  reply and the replies under it. The thread draws before its issue read answers. A reply sent
+  from the Inbox, and another person's edit, delete or reply, refresh the open thread.
+  A refresh a live event asks of a read is settled only by an answer from a fetch that began
+  after the event and has landed, whoever started it; a fetch still out settles nothing until it
+  answers. Where the refresh's own fetch fails, the read is fetched once more if it still owes
+  one, rather than its debt being dropped at the fetch's start.
+  A thread anchored in a document, and a decision block's question, draw in the pane at once and
+  move under their block once the document is placed, keeping the draft, focus, caret, folds and
+  reading position. An anchored comment thread read oldest first opens at its first unread reply
+  and, where the column holds both, with the comment's marked words in view beside it; a scroll of
+  the pane that the page did not make, such as a find-in-page jump, stays where it went while the
+  thread is placed. The document itself is still read only once the selection settles, so
+  holding `j` or `k` across rows opens the document of the row the selection stops on, and no
+  other.
+  An ordinary decision question in a retired document opens with the notice "This document is
+  retired.", its question and the actions its issue and page still allow (no Rewrite), and is
+  placed in the document's current text with no live room; before, the room's refusal left it on
+  the failed-socket fallback. That document's text more than four screens from the decision's
+  section is laid out only as the reader nears it, and each block is drawn whole once it is.
+  A selected Agent conversation stays drawn when marking its replies read takes its root out of
+  the session's newest-fifty-plus-unread list: the pane then reads that conversation by its root,
+  and a refresh, a withdrawal or a rename shows the server's current answer for it.
+  A long Inbox thread (an ask's, a comment thread, an issue-message conversation or an Agent
+  conversation) first draws the replies whose Markdown reaches 18,000 characters, about two
+  screens of the widest layout, and at most 40, through the reply a link names or the first
+  unread one it opens at and as much text past it; before the first paint it draws more while the
+  place of the replies still to draw would be in view, then in each frame after as many more as
+  reach 18,000 characters, at most 40, below the replies already drawn. A key that moves the view,
+  finds or selects in the thread's scroller,
+  a key with Control, Meta or Alt held, a press, wheel or touch in the thread's scroller, a scroll
+  that nears the replies still to draw, the fold's control and any new answer of the thread draw
+  every reply at once, before the browser acts.
+  A press or key that opens an Inbox thread row sends that thread's own read at once, before the
+  page draws the selection, where the page holds none of the thread yet and no read of it is out;
+  before, the read was sent only once that draw was done. The read is the one the thread's pane would
+  have sent, under the same query, timing and retries, and the pane joins it; a row that is only
+  hovered, shown or passed over sends nothing. A press or key that opens a decision's question row
+  also sends its document's issue read and the block's readiness read at once. A press or key that
+  opens an answered ask's row in Done sends that ask's read at once too.
+  A press or key that opens an approval request's row also sends the read of its lead document and
+  of each document it asks approval of at once, and the reading column draws the request from those
+  reads without waiting for the column to settle on the document.
+  The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
+  selected thread's completed result: the latest in-view paint of the elements in view at
+  completion that carry the open's identifier, with no part still attaching. Every part of the
+  result the open waits on carries it: bodies, bylines, option rows, an ask's or a decision's state
+  label and reason, a malformed decision's reason, the composer's words, an approval request's
+  Approve, documents' states, chip and earlier approval, an ended Agent session's line, a deleted
+  post's, reference card's or citing post's line, a failed picture's box, a reference card's title,
+  a Referenced by title and every Markdown preview. An element Chromium painted out of view that
+  the page's own layout then moved into view ends at the paint of the frame that moved it, and the
+  mark names it in `moved_into_view` (with `moved_into_view_more`);
+  a move a reader's scroll or resize could have made is never credited. The mark carries
+  `element_timing` (`supported`, `unsupported` or `unknown`), the answering read's
+  `request_start_ms`, and, where a frame estimate came first, that estimate as `estimate_ms`.
+  A browser without Element Timing,
+  or one that reports no such paint within a second of the estimate, sends the estimate as
+  before, with `render_source: frame_bound`. Where Element Timing is supported or its support is
+  unknown, that estimate also carries `missed_paint`: each element entry the page received from
+  the press with the check that turned it away or its acceptance, the open's timed targets added
+  or removed, the completion check the open stopped at, the elements a layout move brought into
+  view in a frame that painted nothing of the open (`moved_unpainted`) and the open's lower
+  bound, at most 20 items to each list. Where Chromium painted an element in view out of view,
+  it names the reader's act after that paint which brought the element in: `reader_scroll` for a
+  scroll of the reading column the page did not write, `reader_resize` for a resize of the
+  window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
+  browser's scroll anchoring. An act made before that paint, which cannot have brought the
+  element in, keeps its time marked `before_paint: true` as no cause.
+  Inside the Inbox's reading column, a return of focus to a pressed control (a menu, a picker, a
+  copy button, the approval chip), the composer, an answer form and Enter in the Inbox list bring
+  their target into view through the page's own scroll, and a target out of view lands at the
+  nearest edge of the view rather than centred; elsewhere those focus moves are unchanged.
+time: 2026-12-13T09:55:00Z
+custom:
+    Issue: LINUX-3826

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A session that holds a role with a digit, such as `qa2`, can now record a check result.
+    A request can also name a role with a digit, but Dispatch stores the role the session holds.
+time: 2026-12-02T22:47:52Z
+custom:
+    Issue: INFRA-7375

@@ -1,0 +1,35 @@
+kind: Added
+body: |-
+  The NATS auth service admits the leader step-down service: a `BROKER_NATS_SERVICES` entry of
+  the new kind `stepdown` (`stepdown/-/*=<account>`, with no machine id and the whole grant), one
+  for each account the operator's step-down command runs under, connects with a platform token for
+  the broker's NATS audience and is answered as `stepdown/<account>` with `natsgrant.StepDown`, a
+  copy, entry for entry, of the deployment's static `envoy-stepdown` user: publish
+  `$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS` and
+  `$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>`, and subscribe its own inbox prefix
+  alone, `_INBOX_envoy_stepdown.>` (`natsgrant.StepDownInbox`), which the service connects with.
+  So the deployment can later remove that static user. The grant moves the leadership of the
+  notification stream and of its consumers and reads nothing: it refuses the stream's info on
+  purpose, so a client sends the step-down request alone, and it reads no message and no other
+  stream and holds no create, update, delete or purge of a stream or consumer; like every grant
+  with a JetStream API request, it can have the server publish a JetStream answer on a reply
+  subject of its choosing, as the deployed `envoy-stepdown` user can. The broker refuses to start
+  on a `stepdown` entry with a machine id, with `-` or with a list of projects, since the
+  notification stream serves every project and the grant cannot be held to projects; more than one
+  entry, each with its own account, is taken. A client asks for a `stepdown` entry with the NATS
+  CONNECT user `stepdown` (`natscred.StepDownUser`) beside its platform token, and the user
+  `service` (`natscred.ServiceUser`) asks for an entry of any other kind and never reaches a
+  `stepdown` entry, so each connection holds one entry's grant; a token whose account has no entry
+  for the user it sent is refused `service_not_listed`. One account may be named in one `stepdown`
+  entry beside one entry of another kind, a `jsread` entry among them; two `stepdown` entries of
+  one account, or two of its entries of other kinds, are still refused at the broker's start,
+  naming both entries. The step-down client must connect as `natscred.StepDownUser`, which the new
+  credential `natscred.StepDown` presents at each connect and at each renewal probe of its keeper,
+  as `natscred.Service` presents `natscred.ServiceUser`. A broker older than this release refuses
+  to start on any `stepdown` entry, as an entry of an unknown kind, so the broker takes this release
+  before the deployment lists one. The legacy-subjects gate's list of callout kinds
+  (`scripts/lib/legacy-subjects-gate-callout-publishers.json`) classifies `stepdown` as publishing
+  no notification subject.
+time: 2026-11-30T21:10:59Z
+custom:
+    Issue: INFRA-6946

@@ -1,0 +1,137 @@
+package appauth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+)
+
+// Planned is what the plan in force of a claim's issue says of a role: whether it defines the
+// role, and the role's type there ("" where its block names none).
+type Planned struct {
+	Defines bool
+	Type    plan.Type
+}
+
+// ErrRoleNotDefined is AppRoleFor's answer for a role that is none of Legion's and that the
+// issue's plan does not define: such a role acts as no App.
+var ErrRoleNotDefined = errors.New("the issue's plan does not define it")
+
+// ErrUnknownRoleType is LeaseRoleFor's answer for a role an issue's plan defines
+// whose type is none of Legion's five: it names no permission set, and its lease gets no token.
+var ErrUnknownRoleType = errors.New("the role's type is none of Legion's five")
+
+// AppRoleFor is the one role-to-App decision, the one place a change of how a role's App is
+// chosen goes. Whose definition the role's name takes is plan.SourceOf's, the rule every reader of
+// a role asks: a name of Legion's own acts as the App this switch names for it, which no plan
+// overrides; a role the issue's plan defines (planned) acts as the App of its type there, the
+// implement App for the type implementation and the review App for every other type, no type
+// among them; and a role nobody defines is ErrRoleNotDefined. Of Legion's names, the roles that
+// can write an issue branch use implement, and every role that writes no issue branch uses review:
+// each verdict-only role, the project controller, the sub-owner (claim.RoleSubOwner), which writes
+// the parts of a plan in Dispatch, and the role acceptance, the fresh agent that reads the whole of
+// a task's work (a review never comes from the App that wrote the change). Keep the switch
+// exhaustive over plan.LegionNames but the names an issue pod uses for itself (claim.PodNames),
+// which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
+func AppRoleFor(role claim.Role, planned Planned) (AppRole, error) {
+	switch plan.SourceOf(string(role), planned.Defines) {
+	case plan.SourceLegion:
+		switch role {
+		case claim.RoleArchitect, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleController, claim.RoleSubOwner, "acceptance":
+			return Review, nil
+		case claim.RoleImplementer, claim.RoleMerger:
+			return Implement, nil
+		}
+		return "", fmt.Errorf("the role %s is Legion's, and AppRoleFor names no App for it", role)
+	case plan.SourcePlan:
+		if planned.Type == plan.TypeImplementation {
+			return Implement, nil
+		}
+		return Review, nil
+	}
+	return "", fmt.Errorf("the role %s is none of Legion's, and %w", role, ErrRoleNotDefined)
+}
+
+// legionTypes is Legion's five types (plan.BuiltinTypes), which LeaseRoleFor reads.
+var legionTypes = plan.BuiltinTypes()
+
+// LeaseRoleFor is the role a lease of role tells its token_command (TokenCommandRole), the one
+// place that name is chosen. Whose definition the role's name takes is plan.SourceOf's, as for its
+// App (AppRoleFor): a name of Legion's own is told as it is, whatever type anything gives that
+// name; a role the issue's plan defines (planned) is told by its type, which decides its
+// permission set: implementer for the type implementation, architect for each other of Legion's
+// five (plan.BuiltinTypes). Any other type names no permission set, so its lease gets no token
+// (ErrUnknownRoleType). A role nobody defines is ErrRoleNotDefined.
+func LeaseRoleFor(role claim.Role, planned Planned) (string, error) {
+	var roleType plan.Type
+	switch plan.SourceOf(string(role), planned.Defines) {
+	case plan.SourceLegion:
+		return string(role), nil
+	case plan.SourcePlan:
+		roleType = planned.Type
+	default:
+		return "", fmt.Errorf("the role %s is none of Legion's, and %w", role, ErrRoleNotDefined)
+	}
+	switch {
+	case roleType == plan.TypeImplementation:
+		return string(claim.RoleImplementer), nil
+	case slices.Contains(legionTypes, roleType):
+		return string(claim.RoleArchitect), nil
+	}
+	return "", fmt.Errorf("the role %s has the type %q, and %w: a token_command is told no role for it, and its lease gets no token", role, roleType, ErrUnknownRoleType)
+}
+
+// RoleApps is what a reader of a claim's App holds: the one read of a role of an issue's plan in
+// force. The daemon builds the one value (internal/daemon's roleApps), whose Plan is the daemon's
+// one reader of a role of a plan.
+type RoleApps struct {
+	// Plan is what the plan in force of issue says of role; nil reads no plan, so a role of a plan
+	// acts as no App.
+	Plan func(ctx context.Context, issue string, role claim.Role) (Planned, error)
+}
+
+// Of is the App of role for a claim of issue: AppRoleFor, with the plan of issue read once for
+// every role that is none of Legion's (plan.IsLegionName). A role of a plan is its issue's alone,
+// since two issues can define one name with two types, so a reader names the claim's issue. A
+// claim of no issue ("") reads no plan. A read that fails is Plan's error as it is: the daemon's
+// reader names the role and the issue already (internal/daemon's planRoleOnPool).
+func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRole, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return "", err
+	}
+	return AppRoleFor(role, planned)
+}
+
+// lease is role's App for a claim of issue (Of) and the role its leases tell that App's
+// token_command (LeaseRoleFor), from one read of the plan. named says whether the App's leases
+// tell their role (leaseRoleNamer); where it says not, as for an App the daemon holds a key for, no
+// role is chosen and none is answered, so the App alone decides that role's bundle.
+func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return "", "", err
+	}
+	app, err := AppRoleFor(role, planned)
+	if err != nil || named == nil || !named(app) {
+		return app, "", err
+	}
+	leaseRole, err := LeaseRoleFor(role, planned)
+	if err != nil {
+		return "", "", err
+	}
+	return app, leaseRole, nil
+}
+
+// planned is what the plan in force of issue says of role, read for a role that is none of
+// Legion's on a claim of an issue (Of), and nothing otherwise.
+func (a RoleApps) planned(ctx context.Context, issue string, role claim.Role) (Planned, error) {
+	if a.Plan == nil || issue == "" || plan.IsLegionName(string(role)) {
+		return Planned{}, nil
+	}
+	return a.Plan(ctx, issue, role)
+}

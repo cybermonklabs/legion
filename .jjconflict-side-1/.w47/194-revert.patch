@@ -1,0 +1,88 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 5576d776b6..fffacdf26e 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -114,7 +114,6 @@ import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+ import { EarlierReplies } from "../threads/EarlierReplies";
+ import { quoteInto } from "../threads/quote-reply";
+ import { QuotableText } from "../threads/SelectedWordsBar";
+-import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
+ import { threadLayout, unreadWrites } from "../threads/thread-layout";
+ import { useThreadOrder } from "../threads/thread-order";
+ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+@@ -234,13 +233,9 @@ const EARLIER_REPLIES_PER_FRAME = 16;
+ 
+ function ThreadEarlierReplies({
+   folded,
+-  onOpen,
+   turnView,
+ }: {
+   folded: readonly ThreadTurn[];
+-  /** Called as the fold opens, before its first group mounts: the thread's staged replies are
+-   *  drawn first, so the fold opens over the whole thread (`useStagedReplies`). */
+-  onOpen: () => void;
+   turnView: (turn: ThreadTurn) => ReactNode;
+ }): ReactNode {
+   const [drawn, setDrawn] = useState<number | null>(null);
+@@ -258,10 +253,7 @@ function ThreadEarlierReplies({
+   return (
+     <EarlierReplies
+       count={total}
+-      onToggle={() => {
+-        if (drawn === null) onOpen();
+-        setDrawn((current) => (current === null ? 0 : null));
+-      }}
++      onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
+       open={drawn !== null}
+       replies={(id) => (
+         <ReadTogether interactive waiting={false}>
+@@ -286,7 +278,6 @@ function ThreadEarlierReplies({
+ function ThreadTurns({
+   composer,
+   composerWaits = false,
+-  dataAt,
+   markNewest,
+   openAtFirstUnread,
+   replies,
+@@ -365,19 +356,6 @@ function ThreadTurns({
+   // Every message is drawn and an unread one is never folded away, so it is on the page once the
+   // staging has drawn it.
+   const newestId = (replies.at(-1) ?? root)?.id;
+-  const later = useRef<HTMLDivElement>(null);
+-  // The first draw holds the first unread message wherever the layout effect above reads it: the
+-  // turn a thread standing alone scrolls to, and the turn it tells the document owner under Oldest
+-  // first, standing alone or under its block.
+-  const { drawn, finish } = useStagedReplies(
+-    shown,
+-    openAt !== undefined || (placement !== undefined && openedOldestFirst)
+-      ? firstUnreadId
+-      : undefined,
+-    threadId,
+-    dataAt,
+-    later
+-  );
+   const turnView = (turn: ThreadTurn): ReactNode => (
+     <div
+       data-inbox-reply={turn.id}
+@@ -400,7 +378,6 @@ function ThreadTurns({
+     <ThreadEarlierReplies
+       folded={folded}
+       key={`earlier-replies:${threadId}`}
+-      onOpen={finish}
+       turnView={turnView}
+     />
+   );
+@@ -412,12 +389,7 @@ function ThreadTurns({
+     >
+       {root === undefined ? null : turnView(root)}
+       {composerFirst ? composer : fold}
+-      {shown.length === 0 ? null : (
+-        <>
+-          <div className="space-y-2">{drawn.map(turnView)}</div>
+-          <LaterReplies count={shown.length - drawn.length} place={later} />
+-        </>
+-      )}
++      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
+       {composerFirst ? fold : composer}
+     </div>
+   );

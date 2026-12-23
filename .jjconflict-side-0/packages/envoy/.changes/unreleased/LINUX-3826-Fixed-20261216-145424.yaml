@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/comments/{id}` answers the selected comment's own thread, read by the comment's id:
+  a thread's root with every reply to it, or a legacy reply with its own subtree, each with its
+  mentions, delivery attempts and the blocks its replies answer.
+time: 2026-12-16T14:54:24Z
+custom:
+    Issue: LINUX-3826

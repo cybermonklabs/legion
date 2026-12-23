@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Inbox-open timing permits the focused comment and issue-message GET routes and
+  a decision block's readiness read, alongside the existing owner-list reads.
+  Dispatch's OpenAPI documents add
+  `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`, whose `admission` is
+  `writable`, `read_only`, or `refused` with `code` and `otherwise`, and the `root`
+  query of `GET /api/v1/agents/{session_id}/messages`. The reading-surface list
+  names the Inbox's room-free text of a retired document.
+time: 2026-12-13T08:48:10Z
+custom:
+  Issue: LINUX-3826

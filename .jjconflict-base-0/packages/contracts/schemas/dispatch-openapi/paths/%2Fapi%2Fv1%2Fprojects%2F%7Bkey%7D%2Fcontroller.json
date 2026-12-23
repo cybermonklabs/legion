@@ -1,0 +1,137 @@
+{
+  "get": {
+    "description": "Read the current Legion controller record for this project. Status_session identifies the registered controller for status writes. Session identifies the controller for P0 writes. Either can be null when no session holds that authority. Written_at is the time session last changed, or null if it has never changed. Revision is the highest accepted daemon revision, or null before the first publication. A manual clear does not change it. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
+    "operationId": "getApiV1ProjectsByKeyController",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectControllerRecord"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  },
+  "put": {
+    "description": "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. Only this project's daemon, with its own broker credential naming the project and holding legion-status, may publish either non-null binding. The daemon must send a nonnegative integer revision. Revision 0 is valid only with both bindings null. A missing or invalid daemon revision, or an invalid binding, is 400 INVALID_PROJECT. Session is required. A person may clear both bindings with session: null and an omitted or null status_session. Dispatch ignores a revision a person sends. Any other caller that may write the project but is not authorized to publish or clear its controller receives 403 ROLE_HOLDER_FORBIDDEN. The response gives both current bindings, the last time session changed (written_at), and the highest accepted daemon revision. A lower revision or different bindings at the same revision return 200 with the current record and change nothing. At the same revision, only the same daemon intent can restore the bindings after a manual clear. A change to session also appends a quiet project.controller_changed event.",
+    "operationId": "putApiV1ProjectsByKeyController",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ProjectControllerInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectControllerRecord"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-write-scope": "project"
+  }
+}

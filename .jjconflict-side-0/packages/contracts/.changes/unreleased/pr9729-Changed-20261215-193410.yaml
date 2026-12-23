@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The descriptions of `dispatch_answer` and `dispatch_delivery_rank`, which `dispatch answer --help`
+  and `dispatch delivery-rank --help` print, no longer mention AskGate, which is removed.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

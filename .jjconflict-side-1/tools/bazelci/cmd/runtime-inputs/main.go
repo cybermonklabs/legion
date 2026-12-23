@@ -1,0 +1,227 @@
+// Command runtime-inputs prints, as NAME=value lines for GITHUB_ENV, GITHUB_OUTPUT or a shell's
+// export, the inputs a CI job's results depend on outside the repository.
+//
+//	runtime-inputs runner
+//	runtime-inputs services [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]
+//	runtime-inputs browser
+//
+// runner prints LEGION_RUNNER_TOOLS, the identity of this runner's tools, then the service
+// identities of a job with no services. services prints LEGION_SERVICE_IMAGES and
+// LEGION_SERVICE_SETTINGS: --services-json is the job's service containers by name (toJSON of the
+// job's services), each read with docker inspect; --images-json and --settings-json are the
+// inputs of services the job starts itself, by name. Empty JSON is {}. With --bazelrc, services
+// prints nothing and writes the two identities to PATH, an absolute path, as the lines
+// `test:ci --test_env=NAME=value` of a file that `bazel --bazelrc=PATH test --config=ci` reads.
+//
+// browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
+// service "dispatch-browser" that a Dispatch browser shard starts itself
+// (runtimeinputs.BrowserService). It runs from the checkout's root and
+// reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
+// image and options, and PATH, for the leg's tools. The PostgreSQL server is
+// runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
+//
+// Exit codes: 0 done, 1 a failure, 2 a usage error. Only the lines go to standard output;
+// a failure prints none of them and leaves the --bazelrc file as it was.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
+	"github.com/sjawhar/legion/tools/bazelci/runtimeinputs"
+)
+
+const usage = "usage: runtime-inputs {runner,services,browser} [--services-json JSON] [--images-json JSON] [--settings-json JSON] [--bazelrc PATH]"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("runtime-inputs", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, usage)
+		flags.PrintDefaults()
+	}
+	servicesJSON := flags.String("services-json", "{}", "the job's service containers by name, as JSON")
+	imagesJSON := flags.String("images-json", "{}", "the images of the services the job starts itself, by name, as JSON")
+	settingsJSON := flags.String("settings-json", "{}", "the settings of the services the job starts itself, by name, as JSON")
+	bazelrc := flags.String("bazelrc", "", "services only: write the identities to this absolute path as test:ci --test_env lines instead of printing them")
+	var kinds []string
+	for {
+		if err := flags.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		kinds = append(kinds, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
+	writeFile := false
+	flags.Visit(func(f *flag.Flag) { writeFile = writeFile || f.Name == "bazelrc" })
+	if writeFile && (len(kinds) != 1 || kinds[0] != "services") {
+		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc writes the service identities, so it goes with services\n%s\n", usage)
+		return 2
+	}
+	if len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services" && kinds[0] != "browser") {
+		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser; got %q\n%s\n", kinds, usage)
+		return 2
+	}
+	if kinds[0] == "browser" {
+		jsonOption := ""
+		flags.Visit(func(f *flag.Flag) {
+			if strings.HasSuffix(f.Name, "-json") {
+				jsonOption = f.Name
+			}
+		})
+		if jsonOption != "" {
+			fmt.Fprintf(stderr, "runtime-inputs: --%s names services for services; browser reads its one service's inputs itself\n%s\n", jsonOption, usage)
+			return 2
+		}
+	}
+	if writeFile && !filepath.IsAbs(*bazelrc) {
+		fmt.Fprintf(stderr, "runtime-inputs: --bazelrc %q: want an absolute path\n%s\n", *bazelrc, usage)
+		return 2
+	}
+	var assignments []string
+	var err error
+	if kinds[0] == "browser" {
+		assignments, err = browser()
+	} else {
+		assignments, err = identities(kinds[0], *servicesJSON, *imagesJSON, *settingsJSON)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "runtime-inputs: %v\n", err)
+		return 1
+	}
+	if writeFile {
+		err = writeBazelrc(*bazelrc, assignments)
+	} else {
+		_, err = io.WriteString(stdout, strings.Join(assignments, "\n")+"\n")
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "runtime-inputs: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+var browserService = runtimeinputs.BrowserService
+
+func browser() ([]string, error) {
+	required := func(name string) (string, error) {
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			return "", fmt.Errorf("browser: %s is not set", name)
+		}
+		return value, nil
+	}
+	image, err := required("BROWSER_IMAGE")
+	if err != nil {
+		return nil, err
+	}
+	options, err := required("BROWSER_CONTAINER_OPTIONS")
+	if err != nil {
+		return nil, err
+	}
+	images, settings, err := browserService(runtimeinputs.Browser{
+		Root:             ".",
+		Path:             os.Getenv("PATH"),
+		Image:            image,
+		ContainerOptions: options,
+		PostgreSQLBin:    runtimeinputs.PostgreSQLServerBinaries,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return serviceIdentities(nil, images, settings)
+}
+
+func writeBazelrc(path string, assignments []string) error {
+	var text strings.Builder
+	for _, assignment := range assignments {
+		text.WriteString("test:ci --test_env=" + assignment + "\n")
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return fmt.Errorf("--bazelrc: %w", err)
+	}
+	_, err = file.WriteString(text.String())
+	if err == nil {
+		err = file.Chmod(0o644)
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		os.Remove(file.Name())
+		return fmt.Errorf("--bazelrc: %w", err)
+	}
+	return nil
+}
+
+func identities(kind, servicesJSON, imagesJSON, settingsJSON string) ([]string, error) {
+	var assignments []string
+	var services, extraImages, extraSettings map[string]any
+	if kind == "runner" {
+		host, err := runtimeinputs.CurrentHost()
+		if err != nil {
+			return nil, err
+		}
+		value, err := runtimeinputs.Runner(host)
+		if err != nil {
+			return nil, err
+		}
+		tools, err := inputidentity.Identity(value)
+		if err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, "LEGION_RUNNER_TOOLS="+tools)
+	} else {
+		var err error
+		if services, err = runtimeinputs.ParseObject(servicesJSON); err != nil {
+			return nil, fmt.Errorf("--services-json: %w", err)
+		}
+		if extraImages, err = runtimeinputs.ParseObject(imagesJSON); err != nil {
+			return nil, fmt.Errorf("--images-json: %w", err)
+		}
+		if extraSettings, err = runtimeinputs.ParseObject(settingsJSON); err != nil {
+			return nil, fmt.Errorf("--settings-json: %w", err)
+		}
+	}
+	identities, err := serviceIdentities(services, extraImages, extraSettings)
+	if err != nil {
+		return nil, err
+	}
+	return append(assignments, identities...), nil
+}
+
+func serviceIdentities(services, extraImages, extraSettings map[string]any) ([]string, error) {
+	images, settings, err := runtimeinputs.Services(services, runtimeinputs.DockerInspect, extraImages, extraSettings)
+	if err != nil {
+		return nil, err
+	}
+	imagesID, err := inputidentity.Identity(images)
+	if err != nil {
+		return nil, err
+	}
+	settingsID, err := inputidentity.Identity(settings)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"LEGION_SERVICE_IMAGES=" + imagesID, "LEGION_SERVICE_SETTINGS=" + settingsID}, nil
+}

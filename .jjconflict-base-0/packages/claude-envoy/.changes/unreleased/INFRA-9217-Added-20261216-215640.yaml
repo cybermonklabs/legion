@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Each relay frame the session refuses now tells the relay client why, and the client sends that
+  class to the listener just before the frame's `nak` and in the summary of each refusal episode:
+  `switch` when the session moved to another id (a `/clear`) or its relay closed, `shutdown` once
+  its stop began, and `other` when the refusal of a returned command did not reach Dispatch. A
+  frame a closed relay answers only after Dispatch has its reply keeps the class of that close,
+  whatever began since. A failed write is `busy`, as the client counts every throw.
+time: 2026-12-16T21:56:40Z
+custom:
+  Issue: INFRA-9217

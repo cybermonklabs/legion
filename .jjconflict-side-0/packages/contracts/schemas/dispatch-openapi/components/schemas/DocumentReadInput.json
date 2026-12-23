@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "type": "object"
+}

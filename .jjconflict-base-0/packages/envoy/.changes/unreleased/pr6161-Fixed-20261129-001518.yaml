@@ -1,0 +1,5 @@
+kind: Fixed
+body: dev-stack.sh reports the listener started, or restarted, only once its /readyz answers 200, so a send right after `listener restarted` no longer meets /v1's 503 `service starting`.
+time: 2026-11-29T00:15:18.53798538Z
+custom:
+    Issue: pr6161

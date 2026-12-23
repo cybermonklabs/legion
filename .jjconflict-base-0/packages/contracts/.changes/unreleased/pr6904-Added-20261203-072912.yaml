@@ -1,0 +1,5 @@
+kind: Added
+body: The live agent stream defines a turn frame and a request that can stop only the named turn.
+time: 2026-12-03T07:29:12Z
+custom:
+    Issue: pr6904

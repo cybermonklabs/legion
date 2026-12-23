@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listenerwire",
+    srcs = [
+        "envelope_generated.go",
+        "expects_reply.go",
+        "legion_project_token_generated.go",
+        "listenerwire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerwire",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/httpoutage"],
+)
+
+go_test(
+    name = "listenerwire_test",
+    size = "small",
+    srcs = [
+        "expects_reply_test.go",
+        "fixtures_test.go",
+        "health_test.go",
+        "legion_handoff_test.go",
+        "outage_test.go",
+    ],
+    data = ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
+    embed = [":listenerwire"],
+)
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "envelope_generated.go",
+        "legion_project_token_generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

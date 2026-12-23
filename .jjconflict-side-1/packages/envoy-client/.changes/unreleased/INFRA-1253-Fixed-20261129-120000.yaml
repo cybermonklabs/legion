@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `dispatch results` now escapes every control character (C0, DEL and C1), format character (such as
+  a zero-width space, U+FEFF or a tag character), Unicode line or paragraph separator (U+2028,
+  U+2029) and lone surrogate in every line it prints and in the issue key it names, `\n` as `\n`,
+  others as `\uXXXX` and such a character past the basic plane, a tag character, as `\u{X…}`, so
+  stored text in a check's words, reading, retraction reason or basis cannot start a line of its
+  own, emit terminal escape sequences or hold a control, format or separator character a reader
+  cannot see.
+time: 2026-11-29T12:00:00Z
+custom:
+    Issue: INFRA-1253

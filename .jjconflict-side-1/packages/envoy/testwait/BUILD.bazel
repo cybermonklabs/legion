@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testwait",
+    srcs = [
+        "doc.go",
+        "reading.go",
+        "run.go",
+        "stacks.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testwait",
+    visibility = ["//visibility:public"],
+)
+
+# Run's unit tests, and the check that every TestMain of the repository's Go modules runs its tests
+# through it (run_callers_test.go): it reads each module's Go files, which are its data, by syntax
+# alone, with no build.
+go_test(
+    name = "testwait_test",
+    srcs = [
+        "run_callers_test.go",
+        "run_test.go",
+    ],
+    data = [
+        "//packages/daemon:gofmt_files",  # keep
+        "//packages/envoy:gofmt_files",  # keep
+        "//packages/envoy/infra/scripts:gofmt_files",  # keep
+        "//tools:gofmt_files",  # keep
+    ],
+    embed = [":testwait"],
+)

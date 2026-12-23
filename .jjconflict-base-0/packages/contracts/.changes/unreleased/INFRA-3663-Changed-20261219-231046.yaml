@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  GitHub CI copy keys of the form `github-ci.<delivery>` identify their delivery, so sessions
+  receive both a normalized event and its CI copy while dropping a redelivery of either.
+time: 2026-12-19T23:10:46Z
+custom:
+  Issue: INFRA-3663

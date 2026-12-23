@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `DispatchReadingSurface` has no `spec-requirement-words` member, and `DISPATCH_READING_SURFACES`
+  has no row for it. The Spec tab draws each requirement once, on its own block of the document,
+  so no list under the spec draws a requirement's words a second time.
+time: 2026-12-04T06:27:53Z
+custom:
+    Issue: INFRA-7676

@@ -1,0 +1,69 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-modules_lib",
+    srcs = [
+        "baseline.go",
+        "check.go",
+        "depguard.go",
+        "lint.go",
+        "lintfile.go",
+        "main.go",
+        "model.go",
+        "patterns.go",
+        "policy.go",
+        "prove.go",
+        "prove_golangci.go",
+        "prove_plan.go",
+        "prove_rows.go",
+        "prove_tree.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/programfile",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_binary(
+    name = "dispatch-modules",
+    embed = [":dispatch-modules_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-modules_test",
+    size = "small",
+    srcs = [
+        "baseline_test.go",
+        "check_test.go",
+        "fixture_test.go",
+        "lint_test.go",
+        "moves_test.go",
+        "patterns_test.go",
+        "policy_test.go",
+        "prove_golangci_test.go",
+        "prove_test.go",
+        "write_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":dispatch-modules_lib"],
+    tools = ["go"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testexec",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "baseline.txt",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)

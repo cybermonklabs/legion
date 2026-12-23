@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The `legion-architect` skill's `references/wake-routing.md` keeps a row only for a wake that the
+  architect's role prompt does not tell it how to answer, and it has a new `awaiting-children` row.
+  For a wake with no row, the architect does what its role prompt says. The skill lines that name
+  `dispatch results` now say that it shows the results recorded against the issue's checks. The
+  `legion-controller` skill tells the controller what to do on the `workspace-kept` and
+  `workspace-taken` notices. The `legion-worker` skill says that only work you pushed, or a volume
+  that the deployment keeps, is sure to get to the next pod, and its image probe lists `xz`,
+  `bzip2`, `pigz` and `zstd`.
+time: 2026-12-02T06:43:16Z
+custom:
+    Issue: pr6718

@@ -1,0 +1,68 @@
+load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:services.bzl", "NATS_JETSTREAM_POOL")
+
+sh_binary(
+    name = "nats_server",
+    srcs = ["nats_server.sh"],
+)
+
+itest_service(
+    name = "server",
+    args = [
+        "-p",
+        "$${@@//bazel/nats:server.client}",
+        "-m",
+        "$${@@//bazel/nats:server.monitor}",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    env = {"NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4)"},
+    exe = ":nats_server",
+    health_check_timeout = "60s",
+    http_health_check_address = "http://127.0.0.1:$${@@//bazel/nats:server.monitor}/healthz",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
+[
+    itest_service(
+        name = name,
+        args = [
+            "-p",
+            "$${@@//bazel/nats:%s.client}" % name,
+            "-m",
+            "$${@@//bazel/nats:%s.monitor}" % name,
+        ],
+        data = ["//bazel/tools:nats_server_2_15_4"],
+        env = {
+            "NATS_JETSTREAM": "1",
+            "NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+        },
+        exe = ":nats_server",
+        health_check_timeout = "60s",
+        http_health_check_address = "http://127.0.0.1:$${@@//bazel/nats:%s.monitor}/healthz" % name,
+        hygienic = False,
+        named_ports = [
+            "client",
+            "monitor",
+        ],
+        so_reuseport_aware = False,
+        visibility = ["//visibility:public"],
+    )
+    for name in ["server_jetstream"] + NATS_JETSTREAM_POOL
+]
+
+itest_service_group(
+    name = "server_jetstream_pool",
+    hygienic = False,
+    services = [":" + name for name in NATS_JETSTREAM_POOL],
+    visibility = ["//visibility:public"],
+)
+
+all_files()

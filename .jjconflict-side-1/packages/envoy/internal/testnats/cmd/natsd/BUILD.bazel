@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "natsd_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsd",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_binary(
+    name = "natsd",
+    embed = [":natsd_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+go_binary(
+    name = "natsd_test_plain",
+    basename = "natsd",
+    embed = [":natsd_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
+)
+
+go_test(
+    name = "natsd_test",
+    srcs = ["main_test.go"],
+    data = [":natsd_test_plain"],  # keep
+    embed = [":natsd_lib"],
+    # Its tests start the natsd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "natsd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :natsd_test_plain)",
+        }],
+    })},  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)

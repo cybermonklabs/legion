@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "gosplit_test",
+    srcs = [
+        "carry_test.go",
+        "gosplit_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embedsrcs = [
+        "common.go",
+        "join.go",
+        "split.go",
+        "testdata/blocks.go",
+        "testdata/blocks.table",
+        "testdata/model.go",
+        "testdata/table",
+    ],
+    tools = ["go"],  # keep
+    deps = [
+        "//packages/envoy/testwait",
+        "//tools/moves/internal/carry",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
+    ],
+)

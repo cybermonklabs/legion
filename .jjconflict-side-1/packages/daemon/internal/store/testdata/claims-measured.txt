@@ -1,0 +1,17 @@
+# The pairs TestClaimsStatementsAtTenTimesProduction measures, tab-separated: kind; the
+# statement now, by its key in claims-statements.txt; the merge base's statement of the same
+# answer, by its key in claims-statements-at-main.txt; and the production identifiers. The run
+# measures the statement of claims whose order the statement now's key names among those its call
+# sends: readIdleView sends its issue's claims read second, after the read of the issue's record.
+# A problem pair records a read from the production measurements. A changed pair records a
+# statement whose texts this change wrote. A moved pair records a read moved into or out of
+# storetext.LiveRead's planner setting. Only statements whose texts this change wrote have a bound
+# against the merge base (changedStatement); every other pair records both forms without that bound.
+problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
+problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
+problem	internal/record Postgres.ProjectClaims 1	internal/record Postgres.ProjectClaims 1	pg_stat_statements -4304069063966398636
+problem	internal/store readIdleView 2	internal/store readIdleView 2	pg_stat_statements 2006726308036502224, 8360108939776936437, 7392393869661768958, 6678610108224746173
+problem	internal/record Postgres.RoleHolders 1	internal/record Postgres.RoleHolders 1	pg_stat_statements 4177907504417738789
+problem	internal/record Postgres.HolderClaims 1	internal/record Postgres.HolderClaims 1	pg_stat_statements -7370851940219361051
+problem	internal/record Postgres.StepAgentClaims 1	internal/record Postgres.StepAgentClaims 1	pg_stat_statements -6829529945453213513, Query Insights 14472854203231443478
+moved	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1	Query Insights 9999958406425664616

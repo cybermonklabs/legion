@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Define no longer saves or answers a definition whose words or meaning is empty or holds only
+  white space as a success. Dispatch saves that reply as the model failure `malformed`, with no
+  definitions, and makes no second model call for it.
+time: 2026-12-13T10:00:00Z
+custom:
+  Issue: define-blank-definition

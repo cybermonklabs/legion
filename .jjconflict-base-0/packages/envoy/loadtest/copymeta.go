@@ -1,0 +1,49 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func readCopyMeta(path string) (json.RawMessage, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("-copy-meta: %w", err)
+	}
+	b = bytes.TrimSpace(b)
+	if !json.Valid(b) || b[0] != '{' {
+		return nil, fmt.Errorf("-copy-meta %s is not a JSON object", path)
+	}
+	return json.RawMessage(b), nil
+}
+
+type stepCopy struct {
+	Phase     string `json:"phase"`
+	ReadsOnly bool   `json:"reads_only"`
+	Postgres  struct {
+		CPU string `json:"cpu"`
+	} `json:"postgres"`
+}
+
+const phaseSoak = "soak"
+
+func readStepCopy(m *metaFile) (c stepCopy, ok bool) {
+	if m == nil || len(m.Copy) == 0 {
+		return c, false
+	}
+	if json.Unmarshal(m.Copy, &c) != nil {
+		return stepCopy{}, false
+	}
+	return c, true
+}
+
+func (c stepCopy) pgCPUs() (float64, bool) {
+	if c.Postgres.CPU == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(c.Postgres.CPU, 64)
+	return n, err == nil && finite(n)
+}

@@ -1,0 +1,78 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The tables test that reads the checkout's module whole (-dispatch-root): it walks packages/envoy
+# through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's name, build
+# constraint and imports. tables_repository_test runs it, the one target that holds every file of
+# the module.
+# keep
+REPOSITORY = ["TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule"]
+
+go_library(
+    name = "tables",
+    srcs = [
+        "claims.go",
+        "coverage.go",
+        "lintmarkers.go",
+        "modules.go",
+        "order.go",
+        "packages.go",
+        "places.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
+)
+
+go_test(
+    name = "tables_test",
+    srcs = [
+        "inventory_test.go",
+        "order_test.go",
+        "tables_test.go",
+    ],
+    # Every test but REPOSITORY, which tables_repository_test runs.
+    args = [
+        "-test.skip",
+        anchored(REPOSITORY),
+    ],  # keep
+    # Its tests read the module notes of the checkout (testcheckout) and run the declared go's
+    # `go tool dist list`, in the tree of the files declared here (source_tree), so they run in the
+    # sandbox and Bazel can reuse their result.
+    data = [
+        "//:dispatch_architecture",  # keep
+        "//:go_work",  # keep
+    ],
+    embed = [":tables"],
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# REPOSITORY, with every file of the module (packages/envoy:tree), the module notes and the
+# workspace and module files (//:go_work), in the tree of the files declared here (source_tree): the
+# one tables target a change to any file of packages/envoy reruns.
+# keep
+go_test_part(
+    name = "tables_repository_test",
+    of = "tables_test",
+    args = [
+        "-test.run",
+        anchored(REPOSITORY),
+    ],
+    data = [
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)

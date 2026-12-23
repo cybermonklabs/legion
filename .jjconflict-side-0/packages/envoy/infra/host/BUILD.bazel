@@ -1,0 +1,96 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags pulumilive
+
+go_library(
+    name = "host",
+    srcs = [
+        "listener.go",
+        "watchdog.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/host",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/providers",
+        "//packages/envoy/internal/bus",
+        "@com_github_pulumi_pulumi_command_sdk//go/command/remote",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+go_test(
+    name = "host_test",
+    srcs = [
+        "construct_test.go",
+        "export_test.go",
+        "health_verdict_test.go",
+        "listener_test.go",
+        "live_test.go",
+    ],
+    # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
+    # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
+    # host_pulumilive_test's.
+    data = glob(["testdata/**"]),
+    deadline = 1800,  # keep
+    embed = [":host"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testgo",
+        "@com_github_pulumi_pulumi_command_sdk//go/command",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
+# (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
+# machine. Not race: the race build is host_test's. Its live tests run the provider plugin Bazel
+# built, Docker and Pulumi; TestLiveGoConsumersCanUseTheSDK runs the host go over the SDK the
+# plugin generates, with the runner's module and build caches. resources and cpu: what its host
+# go holds, which Bazel would otherwise count as one test's 100 MB and one CPU: 3,526 MB resident
+# at once in run 50592398535's test-x86_64 (15) (its leg's `ci-leg: machine` line, 06:52:12Z),
+# with margin; cpu:2 counts it as two of the leg's four CPUs.
+# keep
+go_test_part(
+    name = "host_pulumilive_test",
+    of = "host_test",
+    args = ["-test.v"],
+    data = [
+        "//:go_work",
+        # The plugin the live tests run, which pulumitest.Plugin finds by its runfile path.
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
+        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which its target builds
+        # (heldport_image): a change to an input of the image reaches these tests too.
+        "//packages/envoy/infra/host/heldportwrapper:heldport_image",
+    ] + glob(["testdata/**"]),
+    deadline = 900,
+    env_inherit = [
+        "ENVOY_INFRA_DOCKER_PLUGIN",
+        "ENVOY_SMOKE_HELD_PORT_IMAGE",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    gotags = ["pulumilive"],
+    tags = [
+        "cpu:2",
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:3900",
+        "x86_64",
+    ],
+)

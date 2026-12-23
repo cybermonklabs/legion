@@ -1,0 +1,21 @@
+# The options setup-bazel adds to ~/.bazelrc in a job that builds or tests, once the job has the
+# unprivileged user namespaces linux-sandbox needs.
+# They are plain option lines, not a --config of the checkout's .bazelrc: a Bazel command over an
+# older tree, whose .bazelrc defines no such config, takes them too, and --config=ci pins no
+# sandbox, so a developer runs it on a machine without linux-sandbox. setup-bazel puts a digest of
+# the option lines in LEGION_TEST_SANDBOX, which is in every test's key, so a change to one of them
+# changes every test's key.
+#
+# Every sandboxed action runs under linux-sandbox, which gives an action tagged block-network,
+# every target with services among them, a network namespace of its own. With the strategy named,
+# Bazel refuses to start where linux-sandbox is not registered rather than fall back to
+# processwrapper-sandbox, where block-network blocks nothing.
+build --spawn_strategy=worker,linux-sandbox,local
+# A read-only mount stops no connect(), so the host's sockets that reach past the network namespace
+# are blocked inside the sandbox, whether or not the runner has them yet: Docker's, the system
+# bus's, systemd-resolved's and Postgres's directory. They are blocked by path, not under a tmpfs
+# over /run, since /etc/resolv.conf links into /run.
+build --sandbox_block_path=/run/docker.sock
+build --sandbox_block_path=/run/dbus/system_bus_socket
+build --sandbox_block_path=/run/systemd/resolve/io.systemd.Resolve
+build --sandbox_block_path=/run/postgresql

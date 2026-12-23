@@ -1,0 +1,182 @@
+"""Guard credential refusals with neutral saved answers and an in-memory Dispatch."""
+
+import io
+import os
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import HTTPServer
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from dispatch_read import DispatchRefused
+from measure_test import FakeClock
+from quality_judge_test import PROMPT
+from quality_outcome_test import baseline_row
+from quality_run import MODES, write_saved_run
+from quality_run_test import SearchHandler, write_rows
+from quality_score_test import answer
+from quality_set import REFERENCE_SET_ISSUE
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, sourced
+from score_set import main
+
+CHANGE = "ACME-100"
+DRY_ISSUE = "ACME-101"
+
+
+class DispatchFixture:
+    base = "https://example.invalid"
+
+    def __init__(self, rows):
+        self.reads = []
+        self.set_rows(rows)
+
+    def set_rows(self, rows):
+        self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+                       f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
+                       f"/api/v1/issues/{DRY_ISSUE}": {"key": DRY_ISSUE},
+                       f"/api/v1/issues/{ISSUE}": {"key": ISSUE},
+                       f"/api/v1/issues/{ISSUE}/artifacts": [
+                           {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
+                           for n in (1, 2, 3)]}
+        later = {2: lambda row: dict(row, context=context()), 3: sourced}
+        for version in (1, 2, 3):
+            self.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v{version}-jsonl-gz/versions/1"] = data(
+                *(later[version](row) if version > 1 else row for row in rows),
+                meta=header(version, frozen=version != 3))
+
+    def get(self, path):
+        self.reads.append(path)
+        if path in self.routes:
+            return self.routes[path]
+        raise DispatchRefused(404, "NOT_FOUND")
+
+    def get_bytes(self, path):
+        return self.get(path)
+
+
+
+class EarlyRefusalTest(unittest.TestCase):
+    def test_bad_inputs_refuse_before_search_item_reads_or_writes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+
+        qid = "A001"
+        rows = [agent(qid, pool={ITEM: 3})]
+        set_file = root / "set.gz"
+        set_file.write_bytes(data(*rows))
+        baseline = root / "baseline.gz"
+        write_rows(baseline, *(baseline_row(qid, mode, ITEM) for mode in MODES))
+        missing = root / "missing"
+        bearer = root / "bearer"
+        bearer.write_text("fixture-token\n", encoding="utf-8")
+        empty = root / "empty-bearer"
+        empty.write_text(" \n", encoding="utf-8")
+        multiline = root / "multiline-bearer"
+        multiline.write_text("fixture-token\nsecond-line\n", encoding="utf-8")
+        out = root / "run-output.gz"
+        cache = root / "cache"
+        item = "doc:parcel-extra"
+        saved_line = answer(qid, ITEM, item)
+
+        def saved(name, mode="full"):
+            path = root / f"{name}.gz"
+            write_saved_run(path, {"mode": mode, "set_version": 2}, (saved_line,))
+            return path
+
+        full, keywords = saved("full"), saved("keywords", mode="keywords_only")
+        set_index = f"/api/v1/issues/{ISSUE}/artifacts"
+        prompt_path = "/api/v1/artifacts/parcel-rubric/text"
+        item_path = "/api/v1/artifacts/parcel-extra"
+        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer),
+               "ANTHROPIC_BASE_URL": url, "PARCEL_TEST_KEY": "fixture-key",
+               "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
+                   "--gateway-key-env": "PARCEL_TEST_KEY"}
+        gate = scoring | {"--issue": CHANGE, "--commit": "deadbeef", "--aim": "short",
+                          "--main-full": full, "--main-keywords": keywords,
+                          "--change-full": full, "--change-keywords": keywords}
+        defaults = {
+            "score": scoring | {"--run": f"trial={full}"},
+            "outcome": scoring | {"--later-full": full, "--later-keywords": keywords, "--baseline": baseline},
+            "production": scoring | {"--baseline": baseline},
+            "gate": gate,
+            "gate dry run": gate | {"--dry-run": True, "--record-issue": DRY_ISSUE},
+            "run": {"--set": set_file, "--url": url, "--bearer-file": bearer, "--mode": "full",
+                    "--pace": "0", "--label": "trial", "--out": out},
+        }
+
+        cases = []
+
+        def case(command, bad_input, message, options=None, *, variables=None, status=1):
+            cases.append((command, bad_input, message, options or {}, variables or {}, status))
+
+        for command in ("score", "outcome", "production", "gate", "gate dry run"):
+            case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
+            case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
+        case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": ""})
+        for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+            case("production", f"{name} bearer file", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": str(path)})
+        case("run", "missing bearer option", "--bearer-file", {"--bearer-file": None}, status=2)
+        for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+            case("run", f"{name} bearer file", "bearer file", {"--bearer-file": path})
+
+        for index, (command, bad_input, message, options, variables, status) in enumerate(cases):
+            with self.subTest(command=command, bad_input=bad_input):
+                client = DispatchFixture(rows)
+                client.routes[item_path] = {"project": "ACME", "name": "Parcel label",
+                                            "created_at": "2026-11-01T00:00:00Z"}
+                client.routes[item_path + "/text"] = {"markdown": "A parcel label"}
+                item_issue = f"/api/v1/issues/{ITEM.split(':', 1)[1]}"
+                client.routes[item_issue] = {"status": "todo", "title": "Parcel label",
+                                             "created_at": "2026-11-01T00:00:00Z"}
+                client.routes[set_index].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+                client.routes[prompt_path] = {"markdown": PROMPT}
+
+                argv = [command.split()[0]]
+                case_cache = cache / str(index)
+                case_out = out.with_name(f"run-output-{index}.gz")
+                flags = defaults[command] | options
+                if flags.get("--cache") == cache:
+                    flags["--cache"] = case_cache
+                if flags.get("--out") == out:
+                    flags["--out"] = case_out
+                for flag, value in flags.items():
+                    if value is not None:
+                        argv.append(flag)
+                        if value is not True:
+                            argv.append(str(value))
+                stdout, stderr = io.StringIO(), io.StringIO()
+                server.requests = []
+                server.answers = [(200, {"results": []})] * 2
+                upload = Mock()
+                with (redirect_stdout(stdout), redirect_stderr(stderr),
+                      patch.dict(os.environ, env | variables),
+                      patch("quality_dispatch.ReadOnlyDispatch", return_value=client),
+                      patch("score_set.ReadOnlyDispatch", return_value=client),
+                      patch("score_set.write_artifact", upload), patch("quality_gate.write_artifact", upload),
+                      patch("quality_judge.write_artifact", upload),
+                      patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)) as judge_call,
+                      patch("quality_run.time", FakeClock()), patch("score_set.time", FakeClock())):
+                    try:
+                        result = main(argv)
+                    except SystemExit as error:
+                        result = error.code
+                owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}"
+                self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
+                                  judge_call.call_count, stdout.getvalue(), case_out.exists()),
+                                 (status, True, [], 0, 0, "", False), stderr.getvalue())
+                item_reads = [path for path in client.reads
+                              if path.startswith(item_path) or path in (item_issue, owner_root)]
+                self.assertEqual(item_reads, [])
+                self.assertFalse(case_cache.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

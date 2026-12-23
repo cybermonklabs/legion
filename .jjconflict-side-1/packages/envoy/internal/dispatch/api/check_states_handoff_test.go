@@ -1,0 +1,377 @@
+// check_states_handoff_test.go holds what a handoff does beside the check states settler
+// (check_states.go): a test handoff waits for no check state, as legion-envoy-v37.0.0's waits for
+// none; and no handoff stores or answers check_states_serial (recordHandoff), though the settler
+// appends check.state_changed. The rig is check_states_test.go's. Each
+// test's one bound is the test binary's deadline (testwait), but for the test of the drain after
+// the backfill migration, whose bound is the time the client of the release before this one waits
+// on a silent write (v37WriteSilence).
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// newSettledHandoffRig is a check states rig whose issue holds pull request #70 open at H1,
+// settled: the state of each check of verification stored there, and no mark left.
+func newSettledHandoffRig(t *testing.T, verification string) *checkStatesRig {
+	t.Helper()
+	rig := newCheckStatesRig(t, verification)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	return rig
+}
+
+// wantCreated fails the test unless response is a 201, and answers its members.
+func wantCreated(t *testing.T, what string, response *httptest.ResponseRecorder) map[string]json.RawMessage {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("%s: status=%d body=%s, want 201", what, response.Code, response.Body.String())
+	}
+	return decodeBody[map[string]json.RawMessage](t, response)
+}
+
+// handoffIDOf is the id member of a handoff's answer.
+func handoffIDOf(t *testing.T, members map[string]json.RawMessage) string {
+	t.Helper()
+	var id string
+	if err := json.Unmarshal(members["id"], &id); err != nil || id == "" {
+		t.Fatalf("read the id of the handoff %v: %v", members, err)
+	}
+	return id
+}
+
+// wantNoSerial fails the test where members, a handoff as where answers it, holds
+// check_states_serial: a read leaves the member out for a null serial, which every handoff this
+// release writes stores (recordHandoff).
+func wantNoSerial(t *testing.T, where string, members map[string]json.RawMessage) {
+	t.Helper()
+	if raw, held := members["check_states_serial"]; held {
+		t.Fatalf("%s answers check_states_serial %s, want none: this release stores no serial: %v", where, raw, members)
+	}
+}
+
+// wantNoStoredSerial fails the test unless the handoff id stores check_states_serial unset (null),
+// as legion-envoy-v37.0.0 leaves it, and never 0.
+func wantNoStoredSerial(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	var stored *int64
+	if err := database.Pool.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the stored serial of the handoff %s: %v", id, err)
+	}
+	if stored != nil {
+		t.Fatalf("the handoff %s stores check_states_serial %d, want it unset (null)", id, *stored)
+	}
+}
+
+// handoffMembers is the one handoff path answers a person, member by member.
+func handoffMembers(t *testing.T, handler http.Handler, path string) map[string]json.RawMessage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+	}
+	return decodeBody[map[string]json.RawMessage](t, response)
+}
+
+// listedHandoffs is each handoff the list path answers a person, by id, member by member: a
+// /api/v1 list is an array, and a /api/v2 one a page whose items hold them.
+func listedHandoffs(t *testing.T, handler http.Handler, path string) map[string]map[string]json.RawMessage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+	}
+	var items []map[string]json.RawMessage
+	if strings.HasPrefix(path, "/api/v2/") {
+		items = decodeBody[struct {
+			Items []map[string]json.RawMessage `json:"items"`
+		}](t, response).Items
+	} else {
+		items = decodeBody[[]map[string]json.RawMessage](t, response)
+	}
+	byID := map[string]map[string]json.RawMessage{}
+	for _, item := range items {
+		byID[handoffIDOf(t, item)] = item
+	}
+	return byID
+}
+
+// listedHandoff is the handoff id as the list read at path lists it (listedHandoffs), and fails the
+// test where the list leaves it out, so no assertion on its members reads a handoff not there.
+func listedHandoff(t *testing.T, listed map[string]map[string]json.RawMessage, path, id string) map[string]json.RawMessage {
+	t.Helper()
+	item, found := listed[id]
+	if !found {
+		t.Fatalf("GET %s lists %d handoffs and not %s", path, len(listed), id)
+	}
+	return item
+}
+
+// handoffsOf is how many handoffs of phase issue holds, and how many handoff.recorded events of
+// that phase its log holds.
+func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (records, events int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from handoffs where issue_key = $1 and phase = $2),
+		       (select count(*) from events where issue_key = $1 and type = 'handoff.recorded' and payload->>'phase' = $2)`,
+		issue, phase).Scan(&records, &events); err != nil {
+		t.Fatalf("count the %s handoffs of %s: %v", phase, issue, err)
+	}
+	return records, events
+}
+
+// TestATestHandoffStoresNoCheckStatesSerial: a test handoff waits for no check state (recordHandoff),
+// so it leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
+// leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
+// read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
+// through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
+// /api/v2/issues/ACME-1/handoffs are each recorded, store null, and answer no check_states_serial
+// on their write; every read leaves a null serial out (TestAHandoffWithNoSerialAnswersNone). It
+// fails where a test handoff stores the issue's serial, 0 included.
+func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
+	t.Parallel()
+	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	if changes := eventsOfCheck(settleOwed(t, rig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
+		t.Fatalf("the settle of the tester's pass published %v, want k1 yes at H1", eventLines(changes))
+	}
+	for route, answer := range map[string]map[string]json.RawMessage{
+		"POST /api/v1/issues/{key}/handoffs/test": wantCreated(t, "the v1 test handoff", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H1"}`)),
+		"POST /api/v2/issues/{key}/handoffs": wantCreated(t, "the v2 test handoff", sessionRequest(t, rig.handler, http.MethodPost,
+			"/api/v2/issues/"+rig.issue+"/handoffs", map[string]any{"phase": "test", "actor": sessionActor(), "body": `{"tested":"H1"}`})),
+	} {
+		wantNoStoredSerial(t, rig.database, handoffIDOf(t, answer))
+		wantNoSerial(t, route, answer)
+	}
+}
+
+// TestAHandoffWithNoSerialAnswersNone: a test handoff as the release before this one writes it,
+// with no serial, and a plan handoff written while a mark of the issue is due and no settler runs
+// answer no check_states_serial on any read of either version: by id, the phase's latest, and the
+// issue's list, /api/v2's with and without bodies. The plan handoff answers 201 and leaves the mark
+// due. A build whose test handoff waits for its issue's check states and stores their serial
+// answers the same for both handoffs, so the test proves no change of this release, and the
+// change's red-at-base list leaves it out: it guards that every read leaves out the null serial
+// every handoff this release writes stores.
+func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
+	t.Parallel()
+	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
+	var older string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into handoffs (issue_key, phase, version, body, author)
+		values ($1, 'test', 1, '{"tested":"H1"}', '{"kind":"session","id":"session-0123456789abcdef"}'::jsonb)
+		returning id::text`, rig.issue).Scan(&older); err != nil {
+		t.Fatalf("write a test handoff as the release before writes it: %v", err)
+	}
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	due := markIDs(marksHeld(t, rig.database, rig.issue))
+	if len(due) == 0 {
+		t.Fatal("the tester's pass left no mark of the issue")
+	}
+
+	planned := wantCreated(t, "a plan handoff while a mark is due", postHandoff(t, rig.handler, rig.issue, "plan", `{"plan":"one"}`))
+	wantNoSerial(t, "the plan handoff", planned)
+	if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, due) {
+		t.Fatalf("the marks of %s are %v after the plan handoff, want the due marks %v still held", rig.issue, left, due)
+	}
+	ids := []string{older, handoffIDOf(t, planned)}
+	for _, id := range ids {
+		for _, path := range []string{"/api/v1/handoffs/" + id, "/api/v2/handoffs/" + id} {
+			wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
+		}
+	}
+	for _, phase := range []string{"test", "plan"} {
+		path := "/api/v1/issues/" + rig.issue + "/handoffs/" + phase + "/latest"
+		wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
+	}
+	for _, path := range []string{
+		"/api/v1/issues/" + rig.issue + "/handoffs",
+		"/api/v2/issues/" + rig.issue + "/handoffs",
+		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
+	} {
+		listed := listedHandoffs(t, rig.handler, path)
+		for _, id := range ids {
+			wantNoSerial(t, "GET "+path+" of "+id, listedHandoff(t, listed, path, id))
+		}
+	}
+}
+
+// v37WriteSilence is how long the client of legion-envoy-v37.0.0, the release production runs
+// before this one, waits on a write that has answered nothing before it gives that attempt up and
+// sends the write again under its key: DISPATCH_WRITE_RETRY.silenceMs in
+// packages/envoy-client/src/dispatch-http.ts at that tag. A test handoff answered within it
+// answers that client's first attempt, as that release's server, which has no wait, does.
+const v37WriteSilence = 20 * time.Second
+
+// drainRig is a check states rig as production stands once the backfill migration
+// (20261206090025) has run over issues that each hold one open pull request and no Verification
+// document, before any of them has settled: each issue holds one mark, made in the migration's own
+// order, and order is the issues in the order of their marks, the order a settler that takes the
+// oldest mark first settles them in.
+type drainRig struct {
+	*checkStatesRig
+	order []string
+}
+
+// newDrainRig is a drain rig of issues issues: the rig's own ACME-1 and issues-1 more, ACME-2 on,
+// written straight into the database, each with its own pull request open at a head of its own.
+func newDrainRig(t *testing.T, issues int) *drainRig {
+	t.Helper()
+	rig := newCheckStatesRig(t, "")
+	if rig.issue != "ACME-1" {
+		t.Fatalf("the rig's issue is %s, want ACME-1, so the issues written after it take ACME-2 on", rig.issue)
+	}
+	rig.exec(t, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'Backfilled issue ' || n, '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 6, '0')
+		from generate_series(2, $1::int) n`, issues)
+	for n := 1; n <= issues; n++ {
+		writeHead(t, rig.database, ciJobRepository, 1000+n, fmt.Sprintf("%040x", 0xabc000+n), "open", fmt.Sprintf("ACME-%d", n))
+	}
+	backfill, err := store.MigrationText(20261206090025)
+	if err != nil {
+		t.Fatalf("read the backfill migration: %v", err)
+	}
+	rig.exec(t, `delete from check_states_owed`)
+	rig.exec(t, backfill)
+	rows, err := rig.database.Pool.Query(context.Background(), `select issue_key from check_states_owed order by id`)
+	if err != nil {
+		t.Fatalf("read the backfill's marks: %v", err)
+	}
+	order, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the backfill's marks: %v", err)
+	}
+	if len(order) != issues || len(slices.Compact(slices.Sorted(slices.Values(order)))) != issues {
+		t.Fatalf("the backfill made %d marks over %d issues, want one mark of each of %d issues", len(order), len(slices.Compact(slices.Sorted(slices.Values(order)))), issues)
+	}
+	return &drainRig{checkStatesRig: rig, order: order}
+}
+
+// timedHandoff is the answer of a test handoff of issue, and how long after its start it came.
+type timedHandoff struct {
+	issue    string
+	response *httptest.ResponseRecorder
+	took     time.Duration
+}
+
+// startTimedHandoff posts the session's test handoff of issue through handler on a goroutine of
+// its own, and answers the channel its answer comes on.
+func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan timedHandoff {
+	answered := make(chan timedHandoff, 1)
+	go func() {
+		began := time.Now()
+		response := postHandoff(t, handler, issue, "test", `{"tested":"the backfill"}`)
+		answered <- timedHandoff{issue: issue, response: response, took: time.Since(began)}
+	}()
+	return answered
+}
+
+// startSettlingProcess starts one process of the deployment as production runs one, on the rig's
+// database, and answers the handler its handoffs go through: a server, and beside it the server's
+// own settler loop on production's schedule (checkStatesProduction), run as
+// Background.RunCheckStates runs it (server.runCheckStates), on a lease connection of its own and
+// with no wake but the ones its passes give it.
+func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http.Handler {
+	t.Helper()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database, ciRecords: rig.ci.reader})
+	served.checkStatesSchedule = checkStatesProduction
+	leases, err := rig.callers.For(caller)
+	if err != nil {
+		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
+	}
+	runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { served.runCheckStates(ctx, leases, wake) }, nil)
+	return handler
+}
+
+// refuseSettlesOf makes every settle of issue fail at its commit: a trigger on check_states_owed
+// raises on the delete of each mark of issue, which a settle runs in the transaction that stores
+// the states it computed (checkStatesSettler.publish), so that transaction rolls back and the
+// issue keeps its marks. A settle of any other issue runs as before.
+func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
+	t.Helper()
+	if strings.ContainsAny(issue, `'\`) {
+		t.Fatalf("the issue key %q cannot stand in the trigger's literal", issue)
+	}
+	rig.exec(t, `
+		create function refuse_a_settle() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the settle of % is refused', old.issue_key;
+		end $$`)
+	rig.exec(t, `
+		create trigger refuse_the_settle before delete on check_states_owed for each row
+		when (old.issue_key = '`+issue+`') execute function refuse_a_settle()`)
+}
+
+// TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle: a test handoff
+// waits for no check state. Right after the backfill migration has marked 900 issues, about as
+// many as hold an open pull request in production, a process's settler on production's schedule
+// drains them, and every settle of the issue last in that queue fails (refuseSettlesOf). That
+// process serves the issue's test handoff: it answers 201 within v37WriteSilence, while the drain
+// still owes marks of other issues, records one test handoff and its handoff.recorded, stores no
+// check_states_serial and answers none, and the issue still owes its mark. The control is the same
+// handoff of the same issue holding no mark, which answers so whether or not a test handoff waits
+// for its issue's marks. It fails where a test handoff waits for the marks of its issue that are
+// due to settle: the settles fail, the wait runs out and the handoff answers 503
+// CHECK_STATES_UNSETTLED and records nothing, an answer the keyed layer keeps under the request's
+// Idempotency-Key, so the client of legion-envoy-v37.0.0, which asks again under that key after a
+// 5xx, never records the handoff.
+func TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle(t *testing.T) {
+	t.Parallel()
+	const issues = 900
+	for _, row := range []struct {
+		name string
+		owed bool
+	}{
+		{"its issue owes a mark no settle can settle", true},
+		{"the control: its issue owes no mark", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDrainRig(t, issues)
+			issue := rig.order[issues-1]
+			marks := 1
+			if !row.owed {
+				rig.exec(t, `delete from check_states_owed where issue_key = $1`, issue)
+				marks = 0
+			}
+			refuseSettlesOf(t, rig.checkStatesRig, issue)
+			handler := startSettlingProcess(t, rig.checkStatesRig, "the handoff's process")
+
+			answer := testwait.Receive(t, "the test handoff of "+issue+" to answer", startTimedHandoff(t, handler, issue))
+			handoff := wantCreated(t, fmt.Sprintf("the test handoff of %s, answered %s after it began", issue, answer.took), answer.response)
+			if answer.took >= v37WriteSilence {
+				t.Fatalf("the test handoff of %s answered 201 %s after it began, want within %s, before the v37 client sends it again", issue, answer.took, v37WriteSilence)
+			}
+			t.Logf("the test handoff of %s answered 201 %s after it began", issue, answer.took)
+			if left := dueCheckStateMarks(t, rig.database) - marks; left == 0 {
+				t.Fatal("the drain owed no mark of another issue once the handoff answered, so the handoff shows nothing of a backlog")
+			} else {
+				t.Logf("%d marks of other issues were still due once the handoff answered", left)
+			}
+
+			id := handoffIDOf(t, handoff)
+			wantNoSerial(t, "the test handoff of "+issue, handoff)
+			wantNoStoredSerial(t, rig.database, id)
+			if records, events := handoffsOf(t, rig.database, issue, "test"); records != 1 || events != 1 {
+				t.Fatalf("%s holds %d test handoffs and %d handoff.recorded events, want exactly one of each", issue, records, events)
+			}
+			if held := marksOf(t, rig.database, issue); held != marks {
+				t.Fatalf("%s holds %d marks once its test handoff answered, want %d", issue, held, marks)
+			}
+		})
+	}
+}

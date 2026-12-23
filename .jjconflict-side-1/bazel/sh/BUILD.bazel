@@ -1,0 +1,19 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    [
+        "checkout.sh",
+        "deadline.sh",
+        "harness.sh",
+        "python-unittest.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "test_path",
+    srcs = ["test-path.sh"],
+)
+
+all_files()
