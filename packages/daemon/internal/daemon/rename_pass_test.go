@@ -1121,3 +1121,39 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 		t.Errorf("LEGION-3's stored names after the next boot = %v, want each on %s", names, renameTo)
 	}
 }
+
+func TestFlowRenameRunsWhenOnlyRepositoryHistoryNamesTheOldRepo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, seed, read string
+	}{
+		{"legacy-window", `insert into flow_boots (project, first_boot_at) values ('LEGION', now());
+			insert into flow_legacy_repos (project, repo) values ('LEGION', 'sjawhar/legion')`,
+			`select repo from flow_legacy_repos where project='LEGION'`},
+		{"merge-observation", `insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+			values ('LEGION', 'sjawhar/legion', 91, 'LEGION-999', now())`,
+			`select repo from flow_merge_observations where project='LEGION'`},
+		{"delivery", `insert into flow_runs (project, issue, began_at, began_by, ended_at, ended_by,
+			delivered_at, delivery_repo, delivery_pr_repo, delivery_pr_number)
+			values ('LEGION', 'LEGION-999', now(), 'admission', now(), 'done', now(), 'sjawhar/legion', 'sjawhar/legion', 91)`,
+			`select delivery_repo from flow_runs where project='LEGION' and delivery_pr_repo='cybermonklabs/legion'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			if _, err := pool.Exec(ctx, tc.seed); err != nil {
+				t.Fatal(err)
+			}
+			github := newTransferredGitHub(t)
+			var logged syncBuffer
+			w := renameRuntime(t, pool, github.apps, github.url, &logged)
+			w.defaultBranches = newDefaultBranches(github.apps, w.repositories, github.url, defaultBranchTTL, time.Now)
+			w.renameAtBoot(ctx, fake.NewRuntime())
+			var got string
+			if err := pool.QueryRow(ctx, tc.read).Scan(&got); err != nil || got != renameTo {
+				t.Fatalf("rename with only %s: got %q (%v), want %q\n%s", tc.name, got, err, renameTo, logged.String())
+			}
+		})
+	}
+}

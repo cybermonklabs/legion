@@ -36,3 +36,36 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 		t.Fatalf("restarted member's in-flight run: got %d (%v), want a new identity distinct from %d", restarted, err, old)
 	}
 }
+
+func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, lines := readmittedAdmission(t, 1)
+	runningTree(t, pool, false)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1, now())`, testProject); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into flow_unseeded (project, issue) values ($1, $2)`, testProject, rmImplementing); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	var unseeded bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from flow_unseeded where project=$1 and issue=$2)`,
+		testProject, rmImplementing).Scan(&unseeded); err != nil || unseeded {
+		t.Fatalf("pre-record member still unseeded after park: got %t (%v), want false", unseeded, err)
+	}
+	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	registerApprovedSpec(t, pool, admission, "root-gate")
+	if holdsSlot(t, pool, rmRoot) {
+		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
+	}
+	assertMembersBack(t, pool, admission, lines)
+	var restarted int64
+	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
+		testProject, rmImplementing).Scan(&restarted); err != nil {
+		t.Fatalf("restarted pre-record member: got no in-flight identity (%v), want a new run", err)
+	}
+}
