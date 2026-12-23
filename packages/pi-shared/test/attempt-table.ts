@@ -3675,6 +3675,10 @@ const effects: Record<OrderEvent, string> = {
     "Open attempt 2, an Aside to the same session, and deliver its frame. Its accept answers 200 where no attempt of the message holds the acceptance, making the retry the session's turn, and 409 ACCEPT_ALREADY_ACCEPTED where attempt 1 holds it, making its frame a card; attempt 1's accept or recovery after the retry is refused for good (409 ACCEPT_SUPERSEDED or ACCEPT_ALREADY_ACCEPTED), a live frame of it becoming a card. Attempt 1's saved outcome does not change.",
   "agent-reply":
     "Post the agent's reply, which names attempt 1, which Dispatch holds withdrawn: Dispatch stores it on attempt 2; a withdrawal or a reply stored first stays.",
+  "restart-within-bound":
+    "Start a new process from saved state before the bound of any Send the dead one handed over has passed: a Send its host holds with no answer to its write is handed over again by a frame, beside the mod only by one under the event id of the frame that handed it over, and a Stop before a frame decides it leaves it unknown.",
+  clock:
+    "Pass the bound of every Send handed over: no frame hands a Send whose write may have run unseen over again, and it gets the cannot-tell reply.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
@@ -4421,6 +4425,7 @@ const RETRY_OUTCOMES: Readonly<Record<AttemptVariantKey, readonly RetryOutcomes[
     [["stop-error", true], ["stop-error", false], [[0, 2]]],
     [["withdrawn", false], ["answered", true], [[0, 1]]],
     [["withdrawn", false], ["none", true], [[0, 0]]],
+    [["withdrawn", false], ["stop-error", true], [[0, 1]]],
     [["withdrawn", false], ["withdrawn", false], [[0, 0]]],
     [["withdrawn", false], ["withdrawn", true], [[0, 0]]],
     [["withdrawn", true], ["answered", false], [[1, 1]]],
