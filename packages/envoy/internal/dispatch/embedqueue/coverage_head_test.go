@@ -280,6 +280,50 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	}
 }
 
+// A recount stalled where both of its transactions are open, the guard and the measurement, as a
+// stopped process leaves them: the server ends both at their idle bounds (countsTransaction,
+// upkeepMeasureIdleTimeout), so neither keeps its locks or its count in another process's load
+// signal, and the next recount repairs the counts.
+func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	mustExec(t, db.Pool, kepttriggers.DropSQL)
+	seedIssue(t, db, "STALL", "STALL-1", "A current issue")
+	withCoverageWrite(t, db, func(tx pgx.Tx) { saveHeadIssueVector(t, tx, "STALL-1", configuredIdentity) })
+	stop := headCoverageWorker(t, db, nil)()
+	waitForHeadCoverage(t, db)
+	stop()
+	withTableTriggersOff(t, db, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'STALL-1'`)
+	})
+	open := func() int {
+		var n int
+		if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid()
+			and backend_type = 'client backend' and xact_start is not null`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	stalled := false
+	deps := CountsDeps{Store: db, recountBound: 5 * time.Second, measuring: func() {
+		stalled = true
+		if n := open(); n != 2 {
+			t.Fatalf("the stalled recount holds %d open transactions, want its guard and its measurement", n)
+		}
+		testwait.Eventually(t, "the server to end the stalled recount's guard and measurement", func() bool { return open() == 0 })
+	}}
+	if _, err := deps.recountUpkeep(t.Context()); err == nil || !stalled {
+		t.Fatalf("the stalled recount returned %v (stalled: %t), want an error", err, stalled)
+	}
+	deps.measuring, deps.recountBound = nil, 0
+	active, err := deps.recountUpkeep(t.Context())
+	if err != nil || !active {
+		t.Fatalf("the next recount returned active=%t, %v", active, err)
+	}
+	requireHeadAnswer(t, db, "after the stalled recount and the next", true)
+}
+
 func TestTheAgeFillMatchesTheWindows(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {

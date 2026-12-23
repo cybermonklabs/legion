@@ -293,7 +293,7 @@ type coverageScalePoint struct {
 // TestTheServerFillsTheCoverageCountsAtScale) and drops it.
 //
 // The fill and each recount run under scaleMeasurementBound rather than their own bounds, through
-// the two fields of CountsDeps that only this test sets (fillBound, recountBound), so the
+// two fields of CountsDeps (fillBound, recountBound), so the
 // time read is their whole length, and on a pool whose statements a tracer times (statementTimer),
 // so each group statement's time is read too. In each state the size at which the whole recount
 // reaches coverageRecountTimeout is taken from the two smallest scales' points, fitted both

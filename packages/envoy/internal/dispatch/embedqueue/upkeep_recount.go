@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -93,10 +94,18 @@ const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-count
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
-// The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
+// The transaction may sit idle between its statements for that statement bound plus
+// coverageRollbackTimeout. No running caller leaves it idle that long: ctx ends at deadline, and
+// after it the caller sends only the rollback, which waits coverageRollbackTimeout at most. That
+// holds for the upkeep recount's guard too, which sits idle while its measurement runs, because
+// the measurement runs under the same deadline. So the server ends only a transaction whose process
+// stopped serving it (stopped, hung or cut off), and with it the counts lock, the guard's input
+// locks and its count in every other process's load signal (textversions.ReadLoadSignal).
+//
+// The bounds and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
 // protocol, which takes a statement list, and Postgres bounds each statement of a list by the
 // statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names the two together.
+// failed Exec names them together.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -107,9 +116,11 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
+	left := deadline.Sub(c.Now())
+	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+coverageRollbackTimeout)
+	failed := "bound the statements and the idle time"
 	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+		setup, failed = setup+"; "+countsLock, "bound the statements and the idle time and take the counts lock"
 	}
 	if _, err := tx.Exec(ctx, setup); err != nil {
 		return fmt.Errorf("%s: %w", failed, err)
@@ -119,6 +130,23 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	}
 	return tx.Commit(ctx)
 }
+
+// idleTimeoutSetting is the `set local` that lets a transaction sit idle between its statements
+// for d at most (idle_in_transaction_session_timeout), in whole milliseconds and never under one,
+// as StatementTimeoutSetting writes its bound: 0 would turn the bound off. The server ends the
+// session of a transaction idle longer.
+func idleTimeoutSetting(d time.Duration) string {
+	return "set local idle_in_transaction_session_timeout = " + strconv.FormatInt(store.StatementTimeout(d).Milliseconds(), 10)
+}
+
+// upkeepMeasureIdleTimeout is how long the upkeep recount's measurement may sit idle between its
+// statements, the bound the fill's batch sets (textversions batchBoundsQuery). Its statements
+// follow one another with only the client's reading of each answer between them, so a running
+// measurement never sits idle near it. Once a stopped process's measurement ends, that process
+// counts once in every other process's load signal, through its guard, below the pause bound the
+// keyword fill waits under (textversions.DefaultPauseBackends); the guard ends at its own, longer
+// bound (countsTransaction).
+const upkeepMeasureIdleTimeout = 10 * time.Second
 
 // coverageRefreshBatch bounds how many issues one transaction of the refresh refreshes
 // (refreshIssueStates, refreshIssues), and how many one transaction of the upkeep recount repairs
@@ -158,10 +186,11 @@ type CountsDeps struct {
 	// default logger and runs beside the package's other tests.
 	Logger *slog.Logger
 	// fillBound and recountBound, when above 0, bound the fill and the recount in place of
-	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale alone sets them,
-	// to a bound past any run it times, so what it reads is each one's whole length; a field
-	// rather than a package variable, so no test beside it runs under that bound. 0 in
-	// production.
+	// coverageFillTimeout and coverageRecountTimeout. TestCoverageStatementScale sets both to a
+	// bound past any run it times, so what it reads is each one's whole length, and
+	// TestAStalledUpkeepRecountIsEndedByTheServer sets recountBound to seconds, so the server's idle
+	// bound on the guard (countsTransaction) passes within the test. A field rather than a package
+	// variable, so no test beside them runs under those bounds. 0 in production.
 	fillBound, recountBound time.Duration
 	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
 	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed fill or
@@ -174,6 +203,10 @@ type CountsDeps struct {
 	// then waits for that timer armed on the clock: a fold's bound can stand at the same moment
 	// (coverageFoldTimeout is coverageFoldInterval). Nil in production.
 	waiting func(until time.Time)
+	// measuring, when set, is called in the upkeep recount's measurement once its transaction and
+	// the guard's hold their inputs, before it reads them (measureUpkeepRecount), on the recount's
+	// goroutine. A test of this package stalls a recount there. Nil in production.
+	measuring func()
 }
 
 // clock is the time the counts loop and its bounds run on: Clock, or clock.Real() when it is nil.
@@ -365,13 +398,16 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))+"; "+idleTimeoutSetting(upkeepMeasureIdleTimeout)); err != nil {
 		return measured, err
 	}
 	// Do not wait behind an ACCESS EXCLUSIVE waiter on a lock already held by the
 	// guard connection. Leave the guard and let the truncate proceed instead.
 	if _, err := tx.Exec(ctx, upkeepRecountInputs+` nowait`); err != nil {
 		return measured, err
+	}
+	if d.measuring != nil {
+		d.measuring()
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil || !gate.On {
