@@ -522,13 +522,13 @@ theorem postFenceNudgeBeforeGuard (merge : OpaqueMerge.State) :
       rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
   let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
   have fence := Step.drain (rules := {}) due rfl
-    (.fence _ _ 0 issue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide))
-    (by intro _ h; cases h)
+    (.fence _ _ 0 issue .a2 .a1 rfl (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
   let fenced := stepTarget fence
   obtain ⟨active, activeStep, _⟩ := quietNudge (s := due) ⟨key, 0, 1⟩
-    rfl rfl rfl rfl (by decide) rfl rfl fun _ => ⟨trivial, trivial⟩
+    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ => ⟨trivial, trivial⟩
   obtain ⟨later, laterStep, wrote⟩ := quietNudge (s := fenced) ⟨key, 0, 1⟩
-    rfl rfl rfl rfl (by decide) rfl rfl fun _ => ⟨trivial, trivial⟩
+    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ => ⟨trivial, trivial⟩
   exact ⟨due, fenced, active, later, .next (reachablePrefix merge 10 (by decide)) tick,
     fence, activeStep, laterStep, rfl, wrote⟩
 
