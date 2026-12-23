@@ -83,6 +83,8 @@ const (
 	// NATSConsumerDrill is the one identity that runs the notification consumer drill
 	// (natsgrant.ConsumerDrill). Its entry takes no machine id and requires *.
 	NATSConsumerDrill NATSServiceKind = natsgrant.KindConsumerDrill
+	// NATSOwner admits the one Kubernetes watch that reads the theorem-session wake durable.
+	NATSOwner NATSServiceKind = natsgrant.KindOwner
 	// NATSCaptureRead allows a Kubernetes workload to read stored notifications and the state
 	// of the notification stream and ClickHouse's consumer (natsgrant.CaptureRead).
 	NATSCaptureRead NATSServiceKind = natsgrant.KindCaptureRead
@@ -90,12 +92,12 @@ const (
 
 // RequiresKubernetes reports whether the service takes only a Kubernetes identity.
 func (kind NATSServiceKind) RequiresKubernetes() bool {
-	return kind == NATSProofFrontier || kind == NATSCaptureRead
+	return kind == NATSProofFrontier || kind == NATSCaptureRead || kind == NATSOwner
 }
 
 // onlyOne reports whether a deployment may list at most one entry of kind.
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill || kind == NATSOwner
 }
 
 // NATSService is one BROKER_NATS_SERVICES entry, as ParseNATSServices reads it at load. It is the
@@ -190,7 +192,7 @@ const (
 // the entry: an entry of none of these forms or of an unknown kind, one ending in "=" with no
 // issuer name after it among them; a dispatch, listener, webhook-listener or edge-listener entry
 // with no machine id, and a daemon, measure, jsread, proof-frontier, stepdown, ossv-find,
-// ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe
+// ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, owner, operator or probe
 // entry with one; an empty machine id or one holding a wildcard, a space or a control character
 // (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
@@ -204,12 +206,12 @@ const (
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
 // held to projects; a topology entry with -, since its grant creates and updates streams, which no
 // project scope can hold; a consumer-age or consumer-drill entry with -, since its grant reads the
-// notification stream, which serves every project; a capture-read entry without * or with a
-// non-Kubernetes account; an operator or probe entry with -, since the writer hold and the buckets
-// command reach no project's messages and no project scope can hold a stream create; a
+// notification stream, which serves every project; a capture-read or owner entry without * or with
+// a non-Kubernetes account; an operator or probe entry with -, since the writer hold and the
+// buckets command reach no project's messages and no project scope can hold a stream create; a
 // proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,
-// probe, proof-frontier or consumer-drill entry, since a deployment has one identity of each; an
-// edge listener's entry with * or -; an edge-listener or proof-frontier entry whose projects are no list of at
+// probe, proof-frontier, consumer-drill or owner entry, since a deployment has one identity of each;
+// an edge listener's entry with * or -; an edge-listener or proof-frontier entry whose projects are no list of at
 // most oauthwire.MaxProjects project keys named once each; an account ParseAccount refuses (a
 // namespace's default account, a Google default or service-agent account); the issuer names the
 // account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
@@ -246,7 +248,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, owner, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -271,7 +273,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead, NATSOperator, NATSProbe, NATSIntakeReceiver:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead, NATSOwner, NATSOperator, NATSProbe, NATSIntakeReceiver:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -309,6 +311,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s job to its exchange projects, which its grant cannot be held to: it reads the notification stream, which serves every project, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSCaptureRead:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes capture reads to exchange projects; the notification stream serves all projects, so write *", NATSServicesVariable, text)
+		case NATSOwner:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the owner to exchange projects; its wake lane serves all projects, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

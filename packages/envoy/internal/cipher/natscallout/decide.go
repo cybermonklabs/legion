@@ -285,6 +285,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSOwner:
+		return natsgrant.Owner()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSProbe:

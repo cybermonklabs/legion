@@ -345,6 +345,11 @@ issuer as an account no entry lists. Every entry is read once, at the start: an 
 refuses the start for its form,
 before any other check reads its kind or its account.
 
+An `owner/-/*=system:serviceaccount:<namespace>:<watch>=<issuer>` entry admits one Kubernetes watch to the theorem-session wake durable.
+The watch uses `_INBOX_envoy.owner.theorem-session` for replies and pulls and acknowledges wakes through `ownerwake-theorem-session`.
+It cannot pause, reset or delete that consumer.
+Leave the entry unset until the hub protects that durable from other identities and routes the mark and end subjects.
+
 Five settings turn the model judge on, which decides one narrow class of the requests that would
 otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
 and the id of the model it asks, the audience of the Google identity token the broker presents to

@@ -1010,6 +1010,25 @@
   },
 
   {
+    "kind": "owner",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ownerwake-theorem-session.notifications.envoy.ownerwake.theorem-session",
+    "crosses": true
+  },
+  {
+    "kind": "owner",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ownerwake-theorem-session",
+    "crosses": true
+  },
+  {
+    "kind": "owner",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.ownerwake-theorem-session.1.1.1.1.0",
+    "crosses": true
+  },
+
+  {
     "kind": "capture-read",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",

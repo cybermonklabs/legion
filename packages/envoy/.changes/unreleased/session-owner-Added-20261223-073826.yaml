@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The NATS broker recognizes the theorem-session watch as a wake owner. The watch can create its own pull consumer, take and acknowledge wakes, and send marks and ends. It cannot pause, reset or delete the consumer.
+time: 2026-12-23T07:38:26Z
+custom:
+  Issue: INFRA-9380

@@ -28,6 +28,7 @@
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
+  { "step": "first-hold", "kind": "owner", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "session", "user": "", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "static", "user": "", "account": "CLIENTS" },
@@ -95,6 +96,7 @@
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
+  { "step": "containment", "kind": "owner", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
   { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
   { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" }

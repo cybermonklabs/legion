@@ -75,6 +75,30 @@ func TestParseNATSServicesReadsTheIssuersAnEntryNames(t *testing.T) {
 	require.Equal(t, []NATSService{{Kind: NATSDaemon, Account: inCluster(daemonAccount), Issuers: []string{""}, AllProjects: true, Text: daemon}}, services)
 }
 
+func TestParseNATSServicesAcceptsOnlyOneKubernetesOwner(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:example-watch"
+	const valid = "owner/-/*=" + account + "=second"
+	issuers := issuersOf(t, twoIssuers)
+	services, err := ParseNATSServices(valid, issuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{
+		Kind: "owner", Account: inCluster(account), Issuers: []string{"second"}, AllProjects: true, Text: valid,
+	}}, services)
+
+	for _, invalid := range []string{
+		"owner/another/*=" + account + "=second",
+		"owner/-/-=" + account + "=second",
+		"owner/-/*=google:" + measureAccount,
+		valid + " owner/-/*=system:serviceaccount:example-ns:another-watch=first",
+	} {
+		t.Run(invalid, func(t *testing.T) {
+			_, err := ParseNATSServices(invalid, issuers)
+			require.Error(t, err)
+		})
+	}
+}
+
 // An edge listener's entry names the issuers its account's token is taken from as every other
 // entry does, after its account: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>=<issuer
 // name>[,<issuer name>…]. One that names both issuers takes both, in its order, and one that names
@@ -310,7 +334,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, owner, operator or probe")
 }
 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
