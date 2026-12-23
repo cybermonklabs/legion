@@ -57,7 +57,7 @@ private def fencedWait (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := answeredWait merge
   let f := NativeDrain.reflect s.fleet 0 root .a2 1
   { s with fleet := f, native := { s.native with
-    drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+    drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
     dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
 
 private def wokenWait (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -635,7 +635,7 @@ private def fencePendingWake (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := clearAnswered (pendingOnAnswer merge)
   let f := NativeDrain.reflect s.fleet 0 returnedIssue .a2 3
   { s with fleet := f, native := { s.native with
-    drain := s.native.drain.setControl 0 {phase := .draining .a2 .a1, epoch := 3}
+    drain := (s.native.drain.freezeWorkers s.fleet 0 3).setControl 0 {phase := .draining .a2 .a1, epoch := 3}
     dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
 
 private theorem fencePendingWakeStep (merge : OpaqueMerge.State) :
@@ -896,7 +896,7 @@ private def liveFenced (merge : OpaqueMerge.State) (deferred : Bool := false) : 
   let s := liveBeforeFence merge deferred
   let f := NativeDrain.reflect s.fleet 0 root .a2 1
   { s with fleet := f, native := { s.native with
-    drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+    drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
     dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
 
 private theorem liveFences (merge : OpaqueMerge.State) (deferred : Bool := false) :
@@ -948,6 +948,15 @@ private theorem twoFencesSameDrain (merge : OpaqueMerge.State) (deferred : Bool)
     · rfl
   have after : (departedWait merge).native.drain = (declared merge).native.drain :=
     (departedDrainStable merge).trans (acceptedDrainStable merge)
+  have emptyLive : (liveBeforeFence merge deferred).native.drain.committedWorkers = [] := by
+    rw [before]
+    rfl
+  have emptyWait : (answeredWait merge).native.drain.committedWorkers = [] := by
+    change (departedWait merge).native.drain.committedWorkers = []
+    rw [after]
+    rfl
+  simp only [liveFenced, fencedWait, NativeDrain.State.freezeWorkersWhenEmpty _ _ _ _ emptyLive,
+    NativeDrain.State.freezeWorkersWhenEmpty _ _ _ _ emptyWait]
   exact congrArg (fun d => d.setControl 0 {phase := .draining .a2 .a1, epoch := 1}) (before.trans after.symm)
 
 private def completeRow (d : NativeDrain.State) (addr : NativeDrain.Addr) : NativeDrain.State :=

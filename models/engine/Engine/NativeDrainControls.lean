@@ -20,7 +20,7 @@ private noncomputable def afterDrain (s : State) {next : NativeDrain.State} {t :
       drain := next
       dutyDrain := ({} : Rules).afterNativeDutyDrain s issue t event
       choice := match event with
-        | .transfer .. => s.native.captureChoice s.fleet t
+        | .transfer .. | .cancelWorkerReservation .. => s.native.captureChoice s.fleet t
         | _ => s.native.choice }
     gap := s.gap.map fun cursor => { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
 
@@ -892,7 +892,7 @@ private theorem handoverCovers (merge : OpaqueMerge.State) :
     let s := handoverFenced merge
     s.native.drain.coveredAtSwitch s.fleet 0 1 := by
   let s := handoverFenced merge
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, by intro _ impossible; cases impossible⟩
   · intro id held
     rw [heldGrantExactly merge id held]
     exact handoverEligible merge

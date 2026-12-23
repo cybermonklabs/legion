@@ -154,6 +154,7 @@ private theorem finish (rules : Rules) (s : State) (issue : Issue)
     (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
     (empty : (s.native.drain.rows 0).effects = fun _ => none)
     (noHeld : ∀ id, ¬ NativeDrain.HeldPendingGrant s.fleet 0 id)
+    (workers : s.native.drain.workerCovered s.fleet 0)
     (debts : rules.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1)) :
     Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) (installed rules s issue) := by
   let ledger := s.native.drain
@@ -163,7 +164,7 @@ private theorem finish (rules : Rules) (s : State) (issue : Issue)
     rw [empty] at stored
     cases stored
   have move := NativeDrain.Step.finishSwitch ledger s.fleet 0 issue Mode.a2 Mode.a1 1
-    rowFound live phase epoch rowEpoch (ledger.coveredAtSwitchOfNoneHeld _ _ _ covered noHeld)
+    rowFound live phase epoch rowEpoch (ledger.coveredAtSwitchOfNoneHeld _ _ _ covered noHeld workers)
   simpa only [installed, untracked, Option.map_none] using
     (Step.drain s rfl move (by simp [State.keepsMode, attached]) (Or.inr (Or.inr (by simp [attached]))) debts)
 
@@ -197,7 +198,7 @@ theorem dutyCutoverKeepsOriginalClock (merge : OpaqueMerge.State) :
       rw [noneYet] at enabled
       cases enabled
   · exact finish {} (recorded merge) switchedRow rfl rfl rfl rfl (show Process.running ≠ .crashed by decide)
-      rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inr (covers merge)))
+      rfl rfl rfl (noSlot _ rfl) (by intro _ impossible; cases impossible) (Or.inr (Or.inr (covers merge)))
   · exact (NativeDutyDrain.State.concludesTypedDuty (owner := .a1) (installed := 1) rfl rfl (resolvesCarry merge)).2
 
 private def oldRule : Rules := { dropsDutyHandover := true }
@@ -211,7 +212,7 @@ theorem lostDutyWithoutTypedHandover (merge : OpaqueMerge.State) :
     (NativeDuties.world (installed oldRule (fenced oldRule merge)).fleet).dispatch.obligations 4 = some owed :=
   ⟨fences oldRule merge,
     finish oldRule (fenced oldRule merge) switchedRow rfl rfl rfl rfl (show Process.running ≠ .crashed by decide)
-      rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inl rfl)), rfl, rfl⟩
+      rfl rfl rfl (noSlot _ rfl) (by intro _ impossible; cases impossible) (Or.inr (Or.inl rfl)), rfl, rfl⟩
 
 private def readerAt (s : State) (id epoch : Nat) : State :=
   let w := NativeDuties.world s.fleet
@@ -448,7 +449,8 @@ theorem proposedCarryStopsWithoutSuccessor (merge : OpaqueMerge.State) :
       Or.inr ⟨decision, rfl, rfl, by decide, stoppedResolution merge⟩⟩
   exact ⟨records merge, rfl, stops merge, stoppedAt merge, rfl, cleanup, rfl, rfl,
     finish {} (stopped merge) stoppedChild rfl rfl (stoppedAt merge) rfl
-      (show Process.running ≠ .crashed by decide) rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inr (stoppedCoverage merge))),
+      (show Process.running ≠ .crashed by decide) rfl rfl rfl (noSlot _ rfl)
+      (by intro _ impossible; cases impossible) (Or.inr (Or.inr (stoppedCoverage merge))),
     finalize.1, finalize.2⟩
 
 private abbrev nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
@@ -547,7 +549,8 @@ theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
   let active := nudgeOutput due 1
   have activeStep := sampledNudge (s := due) ⟨key, 0, 1⟩ 1
     rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl
-    ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl, trivial⟩
+    ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl,
+      (by rintro ⟨_, _, _, impossible, _⟩; cases impossible), trivial⟩
   have blocked : ∀ f, ¬ Rules.permitsNativeFleet {} fenced nudgeLabel f := by
     intro f guard
     obtain ⟨_, ⟨owed, _, stored, _, _, _, owns⟩, _⟩ := guard
@@ -632,7 +635,8 @@ theorem sampledNudgeKeepsReplacementGrace (merge : OpaqueMerge.State) :
   let nudged := nudgeOutput due 2
   have gate : Rules.permitsNativeFleet {} due nudgeLabel nudged.fleet :=
     ⟨trivial, ⟨clockOwed, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
-      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl, trivial⟩
+      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl,
+      (by rintro ⟨_, _, _, impossible, _⟩; cases impossible), trivial⟩
   have edge := sampledNudge clockOwed 2 rfl rfl rfl rfl (show 1 ≤ 2 by decide) rfl rfl gate
   refine ⟨due, nudged, .next (.next (.next (reachablePrefix merge 10 (by decide))
     (readAtSource merge)) (takesClockTick _ ⟨{}, rfl⟩ rfl rfl rfl))
