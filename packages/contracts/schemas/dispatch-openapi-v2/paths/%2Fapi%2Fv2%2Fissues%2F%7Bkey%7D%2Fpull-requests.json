@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; {items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
     "operationId": "getApiV2IssuesByKeyPullRequests",
     "parameters": [
       {

@@ -1153,6 +1153,9 @@ func githubPayload(event string, body map[string]any) string {
 		if node := nestedString(body, "review", "node_id"); node != "" {
 			data["review_node_id"] = node
 		}
+		if node := nestedString(body, "review", "user", "node_id"); node != "" {
+			data["review_author_node_id"] = node
+		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
 	case "repository_ruleset":

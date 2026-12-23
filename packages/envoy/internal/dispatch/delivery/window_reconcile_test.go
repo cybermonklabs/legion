@@ -215,12 +215,15 @@ func newWindowTestReconcileWithClock(t *testing.T, ci CIRecords, rateClock clock
 			t.Error(err)
 		}
 		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
-		rollup, writersOnly := strings.Contains(body.Query, "statusCheckRollup"), strings.Contains(body.Query, "latestOpinionatedReviews")
+		rollup := strings.Contains(body.Query, "statusCheckRollup")
+		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
+			strings.Contains(body.Query, "object(oid:$oid)")
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		allowRollup := state.readinessRepos[scope] && !writersOnly
+		allowRollup := state.readinessRepos[scope] && readinessRollup &&
+			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
 		beforeList := state.beforeList

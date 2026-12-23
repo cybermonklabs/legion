@@ -143,6 +143,49 @@ func TestIssuePullRequestsV2PagesCreditedPullRequests(t *testing.T) {
 	}
 }
 
+func TestIssuePullRequestsV2RevisionChangesWithSameCount(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "PULL")
+	issue := createOutcomeIssue(t, handler, "PULL", "Work with a changing list of credited pull requests")
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: "acme/widgets", number: 7, state: "open", issue: issue},
+		pullRequestHead{repo: "acme/widgets", number: 13, state: "closed", issue: issue},
+		pullRequestHead{repo: "acme/widgets", number: 42, state: "open"},
+	)
+	read := func(offset, wantNumber int) string {
+		t.Helper()
+		target := fmt.Sprintf("/api/v2/issues/%s/pull-requests?limit=1&offset=%d", issue, offset)
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read offset %d: %d %s", offset, response.Code, response.Body.String())
+		}
+		page := decodeBody[struct {
+			Items    []issuePullRequestV2 `json:"items"`
+			Total    int                  `json:"total"`
+			Revision string               `json:"revision"`
+		}](t, response)
+		if page.Total != 2 || len(page.Items) != 1 || page.Items[0].Number != wantNumber {
+			t.Fatalf("offset %d: got %+v, want total 2 and pull #%d", offset, page, wantNumber)
+		}
+		return page.Revision
+	}
+	before := read(0, 7)
+	if again := read(1, 13); before == "" || again != before {
+		t.Errorf("unchanged list must have one nonempty revision across pages: %q, %q", before, again)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update pull_request_heads
+		set issue_key = case when number = 42 then $1::text end
+		where repo = 'acme/widgets' and number in (7, 42)
+	`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(1, 42); after == "" || after == before {
+		t.Errorf("credit changed without changing the total, but the revision stayed %q (now %q)", before, after)
+	}
+}
+
 // An issue's read names its pull request (R22 of dispatch://INFRA-6229): of the rows
 // pull_request_heads attributes to the issue, the open one with the highest number first, else
 // the one that merged last (missing merge times last), else the closed one with the highest number.
