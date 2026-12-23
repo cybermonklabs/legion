@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1150,6 +1151,13 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 // notice is sent as the intake sends a stored record's notice (PublishNoticeForTest), not through
 // the intake: the intake's recipient is the rig's session, and its notice subject names the copy's
 // project key, which holds no `<`, so no copy the rig stores reaches those bounds.
+// The copy's event_id is read by its exact key, as the envelope schema reads it, and the digest
+// stands for one the notice cannot name. The rows that show this write each copy's body as JSON
+// text and refuse it through the intake, which reads the copy: a body that names event_id "real"
+// and after it EVENT_ID "other", which a typed decode reads as "other", gets a notice naming "real";
+// one whose event_id is an escaped lone surrogate, which has no UTF-8 encoding, and one whose
+// event_id is white space alone, which the schema admits and no notice's source_event_id may be,
+// each get a notice naming the digest.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var issuedAt atomic.Int64
@@ -1189,6 +1197,32 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 		}
 		if got := landed[0].envelope.SourceEventID; got != want {
 			t.Errorf("the notice of the copy whose event_id is %s names the source_event_id %q, want %q", copied.what, got, want)
+		}
+	}
+
+	c := r.contextOf(1, rigSession, 0)
+	for _, copied := range []struct {
+		what string
+		// eventID is the body's event_id as JSON text, and after is the members that end the body.
+		eventID, after string
+		// named is the notice's source_event_id, empty for the copy's publication digest.
+		named string
+	}{
+		{`"real" and after it an EVENT_ID "other"`, `"real"`, `,"EVENT_ID":"other"`, "real"},
+		{"an escaped lone surrogate", `"\ud800"`, "", ""},
+		{"white space alone", `" \t "`, "", ""},
+	} {
+		body := `{"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
+			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + copied.after + `}`
+		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
+		c.deadLettered(refusal(seq))
+		letters := lettersOf(c.deadLetters(), digest)
+		if len(letters) != 1 {
+			t.Fatalf("the copy whose event_id is %s has %d dead letters, want one", copied.what, len(letters))
+		}
+		got := c.oneNotice("the notice of the copy whose event_id is "+copied.what, letterNotice, letters[0])
+		if want := cmp.Or(copied.named, digest); got.envelope.SourceEventID != want {
+			t.Errorf("the notice of the copy whose event_id is %s names the source_event_id %q, want %q", copied.what, got.envelope.SourceEventID, want)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -144,7 +145,7 @@ type refusedCopy struct {
 	copy native.FrameCopy
 	// sender is the copy's stated sender as its publication digest takes it (native.StatedSender),
 	// and "" for a body that is no supported envelope or names no session id of the native path;
-	// eventID is that envelope's event id.
+	// eventID is that envelope's event_id as the envelope schema reads it (native.StatedEventID).
 	sender  string
 	eventID string
 }
@@ -212,10 +213,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 	refused := refusedCopy{identity: pair.identity, subject: msg.Subject, seq: seq, copy: *frame.Item.Copy}
 	if sender := native.StatedSender(msg.Data); native.ValidNativeSessionID(sender) {
 		refused.sender = sender
-		var envelope listenerwire.Envelope
-		if json.Unmarshal(msg.Data, &envelope) == nil {
-			refused.eventID = envelope.EventID
-		}
+		refused.eventID = native.StatedEventID(msg.Data)
 	}
 	return refused, nil
 }
@@ -446,11 +444,13 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 // its own, under the dedupe key listenerwire.CatchupDeadLetterDedupeKey of the recipient's
 // session and context and the copy's publication digest, whose event id is derived from that key,
 // so every publish of it names one event. Its source_event_id names the refused message's
-// envelope, eventID, where that is at most listenerwire.CatchupDeadLetterSourceEventIDMaxBytes, and
-// the copy's digest where the copy names none or a longer one, so the largest legal notice encodes
-// at listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes; its payload is the record's
-// listenerwire.CatchupDeadLetterNotice: the refused message's identity, its recipient and why, and
-// no copy of its payload. issued_at is now, the service's clock at the publish.
+// envelope, eventID, where that is at most listenerwire.CatchupDeadLetterSourceEventIDMaxBytes,
+// and the copy's digest where the copy names none, a longer one or one of white space alone, which
+// Validate refuses as a source_event_id though the envelope schema admits it as an event_id, so
+// the largest legal notice encodes at listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes and
+// every notice validates; its payload is the record's listenerwire.CatchupDeadLetterNotice: the
+// refused message's identity, its recipient and why, and no copy of its payload. issued_at is now,
+// the service's clock at the publish.
 func noticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
 	key, err := listenerwire.CatchupDeadLetterDedupeKey(record.RecipientSessionID, record.RecipientContextID, record.PublicationDigest)
 	if err != nil {
@@ -470,13 +470,13 @@ func noticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string,
 		return listenerwire.Envelope{}, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
 	}
 	keyed := sha256.Sum256([]byte(key))
-	if len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes {
-		eventID = ""
+	if len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes || strings.TrimSpace(eventID) == "" {
+		eventID = record.PublicationDigest
 	}
 	letter := listenerwire.Envelope{
 		EventID:        hex.EncodeToString(keyed[:16]),
 		Source:         listenerwire.CatchupDeadLetterNoticeSource,
-		SourceEventID:  cmp.Or(eventID, record.PublicationDigest),
+		SourceEventID:  eventID,
 		Topic:          record.NoticeSubject,
 		DedupeKey:      key,
 		IssuedAt:       now.UnixMilli(),
