@@ -9,23 +9,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type destination struct {
-	subject       string
-	label         string
-	id            string
-	role          string
-	dedupeKey     string
-	mentionKeys   map[string]string
-	settledKeys   map[string]string
-	mentionStates mentionHolds
-	liveMention   bool
-	waiting       bool
-	heldAsARow    bool
-	forward       *roleForward
+	subject           string
+	label             string
+	id                string
+	role              string
+	dedupeKey         string
+	mentionKeys       map[string]string
+	settledKeys       map[string]string
+	mentionStates     mentionHolds
+	liveMention       bool
+	waiting           bool
+	heldAsARow        bool
+	forward           *roleForward
+	intent            *model.DeliveryIntent
+	intentHolder      string
+	postIntentComment string
+	postIntentTargets []string
 }
 
 const ownerTopicKey = "owner"
@@ -38,6 +45,9 @@ func destinationKey(subject string) string {
 }
 
 func (d destination) key() string {
+	if d.intent != nil {
+		return intentKey(*d.intent, d.intentHolder)
+	}
 	if d.forward != nil && d.forward.holder != "" {
 		return contracts.LegacyAgentSubject(d.forward.holder)
 	}
@@ -58,6 +68,15 @@ type batchEvent struct {
 	outcome        outcome
 }
 
+func (e *batchEvent) skippedSubject(subject string) bool {
+	for _, send := range e.sends {
+		if send.state == skipped && send.dest.subject == subject {
+			return true
+		}
+	}
+	return false
+}
+
 type blocker struct {
 	event *batchEvent
 	until *time.Time
@@ -72,6 +91,8 @@ const (
 	failed
 	lost
 	held
+	skipped
+	waiting
 )
 
 type chainSend struct {
@@ -84,11 +105,27 @@ type chainSend struct {
 	heldBy             *batchEvent
 	after              *chainSend
 	standIn            *contracts.Envelope
+	intentDecided      bool
+	intentKey          string
+	turn               *model.SendTurn
+	launchedAhead      bool
 }
 
+const chainRelayWindow = 4
+
 func (s *chainSend) sent() bool {
-	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	if s.dest.forward != nil && s.dest.forward.skip != "" {
+		return false
+	}
+	switch s.state {
+	case unsent, held, skipped, waiting:
+		return false
+	}
+	return !s.fenced
+}
+
+func (s *chainSend) passed() bool {
+	return s.state == reached || s.state == refused || s.state == skipped
 }
 
 func (s *chainSend) heldByHolder() *roleForward {
@@ -199,7 +236,7 @@ func planChains(events []*batchEvent) []*chain {
 	return chains
 }
 
-func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*chain, settled func(owner string)) {
+func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
@@ -221,14 +258,40 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		c.next = len(c.sends)
 		finish(c)
 	}
+	launchAhead := func(c *chain) {
+		if c.next >= len(c.sends) || c.sends[c.next].dest.intent == nil {
+			return
+		}
+		for k := c.next + 1; k < len(c.sends) && k-c.next < chainRelayWindow; k++ {
+			send := c.sends[k]
+			if send.launchedAhead {
+				continue
+			}
+			if send.dest.intent == nil || (send.after != nil && !send.after.passed()) || stopped || ctx.Err() != nil {
+				return
+			}
+			send.turn = model.NewSendTurn(c.sends[k-1].turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.launchedAhead = true
+		}
+	}
 	issue := func(c *chain) {
-		if stopped || ctx.Err() != nil {
+		send := c.sends[c.next]
+		if ctx.Err() != nil || (stopped && !send.launchedAhead) {
 			finish(c)
 			return
 		}
-		send := c.sends[c.next]
-		if send.after != nil && send.after.state != reached && send.after.state != refused {
+		if send.after != nil && !send.after.passed() {
 			parked = append(parked, c)
+			return
+		}
+		if send.dest.intent != nil {
+			if !send.launchedAhead {
+				send.turn = model.NewSendTurn(nil)
+				send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			}
+			inflight = append(inflight, c)
+			launchAhead(c)
 			return
 		}
 		routed := send.event.item
@@ -238,6 +301,23 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		routed.Topic = send.dest.subject
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
+		}
+		if send.dest.postIntentComment != "" && !send.intentDecided {
+			decided, err := decideIntentCopy(ctx, deps, send)
+			switch {
+			case err != nil:
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			case decided != unsent:
+				send.state = decided
+				send.answer = failedAnswer(nil)
+				inflight = append(inflight, c)
+				return
+			}
+		}
+		if send.intentKey != "" {
+			routed.DedupeKey = send.intentKey
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
@@ -257,7 +337,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			switch {
 			case stopped || ctx.Err() != nil:
 				finish(c)
-			case after.state == reached, after.state == refused:
+			case after.passed():
 				issue(c)
 			case after.state == failed:
 				holdRest(c, after.event)
@@ -267,6 +347,9 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				parked = append(parked, c)
 			}
 		}
+		for _, c := range inflight {
+			launchAhead(c)
+		}
 	}
 	settle := func(index int, err error) {
 		defer unpark()
@@ -274,8 +357,9 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline)
+		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
+		case send.state == skipped, send.state == waiting:
 		case err == nil:
 			if send.standIn != nil {
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
@@ -324,9 +408,9 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		}
 		c.next++
 		switch {
-		case send.state == failed:
+		case send.state == failed, send.state == waiting:
 			holdRest(c, send.event)
-		case send.state != reached && send.state != refused:
+		case !send.passed():
 			c.next = len(c.sends)
 			finish(c)
 		case c.next < len(c.sends):
@@ -335,13 +419,18 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			finish(c)
 		}
 	}
+	received := func(index int, err error) {
+		c := inflight[index]
+		c.sends[c.next].launchedAhead = false
+		settle(index, err)
+	}
 	for _, c := range chains {
 		issue(c)
 	}
 	cases := make([]reflect.SelectCase, 0, len(chains)+1)
 	for len(inflight) > 0 {
 		if index, err, ok := firstAnswered(inflight); ok {
-			settle(index, err)
+			received(index, err)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -363,7 +452,15 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		if !value.IsNil() {
 			err = value.Interface().(error)
 		}
-		settle(chosen, err)
+		received(chosen, err)
+	}
+	for _, c := range chains {
+		for _, send := range c.sends {
+			if send.launchedAhead {
+				send.err = <-send.answer
+				send.launchedAhead = false
+			}
+		}
 	}
 }
 

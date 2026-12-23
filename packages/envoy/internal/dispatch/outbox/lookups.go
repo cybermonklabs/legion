@@ -28,10 +28,12 @@ type lookup interface {
 	mentionDeliveries(commentID string) (mentionDeliveries, error)
 	mentionFallbackKeys(commentID string) (map[string]string, error)
 	threadLeaves(commentID string) ([]string, error)
+	intentsOfEvent(eventID int64) []eventIntent
 }
 
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
+	events                                                                               map[int64]struct{}
 }
 
 func newWanted() *wanted {
@@ -40,6 +42,7 @@ func newWanted() *wanted {
 		messages: map[string]struct{}{}, documents: map[string]struct{}{},
 		threads: map[string]struct{}{}, issues: map[string]struct{}{}, mentions: map[string]struct{}{},
 		editMentions: map[string]struct{}{}, leaves: map[string]struct{}{},
+		events: map[int64]struct{}{},
 	}
 }
 
@@ -88,6 +91,11 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) intentsOfEvent(eventID int64) []eventIntent {
+	w.events[eventID] = struct{}{}
+	return nil
+}
+
 type unansweredRecipients struct{ err error }
 
 func (e *unansweredRecipients) Error() string { return e.err.Error() }
@@ -95,16 +103,17 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
 type lookups struct {
-	asks      map[string][]string
-	roots     map[string]json.RawMessage
-	messages  map[string]json.RawMessage
-	documents map[string][]string
-	threads   map[string][]threadRecipient
-	primaries map[string][]string
-	mentions  map[string]mentionDeliveries
-	leaves    map[string][]string
-	editOnly  map[string]struct{}
-	failed    map[string]error
+	asks         map[string][]string
+	roots        map[string]json.RawMessage
+	messages     map[string]json.RawMessage
+	documents    map[string][]string
+	threads      map[string][]threadRecipient
+	primaries    map[string][]string
+	mentions     map[string]mentionDeliveries
+	leaves       map[string][]string
+	eventIntents map[int64][]eventIntent
+	editOnly     map[string]struct{}
+	failed       map[string]error
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -186,6 +195,10 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 	return l.leaves[id], nil
 }
 
+func (l *lookups) intentsOfEvent(eventID int64) []eventIntent {
+	return l.eventIntents[eventID]
+}
+
 func (l *lookups) readings() []mentionDeliveries {
 	readings := make([]mentionDeliveries, 0, len(l.mentions))
 	for id, deliveries := range l.mentions {
@@ -211,7 +224,8 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		mentions: map[string]mentionDeliveries{}, leaves: map[string][]string{},
-		failed: map[string]error{},
+		eventIntents: map[int64][]eventIntent{},
+		failed:       map[string]error{},
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
 	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
@@ -239,6 +253,9 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 

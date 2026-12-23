@@ -42,25 +42,38 @@ type Publisher interface {
 }
 
 type Deps struct {
-	Store            *store.Store
-	Publisher        Publisher
-	Broker           *events.Broker
-	Listen           func(ctx context.Context) (*pgx.Conn, error)
-	StoodBy          func()
-	RoleClaims       roles.ClaimStore
-	Sessions         roles.SessionLookup
-	KeptLanes        KeptLaneReader
-	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	PublishFailures  *metrics.Counter
-	RoleForwardsHeld *metrics.Counter
-	Metrics          *metrics.Registry
-	Clock            clock.Clock
-	Logger           *slog.Logger
-	held             *heldCopies
-	clock            func() time.Time
-	holdRead         func()
-	holdLocked       func()
-	lanes            *lanes
+	Store             *store.Store
+	Publisher         Publisher
+	Broker            *events.Broker
+	Listen            func(ctx context.Context) (*pgx.Conn, error)
+	StoodBy           func()
+	RoleClaims        roles.ClaimStore
+	Sessions          roles.SessionLookup
+	KeptLanes         KeptLaneReader
+	PostIssueMessage  func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	Intents           model.RelayFunc
+	IntentStore       *store.Store
+	PublishFailures   *metrics.Counter
+	RoleForwardsHeld  *metrics.Counter
+	Metrics           *metrics.Registry
+	Clock             clock.Clock
+	Logger            *slog.Logger
+	held              *heldCopies
+	clock             func() time.Time
+	holdRead          func()
+	holdLocked        func()
+	lanes             *lanes
+	relaying          *relayingIntents
+	afterIntentSend   func(model.DeliveryIntent)
+	afterIntentSettle func(model.DeliveryIntent)
+	wakeIntents       func()
+}
+
+func (d Deps) intentStore() *store.Store {
+	if d.IntentStore != nil {
+		return d.IntentStore
+	}
+	return d.Store
 }
 
 func (d Deps) now() time.Time {
@@ -210,7 +223,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		}
 		for _, event := range byOwner[owner] {
 			for _, send := range event.sends {
-				if send.connection || send.fenced || send.state == unsent || send.state == lost {
+				if send.connection || send.fenced || send.state == unsent || send.state == lost || send.launchedAhead {
 					return
 				}
 			}
@@ -243,7 +256,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			settleOwner(owner)
 		}
 	}
-	sendChains(ctx, deps, window, chains, settleOwner)
+	sendChains(ctx, deps, hold, holder, window, chains, settleOwner)
 
 	connectionFailed := false
 	var probeFailed error
@@ -299,6 +312,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	done, err := settleAndRecord(rest, releaseUnacknowledged)
 	result.published += done.published
+	if deps.wakeIntents != nil {
+		deps.wakeIntents()
+	}
 	if err != nil {
 		result.blocked = true
 		return result, err
@@ -382,11 +398,15 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") {
+		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
 		switch {
+		case dest.intent != nil:
+			if role := intentRole(*dest.intent); role != "" {
+				key = contracts.RoleTopicPrefix + role
+			}
 		case dest.role != "":
 			key = dest.subject
 		case key == ownerTopicKey:
@@ -415,6 +435,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		failures = append(failures, event.resolveErr)
 	}
 	release := event.resolveLost
+	waits := false
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
 		switch send.state {
@@ -433,6 +454,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
 			blockers = append(blockers, blocker{event: send.heldBy})
+		case skipped:
+		case waiting:
+			waits = true
 		default:
 			release = true
 		}
@@ -447,14 +471,14 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
 		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
-	case len(blockers) > 0 || event.mentionPending:
+	case len(blockers) > 0 || event.mentionPending || waits:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
 			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
-		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
+		if (event.mentionPending || waits) && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
 		}
 		return result
@@ -739,6 +763,26 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	hasIntents     bool
+	intentTargets  []string
+	commentID      string
+}
+
+func (d *destinations) markPostIntentCopy(dest *destination) {
+	if d.hasIntents && d.commentID != "" {
+		dest.postIntentComment = d.commentID
+		dest.postIntentTargets = d.intentTargets
+	}
+}
+
+func (d *destinations) addPostIntentCopy(sessionID, label, id string) bool {
+	if !d.hasIntents || d.commentID == "" {
+		return false
+	}
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	d.markPostIntentCopy(&dest)
+	d.addDestination(dest)
+	return true
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -757,6 +801,9 @@ func (d *destinations) addDestination(dest destination) {
 }
 
 func (d *destinations) addSession(sessionID, label, id string) {
+	if d.addPostIntentCopy(sessionID, label, id) {
+		return
+	}
 	if d.leftToMention(sessionID) {
 		return
 	}
@@ -769,6 +816,9 @@ func (d *destinations) addSession(sessionID, label, id string) {
 }
 
 func (d *destinations) addWorkingSession(sessionID, label, id string) {
+	if d.addPostIntentCopy(sessionID, label, id) {
+		return
+	}
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
@@ -782,6 +832,12 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 	})
 }
 
+func (d *destinations) mentionDecidesCopy(sessionID string) bool {
+	if d.hasIntents {
+		return slices.Contains(d.intentTargets, "session:"+sessionID)
+	}
+	return d.mentions.decidesCopyFor(sessionID)
+}
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
 		d.addSession(sessionID, label, sessionID)
@@ -833,10 +889,25 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
-	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
+	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
+		payloadString(event.Payload, "target") != ""
+	var eventIntents []eventIntent
+	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
+		eventIntents = look.intentsOfEvent(event.ID)
+	}
+	d.hasIntents = len(eventIntents) > 0
+	for _, ei := range eventIntents {
+		if !slices.Contains(d.intentTargets, ei.intent.Target) {
+			d.intentTargets = append(d.intentTargets, ei.intent.Target)
+		}
+	}
+	if (event.Type == "comment.created" || (event.Type == "comment.edited" && d.hasIntents)) && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
-			return d, err
+		d.commentID = commentID
+		if !d.hasIntents {
+			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
+				return d, err
+			}
 		}
 	}
 	if _, collecting := look.(*wanted); !collecting {
@@ -845,10 +916,20 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	routing := item.routing
-	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
+	for _, ei := range eventIntents {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+			continue
+		}
+		intentCopy := ei.intent
+		d.addDestination(destination{
+			subject: intentSubject(intentCopy.ID),
+			label:   "relay delivery intent",
+			id:      intentCopy.ID,
+			intent:  &intentCopy,
+		})
+	}
 	if event.Notify && !targeted {
-		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
+		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
 				return d, err
 			}
@@ -889,9 +970,13 @@ func addRoute(d *destinations, route *string) error {
 }
 
 func (d *destinations) addRole(role, label, id string) {
-	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+	dest := destination{
+		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
-		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
+		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
+	}
+	d.markPostIntentCopy(&dest)
+	d.addDestination(dest)
 }
 
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {
@@ -1032,7 +1117,7 @@ func eventThread(event model.Event) string {
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
-	mentions       mentionDeliveries
+	dests          *destinations
 }
 
 func (leave threadLeave) keeps(sessionID string) bool {
@@ -1040,7 +1125,7 @@ func (leave threadLeave) keeps(sessionID string) bool {
 		return true
 	}
 	_, failed := leave.failedMentions[sessionID]
-	return failed || leave.mentions.decidesCopyFor(sessionID)
+	return failed || leave.dests.mentionDecidesCopy(sessionID)
 }
 
 func readThreadLeave(event model.Event, look lookup, d *destinations, failed func() (map[string]string, error)) (threadLeave, error) {
@@ -1056,7 +1141,7 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 	if err != nil {
 		return threadLeave{}, err
 	}
-	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, mentions: d.mentions}
+	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, dests: d}
 	for _, sessionID := range sessions {
 		leave.left[sessionID] = true
 	}
@@ -1103,7 +1188,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	}
 	mentionDecides := func(sessionID string) bool {
 		_, failed := failedMentions[sessionID]
-		return failed || d.mentions.decidesCopyFor(sessionID)
+		return failed || d.mentionDecidesCopy(sessionID)
 	}
 	considerCredit := func(sessionID string) {
 		if claimed && !mentionDecides(sessionID) {

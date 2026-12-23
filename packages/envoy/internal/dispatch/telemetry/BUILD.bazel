@@ -31,6 +31,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_design_gate_test": [
+        "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
     "telemetry_containers_prerequisite_edges_test": [
         "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
         "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
@@ -42,8 +45,26 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
     ],
+    "telemetry_containers_handoff_waits_test": [
+        "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
+        "TestAStageEndedWithNoExitCodeEndsItsVisit",
+        "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
+    ],
+    "telemetry_containers_check_attempts_test": [
+        "TestACheckResultIsItsRecordingIssuesOwn",
+        "TestAPrivateChecksResultReachesNoPublicVisit",
+        "TestAVisitLinksTheNextComparableCheck",
+        "TestCheckResultsKeepTheRowIssueFactsKeeps",
+        "TestEveryCheckRunHasItsStageRecord",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_timeline_unknown_test": [
+        "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
+        "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
+        "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
+        "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
     ],
     "telemetry_containers_dispatch_reads_test": [
         "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
@@ -56,12 +77,27 @@ CONTAINER_PARTS = {
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
     ],
+    "telemetry_containers_review_rounds_test": [
+        "TestAMergeKeepsTheEarliestDeliveryOfAReview",
+        "TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone",
+        "TestTheReviewRoundsOfAnIssue",
+    ],
+    "telemetry_containers_review_rounds_read_test": [
+        "TestOneIssuesReviewRoundsReadItsOwnPullRequests",
+    ],
+    "telemetry_containers_deliveries_projection_test": [
+        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_timeline_figures_test": [
+        "TestTheTimelinesFiguresByIssueType",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
-        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
-        "TestTheTimelinesFiguresByIssueType",
+    ],
+    "telemetry_containers_github_use_volume_test": [
+        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
@@ -114,6 +150,32 @@ CONTAINER_PARTS = {
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
+    "telemetry_containers_10_test": [
+        "TestIssueCIWaitUnsplitOverlap",
+        "TestIssueCIWaitClassifiesOpenParentAttempt",
+        "TestIssueCIWaitClassifiesNonRunningAndInvalid",
+        "TestIssueCIWaitTracksQueuedStatus",
+    ],
+    "telemetry_containers_11_test": [
+        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
+        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
+        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
+        "TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime",
+    ],
+    "telemetry_containers_12_test": [
+        "TestIssueCIWaitReconcilesRunAttemptByStart",
+        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
+        "TestIssueCIWaitUnionsManyJobs",
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+        "TestStageVisitSegmentsAddUpToTheVisit",
+    ],
+    "telemetry_containers_13_test": [
+        "TestIssueCIWaitMarksStaleOpenUnknown",
+    ],
+    "telemetry_containers_14_test": [
+        "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
+        "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
+    ],
     "telemetry_containers_49_test": [
         "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
         "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
@@ -124,6 +186,9 @@ CONTAINER_PARTS = {
         "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
         "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
         "TestTheRequestOfARunOutlivesItsCompletedDelivery",
+    ],
+    "telemetry_containers_ci_wait_volume_test": [
+        "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
@@ -136,6 +201,7 @@ CONTAINER_PARTS = {
 
 # keep
 CONTAINER_PART_TIMEOUTS = {
+    "telemetry_containers_ci_wait_volume_test": "eternal",
     "telemetry_containers_timeline_refresh_test": "long",
     "telemetry_containers_timeline_volume_test": "eternal",
 }
@@ -163,6 +229,8 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "ci_wait_test.go",
+        "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
@@ -177,17 +245,26 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "projection_by_kind_time_test.go",
         "repository_ci_test.go",
+        "review_rounds_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_checks_test.go",
+        "timeline_design_gate_test.go",
         "timeline_fixture_test.go",
         "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_unknown_test.go",
+        "timeline_visit_records_test.go",
         "timeline_volume_test.go",
+        "timeline_waits_test.go",
         "versions_blockers_test.go",
+        "visit_segments_test.go",
         "visit_versions_test.go",
+        "worker_lane_golden_test.go",
     ],
     args = [
         "-test.skip",
@@ -196,6 +273,8 @@ go_test(
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/daemon-api/worker-events.json",
+        "//packages/contracts:fixtures/dedupe-keys.json",
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
@@ -243,7 +322,15 @@ filegroup(
         data = [
             "REFERENCE.md",
             "//packages/envoy/internal/eventstoreimage",
-        ],
+        ] + (glob(["schema/*.up.sql"]) if name in [
+            "telemetry_containers_github_use_volume_test",
+            "telemetry_containers_1_test",
+            "telemetry_containers_3_test",
+            "telemetry_containers_4_test",
+            "telemetry_containers_5_test",
+            "telemetry_containers_7_test",
+            "telemetry_containers_9_test",
+        ] else []),
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
             "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],

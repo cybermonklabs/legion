@@ -101,8 +101,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
 	}, {
-		Name: "api/comment_delivery.go#completeCommentDelivery", Database: r.database,
-		Sites: []string{"api/comment_delivery.go#completeCommentDelivery", "graphstore/people.go#QueueReached",
+		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
@@ -135,8 +135,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#createStoredMessage",
+		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{

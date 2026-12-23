@@ -229,9 +229,10 @@ func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, read
 	var attemptedAt time.Time
 	return w.writeCausing(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 		if err := tx.QueryRow(ctx, `
-			update comment_deliveries set state = $3 where comment_id = $1 and target = $2 and attempt = 1
+			update comment_deliveries set state = $3, session_id = coalesce(session_id, $4)
+			where comment_id = $1 and target = $2 and attempt = 1
 			returning created_at
-		`, commentID, target, model.DeliveryStateSent).Scan(&attemptedAt); err != nil {
+		`, commentID, target, model.DeliveryStateSent, reader).Scan(&attemptedAt); err != nil {
 			return model.Event{}, err
 		}
 		return model.Event{
@@ -243,6 +244,39 @@ func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, read
 		}, nil
 	}, func(b *store.WriteBatch, receipt int64) error {
 		return graphstore.QueueReached(b, model.DeliveryStateSent, reader, by, attemptedAt, receipt)
+	})
+}
+
+func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, mentioned, added, reader string, by model.Actor) model.Event {
+	t.Helper()
+	target := "role:" + added
+	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		comment := model.Comment{ID: commentID, IssueKey: new(key), Author: by, Body: "@role:" + mentioned + " and @role:" + added + " a word for you."}
+		if err := tx.QueryRow(ctx, `
+			update comments set body = $2, edited_at = now() where id = $1 returning created_at
+		`, commentID, comment.Body).Scan(&comment.CreatedAt); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 1, 'steer', 'pending', now())
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		comment.Mentions = []model.Mention{
+			{Target: "role:" + mentioned, Delivery: "steer", SessionID: new(reader)},
+			{Target: target, Delivery: "steer"},
+		}
+		comment.Deliveries = []model.CommentDelivery{}
+		return model.Event{
+			IssueKey: new(key), Type: "comment.edited", Actor: by,
+			Payload: model.CommentEventPayload{Comment: comment},
+		}, nil
 	})
 }
 
@@ -328,6 +362,7 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		mentioned   = "census-comment-mention"
 		agentRouted = "census-agent-route"
 		answered    = "census-answer-named"
+		editAdded   = "census-edit-added"
 		reader      = "ses_census_mention_reader"
 	)
 	ctx := context.Background()
@@ -344,6 +379,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	rig.targetMessage(t, "CENS-1", messaged, alice)
 	commentID, _ := rig.mentionRole(t, "CENS-1", mentioned, reader, alice)
 	rig.settleMention(t, "CENS-1", commentID, mentioned, reader, alice)
+	edited := rig.editAddingRoleMention(t, "CENS-1", commentID, mentioned, editAdded, reader, alice)
+	rig.settleMention(t, "CENS-1", commentID, editAdded, reader, alice)
 	rig.answerNamingRole(t, "CENS-1", answered, alice)
 
 	rig.createIssue(t, "CENS-2", 2, "V", alice)
@@ -352,13 +389,43 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	}
 	rig.published(t)
 	rig.stop()
+	requireRoleCausedBy(t, rig.database, editAdded, edited.ID)
+	requireFirstAddressedBy(t, rig.database, editAdded, edited.ID)
 
 	if _, err := Backfill(ctx, rig.database, io.Discard); err != nil {
 		t.Fatalf("backfill the comment's node: %v", err)
 	}
 	requireRoleHistoryOnly(t, rig.database, routedFirst)
 	requireRoleHistoryOnly(t, rig.database, answered)
-	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered)
+	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
+}
+
+func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause int64) {
+	t.Helper()
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindRole, role,
+		graphstore.AllowUnknownAttributes)
+	if err != nil {
+		t.Fatalf("read node %s %s: %v", graphstore.KindRole, role, err)
+	}
+	if !found || held.SourceEvent != cause {
+		t.Fatalf("the store holds the node of role %s %t, caused by event %d, want the outbox's, caused by event %d: "+
+			"the comment.edited that added the role's mention names it, and the outbox's addressedRoles reads that payload's mentions",
+			role, found, held.SourceEvent, cause)
+	}
+	requireRoleAndPage(t, database, role)
+}
+
+func requireFirstAddressedBy(t *testing.T, database *store.Store, role string, event int64) {
+	t.Helper()
+	var first *int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select addressed.event from (`+addressedRoles+`) addressed where addressed.name = $1`, role).Scan(&first); err != nil {
+		t.Fatalf("read the census's row of role %s: %v", role, err)
+	}
+	if first == nil || *first != event {
+		t.Fatalf("the census's role row side dates role %s by event %v, want %d: the comment.edited that added the role's mention "+
+			"addressed it first, and addressedRoles reads that payload's mentions", role, first, event)
+	}
 }
 
 func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {

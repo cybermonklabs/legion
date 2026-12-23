@@ -111,6 +111,39 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		}
 	})
 
+	t.Run("a role mention an edit adds", func(t *testing.T) {
+		const added, reader = "added-by-an-edit", "ses_holds_the_added_role"
+		database := storetest.Open(t)
+		broker := events.NewBroker()
+		seedIssue(t, database, "T-1", nil)
+		alice := model.Actor{Kind: "user", ID: "alice"}
+		target := "role:" + added
+		commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
+		created := appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: commentID, IssueKey: new("T-1"), Author: alice, Body: "A word for nobody yet.",
+				Mentions: []model.Mention{},
+			}},
+		})
+		seedDelivery(t, database, commentID, target, reader, "sent")
+		edited := appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: commentID, IssueKey: new("T-1"), Author: alice, Body: "A word for @role:" + added + " now.",
+				Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+			}},
+		})
+
+		holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker}).scan(context.Background(), unfenced{})
+		requirePublished(t, database, created, true)
+		requirePublished(t, database, edited, true)
+		requireRoleNodeAndPage(t, database, added, edited.ID)
+		if claims := claimTuples(t, database, added); len(claims) != 0 {
+			t.Fatalf("the role an edit's mention names holds the claims %+v, want none: nothing read its claim", claims)
+		}
+	})
+
 	t.Run("a role the batch also routes to", func(t *testing.T) {
 		const routed = "targeted-and-routed"
 		database := storetest.Open(t)

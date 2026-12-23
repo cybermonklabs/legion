@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -407,7 +408,7 @@ func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
 	testwait.Receive(t, "the first query holding the installation slot", gate.windowArrived)
 	shortDone := gate.shortQuery(gate.ctx)
 	gate.awaitQueue(t)
-	if err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
+	if _, err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute, githubrate.CauseSecondaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	gate.release()

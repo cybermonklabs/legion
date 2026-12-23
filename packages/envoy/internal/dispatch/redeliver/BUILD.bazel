@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/redeliver",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/duty",
@@ -32,6 +33,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "export_test.go",
         "filtered_scan_stop_test.go",
+        "holds_test.go",
         "hook_test.go",
         "index_test.go",
         "listing_resume_test.go",
@@ -46,6 +48,7 @@ go_test(
     embed = [":redeliver"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

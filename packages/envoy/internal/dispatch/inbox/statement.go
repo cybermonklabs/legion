@@ -438,6 +438,12 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
 	)`
+	var replySides string
+	if cut, ok := asof.CutFrom(ctx); ok {
+		replySides = bindFragment(inboxsql.CommentSideTablesAtCut, pageReplies, cut.Literal())
+	} else {
+		replySides = bindFragment(inboxsql.CommentSideTables, pageReplies)
+	}
 	columns := []string{
 		`array(select row(listed.*) from (
 			with recursive subjects as (
@@ -454,7 +460,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			order by array_position(` + pageAsks + `, a.id)
 		) listed)`,
 		`array(select row(r.*) from ask_replies r)`,
-		`array(select row(side.*) from (` + bindFragment(inboxsql.CommentSideTables, pageReplies) + `) side)`,
+		`array(select row(side.*) from (` + replySides + `) side)`,
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
 		`array(select row(e.*) from ask_edits e)`,

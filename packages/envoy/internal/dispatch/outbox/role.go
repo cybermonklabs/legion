@@ -68,18 +68,28 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 	var routed []string
 	seen := map[string]struct{}{}
+	wantRole := func(role string) {
+		if role == "" {
+			return
+		}
+		if _, ok := resolved[role]; ok {
+			return
+		}
+		if _, ok := seen[role]; !ok {
+			seen[role] = struct{}{}
+			routed = append(routed, role)
+		}
+	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok || dest.role == "" {
+			if _, ok := event.delivered[dest.subject]; ok {
 				continue
 			}
-			if _, ok := resolved[dest.role]; ok {
+			if dest.intent != nil {
+				wantRole(intentRole(*dest.intent))
 				continue
 			}
-			if _, ok := seen[dest.role]; !ok {
-				seen[dest.role] = struct{}{}
-				routed = append(routed, dest.role)
-			}
+			wantRole(dest.role)
 		}
 	}
 	if len(routed) > 0 {
@@ -91,6 +101,12 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	for _, event := range events {
 		for index := range event.destinationsOf {
 			dest := &event.destinationsOf[index]
+			if dest.intent != nil {
+				if holder := holderOf(resolved, intentRole(*dest.intent)); holder != "" {
+					dest.intentHolder = holder
+				}
+				continue
+			}
 			result, ok := resolved[dest.role]
 			if !ok {
 				continue
@@ -98,6 +114,9 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
+			if dest.postIntentComment != "" {
+				continue
+			}
 			if roleCopyWaitsForAMention(event, *dest) {
 				dest.waiting = true
 				event.mentionPending = true
@@ -111,6 +130,14 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			}
 		}
 	}
+}
+
+func holderOf(resolved map[string]roleResolution, role string) string {
+	result, ok := resolved[role]
+	if !ok || result.err != nil {
+		return ""
+	}
+	return result.resolution.Holder
 }
 
 func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]roleResolution {

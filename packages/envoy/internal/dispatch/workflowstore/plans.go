@@ -47,32 +47,27 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // arrives late, twice or out of order, which changes nothing, sends nothing.
 const PlansChannel = "dispatch_workflow_plans"
 
-// PutPlan writes the plan of one run of an issue inside the caller's transaction and answers its
-// node as it stands after the write. The Legion daemon writes it under one id for the run, when
-// the run's work starts and again at each later version of the owner's plan that Legion takes.
-// The plan's source, its document, its version and its tasks are one fact (planFact): a write of
-// a version above the one the node holds replaces all four in one write, and a write at or below
-// it leaves all four, so a write that arrives late, twice or out of order changes nothing. One
-// write at the version the node holds replaces the fact too: one whose tasks carry their
-// attesters where no task the node holds carries any (carriesAttesters), so a daemon that records
-// the attesters of a plan it took before, or that a Dispatch of the release before took without
-// them, fills them in without a new version; once filled, a write at that version changes nothing
-// again. A plan of the source default has no version and counts as version 0, so an owner's
-// version 1 replaces it and it replaces nothing. The issue, the project and the generation are
-// each set once, by the first write that states them, and the node's first writer stays its maker.
+// PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
+// The Legion daemon writes it under one ID for the run, at the start and at each later version
+// of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
+// The issue, project and generation are set by the first write that names them. An ID already
+// tied to another issue is refused ErrPlanOtherIssue.
 //
-// Every write names the plan's generation, its source and its tasks, and an owner's plan its
-// document and version, or it is refused ErrPlanInput and writes nothing; so a write that replaces
-// the fact states all four of it. A default plan holds its document and version empty, so a write
-// at or below its version 0 gives it neither, and an owner's write, whose version is 1 or more,
-// replaces the default's fact whole. A task's needs and its attesters each name tasks of the plan,
-// and an attester's place counts from 1. The write that makes the node states its `part_of`
-// relation to the issue; an id whose node is part of another issue is refused ErrPlanOtherIssue.
+// A higher document version replaces the source, document, version and tasks together (planFact).
+// A default plan has no document and counts as version zero, so an owner's plan replaces it
+// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
+// A write of the same version, source and document can fill a recorded task's missing block ID
+// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
+// record missing metadata without taking a new plan version.
 //
-// A write that appends a tuple signals its issue on PlansChannel inside tx, so the signal goes at
-// the commit and a write rolled back sends none; a write that sets nothing sends nothing. It
-// answers the fields it set beside the plan, as PutStep answers a run's, so its caller can append
-// its event for them; a write that set none answers none.
+// Every write names the generation, source and tasks, and an owner's plan also names its
+// document and version. A task's needs and its attesters each name tasks of the plan, and an
+// attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
+//
+// Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
+// transaction so it reaches listeners at commit, not if the write rolls back. It answers the
+// fields it set beside the plan, as PutStep answers a run's, so its caller can append its event
+// for them; a write that set none answers none.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -91,18 +86,28 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if version > heldVersion {
 				return planFact, nil
 			}
-			if version == heldVersion && carriesAttesters(write.Tasks) {
-				var heldTasks []PlanTask
-				if raw, holds := held[AttributeTasks]; holds {
-					if err := json.Unmarshal(raw, &heldTasks); err != nil {
-						return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
-					}
-				}
-				if len(heldTasks) > 0 && !carriesAttesters(heldTasks) {
-					return planFact, nil
-				}
+			raw, holdsTasks := held[AttributeTasks]
+			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
+				return task.BlockID != "" || task.Attesters != nil
+			}) {
+				return nil, nil
 			}
-			return nil, nil
+			if same, err := sameDocument(id, held, stated); err != nil || !same {
+				return nil, err
+			}
+			var heldTasks []PlanTask
+			if err := json.Unmarshal(raw, &heldTasks); err != nil {
+				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
+			}
+			if !fillPlanTaskMetadata(heldTasks, write.Tasks) {
+				return nil, nil
+			}
+			tasks, err := planTasksAttribute(id, heldTasks)
+			if err != nil {
+				return nil, err
+			}
+			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
+			return []string{AttributeVersion, AttributeTasks}, nil
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -241,16 +246,58 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			seen[attester] = true
 		}
 	}
-	text, err := json.Marshal(write.Tasks)
+	tasks, err := planTasksAttribute(id, write.Tasks)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
+		return "", nil, err
 	}
-	stated = append(stated, attribute{AttributeTasks, json.RawMessage(text), string(text)})
+	stated = append(stated, tasks)
 	return id, stated, nil
 }
 
-func carriesAttesters(tasks []PlanTask) bool {
-	return slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Attesters != nil })
+func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
+	text, err := json.Marshal(tasks)
+	if err != nil {
+		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
+	}
+	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
+}
+
+func sameDocument(id string, held map[string]json.RawMessage, stated []attribute) (bool, error) {
+	for _, name := range []string{AttributeSource, AttributeArtifactID} {
+		text, err := heldString(held, name)
+		if err != nil {
+			return false, fmt.Errorf("decode the %s of plan %s: %w", name, id, err)
+		}
+		if at := slices.IndexFunc(stated, func(a attribute) bool { return a.name == name }); text != stated[at].text {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
+	byID := make(map[string]*PlanTask, len(held))
+	for i := range held {
+		byID[held[i].ID] = &held[i]
+	}
+	changed := false
+	for i := range incoming {
+		incomingTask := &incoming[i]
+		task := byID[incomingTask.ID]
+		if task == nil {
+			continue
+		}
+		if task.BlockID == "" && incomingTask.BlockID != "" {
+			task.BlockID = incomingTask.BlockID
+			changed = true
+		}
+		if task.Attesters == nil && incomingTask.Attesters != nil &&
+			!slices.ContainsFunc(*incomingTask.Attesters, func(attester PlanAttester) bool { return byID[attester.Task] == nil }) {
+			task.Attesters = incomingTask.Attesters
+			changed = true
+		}
+	}
+	return changed
 }
 
 type planAttributes struct {

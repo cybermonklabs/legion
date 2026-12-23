@@ -157,6 +157,10 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 					Mentions: []model.Mention{{Target: "session:" + next, Delivery: "steer"}},
 				}},
 			})
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				t.Fatalf("hold the earlier event not due: %v", err)
+			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int

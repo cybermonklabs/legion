@@ -189,10 +189,14 @@ func (h appHeld) SharedWait(ctx context.Context, scope string) (time.Duration, t
 	return h.Wait(ctx, scope)
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+func (appHeld) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration) error { return nil }
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (appHeld) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }

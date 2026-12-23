@@ -46,27 +46,11 @@ SAMPLE_SECONDS = 5.0
 
 PGREP_SECONDS = 5.0
 
-# The framing words, lowered, after which a test is not running: "pass", "fail" and "skip" end it,
-# and a parallel test reports "pause" at its t.Parallel call and "cont" when the test binary lets
-# it go on, running nothing in between. In a package whose tests are parallel most of them sit
-# paused while a few run, so a paused test is not named as running. "Running" is what the lines
-# say: a test that started or went on and has not paused or ended since. A parent waiting for its
-# parallel subtests stays named, since no line says it waits.
 NOT_RUNNING_ACTIONS = frozenset({"pass", "fail", "skip", "pause"})
 RUN_ACTIONS = frozenset({"run", "cont"})
 
-# The byte test binaries run with -test.v=test2json put before each framing line ("=== RUN   TestA",
-# "--- PASS: TestA (0.00s)"), so that a line of a test's own output is never read as one. rules_go's
-# wrapper (bzltestutil.Wrap, under GO_TEST_WRAP_TESTV=1 in .bazelrc's ci config) writes these
-# lines to stdout as text; it makes JSON of them only for its own test.xml.
 FRAMING = "\x16"
 
-# A line names at most this many bytes of test names, then says how many more run. A log reader
-# must be able to take every line: `gh run view --log` and `--log-failed` up to gh 2.105 read the
-# log with Go's bufio.Scanner, which stops at the first line over 64 KiB, prints nothing after it
-# and exits 0. The document service's race tests never had more than 17 tests running at once,
-# 1,201 bytes of names, so the cap drops no name of a run like theirs; what passes the cap is
-# counted, not named.
 NAMES_BYTES = 2048
 
 
@@ -202,9 +186,6 @@ def tree_statuses(
         except OSError as error:
             raise ChildrenUnread(f"/proc/{pid}/status could not be read: {error}") from error
         text = raw.decode("utf-8", errors="replace")
-        # On gVisor, /proc/<pid>/task/<tid>/children also lists thread IDs. Skipping non-leaders
-        # avoids O(T^2) duplicate walks and a thread's Name replacing the process's comm;
-        # this is a no-op on Linux.
         tgid = status_field(text, "Tgid")
         if tgid is not None and tgid != str(pid):
             continue
@@ -410,9 +391,6 @@ def decision_line(peak_kb: int, field: str, limit_kb: int, highest: Sample | Non
 
 
 def main(argv: list[str]) -> int:
-    # Popen decodes child stdout as UTF-8, replacing invalid bytes with U+FFFD.
-    # Python 3.7+ normally enables UTF-8 mode under LC_ALL=C. Set stdout's encoding explicitly
-    # for a C/POSIX locale with UTF-8 mode disabled (PYTHONUTF8=0 or -X utf8=0).
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -431,10 +409,6 @@ def run(argv: list[str], limit_kb: int) -> int:
     log = Log()
     log.line(f"race memory: the limit is {limit_kb} kB (RACE_MEM_LIMIT_KB)")
 
-    # A deadline's TERM (bazel/sh/deadline.sh) or Bazel's reaches the whole process group. A test
-    # binary under a deadline ignores it and writes its own failure, or Go's goroutine dump, a
-    # moment later: this script keeps reading so that output reaches the log, and reports when the
-    # command ends. A handler, not SIG_IGN, so the command starts with TERM's default action.
     signal.signal(signal.SIGTERM, lambda signum, frame: None)
 
     try:
@@ -449,11 +423,6 @@ def run(argv: list[str], limit_kb: int) -> int:
     reader = threading.Thread(target=pump, args=(process.stdout, tests, log), daemon=True)
     reader.start()
 
-    # The peak and the highest sample are folded in walk by walk rather than kept as every text
-    # sampled: a forty-minute package at one walk every five seconds is hundreds of walks of a
-    # tree that is itself hundreds of processes while a test builds, and this script runs inside
-    # the memory it measures. The Sample already carries both of the walk's numbers, so nothing
-    # is read twice.
     peak_hwm_kb = 0
     peak_rss_kb = 0
     highest: Sample | None = None
@@ -481,7 +450,6 @@ def run(argv: list[str], limit_kb: int) -> int:
                 peak_hwm_kb = max(peak_hwm_kb, walk_kb)
             else:
                 peak_rss_kb = max(peak_rss_kb, walk_kb)
-            # Strictly greater, so the first of equally high samples is the one kept.
             if highest is None or sample.rss_kb > highest.rss_kb:
                 highest = sample
             log.line(sample.line())
@@ -502,13 +470,7 @@ def run(argv: list[str], limit_kb: int) -> int:
     if peak_kb > limit_kb:
         log.line(decision_line(peak_kb, field, limit_kb, highest))
 
-    # The exit rule, decided here and not before, because the command has ended by now: a
-    # command that failed on its own keeps its status, since the tests' own failure is what the
-    # target must report; otherwise a peak past the limit fails it, the line above naming the
-    # tests that were running at the highest sample; otherwise a run whose tree the sampler did
-    # not read whole, or never read at all, fails it, since its limit was not checked.
     if status != 0:
-        # A signalled command has a negative returncode; report it as a shell does.
         return status if status > 0 else 128 - status
     if peak_kb > limit_kb:
         return 1

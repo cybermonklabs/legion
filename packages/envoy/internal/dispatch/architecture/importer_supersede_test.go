@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -125,7 +126,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	}
 	importer := NewImporter(database, client, events.NewBroker())
 
-	if err := limits.Record(ctx, githubapp.AppScope, time.Hour); err != nil {
+	if _, err := limits.Record(ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the App's rate limit: %v", err)
 	}
 

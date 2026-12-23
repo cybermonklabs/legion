@@ -19,8 +19,11 @@ const (
 	eventPlanVersions         = 3
 	eventPlanBlocksPerVersion = 2
 	eventPlanComments         = 50
+	eventPlanEditedRoles      = 3
 	eventPlanFiller           = 5000
 )
+
+const eventPlanEditedRole = "bev-edited-"
 
 type eventPlanRead struct {
 	name, index string
@@ -60,6 +63,20 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 		gotCommentEvents[id] = causes[i]
 	}
 	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments)
+
+	wantRoleEvents := eventsByKey(t, pool, `
+		select substring(payload->'mentions'->0->>'target' from 6), id from events where type = 'comment.edited'`)
+	roles, err := readRoleRows(ctx, database)
+	if err != nil {
+		t.Fatalf("read the role pass's rows: %v", err)
+	}
+	gotRoleEvents := map[string]int64{}
+	for _, row := range roles {
+		if strings.HasPrefix(row.name, eventPlanEditedRole) {
+			gotRoleEvents[row.name] = row.event
+		}
+	}
+	requireSameEvents(t, "the role pass", gotRoleEvents, wantRoleEvents, eventPlanEditedRoles)
 
 	keys := explaintest.NewIndexKeys(pool)
 	for _, read := range []eventPlanRead{{
@@ -202,6 +219,16 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 		from comments c where c.issue_key like 'BEV-%'
 	`); err != nil {
 		t.Fatalf("record each comment's comment.created event: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select c.issue_key, 900 + row_number() over (partition by c.issue_key order by c.id), 'comment.edited',
+		       '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('id', c.id::text, 'mentions', jsonb_build_array(jsonb_build_object(
+		           'target', 'role:' || $2::text || c.id::text, 'delivery', 'steer', 'session_id', null))), false
+		from (select id, issue_key from comments where issue_key like 'BEV-%' order by id limit $1) c
+	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
+		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)

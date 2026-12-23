@@ -34,7 +34,7 @@ func putAttestation(t *testing.T, pool *store.Pool, write AttestationWrite, at t
 	t.Helper()
 	written, err := tryPutAttestation(pool, write, at)
 	if err != nil {
-		t.Fatalf("write attestation %s: %v", AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), err)
+		t.Fatalf("write attestation of %s by %s on %s: %v", write.Task, write.Attester, write.Issue, err)
 	}
 	return written
 }
@@ -56,7 +56,8 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
-		ID: AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), Issue: write.Issue,
+		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID),
+		Issue: write.Issue, TaskBlockID: write.TaskBlockID, AttesterBlockID: write.AttesterBlockID,
 		Project: write.Project, Generation: write.Generation, Task: write.Task, Attester: write.Attester,
 		Place: write.Place, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
 		SourceHead: write.SourceHead, ReadHead: write.ReadHead, Verdict: write.Verdict, Report: write.Report,
@@ -119,6 +120,73 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 	if replaced := putAttestation(t, pool, later, minute(5)); !reflect.DeepEqual(replaced, attestationOf(later, minute(5))) {
 		t.Fatalf("a higher attempt answered %+v, want its whole fact, %+v", replaced, attestationOf(later, minute(5)))
 	}
+}
+
+func TestAttestationKeysKeepLegacyAndDistinguishBlockIDPairs(t *testing.T) {
+	legacy := AttestationID("LEG-1", 1, "a", "c", 1, "", "")
+	if legacy != "LEG-1/1/a/c/1" {
+		t.Fatalf("legacy key = %q, want LEG-1/1/a/c/1", legacy)
+	}
+	seen := map[string]bool{legacy: true}
+	for _, pair := range [][2]string{
+		{"a/attester:b", "c"}, {"a", "b/attester:c"}, {"a%2Fattester:b", "c"},
+		{"", "a"}, {"a", ""},
+	} {
+		id := AttestationID("LEG-1", 1, "a", "c", 1, pair[0], pair[1])
+		if seen[id] {
+			t.Fatalf("block ID pair %q reused key %q", pair, id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestAttestationVisibilityUsesTheRegisteredPlanOfItsGeneration(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	legacy := testerOfA(uuid.NewString())
+	scoped := legacy
+	scoped.TaskBlockID, scoped.AttesterBlockID = uuid.NewString(), uuid.NewString()
+	scoped.Step, scoped.Attempt = uuid.NewString(), 0
+	putAttestation(t, pool, legacy, minute(0))
+	putAttestation(t, pool, scoped, minute(1))
+
+	assertVisible := func(want ...Attestation) {
+		t.Helper()
+		if got := issueAttestations(t, pool, legacy.Issue); !reflect.DeepEqual(got, want) {
+			t.Fatalf("visible attestations = %+v, want %+v", got, want)
+		}
+	}
+	assertVisible(attestationOf(legacy, minute(0)))
+
+	plan := PlanWrite{
+		ID: uuid.NewString(), Issue: legacy.Issue, Generation: new(legacy.Generation), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 1},
+		Tasks:    []PlanTask{{ID: "a", Steps: []string{"implementer"}}, {ID: "c", Steps: []string{"tester"}}},
+	}
+	putPlan(t, pool, plan, minute(2))
+	assertVisible(attestationOf(legacy, minute(0)))
+
+	partial := plan
+	partial.Document.Version++
+	partial.Tasks = []PlanTask{plan.Tasks[0], plan.Tasks[1], {ID: "d", BlockID: uuid.NewString(), Steps: []string{"reviewer"}}}
+	putPlan(t, pool, partial, minute(2))
+	assertVisible()
+
+	plan.Document.Version = partial.Document.Version + 1
+	plan.Tasks[0].BlockID = scoped.TaskBlockID
+	plan.Tasks[1].BlockID = scoped.AttesterBlockID
+	plan.Tasks[1].Steps = []string{"implementer"}
+	putPlan(t, pool, plan, minute(3))
+	assertVisible(attestationOf(scoped, minute(1)))
+
+	wrongTarget, wrongAttester := scoped, scoped
+	wrongTarget.TaskBlockID, wrongAttester.AttesterBlockID = uuid.NewString(), uuid.NewString()
+	putAttestation(t, pool, wrongTarget, minute(4))
+	putAttestation(t, pool, wrongAttester, minute(5))
+	otherGeneration := legacy
+	otherGeneration.Generation++
+	putAttestation(t, pool, otherGeneration, minute(6))
+	putPlan(t, pool, defaultPlan(uuid.NewString(), legacy.Issue, otherGeneration.Generation), minute(7))
+	assertVisible(attestationOf(scoped, minute(1)), attestationOf(otherGeneration, minute(6)))
 }
 
 func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {

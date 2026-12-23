@@ -149,7 +149,7 @@ func addressedRoles(event model.Event) []string {
 		add(payloadString(event.Payload, "route"))
 	case "message.created", "message.answered":
 		add(payloadString(event.Payload, "target"))
-	case "comment.created":
+	case "comment.created", "comment.edited":
 		values, _ := event.Payload.(map[string]any)
 		mentions, _ := values["mentions"].([]any)
 		for _, mention := range mentions {

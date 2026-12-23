@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -106,6 +108,7 @@ type rig struct {
 	database *store.Store
 	broker   *events.Broker
 	sent     *recorder
+	relay    model.RelayFunc
 }
 
 func newRig(t *testing.T) *rig {
@@ -175,8 +178,13 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
-	return &rig{handler: mux, database: database, broker: broker, sent: &recorder{topics: map[string][]string{}}}
+	background := api.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	return &rig{
+		handler: mux, database: database, broker: broker,
+		sent:  &recorder{topics: map[string][]string{}},
+		relay: background.RelayIntent,
+	}
 }
 
 func (r *rig) call(t *testing.T, method, target, login string, actor string, body map[string]any, want int) map[string]any {
@@ -232,6 +240,7 @@ func (r *rig) publishAll(t *testing.T) {
 		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
 			RoleClaims: heldRoles{}, Sessions: heldRoles{},
+			Intents: r.relay,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -412,8 +421,21 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
 	}
 	sent := r.sent.sent(row["event_id"])
-	if !slices.Equal(slices.Sorted(slices.Values(recorded)), slices.Sorted(slices.Values(sent))) {
-		t.Errorf("event %s recorded destinations %v, but the outbox sent it to %v", row["event_id"], recorded, sent)
+	for _, topic := range sent {
+		if !slices.Contains(recorded, topic) {
+			t.Errorf("event %s was sent to %s, which its recorded destinations %v leave out", row["event_id"], topic, recorded)
+		}
+	}
+	mentioned := r.mentionedSubjects(t, row["comment_id"])
+	for _, destination := range recorded {
+		switch {
+		case slices.Contains(sent, destination):
+		case strings.HasPrefix(destination, "intent:"):
+		case slices.Contains(mentioned, destination):
+		default:
+			t.Errorf("event %s records the destination %s, which the outbox neither sent (%v) nor reached "+
+				"through a mention of comment %s (%v)", row["event_id"], destination, sent, row["comment_id"], mentioned)
+		}
 	}
 	subject := ""
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
@@ -425,6 +447,28 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if row["addressed"] != want {
 		t.Errorf("comment %s target %q: addressed = %q, want %q (destinations %v)", row["comment_id"], row["target"], row["addressed"], want, recorded)
 	}
+}
+
+func (r *rig) mentionedSubjects(t *testing.T, commentID string) []string {
+	t.Helper()
+	if commentID == "" {
+		return nil
+	}
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select distinct session_id from comment_deliveries
+		where comment_id = $1::uuid and session_id is not null and state in `+model.DeliveryTakenStatesSQL, commentID)
+	if err != nil {
+		t.Fatalf("read the sessions the mentions of comment %s reached: %v", commentID, err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the sessions the mentions of comment %s reached: %v", commentID, err)
+	}
+	subjects := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		subjects = append(subjects, contracts.LegacyAgentSubject(session))
+	}
+	return subjects
 }
 
 func agent(session string) string { return "session:" + session }
@@ -817,6 +861,42 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 		if got, want := column(sections["thread"], "kind", "author", "is_comment"), []string{"root user:alice true"}; !slices.Equal(got, want) {
 			t.Errorf("thread = %v, want %v", got, want)
 		}
+	})
+}
+
+func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ROLE", "name": "Role"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ROLE", "Role fallback", "A role mention.\n")
+	commentID := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{
+		"body":     "Lead, take a look.",
+		"mentions": []map[string]any{{"target": "role:lead"}},
+	})
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set session_id = 's-heard', envelope_id = $2, state = 'sent', claimed_at = null
+		where comment_id = $1 and target = 'role:lead' and attempt = 1
+	`, commentID, heardEnvelope); err != nil {
+		t.Fatalf("settle role mention attempt 1: %v", err)
+	}
+	rows := r.audit(t, from, time.Now().Add(time.Minute))
+	row := targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"owed_reasons": "mention", "mention_session_id": "s-heard", "mention_state": "sent",
+		"mention_envelope_ids": heardEnvelope, "mention_modes": "steer", "mention_attempt_session_id": "s-heard",
+	})
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'role:lead', 2, 'steer', 's-next', 'sent'),
+		       ($1, 'role:lead', 3, 'steer', null, 'pending')
+	`, commentID); err != nil {
+		t.Fatalf("seed later role mention attempts: %v", err)
+	}
+	rows = r.audit(t, from, time.Now().Add(time.Minute))
+	row = targetRow(t, rows, commentID, "role:lead")
+	expect(t, row, map[string]string{
+		"mention_session_id": "s-next", "mention_state": "pending", "mention_attempt_session_id": "",
 	})
 }
 

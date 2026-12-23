@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -145,10 +146,13 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 	if wait <= 0 {
 		return
 	}
-	if err := s.Limits.Record(ctx, s.backoffScope(), wait); err != nil {
+	recorded, err := s.Limits.Record(ctx, s.backoffScope(), wait, githubrate.CauseBudgetFloor)
+	if err != nil {
 		s.Logger.Warn("webhook redelivery hold for the App's budget not recorded; the next sweep may spend a request before the budget resets",
 			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", err)...)
+		return
 	}
+	s.reportHold(recorded, 0)
 }
 
 func (r *sweepRun) atDecisionCap() bool {

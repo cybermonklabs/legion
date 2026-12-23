@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -411,7 +412,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 	}{{
 		name: "a REST request a recorded limit holds",
 		prepare: func(t *testing.T, limits *ratelimit.Store, _ *limitGitHub) {
-			if err := limits.Record(context.Background(), InstallationScope(7), stagedAhead); err != nil {
+			if _, err := limits.Record(context.Background(), InstallationScope(7), stagedAhead, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record the installation's limit: %v", err)
 			}
 		},
@@ -420,7 +421,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 	}, {
 		name: "a query a recorded GraphQL limit holds before it is sent",
 		prepare: func(t *testing.T, limits *ratelimit.Store, _ *limitGitHub) {
-			if err := limits.Record(context.Background(), GraphQLScope, stagedAhead); err != nil {
+			if _, err := limits.Record(context.Background(), GraphQLScope, stagedAhead, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record the GraphQL limit: %v", err)
 			}
 		},
@@ -960,14 +961,14 @@ type endingLimits struct {
 	end context.CancelFunc
 }
 
-func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration) error {
+func (l endingLimits) Record(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	l.end()
-	return l.Limits.Record(ctx, scope, wait)
+	return l.Limits.Record(ctx, scope, wait, cause)
 }
 
-func (l endingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
+func (l endingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	l.end()
-	return l.Limits.RecordRESTPrimary(ctx, scope, wait)
+	return l.Limits.RecordRESTPrimary(ctx, scope, wait, cause)
 }
 
 func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
@@ -1000,7 +1001,7 @@ func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	limits := ratelimit.New(database.Pool)
 	ctx := context.Background()
 	for range 7 {
-		if _, err := limits.Strike(ctx, "redelivery", time.Minute); err != nil {
+		if _, err := limits.Strike(ctx, "redelivery", time.Minute, githubrate.CauseOwnBackoff); err != nil {
 			t.Fatalf("strike: %v", err)
 		}
 	}

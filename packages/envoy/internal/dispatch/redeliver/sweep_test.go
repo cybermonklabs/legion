@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -682,7 +683,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	}, {
 		name: "a sweep a recorded rate limit stops",
 		arrange: func(h *harness) {
-			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead); err != nil {
+			if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead, githubrate.CauseOwnBackoff); err != nil {
 				h.t.Fatalf("record the sweep's backoff: %v", err)
 			}
 			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)

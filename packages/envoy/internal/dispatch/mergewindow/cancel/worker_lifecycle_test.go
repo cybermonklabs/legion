@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -627,7 +628,7 @@ var lifeRows = []traceCase{
 		_, b := r.olderAndAsking(3801, 3802)
 		w := r.worker("a", r.db.Pool)
 		for _, scope := range []string{githubapp.AppIDScope(testAppID), githubapp.InstallationScope(testInstallation)} {
-			if err := r.limits.Record(t.Context(), scope, 30*time.Second); err != nil {
+			if _, err := r.limits.Record(t.Context(), scope, 30*time.Second, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -649,7 +650,7 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 
 		r.clock.Advance(time.Minute)
-		if err := r.limits.Record(t.Context(), githubapp.InstallationScope(testInstallation), time.Hour); err != nil {
+		if _, err := r.limits.Record(t.Context(), githubapp.InstallationScope(testInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatal(err)
 		}
 		c := groupRun(3803, 7, 3, 3803, ago(1))

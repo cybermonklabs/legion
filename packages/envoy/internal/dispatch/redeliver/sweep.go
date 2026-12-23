@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -161,6 +162,7 @@ type Sweeper struct {
 	Hook         string
 	Open         func(ctx context.Context) (bus.KeyValue, error)
 	Limits       *ratelimit.Store
+	ReportHold   func(limit ratelimit.Limit, struck int)
 	AppScope     string
 	Logger       *slog.Logger
 	Clock        clock.Clock
@@ -371,11 +373,14 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		if dryRun {
 			strike = s.Limits.PreviewStrike
 		}
-		struck, err := strike(ctx, s.backoffScope(), limited.Wait)
+		struck, err := strike(ctx, s.backoffScope(), limited.Wait, githubrate.CauseOwnBackoff)
 		if err != nil {
 			s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes", "until", next.Until.Format(time.RFC3339), "error", err)
 		} else {
 			next = struck
+			if !dryRun {
+				s.reportHold(struck, struck.Strikes)
+			}
 		}
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
@@ -580,6 +585,12 @@ func (s *Sweeper) backoffScope() string {
 		return redeliveryScope
 	}
 	return redeliveryScope + "." + s.Hook
+}
+
+func (s *Sweeper) reportHold(limit ratelimit.Limit, struck int) {
+	if s.ReportHold != nil {
+		s.ReportHold(limit, struck)
+	}
 }
 
 func (s *Sweeper) appScope() string {

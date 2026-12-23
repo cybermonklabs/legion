@@ -622,11 +622,15 @@ func (l *stallingLimits) SharedWait(ctx context.Context, scope string) (time.Dur
 	return l.Wait(ctx, scope)
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (*stallingLimits) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (*stallingLimits) RecordRESTPrimary(context.Context, string, time.Duration) error { return nil }
+func (*stallingLimits) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*stallingLimits) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 

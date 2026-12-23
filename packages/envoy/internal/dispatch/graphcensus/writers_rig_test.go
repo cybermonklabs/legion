@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -149,7 +150,21 @@ func newWritersRig(t *testing.T) *writersRig {
 		t.Fatalf("build the API's dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	background := api.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	relayed := make(chan struct{})
+	go func() {
+		defer close(relayed)
+		outbox.New(outbox.Deps{
+			Store: rig.database, Broker: broker, Listen: rig.database.Pool.Listener,
+			Intents: background.RelayIntent,
+		}).Run(relayCtx)
+	}()
+	t.Cleanup(func() {
+		stopRelay()
+		testwait.Receive(t, "the relay to stop once its context ended", relayed)
+	})
 	t.Cleanup(rig.release)
 	rig.handler = mux
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)

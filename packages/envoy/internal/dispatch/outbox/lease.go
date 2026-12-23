@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -21,6 +22,7 @@ import (
 const (
 	publisherHold     = "dispatch-outbox"
 	eventsChannel     = "dispatch_events"
+	intentsChannel    = "dispatch_delivery_intents"
 	natsLossGrace     = 3 * time.Second
 	probeTimeout      = 2 * time.Second
 	holdRetry         = time.Second
@@ -53,10 +55,14 @@ type Outbox struct {
 	instance               uuid.UUID
 	token                  string
 	wake                   chan struct{}
+	intentWake             chan struct{}
 	standbyWake            chan struct{}
 	hold                   atomic.Pointer[duty.Hold]
 	claims                 atomic.Int64
 	afterRetryArmed        func(wait time.Duration)
+	afterIntentPassArmed   func(wait time.Duration)
+	afterIntentSend        func(intent model.DeliveryIntent)
+	afterIntentSettle      func(intent model.DeliveryIntent)
 	afterListening         func()
 	afterServeWait         func()
 	afterStandbyWait       func()
@@ -80,11 +86,15 @@ func New(deps Deps) *Outbox {
 		deps.held = newHeldCopies(clock.Real())
 	}
 	deps.held.register(deps.Metrics)
+	if deps.relaying == nil {
+		deps.relaying = &relayingIntents{}
+	}
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
+		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 	}
@@ -119,9 +129,12 @@ func (o *Outbox) Publishing() bool {
 }
 
 // Run publishes the outbox whenever this process holds the publisher hold, and stands by for it
-// otherwise, until ctx ends. It is called once per Outbox.
+// otherwise, until ctx ends. It is called once per Outbox. Where this deployment has no NATS
+// (Deps.Publisher nil) it holds the same hold and relays the delivery intents alone, publishing
+// no event (serveRelayOnly, intentPasses).
 //
-// A standby tries the hold only while its NATS client is connected - and, once it gave the hold up
+// A standby with a NATS client tries the hold only while that client is connected - and, once it
+// gave the hold up
 // for NATS lost, only after a probe of its connection is answered (answering) - and only when
 // woken (standbyWake): by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
 // the moment the current hold lapses on the database's clock (duty.Expiry, read again after every
@@ -134,7 +147,8 @@ func (o *Outbox) Publishing() bool {
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
-// (nextRetry). Nothing scans on a period: the one read on a period is the expiry notices'
+// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
+// a period: the one read on a period is the expiry notices'
 // (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
@@ -147,7 +161,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer wg.Wait()
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+	if o.deps.Publisher != nil {
+		wg.Go(func() { o.wakeOnConnectionChange(ctx) })
+	}
 	publishing := poolguard.WithTransactionTracking(ctx)
 	for {
 		hold := o.standby(publishing)
@@ -176,9 +192,10 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
+			o.signalIntents()
 			o.signalStandby()
 			if o.afterListening != nil {
 				o.afterListening()
@@ -188,6 +205,8 @@ func (o *Outbox) listen(ctx context.Context) {
 			switch {
 			case channel == eventsChannel:
 				o.signal()
+			case channel == intentsChannel:
+				o.signalIntents()
 			case payload == publisherHold:
 				o.signalStandby()
 			}
@@ -233,9 +252,9 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		}
 		var lapse clock.Timer
 		var lapsed <-chan time.Time
-		if o.deps.Publisher.Connected() {
+		if o.deps.Publisher == nil || o.deps.Publisher.Connected() {
 			wait := holdRetry
-			if o.answering() {
+			if o.deps.Publisher == nil || o.answering() {
 				var hold *duty.Hold
 				hold, wait = o.tryHold(ctx)
 				if hold != nil {
@@ -307,7 +326,14 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	end := o.serve(ctx, hold)
+	passLost, stopIntentWork := o.startIntentWork(ctx, hold)
+	var end holdEnd
+	if o.deps.Publisher == nil {
+		end = o.serveRelayOnly(ctx, hold, passLost)
+	} else {
+		end = o.serve(ctx, hold, passLost)
+	}
+	stopIntentWork()
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
@@ -336,7 +362,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	return end
 }
 
-func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
+func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -422,6 +448,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 			return stopping
 		case <-hold.Lost():
 			return holdLost
+		case <-passLost:
+			return holdLost
 		case <-disconnectedFor:
 			if !o.deps.Publisher.Connected() {
 				return natsLost
@@ -447,6 +475,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
 	deps.lanes.afterGateWait = o.afterGateWait
+	deps.afterIntentSend = o.afterIntentSend
+	deps.afterIntentSettle = o.afterIntentSettle
+	deps.wakeIntents = o.signalIntents
 	batches, endBatches := context.WithCancel(ctx)
 	defer endBatches()
 	done := make(chan ranBatch, concurrentBatches)

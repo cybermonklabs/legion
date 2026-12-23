@@ -53,9 +53,7 @@ type restAnswer struct {
 	header   http.Header
 	limited  *RateLimitError
 	complete bool
-	// primary is whether limited is the REST primary limit (githubrate.PrimaryLimit), which
-	// GitHub counts apart from GraphQL points (recordRESTLimit).
-	primary bool
+	primary  bool
 }
 
 // QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
@@ -108,7 +106,8 @@ func (c *Client) buildREST() error {
 	}
 	c.apiOrigin = origin
 
-	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
+	prefix := strings.TrimSuffix(origin.EscapedPath(), "/")
+	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: prefix}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
 	}
@@ -133,6 +132,8 @@ func (c *Client) buildREST() error {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
+				c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
+					restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
 				return nil, held
 			}
 		}
@@ -357,10 +358,23 @@ func (c *Client) heldLimit(ctx context.Context, scope string, read limitRead) *R
 	return nil
 }
 
-// recordRESTLimit records the limit a REST call met under scope. A primary limit is recorded as
-// one (Limits.RecordRESTPrimary), so it holds the scope's REST calls and not its GraphQL queries:
-// GitHub counts an installation's REST requests and its GraphQL points against separate primary
-// limits. A secondary limit, which GitHub shares between the two, holds both (Limits.Record).
+func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
+	if scope == c.appScope {
+		ctx = githubrate.WithApp(ctx, c.rateApp)
+	}
+	c.rate.Refused(ctx, authorization, resource)
+}
+
+func restResource(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/search/code"):
+		return "code_search"
+	case strings.HasPrefix(path, "/search/"):
+		return "search"
+	}
+	return githubrate.Core
+}
+
 func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, primary bool) {
 	if c.limits == nil || scope == "" {
 		return
@@ -371,9 +385,12 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 	if primary {
 		write = c.limits.RecordRESTPrimary
 	}
-	if err := write(record, scope, limited.Wait); err != nil {
+	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
+	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+		return
 	}
+	c.reportHold(recorded, 0)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

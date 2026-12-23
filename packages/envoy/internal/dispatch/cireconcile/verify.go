@@ -52,7 +52,11 @@ const (
 
 	verifyForget = time.Hour
 
-	verifyCaller      = "ci_verify"
+	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
+	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
+	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
+	// reconcile pass's own (githubreads.CIReconcile).
+	VerifyCaller      = "ci_verify"
 	actionsSuiteQuiet = 2 * time.Minute
 
 	githubActionsSlug = "github-actions"
@@ -242,7 +246,7 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 }
 
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
-	ctx = githubrate.WithCaller(ctx, verifyCaller)
+	ctx = githubrate.WithCaller(ctx, VerifyCaller)
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}

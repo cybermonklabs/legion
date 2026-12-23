@@ -145,7 +145,13 @@ func (f *timelineFixture) lane(lane string, payload map[string]any) {
 
 func (f *timelineFixture) github(event, when string, body map[string]any) {
 	f.t.Helper()
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: body,
+	f.githubAs(event, uuid.NewString(), when, body)
+}
+
+// githubAs is github under GitHub's delivery id delivery, which names the delivery's fact key.
+func (f *timelineFixture) githubAs(event, delivery, when string, body map[string]any) {
+	f.t.Helper()
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body,
 		EventID: uuid.NewString(), TraceID: uuid.NewString()}, "")
 	if len(items) == 0 {
 		f.t.Fatalf("the listener publishes GitHub's %s delivery nowhere", event)

@@ -214,7 +214,7 @@ const addressedRoles = `
 			select e.payload->>'target' where e.type in ('message.created', 'message.answered')
 			union all
 			select mention->>'target'
-			from jsonb_array_elements(case when e.type = 'comment.created'
+			from jsonb_array_elements(case when e.type in ('comment.created', 'comment.edited')
 			                                and jsonb_typeof(e.payload->'mentions') = 'array'
 			                               then e.payload->'mentions' end) mention
 			union all
@@ -224,7 +224,7 @@ const addressedRoles = `
 			                                    then e.payload->'named_targets' end) named (target)
 		) addressed (target)
 		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
-		                 'message.created', 'message.answered', 'comment.created', 'ask.answered')
+		                 'message.created', 'message.answered', 'comment.created', 'comment.edited', 'ask.answered')
 		  and addressed.target like 'role:%'
 	) roles
 	where name <> ''
