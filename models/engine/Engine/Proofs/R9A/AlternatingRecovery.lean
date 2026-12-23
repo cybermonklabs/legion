@@ -2027,11 +2027,55 @@ private theorem protectedFenceEdge (merge : OpaqueMerge.State) :
   .drain _ rfl (.fence _ _ 0 transferStartRow .a2 .a1 rfl (by intro no; cases no) rfl rfl rfl (by decide))
     (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no)))
 
+private theorem protectedStartOpen (merge : OpaqueMerge.State) :
+    NativeDrain.Uncommitted (protectedFenced merge).native.drain 0 transferStartAddr transferStartEffect :=
+  ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+
+private noncomputable def protectedAuthorized (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := protectedFenced merge
+  let row := s.native.drain.rows 0
+  { s with
+    native := { s.native with drain := s.native.drain.setRows 0 {
+      row with startCancellation := put row.startCancellation 3 (some 1) } }
+    gap := s.gap.map (fun cursor => published cursor .dispatch) }
+
+private noncomputable def protectedCancelled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := protectedAuthorized merge
+  { s with
+    fleet := NativeDrain.retireStart s.fleet 3 pendingTicket
+    native := { s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose transferStartAddr .cancelled) }
+    gap := s.gap.map (fun cursor => published cursor .daemon) }
+
+/-- The same protected ticket can take the lawful, two-owner cancellation
+route. Only the daemon's application records the obsolete attempt result. -/
+theorem protectedStartCancellationStillSettles (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (protectedFenced merge) .dispatch (.drain (.authorizeStartCancellation 0 3))
+      (protectedAuthorized merge) ∧
+    RuleRunner.Step Original (protectedAuthorized merge) .daemon (.drain (.cancelStart 0 3))
+      (protectedCancelled merge) ∧
+    (timed (protectedAuthorized merge)).results 3 = none ∧
+    (timed (protectedCancelled merge)).results 3 = some (.obsolete 0) ∧
+    (world (protectedCancelled merge)).daemon.attempts 3 = some ⟨root, .architect, .ended⟩ := by
+  have before := protectedStartOpen merge
+  have after : NativeDrain.Uncommitted (protectedAuthorized merge).native.drain 0 transferStartAddr transferStartEffect := before
+  have authorize : RuleRunner.Step Original (protectedFenced merge) .dispatch (.drain (.authorizeStartCancellation 0 3))
+      (protectedAuthorized merge) :=
+    .drain _ rfl (.authorizeStartCancellation _ _ 0 3 transferStartEffect pendingTicket
+      ⟨(by intro no; cases no), .a2, .a1, rfl⟩ before ⟨rfl, rfl, rfl⟩ rfl rfl rfl)
+      (by intro _ no; cases no) (Or.inr (Or.inl rfl))
+  have applyCancel : RuleRunner.Step Original (protectedAuthorized merge) .daemon (.drain (.cancelStart 0 3))
+      (protectedCancelled merge) :=
+    .drain _ rfl (.cancelStart _ _ 0 3 transferStartEffect pendingTicket
+      ⟨(by intro no; cases no), .a2, .a1, rfl⟩ after rfl ⟨rfl, rfl, rfl⟩ rfl rfl)
+      (by intro _ no; cases no) (Or.inr (Or.inl rfl))
+  exact ⟨authorize, applyCancel, rfl, rfl, rfl⟩
+
+#print axioms protectedStartCancellationStillSettles
+
 private theorem protectedTransferEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (protectedFenced merge) .dispatch
       (.drain (.transfer 0 transferStartAddr 4)) (protectedTransferred merge) := by
-  have openRow : NativeDrain.Uncommitted (protectedFenced merge).native.drain 0 transferStartAddr transferStartEffect :=
-    ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+  have openRow := protectedStartOpen merge
   exact .drain _ rfl
     (.transfer _ _ 0 transferStartAddr transferStartEffect 4 { transferStartRow with modeEpoch := 1 } 0
       ⟨(by intro no; cases no), .a2, .a1, rfl⟩ openRow rfl (by decide) rfl rfl
