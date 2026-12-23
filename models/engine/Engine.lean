@@ -13,3 +13,7 @@ import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
 import Engine.Proofs.R9A.Reusable
+import Engine.Proofs.R9A.ReleasePending
+import Engine.Proofs.R9A.ReleaseArchitect
+import Engine.Proofs.R9A.ReleaseDebtFrame
+import Engine.Proofs.R9A.ReleasePendingMarker
