@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -465,6 +466,149 @@ func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
 					firstRow.OutlivingCheckedAt, previous)
 			}
 			t.Logf("the next pass asked and forgot the token at +%s", clock.Now().Sub(start))
+		})
+	}
+}
+
+func TestMembershipPassDoesNotStampAClaimCanceledDuringItsUpdate(t *testing.T) {
+	for _, row := range []struct {
+		stamp  string
+		window time.Duration
+	}{
+		{"outliving_checked_at", 10 * time.Second},
+		{"confirm_tried_at", 20 * time.Second},
+	} {
+		t.Run(row.stamp, func(t *testing.T) {
+			database := storetest.Open(t)
+			pool := database.Pool
+			ctx := testwait.Context(t)
+			const person = "claim-blocked@example.com"
+			people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+			if _, err := people.SignInSubject(ctx, person, googleSubject(person), passRefreshToken(person), "", "example.com", nil); err != nil {
+				t.Fatal(err)
+			}
+			if row.stamp == "outliving_checked_at" {
+				passExec(t, pool, "sign out without forgetting", `update people set signed_out_at = clock_timestamp() where email = $1`, person)
+			} else {
+				passExec(t, pool, "make confirmation due", `update people set confirmed_at = clock_timestamp() - interval '2 hours' where email = $1`, person)
+			}
+			passExec(t, pool, "make the claim wait during its update", `create function test_wait_for_claim() returns trigger language plpgsql
+				as $$ begin perform pg_advisory_xact_lock(4143); return new; end $$`)
+			passExec(t, pool, "attach the wait to the claim stamp", `create trigger test_wait_for_claim before update of `+row.stamp+` on people
+				for each row execute function test_wait_for_claim()`)
+			lock, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Rollback(context.Background())
+			if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(4143)`); err != nil {
+				t.Fatal(err)
+			}
+			fake := clocktest.New(time.Now())
+			google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
+			pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
+				People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+				Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
+			}}
+			done := make(chan identity.PassCounts, 1)
+			go func() { done <- pass.Run(ctx) }()
+			testwait.Until(t, "the claimed row to wait inside its UPDATE", func() (struct{}, bool) {
+				var waiting bool
+				err := pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
+					and wait_event = 'advisory' and query like $1)`, "%set "+row.stamp+" = now()%").Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return struct{}{}, waiting
+			})
+			fake.Advance(row.window)
+			first := testwait.Receive(t, "the pass to stop waiting for the claim", (<-chan identity.PassCounts)(done))
+			if first.Forgot != 0 || len(google.takeAsked()) != 0 {
+				t.Fatalf("the canceled claim started work: %+v", first)
+			}
+			if err := lock.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// This DDL waits for the claim's server transaction to finish.
+			passExec(t, pool, "drop the trigger after the claim transaction ends", `drop trigger test_wait_for_claim on people`)
+			var stamp *time.Time
+			if err := pool.QueryRow(ctx, `select `+row.stamp+` from people where email = $1`, person).Scan(&stamp); err != nil {
+				t.Fatal(err)
+			}
+			if stamp != nil {
+				t.Errorf("the database committed %s at %v after the pass stopped waiting", row.stamp, stamp)
+			}
+			fake.Advance(time.Minute)
+			next := pass.Run(ctx)
+			if row.stamp == "outliving_checked_at" && next.Forgot != 1 || row.stamp == "confirm_tried_at" && next.Held != 1 {
+				t.Fatalf("the next pass did not process the row: %+v", next)
+			}
+		})
+	}
+}
+
+type claimWithLostCommitReply struct {
+	*peoplestore.PgPeopleStore
+	lost func()
+}
+
+func (p claimWithLostCommitReply) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (auth.SignedOutClaim, bool, error) {
+	claim, ok, err := p.PgPeopleStore.ClaimSignedOutHolder(ctx, age)
+	if ok {
+		p.lost()
+		return claim, false, io.ErrUnexpectedEOF
+	}
+	return claim, false, err
+}
+
+func (p claimWithLostCommitReply) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
+	claim, ok, err := p.PgPeopleStore.ClaimOverdueConfirmation(ctx, age)
+	if ok {
+		p.lost()
+		return claim, false, io.ErrUnexpectedEOF
+	}
+	return claim, false, err
+}
+
+func TestMembershipPassReleasesAClaimAfterLosingTheCommitReply(t *testing.T) {
+	for _, stamp := range []string{"outliving_checked_at", "confirm_tried_at"} {
+		t.Run(stamp, func(t *testing.T) {
+			pool := storetest.Open(t).Pool
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const person = "lost-claim-reply@example.com"
+			people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+			if _, err := people.SignInSubject(ctx, person, googleSubject(person), passRefreshToken(person), "", "example.com", nil); err != nil {
+				t.Fatal(err)
+			}
+			if stamp == "outliving_checked_at" {
+				passExec(t, pool, "sign out without forgetting", `update people set signed_out_at = clock_timestamp() where email = $1`, person)
+			} else {
+				passExec(t, pool, "make confirmation due", `update people set confirmed_at = clock_timestamp() - interval '2 hours' where email = $1`, person)
+			}
+			readStamp := func() *time.Time {
+				t.Helper()
+				var at *time.Time
+				if err := pool.QueryRow(t.Context(), `select `+stamp+` from people where email = $1`, person).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			sawCommit := false
+			pass := identity.MembershipPass{
+				People: claimWithLostCommitReply{people, func() {
+					sawCommit = readStamp() != nil
+					cancel()
+				}},
+				Membership: &identity.Membership{},
+			}
+			pass.Run(ctx)
+			if !sawCommit {
+				t.Fatal("the test did not lose the reply to a committed claim")
+			}
+			if at := readStamp(); at != nil {
+				t.Fatalf("the stamp remained after the commit reply was lost and the pass canceled: %v", at)
+			}
 		})
 	}
 }

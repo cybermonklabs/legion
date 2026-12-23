@@ -493,7 +493,7 @@ func (s *PgPeopleStore) ForgetAfterSignOut(ctx context.Context, email string, si
 // so two claimers never take one row. The claim carries both stamps for a guarded release.
 func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
 	var claim auth.ConfirmationClaim
-	err := s.pool.QueryRow(ctx, `
+	known, err := s.claimRow(ctx, `
 		with due as (
 			select email, confirm_tried_at from people
 			where refresh_token is not null
@@ -505,12 +505,15 @@ func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.D
 		update people set confirm_tried_at = now()
 		from due where people.email = due.email
 		returning people.email, people.confirm_tried_at, due.confirm_tried_at
-	`, age.Microseconds()).Scan(&claim.Email, &claim.TriedAt, &claim.PriorTriedAt)
+	`, age.Microseconds(), &claim.Email, &claim.TriedAt, &claim.PriorTriedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.ConfirmationClaim{}, false, nil
 	}
 	if err != nil {
-		return auth.ConfirmationClaim{}, false, fmt.Errorf("claim a membership due for confirmation: %w", err)
+		if !known {
+			claim = auth.ConfirmationClaim{}
+		}
+		return claim, false, fmt.Errorf("claim a membership due for confirmation: %w", err)
 	}
 	return claim, true, nil
 }
@@ -534,7 +537,7 @@ func (s *PgPeopleStore) ReleaseOverdueConfirmation(ctx context.Context, claim au
 // check stamps and the sign-out and sign-in ForgetSignedOut compares. It skips locked rows.
 func (s *PgPeopleStore) ClaimSignedOutHolder(ctx context.Context, age time.Duration) (auth.SignedOutClaim, bool, error) {
 	var claim auth.SignedOutClaim
-	err := s.pool.QueryRow(ctx, `
+	known, err := s.claimRow(ctx, `
 		with due as (
 			select email, outliving_checked_at from people
 			where refresh_token is not null and signed_out_at > signed_in_at
@@ -546,14 +549,43 @@ func (s *PgPeopleStore) ClaimSignedOutHolder(ctx context.Context, age time.Durat
 		update people set outliving_checked_at = now()
 		from due where people.email = due.email
 		returning people.email, people.signed_out_at, people.signed_in_at, people.outliving_checked_at, due.outliving_checked_at
-	`, age.Microseconds()).Scan(&claim.Email, &claim.SignedOutAt, &claim.SignedInAt, &claim.CheckedAt, &claim.PriorCheckedAt)
+	`, age.Microseconds(), &claim.Email, &claim.SignedOutAt, &claim.SignedInAt, &claim.CheckedAt, &claim.PriorCheckedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.SignedOutClaim{}, false, nil
 	}
 	if err != nil {
-		return auth.SignedOutClaim{}, false, fmt.Errorf("claim a signed-out person to check: %w", err)
+		if !known {
+			claim = auth.SignedOutClaim{}
+		}
+		return claim, false, fmt.Errorf("claim a signed-out person to check: %w", err)
 	}
 	return claim, true, nil
+}
+
+// claimRow reads the stamp before sending COMMIT. If cancellation interrupts
+// the update, closing its connection rolls back the transaction, even if
+// Postgres finishes the statement. If COMMIT's reply is lost, the caller has
+// the stamp and can conditionally release it.
+func (s *PgPeopleStore) claimRow(ctx context.Context, query string, ageMicros int64, dest ...any) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false, context.DeadlineExceeded
+		}
+		millis := (left + time.Millisecond - 1) / time.Millisecond
+		if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", millis)); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.QueryRow(ctx, query, ageMicros).Scan(dest...); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // ReleaseSignedOutHolder restores the previous check date only while this

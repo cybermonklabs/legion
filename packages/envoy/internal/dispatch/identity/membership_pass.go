@@ -27,7 +27,8 @@ const (
 	passLimit          = passSignedOutLimit + passRefreshWindow + refreshTimeout
 	// signedOutCheckAge is how long after its last check a signed-out row that keeps its refresh
 	// token is due to be asked about again.
-	signedOutCheckAge = time.Hour
+	signedOutCheckAge  = time.Hour
+	claimReleaseBudget = time.Second
 )
 
 // PassPeople is the people store a membership pass takes its rows through
@@ -37,6 +38,7 @@ type PassPeople interface {
 	// ClaimSignedOutHolder takes the signed-out row with a stored refresh token whose last check
 	// is missing or older than age, the missing first, then the oldest, and answers the sign-out
 	// and the sign-in ForgetSignedOut compares; ok is false when no row is due.
+	// On an uncertain commit, err is non-nil and claim still names the known stamp.
 	ClaimSignedOutHolder(ctx context.Context, age time.Duration) (claim auth.SignedOutClaim, ok bool, err error)
 	// ReleaseSignedOutHolder restores the prior check date if this claim is still current.
 	ReleaseSignedOutHolder(ctx context.Context, claim auth.SignedOutClaim) error
@@ -46,6 +48,7 @@ type PassPeople interface {
 	// ClaimOverdueConfirmation takes the row with a stored refresh token due longest, due meaning
 	// the later of its confirmation and its last attempt is older than age. It dates an
 	// attempt to reserve the row. ok is false when no row is due.
+	// On an uncertain commit, err is non-nil and claim still names the known stamp.
 	ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (claim auth.ConfirmationClaim, ok bool, err error)
 	// ReleaseOverdueConfirmation restores the prior attempt if this claim is still current.
 	ReleaseOverdueConfirmation(ctx context.Context, claim auth.ConfirmationClaim) error
@@ -120,6 +123,9 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 	for claimed < passRows && mayStart() {
 		claim, ok, err := p.People.ClaimSignedOutHolder(beforeStart, signedOutCheckAge)
 		if err != nil {
+			if claim.Email != "" {
+				p.releaseSignedOutClaim(ctx, claim)
+			}
 			slog.Warn("dispatch: the membership pass could not take a signed-out person to check", "error", err)
 			return claimed
 		}
@@ -158,7 +164,9 @@ func (p MembershipPass) checkSignedOut(ctx context.Context, c clock.Clock, began
 }
 
 func (p MembershipPass) releaseSignedOutClaim(ctx context.Context, claim auth.SignedOutClaim) {
-	if err := p.People.ReleaseSignedOutHolder(ctx, claim); err != nil {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseBudget)
+	defer cancel()
+	if err := p.People.ReleaseSignedOutHolder(releaseCtx, claim); err != nil {
 		slog.Warn("dispatch: the membership pass could not release an unused signed-out claim", "email", claim.Email, "error", err)
 	}
 }
@@ -172,6 +180,9 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 	for claimed < passRows && mayStart() {
 		claim, ok, err := p.People.ClaimOverdueConfirmation(beforeStart, MembershipMaxAge)
 		if err != nil {
+			if claim.Email != "" {
+				p.releaseConfirmationClaim(ctx, claim)
+			}
 			slog.Warn("dispatch: the membership pass could not take a person due for confirmation", "error", err)
 			return claimed
 		}
@@ -186,10 +197,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 		}
 		switch {
 		case errors.Is(err, errConfirmationStartWindow):
-			// Use the pass's remaining budget, not the start window that just ended.
-			if err := p.People.ReleaseOverdueConfirmation(ctx, claim); err != nil {
-				slog.Warn("dispatch: the membership pass could not release an unused confirmation claim", "email", claim.Email, "error", err)
-			}
+			p.releaseConfirmationClaim(ctx, claim)
 			return claimed
 		case err == nil:
 			counts.Confirmed++
@@ -209,4 +217,12 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 		}
 	}
 	return claimed
+}
+
+func (p MembershipPass) releaseConfirmationClaim(ctx context.Context, claim auth.ConfirmationClaim) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseBudget)
+	defer cancel()
+	if err := p.People.ReleaseOverdueConfirmation(releaseCtx, claim); err != nil {
+		slog.Warn("dispatch: the membership pass could not release an unused confirmation claim", "email", claim.Email, "error", err)
+	}
 }
