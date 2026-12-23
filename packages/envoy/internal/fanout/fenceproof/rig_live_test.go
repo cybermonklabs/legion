@@ -519,6 +519,9 @@ func (w *world) proveExpiredFence() {
 	if got := w.messages(bus.Stream, native.RetirementRequestSubject(0)); len(got) != 0 {
 		t.Fatalf("the stopped owner's retirement request is stored: %+v", got)
 	}
+	// The rest runs under an hour's age: on a slow machine the real arm's first guarded write can
+	// come more than a second after it installs its fence, which a 1-second age has removed by then.
+	w.setNotificationsAge(time.Hour)
 	next := w.acquire(w.fanout, 0, "new-fence-holder")
 	if next.CopyFence().Seq <= oldSeq {
 		t.Fatalf("new fence sequence %d did not pass expired %d", next.CopyFence().Seq, oldSeq)
@@ -532,6 +535,20 @@ func (w *world) proveExpiredFence() {
 	src := w.publish(followed)
 	w.awaitCheckpoint(src.Seq)
 	w.requireCopies(c, src.Seq)
+}
+
+// setNotificationsAge sets ENVOY_NOTIFICATIONS' age and duplicate window to age, as the operator.
+func (w *world) setNotificationsAge(age time.Duration) {
+	w.t.Helper()
+	s, err := w.ops.JetStream(bus.Stream).Stream(w.ctx(), bus.Stream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	cfg := s.CachedInfo().Config
+	cfg.MaxAge, cfg.Duplicates = age, age
+	if _, err := w.ops.JetStream(bus.Stream).UpdateStream(w.ctx(), cfg); err != nil {
+		w.t.Fatalf("set %s's age to %s: %v", bus.Stream, age, err)
+	}
 }
 
 func (w *world) proveAbandonedBatch() {

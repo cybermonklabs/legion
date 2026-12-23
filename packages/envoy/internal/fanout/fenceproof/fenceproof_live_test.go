@@ -43,8 +43,9 @@ func TestTheProofHoldsWhileTheStreamLeaderMoves(t *testing.T) {
 }
 
 // Stream age removes the copy fence. The first guarded control write it refuses, an authority
-// record, stops its owner, which then writes no retirement request; a takeover installs a new
-// fence, after which guarded writes store and the real arm resumes delivery.
+// record, stops its owner, which then writes no retirement request. The stream's age then goes
+// back to an hour, and a takeover installs a new fence, after which guarded writes store and the
+// real arm resumes delivery.
 func TestAnExpiredCopyFenceRefusesTheWritesItGuardsUntilANewFence(t *testing.T) {
 	for _, arm := range []string{"scan", "router"} {
 		t.Run(arm, func(t *testing.T) {
