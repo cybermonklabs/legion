@@ -362,11 +362,10 @@ func TestALiveGroupsOutputPatchReservesAtTheFullBound(t *testing.T) {
 	}
 }
 
-// TestATitlePatchTheHalfRefusesPostsAfterAnHour: with the attempts of the last hour held at the
-// half bound, a title-only patch is refused, and still is 59 minutes on; once it has waited an
-// hour, the next publish posts it on the whole bound, so a backlog holds a title stale for an hour
-// at most.
-func TestATitlePatchTheHalfRefusesPostsAfterAnHour(t *testing.T) {
+// TestAnOrdinaryPatchNeverReservesAboveTheHalf: with the attempts of the last hour held at the
+// half bound, a title-only patch is refused, and still is at 59 minutes, at 61 and two hours on:
+// an ordinary patch reserves within the half however long it waits.
+func TestAnOrdinaryPatchNeverReservesAboveTheHalf(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("failure")
 	if out := f.publish(post); out.Created != 1 || !out.Complete {
@@ -382,14 +381,100 @@ func TestATitlePatchTheHalfRefusesPostsAfterAnHour(t *testing.T) {
 	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
 		t.Fatalf("a title patch on a full half: %+v", out)
 	}
-	f.Clock.Advance(59 * time.Minute)
-	half()
-	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
-		t.Fatalf("a title patch 59 minutes on a full half: %+v", out)
+	for _, step := range []struct {
+		wait time.Duration
+		half bool
+	}{{59 * time.Minute, true}, {2 * time.Minute, false}, {59 * time.Minute, true}} {
+		f.Clock.Advance(step.wait)
+		if step.half {
+			half()
+		}
+		if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+			t.Fatalf("a title patch on a full half at %s: %+v, writes=%+v", f.Clock.Now(), out, f.Posted())
+		}
 	}
-	f.Clock.Advance(2 * time.Minute)
-	if out := f.publish(post); out.Patched != 1 || !out.Complete {
-		t.Fatalf("a title patch an hour on a full half: %+v, writes=%+v", out, f.Posted())
+}
+
+// TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot (the deep review's two-pass probe at
+// 59374646): a title patch the half refused an hour ago, at one attempt short of the hour's
+// bound, is refused again, so the merge group's success of the next publish takes the last
+// attempt of the hour.
+func TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("first run: %+v", out)
+	}
+	// spend spends n attempts of the hour, ten minutes ago, so the minute's bound has room.
+	spend := func(n int) {
+		f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+			f.Clock.Now().Add(-10*time.Minute), n)
+	}
+	spend(mergewindow.CapWaitPostsPerHour)
+	post.Title = "Updated output"
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("a title patch on a full half: %+v", out)
+	}
+	f.Clock.Advance(61 * time.Minute)
+	spend(mergewindow.PostsPerHour - 1)
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("an hour-old title patch at %d attempts of the hour: %+v, writes=%+v", mergewindow.PostsPerHour-1, out, f.Posted())
+	}
+	group := f.post("success")
+	group.Head = "2222222222222222222222222222222222222222"
+	f.group(group.Head)
+	if out := f.publish(group); out.Created != 1 {
+		t.Fatalf("the next publish's group success at %d attempts of the hour: %+v, writes=%+v", mergewindow.PostsPerHour-1, out, f.Posted())
+	}
+}
+
+// stalePatches posts a success's run at one head and, ten minutes later, a failure's run at
+// another, gives both a new title, and leaves one attempt of the half ten minutes on. It answers
+// the two posts, the older first.
+func stalePatches(f publisherFixture) (older, newer mergewindow.HeadPost) {
+	f.t.Helper()
+	older = f.post("success")
+	if out := f.publish(older); out.Created != 1 || !out.Complete {
+		f.t.Fatalf("the older run: %+v", out)
+	}
+	f.Clock.Advance(10 * time.Minute)
+	newer = f.post("failure")
+	newer.Head = "2222222222222222222222222222222222222222"
+	if out := f.publish(older, newer); out.Created != 1 || !out.Complete {
+		f.t.Fatalf("the newer run: %+v", out)
+	}
+	f.Clock.Advance(10 * time.Minute)
+	// The two creates and the rest of the half but one, written ten minutes ago.
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
+	older.Title, newer.Title = "Updated output", "Updated output"
+	return older, newer
+}
+
+// TestTheHalfPatchesTheRunPostedLongestAgoFirst: with one attempt of the half left, the title
+// patch of the run posted longest ago posts, and the newer run's waits, though the newer is a
+// failure, which goes first among patches posted at once.
+func TestTheHalfPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
+	f := newPublisher(t)
+	older, newer := stalePatches(f)
+	out := f.publish(older, newer)
+	if writes := f.Posted(); out.Patched != 1 || out.Complete || len(writes) != 3 || writes[2].Head != older.Head {
+		t.Fatalf("one attempt of the half, want the older run patched: %+v, writes=%+v", out, writes)
+	}
+}
+
+// TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst: a publisher with no memory of the
+// first's publishes, as another replica of the server, orders the half by the posting times the
+// database holds, so with one attempt of the half left it too patches the run posted longest ago.
+func TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
+	f := newPublisher(t)
+	older, newer := stalePatches(f)
+	other := f
+	other.publisher = &mergewindow.CheckPublisher{Pool: f.publisher.Pool, GitHub: f.publisher.GitHub,
+		CheckName: f.publisher.CheckName, Tables: f.publisher.Tables, Clock: f.publisher.Clock}
+	out := other.publish(older, newer)
+	if writes := f.Posted(); out.Patched != 1 || out.Complete || len(writes) != 3 || writes[2].Head != older.Head {
+		t.Fatalf("one attempt of the half, another publisher, want the older run patched: %+v, writes=%+v", out, writes)
 	}
 }
 

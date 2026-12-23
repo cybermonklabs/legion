@@ -117,11 +117,11 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	w.require(t, "the backlog out of the hour", retitle(heads[2], queuedTitle(2)), patch(heads[1]), patch(heads[3]))
 }
 
-// An ordinary patch the half bound keeps refusing waits an hour at most (staleHalfPatch): with the
-// installation's attempts of the last hour held at the half bound by another repository, #2's
-// title patch and the waits' numbers, refused when #2 enters the queue and again 59 minutes later,
-// post on the whole bound in the first pass after they have waited an hour.
-func TestAnOrdinaryPatchTheHalfRefusesPostsAfterAnHour(t *testing.T) {
+// An ordinary patch reserves within the half however long it waits: with the installation's
+// attempts of the last hour held at the half bound by another repository, #2's title patch and the
+// waits' numbers, refused when #2 enters the queue, post neither 59 nor 61 minutes on, and all
+// post once the backlog leaves the hour.
+func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
@@ -160,7 +160,11 @@ func TestAnOrdinaryPatchTheHalfRefusesPostsAfterAnHour(t *testing.T) {
 	h.Clock.Advance(2 * time.Minute)
 	readNow()
 	h.Pass()
-	w.require(t, "an hour on, on the whole bound", retitle(heads[2], queuedTitle(2)), patch(heads[1]), patch(heads[3]))
+	w.require(t, "61 minutes on, the half still full")
+	h.Clock.Advance(50 * time.Minute)
+	readNow()
+	h.Pass()
+	w.require(t, "the backlog out of the hour", retitle(heads[2], queuedTitle(2)), patch(heads[1]), patch(heads[3]))
 }
 
 // A run the window adopts from a lost create is posted, for the order of a wait's numbers, when the
