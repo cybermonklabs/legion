@@ -176,7 +176,7 @@ select s.id::text as comment_id,
            when exists (select 1 from addressed a where a.comment_id = s.id and a.target = t.target) then 'true'
            else 'false'
        end as addressed,
-       coalesce(m.resolved_session_id, '') as mention_session_id,
+       coalesce(m.resolved_session_id, attempts.named_session_id, '') as mention_session_id,
        coalesce(attempts.envelope_ids, '') as mention_envelope_ids,
        coalesce(attempts.btw_reply_id, '') as mention_btw_reply_id,
        coalesce(attempts.modes, '') as mention_modes,
@@ -201,7 +201,9 @@ left join targets t on t.comment_id = s.id
 -- and modes are both listed by attempt, one element per attempt, so the nth envelope id (empty
 -- for an attempt the listener minted none for) belongs to the nth mode. The state, error and
 -- session are the newest attempt's: an attempt Dispatch published for a role's first holder names
--- no session, whatever the mention resolved to when the comment was created.
+-- no session, whatever the mention resolved to. named_session_id is the newest attempt that names
+-- a session: a role mention's resolved_session_id is null, since the write resolves no holder and
+-- the relay names the holder on the attempt it sends (dispatch://INFRA-7343).
 left join comment_mentions m on m.comment_id = s.id and m.target = t.target
 left join lateral (
     select string_agg(coalesce(cd.envelope_id, ''), ',' order by cd.attempt) as envelope_ids,
@@ -210,7 +212,9 @@ left join lateral (
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
            (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
-           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id
+           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id,
+           (array_agg(cd.session_id order by cd.attempt desc)
+               filter (where cd.session_id is not null and cd.session_id <> ''))[1] as named_session_id
     from comment_deliveries cd
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true

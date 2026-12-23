@@ -45,13 +45,9 @@ func TestTheHubClockDropsOnlyRequestsTheHubHasGivenUpOn(t *testing.T) {
 			}
 			read := arrived
 			if row.earlier != nil {
-				// The earlier request was answered when it arrived, from the same server ("hub").
 				require.False(t, clock.gaveUp("hub", row.earlier.issued, row.earlier.issued+lifetime, row.earlier.at, row.earlier.at))
 				read = row.earlier.at.Add(row.sinceEarlier)
 			}
-			// The request was issued in the same second as the earlier one, or as read when none:
-			// a request a hold kept from arriving arrives at read, and one that waited here
-			// arrived waited before read.
 			issued := int64(1000)
 			gaveUp := clock.gaveUp(server, issued, issued+lifetime, read.Add(-row.waited), read)
 			require.Equal(t, row.gaveUp, gaveUp)

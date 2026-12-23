@@ -10,11 +10,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The count on a reaped session's log line is every message stored for it after its last
-// registration on any of its own subjects, since its consumer filters on each: its agent subject in
-// either form, the session alone and the session under a project (`_` for none), and its
-// per-session forms, Dispatch's and the merge-state form among them. A message for another session,
-// on either form of its agent subject or on its Dispatch form, is not counted.
+// If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -46,8 +42,6 @@ func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
-	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))

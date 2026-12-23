@@ -221,7 +221,14 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			// comment, so the rule below reads its role route, not a record older than the comment
 			// (owed_seq behind T-1's last_seq), which would hold every session's copy. Where next
 			// holds the role already, the same scan keys the earlier event's route on next, so the
-			// outbox's own order holds the comment's forward to next behind it.
+			// outbox's own order holds the comment's forward to next behind it. The event's own
+			// back-off is one second on the database's clock (retry.Delay(1)), which a loaded
+			// machine passes before this scan; it would then forward the event to next and owe
+			// nothing (INFRA-7852), so the back-off is moved an hour out first.
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
+				t.Fatalf("hold the earlier event not due: %v", err)
+			}
 			holding(t, rig.deps()).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int

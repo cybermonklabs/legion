@@ -59,8 +59,6 @@ const (
 	RelayGapReasonCount
 )
 
-// relayGapReasonNames is what RelayHeaderGapReason carries for each reason, "" for the retention
-// gap, which writes none.
 var relayGapReasonNames = [RelayGapReasonCount]string{RelayGapRepositoryWithheld: "repository_withheld"}
 
 // Name is what RelayHeaderGapReason carries for the reason, "" for the retention gap, which writes
@@ -90,23 +88,8 @@ func RelayFrameHeader(subject string, seq uint64, streamID string, delivered uin
 	return header
 }
 
-// relayFrameHeaderBase is the most bytes the relay's headers take beside the subject they name:
-// the block RelayFrameHeader writes, as nats.go counts it (MessageBytes), for no subject and the
-// largest of every other value (largestRelayFrameHeader). Each header line is its name, ": ", its
-// value and CRLF, so a subject adds its own length to the block and nothing else, which
-// RelayFrameHeaderBytes adds. It is counted once, when the package starts, from the writer that
-// frames every message, so no send counts it again and no hand count of the protocol can fall
-// behind what the relay writes. cmd/listener's TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader
-// holds it to the protocol's bytes counted by hand, and each value it writes at its largest to the
-// bytes that value takes, so a header the relay adds, drops or lengthens fails that test until its
-// count is changed too, and so does a largest value here that is not the relay's largest.
 var relayFrameHeaderBase = largestRelayFrameHeader()
 
-// largestRelayFrameHeader is the bytes of RelayFrameHeader's largest block for no subject: the
-// highest stream sequence and delivery count a uint64 holds, a stream identity of StreamIDBytes,
-// a stored time in RFC 3339 with nanoseconds in UTC at its widest for a four-digit year (30 bytes,
-// no zero trimmed), and a gap marked with the longest name of every reason below
-// RelayGapReasonCount.
 func largestRelayFrameHeader() int {
 	longest := RelayGapRetention
 	for reason := range RelayGapReasonCount {

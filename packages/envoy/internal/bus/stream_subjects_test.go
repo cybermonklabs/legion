@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// subjectsCapture matches a literal topic against stream subjects by NATS's wildcard rules: `*` is
-// one token, a last `>` one or more.
 func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,11 +38,6 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	}
 }
 
-// readStreamSubjects answers from the server, so a subject another build added to the stream after
-// this binary started is in the list, though this binary does not compile it in. What it reads at
-// the start is every subject the stream itself carries (streamCarriedSubjects), the listener's own
-// lanes included (listenerOwnStreamLanes: the kept, resume and takeover lanes), which the consumer
-// filters do not take (streamSubjects).
 func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))

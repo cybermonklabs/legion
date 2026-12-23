@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -130,7 +132,7 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			}
 
 			publisher := &recordingPublisher{}
-			sendChains(context.Background(), Deps{}, publisher, chains, func(string) {})
+			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func(string) {})
 			if got := topicsOf(publisher.all()); !slices.Equal(got, []string{topic}) || later.sends[0].state != reached {
 				t.Fatalf("the batch published %v and left the later event's topic send in state %d, want %s published", got, later.sends[0].state, topic)
 			}
@@ -215,6 +217,40 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			}
 			if sent := slices.Contains(topics, s1); sent != row.sent {
 				t.Fatalf("the passes sent to %s: %t, want %t", s1, sent, row.sent)
+			}
+		})
+	}
+}
+
+// A comment's mention of s1 reached s1 (its attempt sent, naming s1), so D4 skips the comment's
+// copy bound for s1 on Dispatch's form, under no project and under a project, as it skips the copy
+// on s1's own subject. The project form of an agent subject names the session TT.s1, as it did
+// before Dispatch's form, which no mention of the comment names: that copy goes out.
+func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
+	t.Parallel()
+	const comment = "00000000-0000-0000-0009-000000000002"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedDelivery(t, database, comment, "session:s1", "s1", "sent")
+	deps := Deps{Store: database}
+	for _, row := range []struct {
+		subject string
+		want    sendState
+	}{
+		{subject: contracts.LegacyAgentSubject("s1"), want: skipped},
+		{subject: dispatchForm(t, contracts.NoProject, "s1"), want: skipped},
+		{subject: dispatchForm(t, "TT", "s1"), want: skipped},
+		{subject: contracts.AgentSubject("TT", "s1"), want: unsent},
+	} {
+		t.Run(row.subject, func(t *testing.T) {
+			send := &chainSend{dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
+			state, err := decideIntentCopy(ctx, deps, send)
+			if err != nil {
+				t.Fatalf("decide the copy on %s: %v", row.subject, err)
+			}
+			if state != row.want {
+				t.Fatalf("the copy on %s is decided %v, want %v", row.subject, state, row.want)
 			}
 		})
 	}

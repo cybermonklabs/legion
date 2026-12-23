@@ -9,21 +9,17 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the lanes each
-// owner publishes its own facts on - Dispatch's lane, each Legion daemon's state and worker lanes,
-// GitHub's deliveries, and the listener's record of a refused message's end - and not
-// notifications.agent.> or the kept lanes, where the listener fans copies out to recipients.
-// Dispatch's lane and GitHub's carry per-session copies too, Dispatch's form and the merge-state
-// form (contracts.PerSessionFormOf), which these filters take; the event store's reader drops
-// them (internal/dispatch/telemetry/reader).
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
 	NotificationTopicPrefix + "legion.*.state",
 	NotificationTopicPrefix + "legion.*.worker",
 	NotificationTopicPrefix + "github.>",
 	NotificationTopicPrefix + "envoy.refused_message_end.>",
+	contracts.GithubRateTopicPrefix + ">",
 }
 
 // ClickHouseFilters reports every filter subject ClickHouse's durable is declared with
@@ -88,13 +84,6 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	return nil
 }
 
-// createClickHouseDurable sends the create of ClickHouse's durable with action create, as
-// topology's apply makes a consumer (internal/topology, makeConsumer): the server makes the
-// durable when the stream has none of its name, answers with it when one of its name holds the
-// same configuration, and refuses with jetstream.ErrConsumerExists, changing nothing, when one
-// holds another. nats.go's AddConsumer decides on its own read and then sends a create with no
-// action, which the server takes as an update of a durable made after that read. The declaration
-// goes over as its JSON, the API's configuration in both packages' types.
 func (c *Client) createClickHouseDurable(ctx context.Context, want nats.ConsumerConfig) error {
 	body, err := json.Marshal(want)
 	if err != nil {
@@ -112,10 +101,6 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	return err
 }
 
-// clickHouseDurableDifferences names each setting of deployed, ClickHouse's durable as the server
-// reports it, that differs from want: its filters (in any order, whichever field holds them),
-// acknowledgement policy, delivery and replay policies, delivery limit, unacknowledged bound and
-// acknowledgement wait. A pull consumer is one with no deliver subject.
 func clickHouseDurableDifferences(deployed, want nats.ConsumerConfig) []string {
 	var differs []string
 	filters := slices.Clone(deployed.FilterSubjects)
