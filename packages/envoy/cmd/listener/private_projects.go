@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -67,13 +68,37 @@ import (
 // listener's grant denied included, which the store's answer would make a 403 the client never
 // retries - registration_repair_failed, 503 with Retry-After: 1 (registrationRepairRefusal), the
 // cause logged apart.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) func(http.ResponseWriter) {
-	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
+// beforeWrite checks the binding again for each write. A binding that appeared after the
+// repair started answers session_not_bound, not a retryable repair failure.
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, beforeWrite store.WriteCheck, logger *logging.Logger) func(http.ResponseWriter) {
+	bindingRefusal := func(err error) *edgeRefusal {
+		switch {
+		case errors.Is(err, session.ErrEdgeNotBound):
+			return wrongEdgeBinding()
+		case errors.Is(err, session.ErrRegistrationPending):
+			return firstRegistrationInFlight()
+		default:
+			return nil
+		}
+	}
+	if err := beforeWrite(ctx); err != nil {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal.write
+		}
+		return func(w http.ResponseWriter) { writeStoreError(ctx, w, err, listenerwire.FaultStatus) }
+	}
+	if _, err := hold.releaseRefusedRoles(ctx, d.registry, beforeWrite); err != nil {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal.write
+		}
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter) { writeEdgeReleaseRefusal(ctx, w, err) }
 	}
 	unavailable := func(what string, err error) func(http.ResponseWriter) {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal.write
+		}
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter) { registrationRepairRefusal().write(w) }
@@ -90,12 +115,16 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		return func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
 	}
 	if len(refused) > 0 {
-		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{BeforeWrite: beforeWrite}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
 		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 			slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+	}
+	// A refusal can repair the filter and known record even when the row was already clean.
+	if err := beforeWrite(ctx); err != nil {
+		return unavailable("confirm session authority before repair", err)
 	}
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)

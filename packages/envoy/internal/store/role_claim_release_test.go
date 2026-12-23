@@ -538,7 +538,7 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 				granted = storedRoleClaim(t, reg, role)
 			})
 
-			release, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			release, err := reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery, nil)
 			released := release.Released
 			if err != nil || len(released) != 0 {
 				t.Fatalf("the release under a new grant answered %q, %v; want no role released and no error", released, err)
@@ -553,7 +553,7 @@ func TestARefusedRoleReleaseLeavesAGrantMadeSinceItsReadToTheNextRelease(t *test
 				t.Fatalf("the claim after the release is %+v, want the new grant %+v untouched", stood, granted)
 			}
 
-			release, err = reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery)
+			release, err = reg.ReleaseRefusedRoleClaims(context.Background(), holder, refusesEvery, nil)
 			released = release.Released
 			if err != nil || len(released) != 1 || released[0] != role {
 				t.Fatalf("the next release answered %q, %v; want %s released and no error", released, err, role)

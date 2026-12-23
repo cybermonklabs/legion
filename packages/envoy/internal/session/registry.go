@@ -1613,8 +1613,10 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //     carries them only from a record naming its key and a machine, stampClaim).
 //   - any other - a RePublish, a copy of another key's record, a record naming another key, a
 //     marker, or no message at all: write the session's key, machine, self-subscription and
-//     UpdatedAt, without recording a credential. A later successful claim or registration
-//     may record one.
+//     UpdatedAt, without recording a credential.
+//
+// A record whose credential this writes as none recorded is a session whose scope every reader
+// holds as unknown until a claim that lands, or the session's next registration, records one.
 //
 // A bound session requires a settled record and a request from its own token. Only a newer
 // Dispatch answer replaces the record's binding and projects.
@@ -1710,7 +1712,7 @@ func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machin
 			return SessionEntry{}, false, ClaimRegistration{}, ErrRegistrationPending
 		}
 		if (edge == nil && stored.Edge == nil || stored.BoundTo(edge.Token()) && !stored.EdgePlaceholder()) &&
-			stored.MachineID == machineID && stored.SelfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
+			stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
 			return stored, true, claimRegistrationOf(stored), nil
 		}
 	}

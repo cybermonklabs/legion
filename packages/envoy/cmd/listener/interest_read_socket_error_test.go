@@ -40,18 +40,25 @@ func (kv brokenPipeReadKV) Get(string) (nats.KeyValueEntry, error) {
 // that copy servable again: what breaks is the per-key read alone, never the view the lists join.
 func breakInterestReads(t *testing.T, registry *store.Registry) {
 	t.Helper()
+	wrapInterestReads(t, registry, func(current bus.KeyValue) nats.KeyValue {
+		return brokenPipeReadKV{KeyValue: current.Legacy()}
+	})
+}
+
+func wrapInterestReads(t *testing.T, registry *store.Registry, wrap func(bus.KeyValue) nats.KeyValue) {
+	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 	stopped := watcher.Interface().(*kvwatch.Watcher)
 	current := stopped.KV()
 	stopped.Stop()
-	broken := bus.NewKeyValue(brokenPipeReadKV{KeyValue: current.Legacy()}, current.WatchHandle(), current.Streams())
-	replacement := kvwatch.New("interest registry", broken, feedsNothing{})
+	reader := bus.NewKeyValue(wrap(current), current.WatchHandle(), current.Streams())
+	replacement := kvwatch.New("interest registry", reader, feedsNothing{})
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
 	replacement.Start()
 	if err := replacement.WaitComplete(testwait.Context(t)); err != nil {
-		t.Fatalf("the watcher reading through the broken handle never completed a read of the bucket: %v", err)
+		t.Fatalf("interest watcher did not complete a read: %v", err)
 	}
 }
 

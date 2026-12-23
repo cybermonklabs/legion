@@ -5014,22 +5014,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if topicRefusal != nil {
 			line := "edge listener refused a registration"
 			if hold.private != nil {
-				switch err := interestChangeAuthority(r, d.sessions, body.SessionID)(ctx); {
-				case errors.Is(err, session.ErrEdgeNotBound):
-					wrongEdgeBinding().write(w)
-					return
-				case errors.Is(err, session.ErrRegistrationPending):
-					firstRegistrationInFlight().write(w)
-					return
-				case err != nil:
-					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
-					return
-				}
 				line = "listener refused a registration following a topic of a private project its token does not name"
 				// The session's stored topics and role claims are held to the rule at every
 				// registration, a refused one included, so a client that drops the refused topics
 				// and never registers again holds none of them (dropRefusedStored).
-				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, interestChangeAuthority(r, d.sessions, body.SessionID), logger); refusal != nil {
 					refusal(w)
 					return
 				}
@@ -5132,7 +5121,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
 			return
 		}
-		released, err := hold.releaseRefusedRoles(ctx, d.registry)
+		released, err := hold.releaseRefusedRoles(ctx, d.registry, nil)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
 				logger.LogEvent(registrationLogLevel(unchanged), "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",

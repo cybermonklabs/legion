@@ -5,10 +5,10 @@
 // first Nats-Sequence, which a message the server copied under the key carries from its source):
 // KeyValue.GetFromLeader, whose callers decide a delete or a release on the strength of a key
 // being absent (session.SessionRegistry.RefreshFromLeader, for the delete of a session's consumer
-// and the interest and role claim reapers, and internal/session's readForStop, for a conditional
-// stop), whether a claim takes a role from its holder or is written for its claimant
-// (RefreshFromLeader again: a soft claim's reads of the holder, and the claim route's read of its
-// claimant), which client instance a delete names (RefreshFromLeader again: the registration view
+// and the interest and role claim reapers), whether a claim takes a role from its holder or is
+// written for its claimant (RefreshFromLeader again: a soft claim's reads of the holder, and
+// the claim route's read of its claimant), which client instance a delete names
+// (RefreshFromLeader again: the registration view
 // of GET /v1/registry/<id>, whose caller names the id it reads in the delete that follows), the
 // revision a write or a delete is fenced on (KeyValue.ReadStored, and store's latestStored),
 // whether a CI record's change is declined and the revision its retry writes at,

@@ -221,7 +221,8 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // Its answer is the roles it freed (RefusedRoleRelease.Released) and, where the role claim copy
 // could not be served, the refusal that sent the release to a scan of the role bucket
 // (RefusedRoleRelease.ScanCause), for the caller to log at its chosen path's level.
-func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) (RefusedRoleRelease, error) {
+// beforeWrite runs before each delete, including deletes found by the fallback scan.
+func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool, beforeWrite WriteCheck) (RefusedRoleRelease, error) {
 	if holds == nil {
 		return RefusedRoleRelease{}, nil
 	}
@@ -232,12 +233,13 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 	set, viewErr := r.weighedRoles(sessionID, topics)
 	var weighed, released []string
 	var failures []error
+	authority := RoleReleaseAuthority{Force: true, BeforeWrite: beforeWrite}
 	for _, role := range set {
 		if holds(role) {
 			continue
 		}
 		weighed = append(weighed, role)
-		freed, err := r.releaseHeldRoleClaim(ctx, sessionID, role)
+		freed, err := r.releaseHeldRoleClaim(ctx, sessionID, role, authority)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -249,7 +251,7 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 	// weighedRoles returns only RolesHeldBy's refusal, so any refusal is the copy that could not
 	// say which roles the session holds, and the scan is its answer.
 	if viewErr != nil {
-		scanned, err := r.releaseRefusedRoleClaimsByScan(ctx, sessionID, holds, weighed)
+		scanned, err := r.releaseRefusedRoleClaimsByScan(ctx, sessionID, holds, weighed, authority)
 		released = append(released, scanned...)
 		failures = append(failures, err)
 		slices.Sort(released)
@@ -277,7 +279,7 @@ type RefusedRoleRelease struct {
 // so neither is a claim a servable copy would have named either. A listing that did not answer
 // and a release that failed are the error, each naming what failed, and the caller refuses the
 // registration.
-func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds func(role string) bool, weighed []string) ([]string, error) {
+func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds func(role string) bool, weighed []string, authority RoleReleaseAuthority) ([]string, error) {
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
@@ -288,7 +290,7 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || holds(scanned.Role) || slices.Contains(weighed, scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
 			continue
 		}
-		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true})
+		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, authority)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -307,7 +309,7 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 // record claims and a claim granted since the read, to another or to this session again
 // (RoleClaim.sameGrant), are none of its business, and none is an error. A claim it could not
 // read is: nothing can say it is not the session's.
-func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {
+func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string, authority RoleReleaseAuthority) (bool, error) {
 	claim, err := r.RoleClaim(ctx, role)
 	if err != nil {
 		return false, fmt.Errorf("read role %s's claim to release it from %s: %w", role, sessionID, err)
@@ -315,7 +317,7 @@ func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role str
 	if claim.Revision == 0 || claim.HolderSessionID != sessionID {
 		return false, nil
 	}
-	stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, claim, RoleReleaseAuthority{Force: true})
+	stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, claim, authority)
 	if err != nil {
 		return false, err
 	}

@@ -466,7 +466,7 @@ func (h *edgeTopicHold) holdsRole(role string) bool {
 // every release that failed. A nil hold releases nothing, and so does a hold off the edge while no
 // private project is one its token does not name, or while the list cannot be read, which then
 // costs the registration no read of the claims.
-func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
+func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry, beforeWrite store.WriteCheck) ([]string, error) {
 	if h == nil {
 		return nil, nil
 	}
@@ -475,7 +475,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole, beforeWrite)
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"

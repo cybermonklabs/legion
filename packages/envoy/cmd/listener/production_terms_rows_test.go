@@ -203,7 +203,7 @@ func runTermWeight(t *testing.T, path string) {
 			}
 		} else {
 			hold := &edgeTopicHold{sessionID: "ses_weights", projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard)}
-			released, err := hold.releaseRefusedRoles(ctx, r.harness.registry)
+			released, err := hold.releaseRefusedRoles(ctx, r.harness.registry, nil)
 			if err != nil || !slices.Equal(released, []string{"weights-role"}) {
 				t.Fatalf("edge role release = %v, %v; want weights-role released", released, err)
 			}

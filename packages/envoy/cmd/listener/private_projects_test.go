@@ -562,6 +562,56 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 	}
 }
 
+func TestPrivateRegistrationOutageRenewsOnlyTheRecordedBrokerCredential(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		broker   bool
+		recorded bool
+		want     int64
+	}{
+		{name: "recorded broker", broker: true, recorded: true, want: 1},
+		{name: "recorded non-broker", recorded: true},
+		{name: "broker mark without a recorded credential", broker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{unread: true})
+			rig.deps.checkCounters = newProductionCheckCounters(rig.met)
+			const id = privIntruder
+			stamp := rig.harness.sessionClock.Now().Add(-time.Second).UnixMilli()
+			credentialAt := int64(0)
+			if tc.recorded {
+				credentialAt = stamp
+			}
+			rawPut(t, rig, bus.SessionBucket, id, map[string]any{
+				"session_id": id, "machine_id": "test-machine", "updated_at": stamp,
+				"projects": []string{"INFRA"}, "broker_token": tc.broker, "credential_at": credentialAt,
+			})
+			before := leaderEntry(t, rig, id)
+			if before.UpdatedAt != stamp || before.BrokerToken != tc.broker || before.CredentialRecorded() != tc.recorded {
+				t.Fatalf("fixture did not store the selected credential: %+v", before)
+			}
+			answer := rig.subscribe(t, rig.namedToken(id, "INFRA"), id, privTopic)
+			requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, "registration during the outage")
+			if got := termCounter(t, rig.met, "envoy_listener_record_writes_total", `{term="private_outage_renewal"}`); got != tc.want {
+				t.Errorf("private outage renewal sends = %d, want %d", got, tc.want)
+			}
+			if got := termCounter(t, rig.met, "envoy_edge_session_writes_total", `{kind="renewal"}`); got != 0 {
+				t.Errorf("shared outage counted %d edge writes, want none", got)
+			}
+			after := leaderEntry(t, rig, id)
+			if tc.want == 1 {
+				if after.UpdatedAt <= before.UpdatedAt || !after.BrokerToken || !after.CredentialRecorded() || !slices.Equal(after.Projects, before.Projects) {
+					t.Errorf("renewal did not advance the heartbeat with the same broker credential: before %+v; after %+v", before, after)
+				}
+			} else if after.UpdatedAt != before.UpdatedAt {
+				t.Errorf("outage advanced an ineligible heartbeat from %d to %d", before.UpdatedAt, after.UpdatedAt)
+			}
+		})
+	}
+}
+
 // A session whose token names only INFRA reads the session list and PRIV's own session's registry
 // entry, in both views. While PRIV is private, PRIV's session is no row of the list and its entry
 // is the 404 of a session no listener has heard of, word for word, so it names no title, role,
