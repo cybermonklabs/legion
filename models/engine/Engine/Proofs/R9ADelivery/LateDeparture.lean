@@ -140,8 +140,8 @@ private abbrev start : NativeDrain.Addr := (.start, 3)
 private abbrev exec : NativeDrain.Addr := (.executionGrant, 3)
 
 private def complete (s : RuleRunner.State) (a : NativeDrain.Addr) : RuleRunner.State :=
-  {s with native := {s.native with drain :=
-    s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose a .completed)}}
+  let d := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose a .completed)
+  {s with native := {s.native with drain := d}}
 
 private theorem completes (s : RuleRunner.State) (a : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
     (gap : s.gap = none) (unattached : s.modeIssue = none)
@@ -164,13 +164,13 @@ private theorem settlesOldEffects (merge : OpaqueMerge.State) :
   let t := complete s grant
   let u := complete t start
   have grantDone := completes s grant ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
-    ⟨by intro h; cases h, .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
   have startDone := completes t start ⟨3, .start, .a2, 0⟩ rfl rfl
-    ⟨by intro h; cases h, .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
   have execDone := completes u exec ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
-    ⟨by intro h; cases h, .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
   exact .next (.next (.next .initial grantDone) startDone) execDone
 
@@ -189,7 +189,8 @@ private theorem effectsOnlyThree (merge : OpaqueMerge.State) (a : NativeDrain.Ad
     a = grant ∨ a = start ∨ a = exec := by
   obtain ⟨kind, id⟩ := a
   have exactId : id = 3 := by
-    by_contra different
+    apply Classical.byContradiction
+    intro different
     cases kind <;> try cases stored
     case start =>
       change (if decide (3 = id ∧ _) && _ then _ else none).orElse _ = some e at stored
@@ -225,8 +226,8 @@ private def switched (merge : OpaqueMerge.State) : RuleRunner.State :=
   let checked : Issue := {fencedRow with closeBasis := {basis with results := put basis.results subject (some .holds)}}
   let f := NativeDrain.reflect s.fleet 0 checked .a1 1
   let d := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 {phase := .active .a1, epoch := 1}
-  {s with fleet := f, native := {s.native with drain := d, dutyDrain :=
-    Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)}}
+  let duties := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := duties}}
 
 private theorem switchEdge (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (settled merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (switched merge) := by

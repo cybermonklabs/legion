@@ -48,6 +48,44 @@ theorem handledReadyMakesExactArchitect {rules : Rules} (r : Runner rules) (n id
   · refine ⟨by change timedEvent (r.event n) = _; rw [recovered]; rfl, ?_⟩
     exact recoverWritesAuthority written architect (r.nativeStepAt n _ recovered (by intro _ h; cases h))
 
+private theorem connectedRoutes {e : RuleRunner.Event} {id : Nat}
+    (seen : timedEvent e = some (.connected id)) :
+    e = .acceptReady id ∨ e = .recoverReady id ∨
+      e = .fleet (.connected id) ∨ e = .gap (.fleet (.connected id)) := by
+  cases e <;> try contradiction
+  case fleet actual => exact Or.inr (Or.inr (Or.inl (congrArg _ (Option.some.inj seen))))
+  case gap actual =>
+    cases actual <;> try contradiction
+    exact Or.inr (Or.inr (Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj seen))))
+  case acceptReady actual => exact Or.inl (congrArg _ (TimedFleet.Event.connected.inj (Option.some.inj seen)))
+  case recoverReady actual => exact Or.inr (Or.inl (congrArg _ (TimedFleet.Event.connected.inj (Option.some.inj seen))))
+  case eligibility => cases seen
+  case dutyInput duty _ => cases duty <;> cases seen
+  case duties actual =>
+    cases actual <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
+
+/-- In a configured run the raw Fleet and replay-routed labels cannot manufacture a
+connection. Every observed connection has been accepted by an exact ready handler. -/
+theorem configuredConnectionMakesExactArchitect {rules : Rules} (r : Runner rules) (n id : Nat)
+    (limits : Limits) (configured : (r.state n).native.limits = some limits)
+    (ticket : StartClock) (written : (timed (r.state n)).starts id = some ticket)
+    (architect : ticket.role = .architect) (seen : Seen r n (.connected id)) :
+    (world (r.state (n + 1))).currentArchitect ticket.key id := by
+  rcases connectedRoutes seen with accepted | recovered | plain | gap
+  · exact (handledReadyMakesExactArchitect r n id ticket written architect (Or.inl accepted)).2
+  · exact (handledReadyMakesExactArchitect r n id ticket written architect (Or.inr recovered)).2
+  · have step := r.nativeStepAt n _ plain (by intro _ h; cases h)
+    have gate : ∃ t, (r.policy n).permitsNativeFleet (r.state n) (.connected id) t := by
+      cases step <;> exact ⟨_, by assumption⟩
+    obtain ⟨t, impossible⟩ := gate
+    simp [RuleRunner.Rules.permitsNativeFleet, configured] at impossible
+  · have step := r.nativeStepAt n _ gap (by intro _ h; cases h)
+    have gate : ∃ t, (r.policy n).permitsNativeGap (r.state n) (.fleet (.connected id)) t := by
+      cases step <;> exact ⟨_, by assumption⟩
+    obtain ⟨t, impossible⟩ := gate
+    simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at impossible
+
 /-- Name the resolution window guaranteed for the actual available start, with the exact
 arrival strictly after send and the exclusions before the selected resolution. -/
 theorem availableReadyResolution {rules : Rules} {r : Runner rules} {b : Boundary} {send id : Nat}
@@ -64,6 +102,7 @@ theorem availableReadyResolution {rules : Rules} {r : Runner rules} {b : Boundar
   exact ⟨arrival, settled, later, after, resolution, saved⟩
 
 #print axioms handledReadyMakesExactArchitect
+#print axioms configuredConnectionMakesExactArchitect
 #print axioms availableReadyResolution
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
