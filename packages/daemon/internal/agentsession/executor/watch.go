@@ -95,7 +95,10 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		}
 		supervised := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
 		if !supervised && !toolwrap.Alive(rec.PID, rec.Start) {
-			s := e.session(sid)
+			s := e.lockFollowerSession(sid)
+			if s == nil {
+				return e.ctx.Err()
+			}
 			err := e.markLost(sid, call)
 			s.mu.Unlock()
 			if err != nil {
@@ -119,10 +122,39 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	}
 }
 
+// Close joins followers but does not join a Run that holds the session's
+// command slot. A follower must be able to leave that wait on shutdown.
+func (e *Executor) lockFollowerSession(sid uuid.UUID) *session {
+	s := e.sessionEntry(sid)
+	if !s.mu.TryLock() {
+		tick := time.NewTicker(e.cfg.Poll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-e.ctx.Done():
+				return nil
+			case <-tick.C:
+				if s.mu.TryLock() {
+					goto locked
+				}
+			}
+		}
+	}
+locked:
+	if e.ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	return s
+}
+
 // endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
 // passed, as toolwrap would have, and records it exited by its deadline.
 func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
-	s := e.session(sid)
+	s := e.lockFollowerSession(sid)
+	if s == nil {
+		return e.ctx.Err()
+	}
 	defer s.mu.Unlock()
 	path := recordPath(e.cfg.Dir, sid, call)
 	rec, err := toolwrap.ReadRecord(path)
@@ -273,7 +305,10 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.e.append(o.sid, ev); err != nil {
 		return err
 	}
-	s := o.e.session(o.sid)
+	s := o.e.lockFollowerSession(o.sid)
+	if s == nil {
+		return o.e.ctx.Err()
+	}
 	defer s.mu.Unlock()
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {

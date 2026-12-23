@@ -148,6 +148,35 @@ func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 	r.open()
 }
 
+func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	// A Run holds the session command slot. Its orphaned follower must not
+	// keep Close waiting for that other command to return.
+	slot := r.e.session(r.sid)
+	defer slot.mu.Unlock()
+	const call = "orphaned"
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateRunning,
+		Session: r.sid, Call: call, Output: outputPath(r.dir, r.sid, call)}); err != nil {
+		t.Fatal(err)
+	}
+	r.e.follow(r.sid, call, nil)
+	closed := make(chan error, 1)
+	go func() { closed <- r.e.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor Close waited for a follower blocked on the command slot")
+	}
+}
+
 func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 	t.Run("removed while a call runs", func(t *testing.T) {
 		r := newRig(t)

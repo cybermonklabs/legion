@@ -383,6 +383,12 @@ func (e *Executor) resume() error {
 
 // session locks and answers the session's state; the caller unlocks it.
 func (e *Executor) session(sid uuid.UUID) *session {
+	s := e.sessionEntry(sid)
+	s.mu.Lock()
+	return s
+}
+
+func (e *Executor) sessionEntry(sid uuid.UUID) *session {
 	e.mu.Lock()
 	s := e.sessions[sid]
 	if s == nil {
@@ -390,7 +396,6 @@ func (e *Executor) session(sid uuid.UUID) *session {
 		e.sessions[sid] = s
 	}
 	e.mu.Unlock()
-	s.mu.Lock()
 	return s
 }
 
