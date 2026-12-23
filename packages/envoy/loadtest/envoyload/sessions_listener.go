@@ -154,6 +154,11 @@ type listenerSession struct {
 	done   chan struct{}
 	// wake has the registration loop wait anew, once SetRegistrationInterval changed interval.
 	wake chan struct{}
+	// turn holds one token while a registration after the session's start runs: its keep-alive,
+	// or a topic change with its registration (takeTurn). The plugin makes one registration at a
+	// time, so the two never overlap: the listener takes them in the order the session made them,
+	// and a keep-alive names the topics of the session's last registration.
+	turn chan struct{}
 
 	mu sync.Mutex
 	// interval is how long the session goes with no registration before it registers on its own.
@@ -236,6 +241,7 @@ func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) e
 		ended:    runCtx.Done(),
 		done:     make(chan struct{}),
 		wake:     make(chan struct{}, 1),
+		turn:     make(chan struct{}, 1),
 		rng:      profileRNG(s.cfg.Seed, "answers/"+spec.ID),
 		policy:   spec.Policy,
 		topics:   slices.Clone(spec.Topics),
@@ -391,10 +397,11 @@ func (s *ListenerSessions) connectionGapRecords() ([]ConnectionGap, []Subscripti
 	return gaps, drops
 }
 
-// registerEvery keeps sess registered until ctx ends. When its timer fires, it waits again until
-// sess's interval has passed since its last registration by any path (its start, FollowTopics, a
-// move, or its own), and registers only once it has, so a session whose schedule registers it
-// often enough sends none of its own. It reads the interval at each wait, and a wake from
+// registerEvery keeps sess registered until ctx ends. When its timer fires, it takes sess's
+// registration turn, so a topic change in flight ends first, and then waits again until sess's
+// interval has passed since its last registration by any path (its start, FollowTopics, a move,
+// or its own), and registers only once it has, so a session whose schedule registers it often
+// enough sends none of its own. It reads the interval at each wait, and a wake from
 // SetRegistrationInterval has it wait anew, so a shorter interval takes effect at once. After its
 // own registration it waits a whole interval, an answered one or not, so a listener that does not
 // answer is not asked again at once. Each of its own registrations is recorded as a keep-alive,
@@ -418,6 +425,9 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 			woke, again = time.Now(), time.Time{}
 		case <-timer.C:
 		}
+		if sess.takeTurn(ctx) != nil {
+			return
+		}
 		sess.mu.Lock()
 		interval, due := sess.interval, sess.lastRegistered.Add(sess.interval)
 		sess.mu.Unlock()
@@ -425,6 +435,7 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 			due = again
 		}
 		if wait := time.Until(due); wait > 0 {
+			<-sess.turn
 			timer.Reset(wait)
 			continue
 		}
@@ -433,8 +444,20 @@ func (s *ListenerSessions) registerEvery(ctx context.Context, sess *listenerSess
 		}
 		// The transcript holds a failed registration; the session runs on, as the plugin does.
 		_ = s.sendRegistration(ctx, sess, due)
+		<-sess.turn
 		again = time.Now().Add(interval)
 		timer.Reset(interval)
+	}
+}
+
+// takeTurn waits until it holds sess's registration turn (listenerSession.turn) or ctx ends; the
+// holder gives the turn back with <-sess.turn.
+func (sess *listenerSession) takeTurn(ctx context.Context) error {
+	select {
+	case sess.turn <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -449,7 +472,7 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 
 // sendRegistration is register, and sess's keep-alive (registerEvery) where keepAliveDue, when the
 // keep-alive came due, is not zero: its transcript then marks it a keep-alive, with how long after
-// keepAliveDue its request was sent, a registration pause it waited out included.
+// keepAliveDue its request was sent, a registration pause or a topic change it waited out included.
 func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerSession, keepAliveDue time.Time) error {
 	s.registrationGate.RLock()
 	defer s.registrationGate.RUnlock()
@@ -709,7 +732,7 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 	next := &listenerSession{
 		id: old.id, listener: listener, client: client, epoch: old.epoch, instance: old.instance,
 		plugin: old.plugin, pluginVersion: old.pluginVersion,
-		cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}), wake: make(chan struct{}, 1),
+		cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}), wake: make(chan struct{}, 1), turn: make(chan struct{}, 1),
 		interval: old.interval, lastRegistered: old.lastRegistered,
 		rng: old.rng, policy: old.policy, topics: slices.Clone(old.topics), roles: slices.Clone(old.roles),
 		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer, gaps: old.gaps,
@@ -1036,12 +1059,18 @@ func (s *ListenerSessions) keepNotices(sess *listenerSession) {
 	s.mu.Unlock()
 }
 
-// FollowTopics has a session follow topics in place of its earlier ones, and registers them.
+// FollowTopics has a session follow topics in place of its earlier ones, and registers them. It
+// holds the session's registration turn from the change through the answer, so a keep-alive goes
+// wholly before it or after it.
 func (s *ListenerSessions) FollowTopics(ctx context.Context, sessionID string, topics []string) error {
 	sess, err := s.running(sessionID)
 	if err != nil {
 		return err
 	}
+	if err := sess.takeTurn(ctx); err != nil {
+		return err
+	}
+	defer func() { <-sess.turn }()
 	sess.mu.Lock()
 	sess.topics = slices.Clone(topics)
 	sess.mu.Unlock()

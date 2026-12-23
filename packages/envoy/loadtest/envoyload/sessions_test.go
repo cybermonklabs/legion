@@ -1332,3 +1332,129 @@ func TestPauseRegistrationsWaitsForRecordingAndResumesDueKeepalives(t *testing.T
 		t.Fatalf("stop after resume: %v", err)
 	}
 }
+
+// A session's keep-alive and its topic change never reach the listener at once: each waits for
+// the other's answer, as the plugin makes its registrations one at a time. So the listener takes
+// them in the order the session made them, and a keep-alive names the topics of the session's last
+// registration before it: never a set the listener has not taken yet, and never one a topic change
+// has replaced. The listener holds the first of the two until the test frees it.
+func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
+	t.Parallel()
+	followed := []string{"notifications.team.a", "notifications.team.b"}
+	for _, tc := range []struct {
+		name string
+		// keepAliveFirst holds the keep-alive while the topic change comes; else the topic change
+		// is held while the keep-alive comes due.
+		keepAliveFirst bool
+	}{
+		{"a topic change while a keep-alive is in flight", true},
+		{"a keep-alive due while a topic change is in flight", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := sessionsTestServer(t)
+			arrived := make(chan []string, 64)
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			var calls atomic.Int64
+			var mu sync.Mutex
+			var taken []string
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/interests/subscribe" {
+					_, _ = w.Write([]byte(`{"deleted":true}`))
+					return
+				}
+				var body listenerwire.SubscribeRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("a registration does not read: %v", err)
+					return
+				}
+				arrived <- body.Topics
+				if calls.Add(1) == 2 {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				mu.Lock()
+				taken = body.Topics
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(listener.Close)
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:   func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners: map[string]*listenerclient.Client{"a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:      53, observed: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(driver.Abandon)
+			t.Cleanup(free)
+			ctx := testwait.Context(t)
+			const id = "ses_overlap"
+			if err := driver.StartSession(ctx, SessionSpec{ID: id, Listener: "a", Policy: AnswerPolicy{DoneShare: 1}, RegistrationInterval: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the start's registration", arrived)
+			interval := func(d time.Duration) {
+				if err := driver.SetRegistrationInterval(id, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			followErr := make(chan error, 1)
+			follow := func() { go func() { followErr <- driver.FollowTopics(ctx, id, followed) }() }
+			if tc.keepAliveFirst {
+				interval(time.Nanosecond)
+				testwait.Receive(t, "the held keep-alive", arrived)
+				// The held keep-alive is the session's last until the topic change.
+				interval(time.Hour)
+				follow()
+			} else {
+				follow()
+				testwait.Receive(t, "the held topic change", arrived)
+				interval(time.Nanosecond)
+			}
+			testwait.Quiet(t, "a second registration while the first has no answer", arrived, 100*time.Millisecond,
+				"the listener holds the session's first registration unanswered; its other registration must wait for that answer")
+			free()
+			if got := testwait.Receive(t, "the registration that waited", arrived); !slices.Equal(got, followed) {
+				t.Errorf("the registration after the held one names %v, want the followed %v", got, followed)
+			}
+			if err := testwait.Receive(t, "the topic change's return", followErr); err != nil {
+				t.Fatal(err)
+			}
+			interval(time.Hour)
+			registrations := testwait.Until(t, "the keep-alive and the topic change recorded", func() ([]RegistrationTranscript, bool) {
+				all := driver.Registrations()
+				keepAlives := 0
+				for _, r := range all {
+					if r.KeepAlive {
+						keepAlives++
+					}
+				}
+				return all, len(all) >= 3 && keepAlives >= 1
+			})
+			var current []string
+			for _, r := range registrations {
+				if !r.KeepAlive {
+					current = r.Topics
+					continue
+				}
+				if !slices.Equal(r.Topics, current) {
+					t.Errorf("a keep-alive sent at %s names %v, want the topics of the session's last registration before it, %v", r.SentAt, r.Topics, current)
+				}
+			}
+			if err := driver.StopSession(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(taken, followed) {
+				t.Errorf("the listener's last registration of the session names %v, want the followed %v", taken, followed)
+			}
+		})
+	}
+}

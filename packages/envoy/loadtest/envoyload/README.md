@@ -538,7 +538,7 @@ An idempotent successful delete of an already-absent session is not another sess
 At the step's end, its entry in `phases` stores the whole `registration_transcripts` and `recipient_transcripts` once.
 These are the registration answers and frames of every session in that step's record period, including sessions no event touches.
 Each registration transcript also holds what its request named: `RequestRecorded`, `SentAt`, `Plugin`, `PluginVersion`, `ClientInstanceID` and `ResumePresent`; a transcript with no `RequestRecorded` comes from a record written before they were kept.
-A session's own keep-alive registration also holds `KeepAlive: true` and `KeepAliveLagMS`, how many milliseconds after the keep-alive came due its request was sent, a registration pause it waited out included; a registration of any other kind holds neither.
+A session's own keep-alive registration also holds `KeepAlive: true` and `KeepAliveLagMS`, how many milliseconds after the keep-alive came due its request was sent, a registration pause or a topic change it waited out included; a registration of any other kind holds neither.
 The period begins before the step's preparation and ends at its end snapshot, after the settle when the step completes; it includes no records from the previous step.
 Registration and session-lifecycle comparisons read the whole-run ledger below, so registrations between a phase's snapshot and the next period's reset remain included.
 Delivery comparisons read the phase transcripts, never an event's session-scoped copy.
@@ -557,6 +557,7 @@ That holds while 1.5 intervals are at most the listener's live window less one p
 Past that bound, as in a phase that multiplies `live_sessions` alone, the session sends the plugin's heartbeat every 90 seconds instead, as a real session does, and stays live through a missed one.
 So the one-times profile's keep-alive, about 148 seconds, stays, and the two-times and ten-times `live_sessions` phases send the heartbeat.
 A keep-alive names the topics the session follows when it is sent, as the plugin's heartbeat does, so it changes no consumer filter.
+A session's keep-alive and its topic change take turns, as the plugin's registrations do: each waits for the other's answer, so the listener takes them in the order the session made them, and a keep-alive never names topics the listener has not taken or ones a topic change has replaced.
 Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_s`, apart from `registrations_per_s` ("The axes and their measures").
 
 ## The event catalogue
