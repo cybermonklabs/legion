@@ -311,9 +311,9 @@ A check that runs on one machine and reads no copy of production, such as a `sta
 These four runs use a seed, not production's data: `tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does).
 It then copies the seed at multiple 1 (`--seed-multiple N` for more) with no private project, taking the seed's own creation time as the copy's snapshot.
 Nothing of production's database reaches the run; the replayed mix is step 1's.
-On a seed, `replay-mix` gives `loadgen run -attribution-stage 120`: as the window opens it stores pull requests delivery reconcile's next pass moves in one transaction of 120 events of one issue, so `tenfold --seed` needs `--github-fake` and `--merges-per-day`; then `loadgen attribution-passes` writes *attribution-passes.json*.
-Each run is one `run-job` manifest in `dispatch-scratch`, in-cluster, judged as in step 3. The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample` and, with `--github-fake`, `--webhook-rates` or `--webhook-no-record`.
-The seed needs no Postgres at production's tier, and Autopilot refuses a pod above 30 CPU or 110Gi unless a ComputeClass of its own admits it.
+On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
+Each run is one in-cluster `run-job` manifest in `dispatch-scratch`, judged as in step 3. The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
+The seed needs no production-tier Postgres; Autopilot refuses above 30 CPU or 110Gi without its own ComputeClass.
 Give each image by digest: the build under test as `--dispatch-image`, an older build as `--seed-image`, and a roll's second build as `--to-image`, beside its commit as `--to-commit`.
 
 `c-copy-migrate` makes the seed with an older build whose migrations are behind the build under test (`--seed-image`). It then starts the build that carries `envoy-dispatch migrate` on that seed, so its migrate Job migrates the seed forward before any of its servers starts.
@@ -326,7 +326,7 @@ packages/envoy/loadtest/cluster/cluster.sh run-job \
   --active-deadline-seconds "$deadline_seconds" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" \
   --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the build with migrate> \
-  --seed --seed-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of an older build> \
+  --seed --merges-per-day 1450 --seed-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of an older build> \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 5m \
   > "$job_manifest"
 ```
@@ -340,7 +340,7 @@ packages/envoy/loadtest/cluster/cluster.sh run-job \
   --active-deadline-seconds "$deadline_seconds" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" \
   --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of a build with roles> \
-  --seed --layout split --api-replicas 2 --worker-replicas 1 \
+  --seed --merges-per-day 1450 --layout split --api-replicas 2 --worker-replicas 1 \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 10m \
   > "$job_manifest"
 ```
@@ -353,7 +353,7 @@ packages/envoy/loadtest/cluster/cluster.sh run-job \
   --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
   --active-deadline-seconds "$deadline_seconds" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" \
-  --dispatch-image "$dispatch_image" --seed --seed-multiple 10 --layout split \
+  --dispatch-image "$dispatch_image" --seed --merges-per-day 1450 --seed-multiple 10 --layout split \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration "$window" \
   --background-multiple "$background_multiple" --phase-duration "$phase_duration" \
   --embed-pending "$embed_pending" "${base_flags[@]}" > "$job_manifest"
@@ -369,7 +369,7 @@ packages/envoy/loadtest/cluster/cluster.sh run-job \
   --active-deadline-seconds "$deadline_seconds" -- \
   tenfold --namespace dispatch-scratch "${up_flags[@]}" \
   --dispatch-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the first build> \
-  --seed --layout split --api-replicas 2 --worker-replicas 2 \
+  --seed --merges-per-day 1450 --layout split --api-replicas 2 --worker-replicas 2 \
   --mix "$mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 20m \
   --rollout-at 10m --to-commit "$to_commit" \
   --to-image ghcr.io/cybermonklabs/legion/envoy@sha256:<digest of the second build> \
