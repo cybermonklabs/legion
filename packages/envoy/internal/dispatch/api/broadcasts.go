@@ -341,6 +341,11 @@ func (s *server) resolveBroadcastSessions(
 	decided := 0
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(broadcastResolveConcurrency)
+	judgeCtx, err := poolguard.ForConcurrentRead(groupCtx)
+	if err != nil {
+		return nil, err
+	}
+	judge, _ := (deliveryWriter{actor: actor}).judge(judgeCtx, s)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
@@ -350,8 +355,6 @@ func (s *server) resolveBroadcastSessions(
 			if err != nil {
 				return err
 			}
-			writer := deliveryWriter{actor: actor}
-			judge, _ := writer.judge(readCtx, s)
 			address := "session:" + sessionID
 			allowed, err := s.deliveryReach(readCtx, judge, address, "")
 			if err != nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -18,6 +19,10 @@ var followerEventKinds = []string{
 
 func isFollowerEvent(kind string) bool {
 	return slices.Contains(followerEventKinds, kind)
+}
+
+func eventMayNameFollowers(kind string) bool {
+	return kind == "comment.created" || isFollowerEvent(kind)
 }
 
 func followerActorNamesSession(actor model.Actor, session string) bool {
@@ -62,30 +67,43 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 		return false, false, nil
 	}
 	type followerPayload struct {
-		index   int
-		session string
+		index       int
+		session     string
+		askSessions []string
 	}
 	var payloads []followerPayload
 	var sessions []string
 	for i, event := range events {
-		if !isFollowerEvent(event.Type) {
+		if !eventMayNameFollowers(event.Type) {
 			continue
 		}
-		present = true
 		raw, ok := event.Payload.(json.RawMessage)
 		if !ok {
 			return present, false, fmt.Errorf("project follower event %d: expected raw JSON", event.ID)
 		}
+		if event.Type == "comment.created" && !bytes.Contains(raw, []byte(`"ask_sessions"`)) {
+			continue
+		}
 		var destination struct {
-			Session string `json:"session_id"`
+			Session     string   `json:"session_id"`
+			AskSessions []string `json:"ask_sessions"`
 		}
 		if err := json.Unmarshal(raw, &destination); err != nil {
 			return present, false, fmt.Errorf("decode follower event %d: %w", event.ID, err)
 		}
+		if event.Type == "comment.created" {
+			if len(destination.AskSessions) != 0 {
+				present = true
+				payloads = append(payloads, followerPayload{index: i, askSessions: destination.AskSessions})
+				sessions = append(sessions, destination.AskSessions...)
+			}
+			continue
+		}
+		present = true
 		if destination.Session == "" {
 			return present, false, fmt.Errorf("project follower event %d: missing session_id", event.ID)
 		}
-		payloads = append(payloads, followerPayload{i, destination.Session})
+		payloads = append(payloads, followerPayload{index: i, session: destination.Session})
 		sessions = append(sessions, destination.Session)
 	}
 	hidden, err := s.hiddenSessionsOf(ctx, sessions, view)
@@ -93,6 +111,28 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 		return present, false, err
 	}
 	for _, payload := range payloads {
+		if payload.askSessions != nil {
+			visible := slices.DeleteFunc(payload.askSessions, func(id string) bool { return hidden[id] })
+			if len(visible) == len(payload.askSessions) {
+				continue
+			}
+			event := &events[payload.index]
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(event.Payload.(json.RawMessage), &fields); err != nil {
+				return present, changed, fmt.Errorf("decode ask reply event %d: %w", event.ID, err)
+			}
+			fields["ask_sessions"], err = json.Marshal(visible)
+			if err != nil {
+				return present, changed, err
+			}
+			encoded, err := json.Marshal(fields)
+			if err != nil {
+				return present, changed, err
+			}
+			event.Payload = json.RawMessage(encoded)
+			changed = true
+			continue
+		}
 		if !hidden[payload.session] {
 			continue
 		}
@@ -136,7 +176,7 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 }
 
 // readEventResponse shapes the private copy of a page that an HTTP handler is about to write.
-// A page with follower receipts must not be kept under an event-sequence validator.
+// A page that names followers must not be kept under an event-sequence validator.
 func (s *server) readEventResponse(w http.ResponseWriter, r *http.Request, who model.Actor, events []model.Event) (bool, bool) {
 	ctx := r.Context()
 	present, _, err := s.projectFollowerEvents(ctx, events, func(ctx context.Context) (model.Viewer, error) {

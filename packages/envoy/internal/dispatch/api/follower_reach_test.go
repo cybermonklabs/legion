@@ -239,13 +239,19 @@ func TestFollowerWritesContinueWhenTheRegistryCannotAnswer(t *testing.T) {
 		t.Errorf("public topic during outage = (%t, %v), want retry without publication", allowed, err)
 	}
 	for _, path := range f.writePaths() {
-		r := f.change(t, http.MethodDelete, path, stoppedFollower, followerReader)
-		if r.Code != http.StatusNoContent {
-			t.Errorf("unfollow on %s during outage: %d %s", path, r.Code, r.Body.String())
+		absent := f.change(t, http.MethodDelete, path, unregisteredFollower, followerReader)
+		for _, id := range []string{stoppedFollower, privateFollower} {
+			present := f.change(t, http.MethodDelete, path, id, followerReader)
+			if present.Code != absent.Code || present.Body.String() != absent.Body.String() {
+				t.Errorf("unfollow %s on %s during outage: %d %s; absent follower: %d %s",
+					id, path, present.Code, present.Body.String(), absent.Code, absent.Body.String())
+			}
 		}
 	}
-	if a, th, _, removes := f.state(t, stoppedFollower); a != 0 || th != 0 || removes != 3 {
-		t.Errorf("saved ask=%d thread=%d removals=%d during outage; want 0, 0, 3", a, th, removes)
+	for _, id := range []string{stoppedFollower, privateFollower} {
+		if a, th, _, removes := f.state(t, id); a != 2 || th != 1 || removes != 0 {
+			t.Errorf("%s: saved ask=%d thread=%d removals=%d during outage; want 2, 1, 0", id, a, th, removes)
+		}
 	}
 	f.registryUnavailable.Store(false)
 	for _, path := range f.writePaths() {

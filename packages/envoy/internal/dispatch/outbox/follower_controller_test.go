@@ -2,18 +2,21 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -59,8 +62,26 @@ func TestFollowerControllerNamedAnswer(t *testing.T) {
 // Both asks have the same followers. Only the persisted author makes a reply to one of them
 // a message addressed to the controller.
 func TestFollowerControllerReplyToOwnAsk(t *testing.T) {
+	testFollowerControllerReplyToOwnAsk(t, false)
+}
+
+func TestFollowerUnresponsiveControllerStillReceivesRepliesToItsAsk(t *testing.T) {
+	testFollowerControllerReplyToOwnAsk(t, true)
+}
+
+type unresponsiveControllerHolder struct{ heldRoles }
+
+func (r unresponsiveControllerHolder) Holder(context.Context, string) (session.SessionEntry, error) {
+	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().Add(-10 * time.Minute).UnixMilli()}, nil
+}
+
+func testFollowerControllerReplyToOwnAsk(t *testing.T, unresponsive bool) {
+	t.Helper()
 	t.Parallel()
 	database, deps, publisher := followerControllerOutbox(t)
+	if unresponsive {
+		deps.Sessions = unresponsiveControllerHolder{deps.Sessions.(heldRoles)}
+	}
 	handler := answerRoute(t, database, deps.Broker)
 	ordinary := seedAsk(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "Which region goes first?")
 	seedFollower(t, database, ordinary, roleHolder)
@@ -158,5 +179,46 @@ func assertFollowerControllerCopies(t *testing.T, deps Deps, publisher *recordin
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("event %d reached direct topics %v, want %v", eventID, got, want)
+	}
+}
+
+func TestFollowerControllerReceivesRepliesToItsCommentThread(t *testing.T) {
+	t.Parallel()
+	db, deps, publisher := followerControllerOutbox(t)
+	handler := answerRoute(t, db, deps.Broker)
+	controller := model.Actor{Kind: "session", ID: roleHolder, Proven: true}
+	person := model.Actor{Kind: "user", ID: "alice"}
+	for _, tc := range []struct {
+		name   string
+		root   model.Actor
+		parent model.Actor
+		want   []string
+	}{
+		{"controller owns the thread", controller, person, []string{contracts.LegacyAgentSubject(roleHolder)}},
+		{"controller only joined the thread", person, controller, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := seedComment(t, db, "T-1", tc.root, "Which region goes first?", nil)
+			parent := seedComment(t, db, "T-1", tc.parent, "One region first.", &root)
+			body := fmt.Sprintf(`{"reply_to":%q,"body":"East first."}`, parent)
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/T-1/comments", strings.NewReader(body))
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("reply in comment thread: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var reply model.Comment
+			if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := db.Pool.QueryRow(t.Context(), `
+				select id from events where type = 'comment.created' and payload->>'id' = $1`, reply.ID).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			assertFollowerControllerCopies(t, deps, publisher, id, tc.want...)
+		})
 	}
 }

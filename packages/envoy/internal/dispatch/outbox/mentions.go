@@ -1903,10 +1903,31 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	}
 	events := make(map[int64]fallbackEvent, len(read))
 	var controllers *controllerCopies
+	var roots *lookups
 	if deps.WriterJudge != nil {
 		controllers = &controllerCopies{ctx: ctx, deps: deps}
+		rootIDs := make(map[string]struct{})
+		for _, item := range read {
+			if root := controllerThreadRoot(item.event); root != "" {
+				rootIDs[root] = struct{}{}
+			}
+		}
+		if len(rootIDs) != 0 {
+			roots = &lookups{roots: map[string]json.RawMessage{}, failed: map[string]error{}}
+			ids := validIDs(rootIDs, "comment", "load the root author of comment %q", roots.failed)
+			if err := loadRootCommentAuthors(ctx, deps.Store.Pool, ids, roots); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, item := range read {
+		if roots != nil && item.addressed == "" {
+			subject, err := addressedThreadAuthorSubject(item.event, roots)
+			if err != nil {
+				return nil, err
+			}
+			item.addressed = subject
+		}
 		item.reach = newCopyReach(ctx, deps, item.event, true)
 		item.controller = controllers
 		events[item.event.ID] = item

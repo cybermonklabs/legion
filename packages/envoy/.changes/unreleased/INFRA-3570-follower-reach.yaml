@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch checks follower and mention reach using the writer's project access, hides inaccessible follower identities in lists, references and event reads, and preserves addressed controller replies. Follower writes still succeed when the Envoy registry cannot answer; delivery retries without sending unchecked copies. The Envoy registry marks its existing missing-agent 404, while Dispatch accepts older listeners' original response.
+body: Dispatch checks follower and mention reach, hides inaccessible follower identities in lists, references, event reads and shared ask-reply copies, and preserves addressed controller replies. Follows can be saved without the Envoy registry, while unchecked unfollows leave the follower in place. The registry marks its missing-agent 404 without changing the response older listeners send.
 time: 2026-12-23T04:09:29Z
 custom:
   Issue: INFRA-3570

@@ -28,7 +28,7 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 	// A write must not miss a live claim made after the roster was read.
 	entry, err := s.deps.Envoy.Session(ctx, sessionID)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
-		return true, nil
+		return false, nil
 	}
 	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
 		return false, err
@@ -38,8 +38,8 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 	}
 	token, err := s.followerRegistryRole(ctx, sessionID)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
-		// The write grants no access while the listener cannot answer.
-		return true, nil
+		// An unreadable registry must not reveal or remove a follow.
+		return false, nil
 	}
 	if err != nil {
 		return false, err

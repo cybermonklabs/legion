@@ -130,7 +130,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	item         contracts.Envelope
+	ownerPayload string
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -666,7 +667,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
+		routed := send.event.envelopeFor(send.dest)
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -787,7 +788,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.event.envelopeFor(send.dest))
 			send.standIn = &standIn
 			issue(c)
 			return
@@ -983,5 +984,13 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	event["payload"], _ = json.Marshal(kept)
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
+	return item
+}
+
+func (event *batchEvent) envelopeFor(dest destination) contracts.Envelope {
+	item := event.item
+	if event.ownerPayload != "" && dest.key() == ownerTopicKey {
+		item.Payload = event.ownerPayload
+	}
 	return item
 }

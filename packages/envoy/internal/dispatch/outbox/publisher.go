@@ -1508,7 +1508,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 		}
 		if !performed {
 			if !collecting && deps.FollowerTopicVisible != nil {
-				if topicErr := checkFollowerOwnerTopics(ctx, deps.FollowerTopicVisible, item.event, selected); topicErr != nil {
+				if topicErr := checkFollowerOwnerTopics(ctx, deps.FollowerTopicVisible, item, selected); topicErr != nil {
 					err = errors.Join(err, topicErr)
 				}
 			}
@@ -1524,8 +1524,29 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // Owner topics have no individual reader. An unreadable verdict keeps those topics owed,
 // so the ordinary topic barrier holds the owner's later events behind the retry.
-func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context, string) (bool, error), event model.Event, selected *destinations) error {
+func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context, string) (bool, error), item *batchEvent, selected *destinations) error {
+	event := item.event
 	if event.IssueKey == nil && event.ArtifactID == nil {
+		return nil
+	}
+	if event.Type == "comment.created" {
+		sessions := payloadStrings(event.Payload, "ask_sessions")
+		if len(sessions) == 0 {
+			return nil
+		}
+		for _, dest := range selected.list {
+			if _, sent := selected.delivered[dest.subject]; dest.key() == ownerTopicKey && !sent {
+				err := projectPublicAskReply(ctx, visible, item, sessions)
+				if err != nil {
+					for i := range selected.list {
+						if selected.list[i].key() == ownerTopicKey {
+							selected.list[i].waiting = true
+						}
+					}
+				}
+				return err
+			}
+		}
 		return nil
 	}
 	switch event.Type {
@@ -1565,6 +1586,42 @@ func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context,
 	}
 	return nil
 }
+func projectPublicAskReply(ctx context.Context, visible func(context.Context, string) (bool, error), item *batchEvent, sessions []string) error {
+	worker := poolguard.ForConcurrentWorker(ctx)
+	var kept []string
+	for i, session := range sessions {
+		allowed, err := visible(worker, session)
+		if err != nil {
+			return fmt.Errorf("check ask follower visibility for owner topics: %w", err)
+		}
+		if !allowed && kept == nil {
+			kept = make([]string, 0, len(sessions)-1)
+			kept = append(kept, sessions[:i]...)
+		}
+		if allowed && kept != nil {
+			kept = append(kept, session)
+		}
+	}
+	if kept == nil {
+		return nil
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(item.item.Payload), &envelope); err != nil {
+		return fmt.Errorf("decode ask reply envelope: %w", err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(envelope["payload"], &payload); err != nil {
+		return fmt.Errorf("decode ask reply payload: %w", err)
+	}
+	payload["ask_sessions"], _ = json.Marshal(kept)
+	envelope["payload"], _ = json.Marshal(payload)
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return fmt.Errorf("encode public ask reply: %w", err)
+	}
+	item.ownerPayload = string(encoded)
+	return nil
+}
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
@@ -1575,6 +1632,14 @@ func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*
 	if found, ok := look.(*lookups); ok && reach != nil {
 		d.controllers = found.controllers
 		d.addressed = controllerAddresses(event, found)
+	}
+	if _, collecting := look.(*wanted); collecting || d.controllers != nil {
+		subject, err := addressedThreadAuthorSubject(event, look)
+		if err != nil {
+			d.reachErr = &unansweredRecipients{err: err}
+		} else if subject != "" {
+			d.addressed = map[string]struct{}{subject: {}}
+		}
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""

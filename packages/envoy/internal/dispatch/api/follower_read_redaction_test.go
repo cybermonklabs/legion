@@ -615,3 +615,78 @@ func TestFollowerReadRedactionEvents(t *testing.T) {
 		}
 	})
 }
+
+func TestFollowerReadRedactionAskReplySessions(t *testing.T) {
+	t.Parallel()
+	f := followerProjectionFixture(t)
+	path := "/api/v1/asks/" + f.askID
+	for _, id := range []string{privateFollower, publicFollower} {
+		f.mustFollow(t, path, id, followerOwner)
+	}
+	after := eventHead(t, f.database)
+	host := httptest.NewServer(f.handler)
+	testcleanup.Add(t, host.Close)
+	endpoint := "ws" + strings.TrimPrefix(host.URL, "http") + "/ws/live?web_build=dev"
+	live := openLiveSocketAt(t, gws.DefaultDialer, endpoint, asUser(followerReader)).servedBy(f.database).read()
+	if start := subscribeEventsStart(t, live, "ask-replies", &after); !start.ReplayComplete {
+		t.Fatalf("live subscription did not catch up: %+v", start)
+	}
+	reply := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",
+		map[string]string{"ask_id": f.askID, "body": "Ship the release."}, followerOwner)
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply to ask: %d %s", reply.Code, reply.Body.String())
+	}
+	var stored followerProjectionEvent
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select id, seq, type, actor, payload from events where type = 'comment.created' and payload->>'id' = $1`,
+		decodeBody[model.Comment](t, reply).ID).Scan(&stored.ID, &stored.Seq, &stored.Type, &stored.Actor, &stored.Payload); err != nil {
+		t.Fatal(err)
+	}
+	want, present := askSessionsOf(t, followerProjectionPayload(t, stored))
+	if !present || !slices.Contains(want, privateFollower) || !slices.Contains(want, publicFollower) {
+		t.Fatalf("the stored event does not carry both followers: %v", want)
+	}
+	public := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return id == privateFollower })
+	check := func(surface string, event followerProjectionEvent, expected []string) {
+		t.Helper()
+		if got, present := askSessionsOf(t, followerProjectionPayload(t, event)); !present || !slices.Equal(got, expected) {
+			t.Errorf("%s sees %v, present %t; want %v in original order", surface, got, present, expected)
+		}
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := fmt.Sprintf("/api/%s/issues/TEST-1/events?after=%d", version, stored.Seq-1)
+		for _, reader := range []string{followerReader, followerOwner} {
+			r := followerProjectionGET(t, f, path, reader)
+			var rows []followerProjectionEvent
+			if version == "v1" {
+				rows = decodeBody[[]followerProjectionEvent](t, r)
+			} else {
+				rows = decodeBody[logPage[followerProjectionEvent]](t, r).Items
+			}
+			i := slices.IndexFunc(rows, func(row followerProjectionEvent) bool { return row.ID == stored.ID })
+			if i < 0 {
+				t.Fatalf("%s issue event log omitted reply event %d", version, stored.ID)
+			}
+			expected := public
+			if reader == followerOwner {
+				expected = want
+			}
+			check(version+" "+reader, rows[i], expected)
+		}
+	}
+	frame := eventFeedEvent(t, live, "ask-replies")
+	var event followerProjectionEvent
+	if err := json.Unmarshal(frame.Event, &event); err != nil || event.ID != stored.ID {
+		t.Fatalf("live event was not the stored reply: %s (%v)", frame.Event, err)
+	}
+	check("live event", event, public)
+	replay := openLiveSocketAt(t, gws.DefaultDialer, endpoint, asUser(followerReader)).servedBy(f.database).read()
+	if start := subscribeEventsStart(t, replay, "replies-replay", &after); !start.ReplayComplete {
+		t.Fatalf("reply replay incomplete: %+v", start)
+	}
+	frame = eventFeedEvent(t, replay, "replies-replay")
+	if err := json.Unmarshal(frame.Event, &event); err != nil || event.ID != stored.ID {
+		t.Fatalf("replay did not return the stored reply: %s (%v)", frame.Event, err)
+	}
+	check("replay", event, public)
+}

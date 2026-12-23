@@ -217,7 +217,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if s.deps.Envoy != nil && isFollowerEvent(event.Event.Type) {
+				if s.deps.Envoy != nil && eventMayNameFollowers(event.Event.Type) {
 					// Both the event and its encoding are shared with other subscribers.
 					// Project a local copy and re-encode only when this reader loses fields.
 					projected := [1]model.Event{event.Event}

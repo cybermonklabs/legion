@@ -242,3 +242,58 @@ func TestFollowerTopicVisibilityErrorRetriesWithoutOvertakingOrResending(t *test
 		t.Error("later event stayed pending after the earlier owner topics were sent")
 	}
 }
+
+func TestFollowerTopicRedactionKeepsOnlyPublicAskReplySessions(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedIssue(t, db, "T-1", nil)
+	broker := events.NewBroker()
+	pub := &recordingPublisher{}
+	issue := "T-1"
+	const private, public = "private-follower", "public-follower"
+	ids := []string{private, public}
+	deps := Deps{Store: db, Publisher: pub, Broker: broker,
+		FollowerTopicVisible: func(_ context.Context, id string) (bool, error) {
+			switch id {
+			case private:
+				return false, nil
+			case public:
+				return true, nil
+			default:
+				return false, fmt.Errorf("unexpected ask owner %q", id)
+			}
+		},
+	}
+	event := appendEvent(t, db, broker, model.Event{
+		IssueKey: &issue, Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"id": "reply", "body": "Ship.", "ask_sessions": ids},
+	})
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	gotTopics := 0
+	for _, sent := range pub.all() {
+		if sent.SourceEventID != fmt.Sprint(event.ID) || destinationKey(sent.Topic) != ownerTopicKey {
+			continue
+		}
+		gotTopics++
+		var wire struct {
+			Payload struct {
+				Sessions []string `json:"ask_sessions"`
+				Body     string   `json:"body"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(sent.Payload), &wire); err != nil || wire.Payload.Body != "Ship." ||
+			!slices.Equal(wire.Payload.Sessions, []string{public}) {
+			t.Errorf("%s got %s (%v); want reply body and only the public ask owner", sent.Topic, sent.Payload, err)
+		}
+	}
+	if gotTopics != 2 {
+		t.Errorf("got %d owner-topic copies, want both issue topics", gotTopics)
+	}
+	var stored []string
+	if err := db.Pool.QueryRow(t.Context(), `select array(select jsonb_array_elements_text(payload->'ask_sessions'))
+		from events where id = $1`, event.ID).Scan(&stored); err != nil || !slices.Equal(stored, ids) {
+		t.Errorf("stored event owners = %v (%v), want the original two owners", stored, err)
+	}
+}

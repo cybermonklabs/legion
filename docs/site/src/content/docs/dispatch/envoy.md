@@ -300,7 +300,7 @@ read a thread with the token
 
 Before Dispatch sends a direct event copy or mention, it checks whether the writer can reach the destination.
 A previous follower or route write does not grant later writers access. An answer or reply addressed to a project's controller still reaches it.
-Dispatch can save a follow while the registry is unavailable. Follower lists, reference reads and event reads do not reveal an unchecked follower, and the outbox retries a copy whose reach could not be checked.
+Dispatch can save a follow while the registry is unavailable, but an unchecked unfollow is treated as absent. Follower lists, references, event reads, and shared-topic copies of ask replies omit follower identities their audience cannot see.
 The check may use a roster up to five seconds old. Redaction in a read does not change stored event payloads.
 
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:

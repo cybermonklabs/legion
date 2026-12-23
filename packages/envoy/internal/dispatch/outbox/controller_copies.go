@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // controllerCopies reads daemon settings only if a candidate copy is addressed to a
@@ -59,6 +60,25 @@ func controllerAddresses(event model.Event, found *lookups) map[string]struct{} 
 		}
 	}
 	return nil
+}
+
+func controllerThreadRoot(event model.Event) string {
+	if event.Type != "comment.created" || payloadString(event.Payload, "ask_id") != "" {
+		return ""
+	}
+	return payloadString(event.Payload, "reply_to")
+}
+
+func addressedThreadAuthorSubject(event model.Event, look lookup) (string, error) {
+	root := controllerThreadRoot(event)
+	if root == "" {
+		return "", nil
+	}
+	author, found, err := look.rootCommentAuthor(root)
+	if err != nil || !found || author.Kind != "session" {
+		return "", err
+	}
+	return addressedAskAuthorSubject(event, author.ID), nil
 }
 
 func addressedAskAuthorSubject(event model.Event, author string) string {
@@ -129,7 +149,7 @@ func (c *controllerCopies) isController(subject string) (bool, error) {
 				}
 				continue
 			}
-			if result.resolution.State == roles.Live && !result.resolution.HolderHandedBack {
+			if (result.resolution.State == roles.Live || result.resolution.HolderState == session.Unresponsive) && !result.resolution.HolderHandedBack {
 				if c.holders == nil {
 					c.holders = make(map[string]struct{})
 				}
