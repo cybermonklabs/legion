@@ -4,6 +4,7 @@ go_library(
     name = "storetest",
     srcs = [
         "causes.go",
+        "check_case.go",
         "check_rows.go",
         "clones.go",
         "document_storage.go",
