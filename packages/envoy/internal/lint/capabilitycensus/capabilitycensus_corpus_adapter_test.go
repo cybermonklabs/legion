@@ -6,8 +6,8 @@ import (
 )
 
 // census maps a corpus tree's table to the census's Census, with pins, the tree's stops_held.txt.
-// It maps the stops, the sink's table, the lists of the writes walk, the named mappings and the
-// not-found reads.
+// It maps the stops, the sink's table, the lists of the writes walk, the named mappings, the
+// not-found reads and the views.
 func (table corpusTable) census(pins string) Census {
 	census := Census{
 		Walk:            map[string]WalkStop{},
@@ -30,6 +30,7 @@ func (table corpusTable) census(pins string) Census {
 		NotFoundReads:   table.notFoundReads,
 		AtCalls:         map[SiteKey][]string{},
 		Callbacks:       map[string]Callback{},
+		Views:           table.views,
 	}
 	for name, stop := range table.walk {
 		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}

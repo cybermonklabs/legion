@@ -344,14 +344,16 @@ type Census struct {
 // of Later with the same arguments, in the block that holds it or one that holds that block and
 // outside any branch, with no write of an operand between, whose result the function carries,
 // at once or held to a check further on (carry_entries.go). Where a write sends between its two
-// calls a statement that writes a table a statement of Later reads, or one whose tables the census
-// cannot read, the next call instead answers Later at call time (laterAtCall). Code pins the hash
-// of the entry's function's code (declarationHash; a literal's own code, checker.literalCode), so
-// an edit of the code the reason reads fails the entry until it is read again. Holds, for an
-// entry that names a Later, pins by name the code of each other function the reason reads: each
-// function that makes a call of the entry's function and then a call of Later, on a judge's walk
-// or on a route's write walk, and each module function such a function of the write hands,
-// between the two, a value that can share memory with Later's operands, at any depth (writeHolds).
+// calls a statement that writes a table a statement of Later reads, or makes a call or sends a
+// statement the census cannot read, the next call instead answers Later at call time
+// (laterAtCall). Code pins the hash of the entry's function's code (declarationHash; a literal's
+// own code, checker.literalCode), so an edit of the code the reason reads fails the entry until it
+// is read again. Holds, for an entry that names a Later, pins by name the code of each other
+// function the reason reads: each function that makes a call of the entry's function and then a
+// call of Later, on a judge's walk or on a route's write walk, each function a judge's next call
+// runs that answers Later at call time, which must answer it wherever the write makes the call of
+// Later, and each module function such a function of the write hands, between the two, a value
+// that can share memory with Later's operands, at any depth (writeHolds).
 // A reason whose function goes on to answer the error itself names no Later: that answer is the
 // function's own code, which Code holds.
 type Translation struct {
