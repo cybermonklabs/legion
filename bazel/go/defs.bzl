@@ -719,7 +719,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     part_tags = common.pop("tags", [])
     if no_deadline:
         # The base's deadline tag came with its tags: a part with no deadline claims none.
-        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:")]
+        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:") and tag != "manual"] + ["manual"]
     given_images = _image_inheritance(public) if images == None else images
     if no_deadline and given_images:
         fail("%s: deadline = 0 makes a part the Go test binary itself, which loads no images: give it images = [] (its base %s loads %s), or a deadline" % (name, of, ", ".join(given_images)))

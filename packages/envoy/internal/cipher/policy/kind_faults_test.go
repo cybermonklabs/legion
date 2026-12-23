@@ -241,10 +241,12 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 			t.Fatalf("the load serves %s, so the row of a refusal compares nothing", name)
 		}
 	}
-	if _, served := set.Secrets["BAD_MAX_GRANT"]; served {
-		t.Fatal("Load served a typed secret with a malformed max-grant")
+	for _, name := range []string{"GRANT_BAD_KEY", "BAD_MAX_GRANT"} {
+		if _, served := set.Secrets[name]; served {
+			t.Errorf("Load served %s despite its malformed max-grant", name)
+		}
+		refusedAs(t, set, name, policy.ReasonMaxGrantMalformed)
 	}
-	refusedAs(t, set, "BAD_MAX_GRANT", policy.ReasonMaxGrantMalformed)
 	for _, row := range rows {
 		name := policy.SlugToName(row.Name[len(policytest.Prefix):])
 		got, reason, detail := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags)
