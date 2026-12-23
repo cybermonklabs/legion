@@ -92,7 +92,7 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
     .fleet _ move (by intro _ impossible; cases impossible) rfl
       (by cases quiet <;> trivial)
       (Or.inr (by cases quiet <;> cases rules.parent <;>
-        simp [TimedFleet.ParentCapacityControls.Variant.keeps, TimedFleet.ParentCapacityControls.removedRule])) allowed permits
+        simp [TimedFleet.ParentCapacityControls.removedRule])) allowed permits
   have same : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have frame := quietDrain (before := s.fleet) (after := t.fleet) quiet s.native.drain
     have configured : s.native.limits.isSome = true := rfl
