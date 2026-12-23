@@ -42,8 +42,10 @@ type extra struct {
 
 // input is the user message of a call about the record's text: the record's parts, each in a
 // tag of its own, and the parts of extra that are set. Each text it holds, and each value of a
-// tag's attribute, is embedded, so it opens and closes no tag of the message (embedded).
-func (r Record) input(x extra) string {
+// tag's attribute, is embedded, so it opens and closes no tag of the message (embedded). cut is
+// where the record's parts end and extra's begin: what comes before it is the same for every call
+// about the record, and the reader's words after it change with each Define the reader makes.
+func (r Record) input(x extra) (message string, cut int) {
 	var b strings.Builder
 	b.WriteString(textPart(r.Text))
 	if len(r.Thread) > 0 {
@@ -76,6 +78,7 @@ func (r Record) input(x extra) string {
 		}
 		b.WriteString("</writer_texts>\n")
 	}
+	cut = b.Len()
 	if x.readerWords {
 		b.WriteString("\n<reader_words>\n")
 		shown := r.ShownReaderWords()
@@ -97,7 +100,7 @@ func (r Record) input(x extra) string {
 		}
 		b.WriteString("</words>\n")
 	}
-	return b.String()
+	return b.String(), cut
 }
 
 // messageTags are the message's tags, the record's markup (recordTags), escaped in each text the

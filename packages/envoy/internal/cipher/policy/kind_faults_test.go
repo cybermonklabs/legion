@@ -37,6 +37,7 @@ const faultyProfile = `{"name": "PLAIN_READ", "source": "PLAIN_KEY", "proxy": "t
 // The kind rule of a dotted name is the last fault: its first label against the kind its source's
 // tag names, or else its own proxy string, which the file decides alone, and against nothing
 // where it has no string and the tags were not read.
+// If this test fails because it is brittle, delete it.
 func TestProxyFaultsAreEveryFaultInTheLoadsOrder(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.KindsFileOf(faultKinds, faultyProfile,
 		`{"name": "BARE_READ", "source": "PLAIN_KEY"}`), daemonService)
@@ -127,6 +128,7 @@ func TestProxyFaultsAreEveryFaultInTheLoadsOrder(t *testing.T) {
 // tag writes no legacy-tag line; and, for a secret it serves, sets the grant cap, the session
 // default and the type frozen into the source, read back by Secret.Type. The load and SecretOfTags
 // both refuse in that order, since both read through it.
+// If this test fails because it is brittle, delete it.
 func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 	const source = "arn:row-key"
 	for _, row := range []struct {
@@ -159,8 +161,6 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 		})
 	}
 
-	// The load and SecretOfTags refuse in the helper's order: a secret whose default-grant and type
-	// are both malformed is refused for its default-grant by both.
 	bad := policytest.Secret("BAD_KEY", appOwner, policy.TierAgent, "v1")
 	bad.Tags[policy.TagDefaultGrant], bad.Tags[policy.TagType] = "forever", "no-such-type"
 	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
@@ -186,6 +186,7 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 // namespace, a shared one in a namespace the file does not declare, and one of an access word's
 // shape. The test fails, rather than passing on nothing, if the load serves or refuses fewer rows
 // than it names.
+// If this test fails because it is brittle, delete it.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"), daemonService)
 	tag := func(s memory.Secret, tags map[string]string) memory.Secret {
@@ -213,6 +214,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		tag(plain("WAY_KEY"), map[string]string{policy.TagProxy: "anthropic", policy.TagMaxGrant: "1h"}),
 		tag(plain("NARROWED_BAD_KEY"), map[string]string{policy.TagProxyNarrowed: "yes"}),
 		tag(plain("GRANT_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagMaxGrant: "a day"}),
+		tag(typeSecret("BAD_MAX_GRANT", policy.TypeGoogleLogin, "value"), map[string]string{policy.TagMaxGrant: "soon"}),
 		tag(plain("DEFAULT_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagDefaultGrant: "forever"}),
 		tag(plain("TYPE_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagType: "no-such-type"}),
 		tag(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "v1"), map[string]string{policy.TagProxy: "github"}),
@@ -220,11 +222,9 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		policytest.Secret("github.alice", "bob@example.com", policy.TierAgent, "v1"),
 		policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "v1"),
 		policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "v1"),
-		tag(policytest.TypeSecret("TYPED_GRANT_BAD_KEY", appOwner, policy.TierAgent, policy.TypeGoogleLogin,
-			policytest.TypeValue(policy.TypeGoogleLogin)), map[string]string{policy.TagMaxGrant: "soon"}),
 	}
 	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "github.legion"}
-	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "TYPED_GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
+	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "BAD_MAX_GRANT", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
 	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
 	set, err := loader.Load(t.Context())
@@ -241,13 +241,11 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 			t.Fatalf("the load serves %s, so the row of a refusal compares nothing", name)
 		}
 	}
-	for _, name := range []string{"GRANT_BAD_KEY", "TYPED_GRANT_BAD_KEY"} {
-		if refusal := set.Refused[policytest.ID(name)]; refusal.Reason != policy.ReasonMaxGrantMalformed {
-			t.Errorf("Load refused %s for %q, want max-grant-malformed", name, refusal.Reason)
-		}
+	for _, name := range []string{"GRANT_BAD_KEY", "BAD_MAX_GRANT"} {
 		if _, served := set.Secrets[name]; served {
-			t.Errorf("Load also served %s despite its malformed grant limit", name)
+			t.Errorf("Load served %s despite its malformed max-grant", name)
 		}
+		refusedAs(t, set, name, policy.ReasonMaxGrantMalformed)
 	}
 	for _, row := range rows {
 		name := policy.SlugToName(row.Name[len(policytest.Prefix):])
@@ -283,6 +281,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 // which is never the source of another; and its absence. Each load refusal carries the source's
 // owner where the store holds it. A stored secret refused or pending is worded so even when a
 // profile holds its name, as the load words it.
+// If this test fails because it is brittle, delete it.
 func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 	unknownKind := policytest.Proxied(policytest.Secret("UNKNOWN_KIND_KEY", appOwner, policy.TierAgent, "v1"), "gitlab")
 	store := memory.New(

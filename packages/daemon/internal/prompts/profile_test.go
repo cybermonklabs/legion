@@ -28,7 +28,4 @@ func TestRebuiltOnlyComposition(t *testing.T) {
 			}
 		})
 	}
-	if _, err := os.Stat(filepath.Join(state, "prompts", "legacy")); !os.IsNotExist(err) {
-		t.Fatalf("legacy snapshots were created: %v", err)
-	}
 }

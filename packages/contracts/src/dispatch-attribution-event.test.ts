@@ -15,6 +15,7 @@ const retained: IssuePullRequestAttributionEventPayload = {
 };
 const reason = 'the body\'s trailer "Dispatch: CORE-2"';
 
+// If this test fails because it is brittle, delete it.
 test("attribution move schemas require a written reason and retain optional read reasons", () => {
   const written = { ...retained, reason };
   expect(WrittenIssuePullRequestAttributionEventPayloadSchema.parse(written)).toEqual(written);

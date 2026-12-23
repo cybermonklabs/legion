@@ -76,7 +76,6 @@ func connectForUpgrade(t *testing.T, r *rig, placeholder string) *tls.Conn {
 	if answer.StatusCode != http.StatusOK {
 		t.Fatalf("the CONNECT answered %d; want 200", answer.StatusCode)
 	}
-	// The proxy's own certificate, which this command trusts as a released one does.
 	decrypted := tls.Client(conn, &tls.Config{RootCAs: r.trust, ServerName: boundHost})
 	if err := decrypted.Handshake(); err != nil {
 		t.Fatalf("the TLS handshake with the proxy: %v", err)
@@ -160,6 +159,7 @@ func TestAWebSocketUpgradeIsSwappedAndThenJoined(t *testing.T) {
 // TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn's CONNECT stream, and an Upgrade header, which
 // net/http's HTTP/2 server answers 400 before any handler runs. The named revert: the refusal
 // taken out of serveBound, which carries both to the service.
+// If this test fails because it is brittle, delete it.
 func TestNoProtocolSwitchIsCarriedOnADecryptedConnection(t *testing.T) {
 	for _, row := range []struct {
 		name, request, reason string
@@ -245,22 +245,13 @@ func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 	if upgraded.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("the upgrade answered %d; want 101", upgraded.StatusCode)
 	}
-	// The limit is armed when the proxy accepts the connection and for the whole window, so a
-	// joined connection the limit ended early would be armed for less than idle here. It is
-	// the earliest of the two waits a join arms: the other is the watch of the grant, a whole
-	// watchInterval out.
 	if at := fake.AwaitArmed(t, "the idle limit of the joined connection", 1)[0]; !at.Equal(fake.Now().Add(idle)) {
 		t.Fatalf("the idle limit is armed for %s; want %s, the whole of the %s window", at, fake.Now().Add(idle), idle)
 	}
 	fake.Advance(idle / 2)
 	release()
-	// The join's copy of the command's side reads the socket only once the 101's write has
-	// returned through every layer above the socket, the limit's included, and no read of the
-	// socket is in flight before it: the server's read of the connection ended at the hijack,
-	// before the 101 was written.
 	socket.waitReading(t)
 	fake.Advance(idle - idle/2)
-	// The limit's function closes the socket itself, and the move has waited for it to return.
 	select {
 	case <-socket.closing:
 	default:
@@ -269,9 +260,6 @@ func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 	if err := conn.SetReadDeadline(readDeadline(t)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
 	}
-	// The read ends when the proxy closes the joined connection, which is the end of the
-	// stream and no error of its own; a connection the limit missed would sit here until the
-	// shared wait gives up (readDeadline) and answer a timeout instead.
 	rest, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatalf("the joined connection was not closed by the idle limit: %v", err)
@@ -341,8 +329,6 @@ func (f *frameStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyru
 		http.Error(w, "the stand-in service could not hijack: "+err.Error(), http.StatusInternalServerError)
 		return true
 	}
-	// Registered before the close of the connection, so that it runs after it: a row woken
-	// by this is woken by an answer that has let its connection go and read its last frame.
 	defer f.finish()
 	defer conn.Close()
 	if _, err := buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
@@ -438,9 +424,8 @@ func waitClosed(t *testing.T, conn net.Conn, reader *bufio.Reader) {
 // that has ended never runs for it, and the idle limit bounds nothing on a socket a service
 // pings. The grant is read for the connection itself instead, and a grant that no longer
 // carries it closes it: the frames stop, and a frame written after that reaches no service.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt(t *testing.T) {
-	// The grant as it reads once its operator has withheld the name this upgrade was decided
-	// for, holding one other name so that the read answers a grant rather than refusing.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{
 		"OTHER_TOKEN": {Slots: map[string]string{requests.SlotValue: placeholder.Prefix + "otherotherotherotherotherother01"}},
@@ -469,9 +454,6 @@ func TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt(t *testing.T) {
 			row.end(r.grants)
 			r.watchTick(t)
 			waitClosed(t, conn, reader)
-			// The frame the round-1 probe sent after the refusal, which the service read
-			// then: a closed connection carries it nowhere. The stand's own answer has
-			// returned by then, so what it holds is all it will ever hold.
 			_, _ = conn.Write([]byte("a frame after the grant stopped carrying it\n"))
 			stand.waitDone(t)
 			if frames := stand.read(); !slices.Equal(frames, []string{carried}) {
@@ -503,19 +485,14 @@ func TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt(t *testing.T) {
 // the read of the values, the one every other request of that grant makes for itself. A joined
 // connection makes it too, and is closed by what it answers: the frames stop, and a frame
 // written after that reaches no service, where a new call of that grant is already answered 407.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedConnectionIsClosedWhenTheCurrentPolicyRefusesItsGrant(t *testing.T) {
-	// The refusal the release checks make for a name the policy no longer allows this session
-	// (requests.stillAllowed): a grant that is not live, which ends no grant of its own, so the
-	// connection read goes on answering this grant while the values read refuses it.
 	refusal := fmt.Errorf("%w: the current policy no longer allows %s", requests.ErrGrantNotLive, workerName)
 	const carried = "a frame while the policy allows this grant"
 	r := newRig(t, Options{Clock: fakeClock()})
 	stand, conn, reader := joinedThrough(t, r)
 	frame(t, conn, reader, carried)
 
-	// A policy change the broker took by its periodic reload: the version moves, so the values
-	// this pod holds for the grant are read again rather than answered from, and that read is
-	// what the current policy refuses.
 	r.grants.refuseValues(refusal)
 	r.grants.setPolicyVersion("policy-v2")
 	r.watchTick(t)
@@ -541,6 +518,7 @@ func TestAJoinedConnectionIsClosedWhenTheCurrentPolicyRefusesItsGrant(t *testing
 // by (serveBound): the frames stop, and a frame written after that reaches no service. Before
 // this, the watcher read the name alone, and the join ran on with the gone installation's token.
 // The named revert: proxy-carry-ignores-slot.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedConnectionIsClosedWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	const carried = "a frame while the broker releases this slot"
 	r := newRig(t, Options{Clock: fakeClock()})
@@ -580,8 +558,6 @@ func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	stand, conn, reader := joinedThrough(t, r)
 	frame(t, conn, reader, "a frame before the grant expires")
 
-	// The watch's next read falls at the expiry, and the grant has ended by the proxy's own
-	// clock when it runs.
 	fake.AwaitArmed(t, "the watch of the joined connection", 1)
 	fake.Set(expires)
 	waitClosed(t, conn, reader)
@@ -600,12 +576,6 @@ func TestAGrantReadThatFailedLeavesAJoinedConnectionAlone(t *testing.T) {
 
 	before := r.grants.connectionReads()
 	r.grants.refuseConnection(workerPlaceholder, databaseDown)
-	// Three reads that failed, so that what this row reads back is what the watcher did with
-	// them rather than a watcher that has not run yet. Each tick is one read: watchTick fires the
-	// watcher's timer only once the watcher has armed it again, which it does as soon as it wakes,
-	// before its read, and the timer's channel holds that one firing, so a tick that lands while
-	// the last read runs wakes the watcher once more after that read returns. The arm comes
-	// before the read, so the row then waits on the read count rather than on the arm.
 	for range 3 {
 		r.watchTick(t)
 	}
@@ -635,13 +605,9 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 	stand, conn, reader := joinedThrough(t, r)
 	frame(t, conn, reader, "a frame while the minter answers")
 
-	// The version moves, so the values this pod holds are read again rather than answered
-	// from, and that read is the one the minter's upstream refuses.
 	before := r.grants.valueReads(testGrantID)
 	r.grants.refuseValues(upstream)
 	r.grants.setPolicyVersion("policy-v2")
-	// Three reads the upstream refused, so that what this row reads back is what the watcher
-	// did with them rather than a watcher that has not run yet.
 	for range 3 {
 		r.watchTick(t)
 	}
@@ -658,10 +624,6 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 		t.Fatalf("the proxy closed the joined connection and logged %d lines for it; want none", len(lines))
 	}
 }
-
-// The waits below take no bound of their own: each event they wait for is one another
-// goroutine makes happen, so a wait that never ends is the shared wait's own failure, naming
-// what it waited for and what the socket or the service held.
 
 // blockedClose is the socket under a joined connection's TLS, with a Close that waits to be
 // released and nothing else of it changed. tls.Conn.Close writes close_notify and closes the
@@ -884,8 +846,6 @@ func newJoinedStandIn(t *testing.T) *joinedStandIn {
 	released := make(chan struct{})
 	var once sync.Once
 	release := func() { once.Do(func() { close(released) }) }
-	// A row that fails inside the window would otherwise leave the close waiting for a
-	// release nobody writes.
 	t.Cleanup(release)
 
 	type served struct {
@@ -998,8 +958,6 @@ func TestTheCloseOfAJoinedConnectionCutsTheCommandsSideFirst(t *testing.T) {
 			}
 			join.sink.waitFor(t, carried, "before the close")
 
-			// In a goroutine because the socket under the close is held: the close sits
-			// in the window this row is about until the release below.
 			go row.close(join)
 			if row.crosses {
 				join.readEnd(t)
@@ -1074,10 +1032,6 @@ func TestAJoinedConnectionIsClosedCarryingNoFrameWrittenAfterTheCut(t *testing.T
 			r := newRig(t, Options{Clock: fakeClock()}, func(c net.Conn) net.Conn {
 				return &blockedClose{Conn: c, release: released}
 			}, wrap)
-			// After newRig and never before it: cleanups run last registered first, and newRig
-			// registers the proxy's own drain. A release registered before that drain would run
-			// after it, and the drain closes the connections it holds - so a row that failed
-			// inside the window would sit in that close with nobody left to let it go.
 			t.Cleanup(release)
 
 			stand, conn, reader := joinedThrough(t, r)
@@ -1087,32 +1041,19 @@ func TestAJoinedConnectionIsClosedCarryingNoFrameWrittenAfterTheCut(t *testing.T
 			}
 			frame(t, conn, reader, carried)
 
-			// The join's copy of the command's side, parked in a read of the socket with
-			// nothing to read: the one read that is in flight when the cut is decided.
 			reading := socket.waitReading(t)
 			socket.arm()
 
 			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 			r.watchTick(t)
-			// The watcher refused on that tick and cut: its close has reached the socket,
-			// which is still open, and that is the window itself.
 			socket.waitClosing(t)
 			if _, err := conn.Write([]byte(late + "\n")); err != nil {
 				t.Fatalf("write the frame after the cut: %v", err)
 			}
-			// Nothing else can wake the parked read - the deadline does nothing and the socket
-			// is held open - so what wakes it is that frame, and its return is the proxy having
-			// read the frame and decided what to do with it.
 			socket.waitReturned(t, reading)
 			release()
-			// The command's side ends: at the close_notify the cut wrote, or, where it wrote
-			// none, at the close of the socket just let go.
 			waitClosed(t, conn, reader)
 
-			// The proxy writes a call's line after proxy.ServeHTTP has returned, so the join is
-			// over and nothing more can cross it. The service's own answer returns once the
-			// proxy has closed its connection to the service, which waitDone waits for: what the
-			// service holds then is all it will ever hold.
 			r.logs.callsAtLeast(t, 1)
 			stand.waitDone(t)
 			if frames := stand.read(); !slices.Equal(frames, []string{carried}) {

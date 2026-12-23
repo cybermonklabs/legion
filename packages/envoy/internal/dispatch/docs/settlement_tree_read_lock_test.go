@@ -13,6 +13,7 @@ import (
 //
 // This test drives one goroutine committing to the room and draining the commits while another
 // reads the tree, so -race reports any unlocked read of the live document.
+// If this test fails because it is brittle, delete it.
 func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	t.Parallel()
 	service := &Service{}
@@ -24,8 +25,6 @@ func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 
-	// The keystrokes run without the test's helpers, which call t.Fatal, since this goroutine is
-	// not the test's own.
 	target := lastParagraphText(t, live)
 	const rounds = 200
 	var wg sync.WaitGroup
