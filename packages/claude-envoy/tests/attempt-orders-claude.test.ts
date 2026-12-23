@@ -504,6 +504,36 @@ for (const [name, labels] of [
   })
 }
 
+// Beside the mod, a refusal that wrote nothing of a Send a Stop covers comes after the Stop's
+// answer, which names nothing of it: the Send settles failed once with the refusal's text, and a
+// redelivered frame hands it over no more. The same holds where the refusal comes after Dispatch
+// answered the Stop. Control: a refusal of a covered Send that uncovers and unhands it.
+for (const [name, labels] of [
+  ["before Dispatch answers the Stop", ["request-not-sent@0.1", "stop-answer@0.1"]],
+  ["after Dispatch answers the Stop", ["stop-answer@0.1", "request-not-sent@0.1"]],
+] as const) {
+  test(`beside the mod, a refusal that wrote nothing of a Send a Stop covers, ${name}, settles it failed once and hands it over no more`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop@0.1",
+      ...labels,
+      "redeliver@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "stop-failed",
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1"])
+  })
+}
+
 // In a pane, a write that ended unanswered leaves the record handed with its write unknown, and a
 // restart keeps it so: a Stop after the restart withdraws nothing and leaves the Send unknown, and
 // the cannot-tell reply posts once the bound has passed. Control: a restart that reads such a

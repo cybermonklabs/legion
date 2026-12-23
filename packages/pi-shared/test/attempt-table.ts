@@ -2913,13 +2913,13 @@ export function nextOrderSteps(
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
   }
-  // A Stop's cover of a Send handed over again after an earlier offer that may have written: its
-  // request may still go unsent.
+  // A Stop's cover leaves the Send's write request open, so it may still go unsent. While the
+  // disk refuses saves the plugin can record no refusal, which the orders leave out.
   if (
     variant.mode === "mod-prompt" &&
     variant.kind === "plain" &&
     state.stopCovered &&
-    state.earlierOfferUnknown &&
+    !state.savesRefused &&
     state.restoredHanding === "none"
   )
     candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
@@ -3317,6 +3317,11 @@ export function advanceOrderState(
         state.restoredHanding = unknownHanding(state, variant, !state.boundPassed);
         if (state.restoredHanding !== "covered") state.cannotTell = true;
         state.stopCovered = false;
+      } else if (state.stopCovered) {
+        // The Stop's answer has gone out and named nothing of the covered Send, so its refusal
+        // comes after that answer: the Send settles failed once and is handed over no more.
+        state.stopCovered = false;
+        addRequest(state, state, "reply", "frame", "stop-error");
       }
       break;
     case "broker-redeliver":
