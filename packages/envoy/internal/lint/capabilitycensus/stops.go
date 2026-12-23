@@ -263,6 +263,13 @@ type Census struct {
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none.
 	Resolution []ResolutionWrite
+	// Triggers are triggers the migrations leave on a table an entry of Resolution writes, each by
+	// "<table>.<trigger>" (Trigger). A trigger that can fire on an entry's write runs code the
+	// entry's table and columns do not show: a trigger for each statement, an insert or a delete
+	// trigger, or an update trigger with no OF list or whose OF list names a column the entry
+	// writes. A test of the migrations holds each such trigger to an entry here, each entry to a
+	// trigger the migrations leave on such a table, and each entry's Code to what its reason reads.
+	Triggers map[string]Trigger
 	// BuiltReads are the statements the walk of the capability route's writes meets whose SQL is
 	// built at run time, by site (the statement method's name, the ordinal among the function's
 	// statements of that name), each with the hash of the code that builds its text, as a
@@ -454,6 +461,15 @@ type ResolutionWrite struct {
 	Columns []string
 }
 
+// Trigger is an entry of Census.Triggers: Reason, what the trigger's function does where it
+// fires, read against its SQL, and why a caller's resolution may do that; Code, the hash of what
+// the reason reads: the trigger's statement, each definition of its function the migrations
+// leave, and the table and columns of each entry of Census.Resolution of its table, so a change to
+// any fails the entry until it is read again.
+type Trigger struct {
+	Reason, Code string
+}
+
 // WalkStop is a walk stop, why the census counts nothing in or beneath its function, and what
 // its reason claims of the refusals beneath it (Kind).
 //
@@ -583,6 +599,7 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
+	Triggers:        resolutionTriggers,
 	OutboundReads:   outboundReads,
 	AtCut:           atCut,
 	ValueMethods:    valueMethods,

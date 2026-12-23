@@ -595,6 +595,8 @@ var corpusTables = map[string]corpusTable{
 				Reason: "digestedStepsStatement reads a digest of each key of the table its caller names, a constant"},
 			{"api.readStepsDigestedLocked", "Exec", 1}: {Code: "fcecb6b217439042",
 				Reason: "lockedDigestStatement reads a digest of each key of the table its caller names, a constant"},
+			{"api.readStepsSprawled", "Exec", 1}: {Code: "f3b6e2e44477b855",
+				Reason: "sprawledStepsStatement reads digests and columns of each key of the table its caller names, a constant"},
 		},
 	},
 	"writesformat": {

@@ -631,6 +631,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "built-read-guarded-branch-taken", check: ckWrites},
 	{kind: "writes", form: "built-read-texts-call-two-unlisted", check: ckWrites, naming: []string{"md5", "sha256"}},
 	{kind: "writes", form: "built-read-texts-lock-and-call-two-unlisted", check: ckWrites, naming: []string{"md5", "sha256"}},
+	{kind: "writes", form: "built-read-past-the-cap-calls-two-unlisted", check: ckWrites, naming: []string{"md5", "sha256"}},
 	{kind: "writes", form: "quoted-uppercase-now", check: ckWrites},
 	{kind: "writes", form: "admitted-quoted-lowercase-now", check: ckAdmitted},
 	{kind: "writes", form: "view-calls-setseed", check: ckWrites},

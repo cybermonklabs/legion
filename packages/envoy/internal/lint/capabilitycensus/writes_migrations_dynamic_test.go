@@ -15,11 +15,12 @@ import (
 // A migration's dynamic SQL is read where the census can put it together: an execute's text
 // joined by || from string literals and calls of format whose text is a literal, each %s of it
 // taking a literal or an integer variable its body declares once, which stands as $0. What that
-// text creates is a fault, as a literal's is. An execute of anything else, a do block in a
-// language other than PL/pgSQL or whose body the scanner does not read, a create of an extension,
-// a domain or a type in a literal, a rename in a literal, and an object created or moved outside
-// public, or one a set search path or a create of an extension with cascade could make there, are
-// faults too; a create in public by its schema's name and a function's own search path are none.
+// text creates is a fault, as a literal's is, a trigger among it. An execute of anything else, a
+// do block in a language other than PL/pgSQL or whose body the scanner does not read, a create of
+// an extension, a domain, a type, a trigger or an event trigger in a literal, a rename in a
+// literal, and an object created or moved outside public, or one a set search path or a create of
+// an extension with cascade could make there, are faults too; a create in public by its schema's
+// name and a function's own search path are none.
 func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -48,6 +49,12 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 		{"a create of an extension in a literal", `do $$ begin create extension if not exists pgcrypto; end $$;`, "holds a string literal whose text creates an extension"},
 		{"a create of a domain in a literal", `do $$ begin create domain d as text; end $$;`, "holds a string literal whose text creates a domain"},
 		{"a create of a type in a literal", `do $$ begin create type k as enum ('a'); end $$;`, "holds a string literal whose text creates a type"},
+		{"a create of a trigger in an execute", `do $$ begin execute 'create ' || 'trigger t after insert on people for each row execute function f()'; end $$;`,
+			"holds an execute whose SQL creates a trigger"},
+		{"a create of a constraint trigger in a literal", `do $$ begin create constraint trigger t after insert on people for each row execute function f(); end $$;`,
+			"holds a string literal whose text creates a trigger"},
+		{"a create of an event trigger in a literal", `do $$ begin create event trigger e on ddl_command_start execute function f(); end $$;`,
+			"holds a string literal whose text creates an event trigger"},
 		{"a create of a view a comment splits in a literal", `do $$ begin create /* a view */ view v as select 1; end $$;`, "holds a string literal whose text creates a view"},
 		{"a rename in a literal", `do $$ begin alter view v rename to w; end $$;`, renaming},
 		{"a view in another schema", `create view other.v as select setseed(0.5);`, outside},
@@ -79,19 +86,20 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 // stringCreate is what the text of a string literal of text, a statement whose tokens are
 // tokens, creates where Postgres runs it, as a do block's body, an execute's argument or a
 // function's body is run, read as a migration's statements are, past their comments: "a function",
-// "a view", "a cast", "an operator", "a rule", "a policy", "an extension", "a domain" or "a type",
-// the first such create the census meets in a literal or a literal within one; "" where it meets
-// none.
+// "a view", "a cast", "an operator", "a rule", "a policy", "an extension", "a domain", "a type",
+// "a trigger" or "an event trigger", the first such create the census meets in a literal or a
+// literal within one; "" where it meets none.
 func stringCreate(text string, tokens []*pg_query.ScanToken, depth int) string {
 	objects := map[pg_query.Token]string{pg_query.Token_FUNCTION: "a function", pg_query.Token_PROCEDURE: "a function", pg_query.Token_AGGREGATE: "a function",
 		pg_query.Token_VIEW: "a view", pg_query.Token_CAST: "a cast", pg_query.Token_OPERATOR: "an operator", pg_query.Token_RULE: "a rule", pg_query.Token_POLICY: "a policy",
-		pg_query.Token_EXTENSION: "an extension", pg_query.Token_DOMAIN_P: "a domain", pg_query.Token_TYPE_P: "a type"}
+		pg_query.Token_EXTENSION: "an extension", pg_query.Token_DOMAIN_P: "a domain", pg_query.Token_TYPE_P: "a type", pg_query.Token_TRIGGER: "a trigger",
+		pg_query.Token_EVENT: "an event trigger"}
 	tokens = codeTokens(tokens)
 	for index, token := range tokens {
 		if depth > 0 && token.GetToken() == pg_query.Token_CREATE {
 			at := index + 1
 			for at < len(tokens) && slices.Contains([]pg_query.Token{pg_query.Token_OR, pg_query.Token_REPLACE, pg_query.Token_TEMP, pg_query.Token_TEMPORARY,
-				pg_query.Token_RECURSIVE, pg_query.Token_MATERIALIZED}, tokens[at].GetToken()) {
+				pg_query.Token_RECURSIVE, pg_query.Token_MATERIALIZED, pg_query.Token_CONSTRAINT}, tokens[at].GetToken()) {
 				at++
 			}
 			if at < len(tokens) && objects[tokens[at].GetToken()] != "" && tokens[at].GetToken() != pg_query.Token_OPERATOR ||
@@ -132,9 +140,7 @@ func dynamicFault(text string, tokens []*pg_query.ScanToken, depth int) string {
 			"rename it in a statement of its own"
 	)
 	tokens = codeTokens(tokens)
-	is := func(index int, kinds ...pg_query.Token) bool {
-		return index < len(tokens) && slices.Contains(kinds, tokens[index].GetToken())
-	}
+	is := tokenIs(tokens)
 	named := func(index int) string {
 		if index >= len(tokens) {
 			return ""
