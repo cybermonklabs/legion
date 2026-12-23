@@ -129,7 +129,11 @@ _DELIVERY_TESTS = [
 [
     envoy_bun_test(
         name = name,
-        size = "medium" if name == "bun_test" else "small",
+        size = "medium" if name in [
+            "bun_test",
+            "bun_test_delivery",
+            "bun_test_dispatch",
+        ] else "small",
         srcs = files,
         api = True,
         bun_args = [
@@ -202,7 +206,7 @@ bun_test(
 
 bun_script_test(
     name = "typecheck",
-    size = "small",
+    size = "medium",
     data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
