@@ -80,7 +80,10 @@ private theorem nativeResults {s t : RuleRunner.State} {p e} (step : RuleRunner.
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact sameResults rfl
     case delivery => contradiction
-    case finalized => exact finalizationResults (by assumption)
+    case finalized =>
+      expose_names
+      have kept := finalizationResults recorded
+      exact kept
   case finalization => exact finalizationResults (by assumption)
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
