@@ -102,8 +102,10 @@ structure Policy (rules : Rules) (Node Label : Type) where
     ∃ id, (∀ s, DutyOffer rules (view s) duty attempt → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = .daemon ∧ (choice a).event = .dutyInput duty attempt ∧
         DutyOffer rules (view s) duty attempt)
-  clock : ∃ id, (∀ s, scheduler.Enabled s id) ∧
-      ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
+  clock : ∃ id,
+    (∀ states actions, (∀ n, scheduler.legal (states n) (actions n) (states (n + 1))) →
+      ∀ n, ∃ k ≥ n, scheduler.Enabled (states k) id) ∧
+    ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
   clockFrame : ∀ s a t, scheduler.legal s a t → (timed (view s).state).now ≤ (timed (view t).state).now
   release : ∀ episode,
     ∃ id, (∀ s, (fleet (view s).state).release = .active episode →
@@ -220,7 +222,7 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
     | zero => exact ⟨n, Nat.le_refl _, Nat.zero_le _⟩
     | succ deadline ih =>
       obtain ⟨m, past, elapsed⟩ := ih
-      obtain ⟨k, later, tick⟩ := recurrence m id (fun q _ => ⟨q, Nat.le_refl _, covers _⟩)
+      obtain ⟨k, later, tick⟩ := recurrence m id (fun q _ => covers states actions legal q)
       have prior := Nat.le_trans elapsed (clockMonotone m k later)
       have next : (timed (r.state k)).now < (timed (r.state (k + 1))).now :=
         selected _ _ _ tick
