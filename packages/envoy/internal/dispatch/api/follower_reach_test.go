@@ -235,6 +235,9 @@ func TestFollowerWritesContinueWhenTheRegistryCannotAnswer(t *testing.T) {
 	if allowed, err := f.server.writerJudge(t.Context(), who, &key, nil)(route); allowed || err == nil {
 		t.Errorf("delivery during outage = (%t, %v), want retry without delivery", allowed, err)
 	}
+	if allowed, err := f.server.followerTopicVisible(t.Context(), stoppedFollower); allowed || err == nil {
+		t.Errorf("public topic during outage = (%t, %v), want retry without publication", allowed, err)
+	}
 	for _, path := range f.writePaths() {
 		r := f.change(t, http.MethodDelete, path, stoppedFollower, followerReader)
 		if r.Code != http.StatusNoContent {
@@ -258,6 +261,12 @@ func TestFollowerWritesContinueWhenTheRegistryCannotAnswer(t *testing.T) {
 	}
 	if allowed, err := f.server.writerJudge(t.Context(), who, &key, nil)(route); allowed || err != nil {
 		t.Errorf("delivery with healthy registry = (%t, %v), want known denial", allowed, err)
+	}
+	if allowed, err := f.server.followerTopicVisible(t.Context(), stoppedFollower); allowed || err != nil {
+		t.Errorf("public topic with a healthy registry = (%t, %v), want known denial", allowed, err)
+	}
+	if allowed, err := f.server.followerTopicVisible(t.Context(), publicFollower); !allowed || err != nil {
+		t.Errorf("public topic for a public follower = (%t, %v), want publication", allowed, err)
 	}
 }
 

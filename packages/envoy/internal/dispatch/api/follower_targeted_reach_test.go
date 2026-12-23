@@ -98,9 +98,11 @@ func newFollowerDeliveryFixture(t *testing.T) followerDeliveryFixture {
 
 func (f followerDeliveryFixture) message(t *testing.T, writer, target string) model.Message {
 	t.Helper()
-	return createIssueMessage(t, f.handler, "TEST-1", map[string]any{
+	message := createIssueMessage(t, f.handler, "TEST-1", map[string]any{
 		"body": "Please check the release.", "target": target, "delivery": "steer",
 	}, writer)
+	message.Deliveries = []model.MessageDelivery{settledMessageDelivery(t, f.database, message.ID, 1)}
+	return message
 }
 
 func followerMessageAttempt(t *testing.T, message model.Message) model.MessageDelivery {
@@ -149,8 +151,10 @@ func TestFollowerTargetedMessageDenialCannotQueueAnUnknownSession(t *testing.T) 
 	f := newFollowerDeliveryFixture(t)
 	seedExec(t, f.database, "agent message reader is a full member", `update people set member_kind = 'full' where email = $1`, followerReader)
 	post := func(writer string) model.Message {
-		return requireCreatedMessage(t, postAgentMessage(t, f.handler, followerQueueOnlySession,
+		message := requireCreatedMessage(t, postAgentMessage(t, f.handler, followerQueueOnlySession,
 			map[string]any{"body": "Please check the release.", "delivery": "steer"}, writer))
+		message.Deliveries = []model.MessageDelivery{settledMessageDelivery(t, f.database, message.ID, 1)}
+		return message
 	}
 	// The live and stopped-session lookup finds no record. The Legion registry still
 	// knows the private agent's role, and an authorized send must take the bus fallback.
@@ -184,7 +188,7 @@ func TestFollowerInheritedReplyChecksTheReplyWritersReach(t *testing.T) {
 		if deref(message.Target) != "session:"+privateFollower {
 			t.Fatalf("reply target = %q; want the inherited session", deref(message.Target))
 		}
-		return followerMessageAttempt(t, message)
+		return settledMessageDelivery(t, f.database, message.ID, 1)
 	}
 	requireFollowerMessageReached(t, reply(followerOwner), privateFollower, "sent")
 	before := len(f.listener.sentTo(privateFollower))
@@ -210,7 +214,7 @@ func TestFollowerMessageRetryChecksTheStoredWriter(t *testing.T) {
 		if attempt.Attempt != 2 || attempt.Delivery != "aside" {
 			t.Fatalf("retry message %s answered %+v; want new attempt 2 in aside mode", message.ID, attempt)
 		}
-		return attempt
+		return settledMessageDelivery(t, f.database, message.ID, attempt.Attempt)
 	}
 	owner := f.message(t, followerOwner, "session:"+privateFollower)
 	reader := f.message(t, followerReader, "session:"+privateFollower)
@@ -234,24 +238,16 @@ func TestFollowerMessageDeliverySweepChecksTheStoredWriter(t *testing.T) {
 			(message_id, attempt, delivery, session_id, state, requested_by, created_at)
 			values ($1, 2, 'aside', $2, 'pending', jsonb_build_object('kind', 'user', 'id', $3::text), now() - interval '2 minutes')`,
 			row.id, privateFollower, row.requester)
+		seedExec(t, f.database, "the stranded message intent", `insert into delivery_intents
+			(post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+			values ('message', $1::uuid, 'session:' || $2::text, 2, $2, 'direct', 'aside', $1::uuid::text || ':aside')`,
+			row.id, privateFollower)
 	}
 	before := len(f.listener.sentTo(privateFollower))
-	if err := f.server.resumeOwedDeliveries(t.Context()); err != nil {
-		t.Fatalf("sweep owed messages: %v", err)
-	}
+	wakeTheRelay(t, f.database)
 	attempt := func(id string) model.MessageDelivery {
 		t.Helper()
-		r := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/messages/"+id, nil, followerOwner)
-		if r.Code != http.StatusOK {
-			t.Fatalf("read message %s: %d %s", id, r.Code, r.Body.String())
-		}
-		for _, delivery := range decodeBody[messageRead](t, r).Message.Deliveries {
-			if delivery.Attempt == 2 {
-				return delivery
-			}
-		}
-		t.Fatalf("message %s lost its owed attempt", id)
-		return model.MessageDelivery{}
+		return settledMessageDelivery(t, f.database, id, 2)
 	}
 	requireFollowerMessageReached(t, attempt(owner.ID), privateFollower, "sent")
 	requireFollowerMessageDenied(t, attempt(reader.ID))
@@ -274,7 +270,8 @@ func TestFollowerBroadcastExcludesAnUnreachableSessionAsNotLive(t *testing.T) {
 			t.Fatalf("broadcast as %s: %d %s", writer, r.Code, r.Body.String())
 		}
 		created := decodeBody[broadcastResponse](t, r)
-		testwait.Until(t, "the broadcast's own recipient attempts to settle", func() (broadcastResponse, bool) {
+		relayBesideOnce(t, f.database)
+		return testwait.Until(t, "the broadcast's own recipient attempts to settle", func() (broadcastResponse, bool) {
 			read := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/broadcasts/"+created.ID, nil, writer)
 			if read.Code != http.StatusOK {
 				t.Fatalf("read broadcast: %d %s", read.Code, read.Body.String())
@@ -285,9 +282,10 @@ func TestFollowerBroadcastExcludesAnUnreachableSessionAsNotLive(t *testing.T) {
 					return stored, false
 				}
 			}
+			// Exclusions are part of the create response, not the stored broadcast.
+			stored.Excluded = created.Excluded
 			return stored, len(stored.Recipients) > 0
 		})
-		return created
 	}
 	control := post(followerOwner)
 	if got := sendTargets(control); !slices.Equal(got, []string{privateFollower, publicFollower}) ||

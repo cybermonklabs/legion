@@ -573,17 +573,12 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if after != nil {
-		if err := s.dismissedAfterWritten(r.Context(), caller, *query.After, after); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	limit := query.Limit
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees: wantsDisplayTrees(r),
+		trees:    wantsDisplayTrees(r),
+		afterRaw: deref(query.After),
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -624,11 +619,10 @@ func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 // dismissedAfterWritten refuses an after above the last position the caller's dismissed threads
 // hold, 400 POSITION_INVALID naming after and the two fields (R5): no thread has been dismissed at
 // or after it, so it names no row this log has written.
-func (s *server) dismissedAfterWritten(ctx context.Context, caller model.Actor, raw string, after *myRepliesCursor) error {
+func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, after *myRepliesCursor, visibility []byte) error {
 	var reached bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, myDismissedReachesQuery,
-		model.CanonicalLogin(caller.ID), after.at, after.thread).Scan(&reached); err != nil {
-		return fmt.Errorf("read the newest dismissal of %s: %w", caller.ID, err)
+	if err := tx.QueryRow(ctx, myDismissedReachesQuery, login, after.at, after.thread, visibility).Scan(&reached); err != nil {
+		return fmt.Errorf("read the newest dismissal of %s: %w", login, err)
 	}
 	if !reached {
 		return errorf(apicode.PositionInvalid,

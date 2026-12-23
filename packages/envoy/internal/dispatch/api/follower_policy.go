@@ -51,6 +51,14 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 	roleJudge := sync.OnceValues(func() (func(string) (bool, error), error) {
 		return s.followerRoleJudgeForWriter(ctx, actor, issueKey, artifactID)
 	})
+	return s.writerRouteJudge(ctx, actor, roleJudge, false)
+}
+
+// A delivery cannot trust a cached roster alone: a session may have taken a protected role in
+// the meantime. Check its live record as well as the roster and persistent Legion registry.
+func (s *server) writerRouteJudge(
+	ctx context.Context, actor model.Actor, roleJudge func() (func(string) (bool, error), error), checkLive bool,
+) func(model.Route) (bool, error) {
 	rosterOf := sync.OnceValues(func() (routeRoster, error) {
 		return s.readRouteRoster(ctx)
 	})
@@ -78,7 +86,18 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 		if !roster.answered {
 			return false, roster.err
 		}
-		return s.followerSessionReached(ctx, judgeRole, route.ID, followerRosterRoles(roster, route.ID))
+		reached, err := s.followerSessionReached(ctx, judgeRole, route.ID, followerRosterRoles(roster, route.ID))
+		if err != nil || !reached || !checkLive {
+			return reached, err
+		}
+		entry, err := s.deps.Envoy.Session(ctx, route.ID)
+		if errors.Is(err, envoy.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return followerRolesReached(judgeRole, entry.Roles)
 	}
 }
 

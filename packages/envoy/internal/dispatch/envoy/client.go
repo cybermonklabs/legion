@@ -344,6 +344,7 @@ type SendResult struct {
 	Recipient  string
 	Duplicate  bool
 	State      string
+	Kept       bool
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -367,10 +368,7 @@ type Client struct {
 	callDeadline clock.Deadline
 	// logger takes the line a call made again on the shared token writes (do); slog.Default()
 	// unless WithLogger names another.
-	logger *slog.Logger
-	// recordsSends lists each send in the SendRecorder its context carries (WithSendRecorder);
-	// false, production's, reads no context value for it.
-	recordsSends  bool
+	logger        *slog.Logger
 	registryMu    sync.Mutex
 	registryRoles map[string]confirmedRegistryRole
 }
@@ -448,14 +446,6 @@ func WithClock(clock clock.Clock) Option {
 // have none.
 func WithCallDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.callDeadline = deadline }
-}
-
-// WithSendRecorder lists every send (Send, PublishToRole) in the SendRecorder its context carries
-// (RecordSendsIn), from before its listener call until it returns, and past that for a send whose
-// context had ended (SendRecorder). Only a test-hooked Dispatch gives it (api.NewDeps under
-// DepsInput.TestHooksEnabled).
-func WithSendRecorder() Option {
-	return func(c *Client) { c.recordsSends = true }
 }
 
 // WithToken sets the bearer every listener call sends (cmd/dispatch: ENVOY_TOKEN). Without it, or
@@ -1271,9 +1261,6 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	if c.recordsSends {
-		defer recordSend(ctx, input.IdempotencyKey)()
-	}
 	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
@@ -1384,9 +1371,6 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 			"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID, "error", err.Error())
 		return RolePublishResult{}, err
 	}
-	if c.recordsSends {
-		defer recordSend(ctx, input.IdempotencyKey)()
-	}
 	keep := true
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
@@ -1489,7 +1473,7 @@ func keptSend(response *http.Response) (SendResult, error) {
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)
 	}
-	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient}, nil
+	return SendResult{EnvelopeID: answer.EventID, Recipient: answer.Recipient, Kept: true}, nil
 }
 
 // sendTransportError classifies what stopped a delivery posted to route from being answered.

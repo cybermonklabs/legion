@@ -64,7 +64,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, front.Close)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: f.database, envoyURL: front.URL})
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: f.database, envoyURL: front.URL})
 	path := "/api/v1/issues/TEST-1/comments"
 	body := map[string]any{
 		"body": "Please investigate.",
@@ -102,13 +102,12 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 					    created_at = now() - interval '2 minutes',
 					    session_id = case when target = $2 then $3 when $4 then $5 end
 					where comment_id = $1`, comment.ID, publicSessionTarget, publicFollower, road == "keyed-replay", privateFollower)
+				strandIntentsOf(t, f.database, comment.ID)
 				if road == "keyed-replay" {
 					repeat := keyedRequest(t, handler, http.MethodPost, path, body, followerReader, key)
 					if got := decodeMentionedComment(t, repeat); got.ID != comment.ID || !replayed(repeat) {
 						t.Fatalf("repeat returned comment %s; want keyed replay of %s", got.ID, comment.ID)
 					}
-				} else if err := served.resumeOwedDeliveries(t.Context()); err != nil {
-					t.Fatalf("sweep owed mentions: %v", err)
 				}
 			case "explicit-retry-by-private-owner":
 				attemptNumber = 2
@@ -170,6 +169,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"body": "Please review.", "mentions": []map[string]string{{"target": publicSessionTarget}},
 		}, followerReader))
+		relayBesideOnce(t, f.database)
 		waitUntil(t, "the mention checked the recipient's registry record", registryChecked.Load)
 		attempts := waitForCommentDeliveries(t, f.database, comment.ID, "one mention attempt", func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 1
@@ -195,7 +195,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := access.AddPrincipal(ctx, tx, served.deps.Events, privateTestProject, access.PrincipalPerson, followerReader, by); err != nil {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, privateTestProject, access.PrincipalPerson, followerReader, by); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -217,7 +217,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := access.RemovePrincipal(ctx, tx, served.deps.Events, privateTestProject, access.PrincipalPerson, followerReader, by); err != nil {
+		if _, _, err := access.RemovePrincipal(ctx, tx, deps.Events, privateTestProject, access.PrincipalPerson, followerReader, by); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -234,9 +234,7 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		seedExec(t, f.database, "owed mention on private issue", `update comment_deliveries
 			set state = 'pending', claimed_at = null, envelope_id = null, created_at = now() - interval '2 minutes'
 			where comment_id = $1`, comment.ID)
-		if err := served.resumeOwedDeliveries(ctx); err != nil {
-			t.Fatalf("sweep mention of the comment owner's project: %v", err)
-		}
+		strandIntentsOf(t, f.database, comment.ID)
 		if attempts := settledCommentDeliveries(t, f.database, comment.ID); len(attempts) != 1 || !allSent(attempts) {
 			t.Errorf("private comment attempts after the sweep = %+v; want one sent", attempts)
 		}
