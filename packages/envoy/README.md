@@ -290,6 +290,9 @@ An item replaces that row's state only when the listener sent it (`received_at`)
 Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
 An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
 A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
+It also reads each pull request with a newest `events.git_pr_runs` row and a stored `review` item that `events.git_return_fixes` counts and the store holds no fact of: an approving or changes-requested review of a commit by a `legion-reviewer` login, with no `events.git_return_fixes` or `events.git_approvals` row of its review ID.
+That run keeps the row's state and `state_at`, so a review delivered after a closed pull request's last run gets its return fix, and ends the same login's fix before it at its commit, whenever the store came to hold the review.
+A changes-requested review whose commit the remote lacks gets no `events.git_return_fixes` row, so its pull request is read again at every run.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:
