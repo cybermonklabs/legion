@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
-load(":defs.bzl", "go_sdk_tool", "linux_tool")
+load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 load(":quint_home.bzl", "quint_home")
 
 exports_files(
@@ -11,6 +11,7 @@ exports_files(
         "alpine-tools.lock.json",
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "pins.yaml",
         "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
@@ -64,6 +65,14 @@ go_module_command(
     proxy = ":nats_server_config_reloader_modules",
     visibility = ["//visibility:public"],
     x_defs = {"main.Version": "0.24.0"},
+)
+
+go_module_command(
+    name = "go-licenses",
+    srcs = ["//tools:pinned_go_licenses"],
+    package = "github.com/google/go-licenses/v2",
+    proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -132,6 +141,7 @@ genrule(
         "prepush-strace/ioctl-const.patch",
         "prepush-strace/next-event.patch",
         "prepush-strace/sched-attr.patch",
+        "prepush-strace/sigreturn-unused.patch",
         "prepush-strace/source.json",
         "@prepush_strace_source//:strace.tar.xz",
     ],
@@ -196,7 +206,6 @@ linux_tool(
 
 linux_tool(
     name = "gh",
-    arm64 = False,
     repository = "gh",
     target = "gh",
 )
@@ -350,4 +359,37 @@ linux_tool(
     target = "watchman",
 )
 
+linux_tool(
+    name = "node",
+    repository = "node",
+    target = "bin/node",
+)
+
+# npm and npx are links into the pinned distribution's lib/node_modules.
+linux_tool(
+    name = "node_tree",
+    repository = "node",
+    row = False,
+    target = "npm_distribution",
+)
+
+linux_tool(
+    name = "yq",
+    repository = "yq",
+    target = "yq",
+)
+
 all_files()
+
+tool_harness_test(
+    name = "defs_test",
+    src = "//bazel/tools:defs.test.sh",
+    data = [
+        "//bazel/sh:test-path.sh",
+        "//bazel/sh:test_path_refuse",
+    ],
+    tools = [
+        "bun",
+        "tar",
+    ],
+)

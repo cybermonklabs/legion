@@ -8,10 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The completion the route applies names the run its claim serves beside the issue's generation,
-// and the workflow core takes it on that run: the implementer's completion moves its issue on to
-// testing. A completion that named no run would be the core's completion of no run, refused.
 func TestACompletionNamesTheRunItsClaimServesAndTheCoreTakesIt(t *testing.T) {
+	t.Parallel()
 	h, _, facts := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -26,9 +24,8 @@ func TestACompletionNamesTheRunItsClaimServesAndTheCoreTakesIt(t *testing.T) {
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-// The completion of the role's own claim says so, which the workflow core reads where a completion
-// names no task; a claim of another role, or a numbered agent of the role, is not the role's own.
 func TestACompletionSaysWhetherItsClaimIsTheRolesOwn(t *testing.T) {
+	t.Parallel()
 	h, _, facts := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)

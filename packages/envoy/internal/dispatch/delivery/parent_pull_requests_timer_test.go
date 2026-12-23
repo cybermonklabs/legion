@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// parentReads counts the stand-in's reads of single pull requests, by "owner/repo#number", with
-// the installation each read's token names.
 type parentReads struct {
 	mu    sync.Mutex
 	reads map[string][]int64
@@ -35,16 +33,12 @@ func (p *parentReads) add(key string, installation int64) {
 	p.reads[key] = append(p.reads[key], installation)
 }
 
-// of is the installations of each read of key, in the order made.
 func (p *parentReads) of(key string) []int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]int64(nil), p.reads[key]...)
 }
 
-// servePulls makes the stand-in answer GET /repos/{owner}/{repo}/pulls/{number} for each key of
-// pulls ("owner/repo#number") with its payload, counting each read in reads, and 404 for every
-// other pull request of those repositories.
 func servePulls(t *testing.T, fake *fakeGitHub, reads *parentReads, pulls map[string]map[string]any) {
 	t.Helper()
 	repositories := map[string]bool{}
@@ -67,7 +61,6 @@ func servePulls(t *testing.T, fake *fakeGitHub, reads *parentReads, pulls map[st
 	}
 }
 
-// cutKey splits "owner/repo#number".
 func cutKey(key string) (string, int, bool) {
 	for index := len(key) - 1; index >= 0; index-- {
 		if key[index] == '#' {
@@ -78,8 +71,6 @@ func cutKey(key string) (string, int, bool) {
 	return key, 0, false
 }
 
-// installationLookups counts the stand-in's installation lookups of each repository, answering
-// each as answerInstallation says, or the installation where it says nothing.
 type installationLookups struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -91,7 +82,6 @@ func (l *installationLookups) of(repo string) int {
 	return l.counts[repo]
 }
 
-// countLookups makes the stand-in count each installation lookup of repos.
 func countLookups(t *testing.T, fake *fakeGitHub, repos ...string) *installationLookups {
 	t.Helper()
 	lookups := &installationLookups{counts: map[string]int{}}
@@ -111,9 +101,6 @@ func countLookups(t *testing.T, fake *fakeGitHub, repos ...string) *installation
 	return lookups
 }
 
-// storeForkKeyedRow writes, by SQL, a row under the fork's key as the release before this one keys
-// a parent's pull request a fork's commit read learned: the parent's url beside the fork's key, no
-// read_via, judged by this build's rule, so the head pass's rule arm does not offer it.
 func storeForkKeyedRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, url, state, issue string, checkedAt time.Time) {
 	t.Helper()
 	merge, mergedAt := "", (*time.Time)(nil)
@@ -134,12 +121,10 @@ func storeForkKeyedRow(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	}
 }
 
-// parentURL is the url GitHub answers for pull request number of the parent.
 func parentURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number)
 }
 
-// messagesOf is the records of logged whose msg is message.
 func messagesOf(logged []map[string]any, message string) []map[string]any {
 	var found []map[string]any
 	for _, record := range logged {
@@ -150,21 +135,6 @@ func messagesOf(logged []map[string]any, message string) []map[string]any {
 	return found
 }
 
-// The rows the release before this one keyed under the fork, for a parent's pull request a fork's
-// commit read learned, move to the parent's own key at the reconcile's step, each once a guard read
-// of the url's pull request with the old key's token shows its head lives in the old key's
-// repository: the row's issue, read time, former heads and texts go with it, and a row the parent
-// already holds takes the fork's row onto it (rekeyAndDropHead), appending the move where the two
-// credit different issues. A row of a repository the App is installed on (a rename) is not moved and
-// its owe is settled; a row the guard refuses (a transfer: its head is another repository's) is not
-// moved, is named at WARN once, and its owe is settled, so neither is read again. An installation
-// lookup that finds no installation is asked again at the next pass that holds an owe of that
-// repository, so a row the release before writes during the roll moves then.
-//
-// Mutants: no installation test (row 8's guard read, a second WARN); a plain update over a row the
-// parent holds (row 10, the primary key); a lookup's answer kept for later passes (row 11 stays); no
-// guard read (row 12 moves); a refusal that settles no owe (row 12 read again); a write to a row of
-// an installed repository (row 8's read time).
 func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -252,8 +222,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 9); !held || row.state != "merged" || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 9) = %+v (held %v), want merged, read via %s", parentRepo, row, held, forkRepo)
 	}
-	// The four controls and the refused row 12 stay as storeForkKeyedRow wrote them: key, url, state,
-	// read time, no read_via and the issue.
 	for number, url := range map[int]string{
 		5: "https://github.com/acme/widgets/pull/5", 6: "", 7: "https://github.com/ACME/Widgets/pull/7",
 		8: "https://github.com/acme/renamed/pull/8", 12: "https://github.com/elsewhere/widgets/pull/12",
@@ -285,7 +253,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 		t.Fatalf("the refusals logged = %v, want one, of row 12", refused)
 	}
 
-	// The release before writes #11 under the fork during the roll.
 	storeForkKeyedRow(t, ctx, pool, 11, parentURL(11), "open", moved, readAt)
 	count, err = reconcile.moveParentPullRequests(ctx)
 	if err != nil || count != 1 {
@@ -304,14 +271,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	}
 }
 
-// A parent's pull request is read on the reconcile's timer once its last read is an hour old,
-// from its own repository, with the installation token of the repository it was learned through
-// (read_via): a merged one closes, with its merge commit on its base branch, and an open one whose
-// head moved takes the new head. The step's line counts what it read.
-//
-// Mutants: the refresh mints for the row's own repository (the parent's installation lookup answers
-// 404, so the row is stamped and stays open); runOnce does not call the step; the step reads at a
-// moment other than the pass's (22415's read time); a head write clears ci_read_sha (19126's).
 func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -333,7 +292,6 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
 		}
 	}
-	// The CI reconcile took up 19126's head before it moved; no head write touches ci_read_sha.
 	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_sha = $3 where repo = $1 and number = $2`, parentRepo, 19126, was19126); err != nil {
 		t.Fatalf("seed the CI read of (%s, 19126): %v", parentRepo, err)
 	}
@@ -389,11 +347,6 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	}
 }
 
-// The timer reads no merged or closed parent row a read has stamped, no row read less than an
-// hour ago, and no row with no read_via; the row read 61 minutes ago is the control that the
-// stand-in sees a read.
-//
-// Mutants: no state test (9 and 10 read), no period (11 read), no read_via test (12 read).
 func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -455,11 +408,6 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	}
 }
 
-// The move counts only a row it moved: a row whose guard read passed and whose recheck under the
-// head locks finds it replaced (the fork's own pull request of that number written over it during
-// the read, its url its own) is no move, and the step logs no move of it.
-//
-// Mutant: the move counts every row its guard passed.
 func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -497,14 +445,6 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 	}
 }
 
-// A row whose move fails is logged at WARN and noted on the pass's GitHub-read attempt, as a
-// failed read of a parent's pull request is, and the pass goes on: it does not fail the delivery
-// reconcile, so last_reconcile_at advances and last_error stays empty. The next pass tries the row
-// again.
-//
-// Mutants: the step returns the move's failures (the pass fails, last_reconcile_at does not
-// advance); the move's failure is logged at no level (no WARN line); it is not noted on the pass's
-// attempt (the attempt holds no failure, so the reconcile's record shows none).
 func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -546,14 +486,6 @@ func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 	}
 }
 
-// The move runs only while every live server process serves this build (processes.Live): a pod of
-// the release before reads a moved row's head as a commit of the parent, so a settle it makes of
-// the issue the move marks would publish that issue's checks at the parent's head and drop the
-// states at the fork's, and its read-through would write the (fork, number) row again, which the
-// next pass would move once more. While such a pod lives, the step reads its due rows and moves
-// nothing. Once it is gone, the move runs and marks both issues.
-//
-// Mutant: the move makes no fleet check (it moves while the older build is live).
 func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -615,13 +547,6 @@ func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	}
 }
 
-// A build nothing stamped (an empty commit: a test binary, a devbox `go run`, an end-to-end
-// harness) is compared as every build is, by its commit (processes.EveryLiveServes): beside only
-// other unstamped processes its fleet serves one build, and the move runs; beside a stamped
-// process it does not, and the move waits, as the check states settler's backlog waits.
-//
-// Mutant: an empty own commit answers that the fleet serves this build (the move runs beside the
-// stamped process).
 func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -660,17 +585,6 @@ func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
 	}
 }
 
-// A read-through of a fork's commit that learns a merged pull request of the fork's parent while
-// GitHub fails to return that pull request's commits stores the parent's row merged, attribution
-// incomplete and unread (checked_at null), as it stores any incomplete answer (ReadCommitPulls).
-// The head pass offers no row with a read_via, so the parent pull requests step reads such a row:
-// once GitHub answers again, one delivery reconcile pass reads it, with the fork's installation,
-// and credits the issue its commit trailer names. The step stamps the read, so it reads the row
-// once. This is acceptance's probe of cybermonklabs/legion#10389 at 20ba1723
-// (https://github.com/cybermonklabs/legion/pull/10389#issuecomment-7867674427).
-//
-// Mutant: the step's due query takes open rows only (the merged row is read 0 times and keeps no
-// issue).
 func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -721,13 +635,6 @@ func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
 	}
 }
 
-// A rate limit on the move's installation lookup of a parent ends the move and the step, as a rate
-// limit ends every step of the reconcile: the step returns it, so the pass records it, and asks
-// GitHub nothing more while the limit holds. The rows stay where they are, for the next pass. Two
-// rows of two parents make the second lookup observable.
-//
-// Mutant: the move takes the limit as any failed lookup, skips that parent for the pass and looks
-// up the next one (the step answers no rate limit, and the second parent is looked up).
 func TestARateLimitOnTheMovesLookupEndsTheStep(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -763,12 +670,6 @@ func TestARateLimitOnTheMovesLookupEndsTheStep(t *testing.T) {
 	}
 }
 
-// The move takes a parent whose installation GitHub has suspended, which lists the App and mints
-// no token for it, as one the App is not installed on (installedForEvents): no event of it reaches
-// Dispatch, so the row moves under it, read through the fork, as the read-through keys one.
-//
-// Mutant: the move asks githubapp.Client.Installed directly (the suspension is a failed lookup,
-// and the row stays under the fork).
 func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -790,13 +691,8 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 	}
 }
 
-// registerLiveProcess records a live server process serving commit, as a process registers once it
-// has bound its port, and answers the call that deregisters it; the test's cleanup deregisters it
-// too where the test has not.
 func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, commit string) func() {
 	t.Helper()
-	// Every live process holds the same signing key set, or the registry refuses the second
-	// (processes.ErrKeySetMismatch); only the commits differ here.
 	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %s: %v", commit, err)
@@ -810,13 +706,6 @@ func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, co
 	return leave
 }
 
-// A fork's row that the move drops onto a parent row already stored marks the check states of the
-// issue the surviving row holds (moveParentRow's call of check_states_owe_pull_request): no trigger
-// marks that issue for the read_via the move gives the row. Control: the dropped row's issue is
-// marked either way.
-//
-// Mutant: the move onto a stored parent row marks no issue (the surviving row's issue is marked 0
-// times).
 func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -853,11 +742,6 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	}
 }
 
-// One row whose move keeps failing holds back none of the rows after it: the step goes on to the
-// next candidate and moves it, and names the failed row at WARN
-// (TestAFailedMoveDoesNotFailTheReconcilePass).
-//
-// Mutant: a failed move ends the step (row 17 stays under the fork).
 func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -903,12 +787,6 @@ func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 	}
 }
 
-// The move takes a row to the repository its url names only where GitHub names that repository the
-// fork's parent: a row whose url names a pull request of another fork of the parent (a sibling),
-// whose head lives in the row's repository, is no parent's pull request. It stays, and is named at
-// WARN.
-//
-// Mutant: the guard does not read the fork's parent (the row moves under the sibling).
 func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -946,14 +824,6 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	}
 }
 
-// A parent row whose read fails and writes no read time, a read GitHub answers 500 (31) or one whose
-// commit list it failed to return now (32), is read again an hour later, as every parent row is,
-// not at every pass: the step stamps it, so it sorts behind the rows read longest ago and holds back
-// no other row, and the head pass, which reads every unread row, does not take it either. The row
-// read 90 minutes ago (33) is the control that the step sees a read.
-//
-// Mutants: the step leaves a failed read's row unstamped (31 read again 5 minutes on); a parent
-// row's unanswered commit read leaves it unread (32 read again, and offered to the head pass).
 func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

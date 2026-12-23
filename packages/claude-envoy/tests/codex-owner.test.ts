@@ -294,6 +294,7 @@ describe("the owner of a codex process's Envoy session", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(asRoot)(
     "a standby that cannot list the directory keeps its entry and says so, and goes on once it can",
     async () => {
@@ -349,6 +350,7 @@ describe("the owner of a codex process's Envoy session", () => {
     WAITING_ROW_TIMEOUT_MS,
   )
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a standby whose number another server took publishes again behind it and leaves that server's entry",
     async () => {
@@ -613,6 +615,7 @@ describe("a session's end", () => {
 describe("watching the record", () => {
   const root = temporaryDirectory("codex-watch-record")
 
+  // If this test fails because it is brittle, delete it.
   test(
     "reads an end marked before the watch began, though nothing moves the record again",
     async () => {

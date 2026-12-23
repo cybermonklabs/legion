@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A merger whose claim has served no run completes the merge from its unread merging task while
-// the issue is in verifying, and the completion is recorded. The claim's next send then drops that
-// task, since the issue has left merging, so the claim holds no task and serves no run. The same
-// completion sent again, while the issue stays in verifying on the generation that merged, is
-// answered from the completion the record holds: HANDOFF_ALREADY_RECORDED, and nothing more is
-// recorded.
 func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
@@ -47,12 +41,6 @@ func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecord
 	}
 }
 
-// The same merger's completion is recorded and the claim's next send drops its merging task. The
-// issue's next change then starts (workflow.Engine.StartNextChange), which raises the issue to
-// generation 2 and clears generation 1's facts, the handoff and the step of the merger's phases
-// row among them (record.Store.ClearChangeGeneration). The same completion sent again is of a
-// generation the issue has left: it is refused HANDOFF_NO_RUN, with a reason that names generation
-// 1, the recorded completion's, and generation 2, the issue's, and nothing is recorded.
 func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t *testing.T) {
 	t.Parallel()
 	h, handlers, merger := mergerHoldingItsUnreadMergeTask(t)
@@ -82,11 +70,6 @@ func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t 
 	}
 }
 
-// A merger whose unread merging task its claim's next send dropped before it completed has no
-// completion recorded and holds no task, so its completion belongs to no run: it is refused
-// HANDOFF_NO_RUN with the reason of a claim that holds no task, and nothing is recorded. The claim
-// still serves no run after the drop. Without a recorded completion, its call keeps the no-task
-// refusal.
 func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask(t *testing.T) {
 	t.Parallel()
 	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
@@ -107,16 +90,6 @@ func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldi
 	}
 }
 
-// A merger whose claim has served no run reports the merge of its pull request from its unread
-// merging task while the issue is in verifying. GitHub confirms the pull request merged at the
-// reported head and merge commit (Options.ConfirmReportedMerge), and the completion is recorded
-// with its receipt of generation 1. The claim's next send then drops that task, so the claim holds
-// no task and serves no run. A report that names another repository, another pull request or
-// another merge commit repeats no report the record holds, whatever the receipt says of the
-// commit: it is refused, GitHub is not asked, and nothing is recorded. The same report sent again,
-// while the issue stays in verifying on the generation that merged, is answered as received, as the
-// route answers every merge report it already took (200): GitHub is not asked again, and nothing
-// more is recorded.
 func TestAMergersMergeReportSentAgainAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsReceived(t *testing.T) {
 	t.Parallel()
 	h, _, merger, asked := mergerReportingItsMerge(t)
@@ -150,10 +123,6 @@ func TestAMergersMergeReportSentAgainAfterItsUnreadMergeTaskWasDroppedIsAnswered
 	mergeReportLeftTheRecord(t, h, merger, before, asked, 1)
 }
 
-// A merger whose unread merging task its claim's next send dropped before it reported the merge
-// holds no task and has no receipt. Its merge report, though it names the merge the record holds,
-// is refused: GitHub is not asked, nothing is recorded, and the issue still owes the merger's
-// completion.
 func TestAMergersMergeReportAfterItsUnreadMergeTaskWasDroppedBeforeItReportedIsRefused(t *testing.T) {
 	t.Parallel()
 	h, _, merger, asked := mergerReportingItsMerge(t)
@@ -169,10 +138,6 @@ func TestAMergersMergeReportAfterItsUnreadMergeTaskWasDroppedBeforeItReportedIsR
 	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
 }
 
-// The same merger's merge report is taken and the claim's next send drops its merging task. The
-// issue's next change then starts (workflow.Engine.StartNextChange), which raises the issue to
-// generation 2. The same report sent again is of a generation the issue has left: it is refused,
-// GitHub is not asked again, nothing is recorded, and the receipt stays of generation 1.
 func TestAMergersMergeReportSentAgainAfterTheNextChangeStartedIsRefused(t *testing.T) {
 	t.Parallel()
 	h, handlers, merger, asked := mergerReportingItsMerge(t)
@@ -221,23 +186,14 @@ func TestAMergersMergeReportOfAnAlreadyClosedIssueReadsNothingFromGitHub(t *test
 	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
 }
 
-// mergerHoldingItsUnreadMergeTask is statusHarness with its merger holding the merging task of
-// generation 1 unread (unreadMergeTaskHeld).
 func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, liveClaim) {
 	t.Helper()
 	h, handlers, _ := statusHarness(t)
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
-// theMergeCommit is the merge commit of GitHub's merge of statusRoot's pull request #42 of
-// acme/widgets at defectHead (mergeThePullRequest).
 var theMergeCommit = strings.Repeat("c", 40)
 
-// mergerReportingItsMerge is mergerHoldingItsUnreadMergeTask on a status harness whose GitHub
-// confirms a reported merge (Options.ConfirmReportedMerge) only for pull request #42 of
-// acme/widgets merged at defectHead with theMergeCommit, the merge mergeThePullRequest applied, as
-// the daemon's read compares GitHub's answer (daemon's confirmReportedMerge). That merge already
-// stands, so the stand-in applies no fact of its own. asked counts each report put to GitHub.
 func mergerReportingItsMerge(t *testing.T) (*harness, []intake.Handler, liveClaim, *atomic.Int32) {
 	t.Helper()
 	asked := new(atomic.Int32)
@@ -250,16 +206,12 @@ func mergerReportingItsMerge(t *testing.T) (*harness, []intake.Handler, liveClai
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1), asked
 }
 
-// mergeReport is the merger's report, from merger's claim with a grant of its own, that pull
-// request number of repo merged at defectHead with mergeCommit.
 func mergeReport(t *testing.T, merger liveClaim, repo string, number int, mergeCommit string) HandoffCompleteRequest {
 	t.Helper()
 	return HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead,
 		MergedPullRequest: &MergedPullRequestReport{Repo: repo, Number: number, MergeCommit: mergeCommit}}
 }
 
-// mergeReportLeftTheRecord fails the test unless the record is as before holds it
-// (mergerRetryStateOf) and GitHub was asked to confirm wantAsked merge reports in all.
 func mergeReportLeftTheRecord(t *testing.T, h *harness, merger liveClaim, before mergerRetryState, asked *atomic.Int32, wantAsked int32) {
 	t.Helper()
 	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
@@ -270,9 +222,6 @@ func mergeReportLeftTheRecord(t *testing.T, h *harness, merger liveClaim, before
 	}
 }
 
-// mergerRetryState is what a retry of the merger's completion must leave as it found it: the
-// issue's record, the merger's phases row, the issue's outbox rows by kind, the merger's processed
-// API completions and its receipt's generation.
 type mergerRetryState struct {
 	issue       record.Issue
 	row         record.PhaseRow
@@ -291,8 +240,6 @@ func mergerRetryStateOf(t *testing.T, h *harness, merger liveClaim) mergerRetryS
 		completions: apiMergerCompletions(t, h), receipt: mergerReceipt(t, h, merger)}
 }
 
-// apiMergerCompletions is each merger's completion of statusRoot the route's fact intake marked
-// processed under source api.
 func apiMergerCompletions(t *testing.T, h *harness) []string {
 	t.Helper()
 	var keys []string
@@ -310,8 +257,6 @@ func apiMergerCompletions(t *testing.T, h *harness) []string {
 	return keys
 }
 
-// mergerReceipt is the generation of the receipt of the merger's completion at defectHead
-// (record.ReadMergerCompletion), 0 for none.
 func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
 	t.Helper()
 	var generation uint64
@@ -325,9 +270,6 @@ func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
 	return generation
 }
 
-// unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
-// task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
-// (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
 func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, generation uint64) liveClaim {
 	t.Helper()
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, generation)
@@ -335,12 +277,6 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 	return merger
 }
 
-// unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
-// harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
-// (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
-// (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
-// has no connection yet, so the task waits unsent and is not put to the rule.
 func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
 	wireStepStands(h)
@@ -351,12 +287,6 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 	return merger
 }
 
-// dropTheMergeTaskAtTheNextSend gives the merger's claim a connection and runs a start against it
-// that carries no task of its own (supervise.Machine.StartedBy), which sends the task the claim
-// holds. The issue has left merging, so that send drops the merging task rather than send it
-// (supervise's dropPhaseLeft). It fails the test unless the claim then holds no task and serves no
-// run, not even the run of generation 1's merging that a held merging task backs
-// (supervise.Claim.ServingAt), and the connection was sent nothing.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
 	conn := connected(h, merger.token)
@@ -383,10 +313,6 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	}
 }
 
-// startTheNextChange starts statusRoot's next change in place with the harness's own engine, in a
-// transaction of its own over the issue as the record holds it: the one transition that takes an
-// issue whose work merged to its next generation and clears the generation it leaves
-// (workflow.Engine.StartNextChange). It carries no reason, which the transition does not require.
 func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
 	t.Helper()
 	var engine *workflow.Engine

@@ -18,9 +18,6 @@ test("a preset calls back with that preset", async () => {
   }
 });
 
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the window it shows, so Enter at once picks that window, and the page is called
-// back with nothing: it keeps its brush.
 test("a pick of the window the list shows calls back with nothing", async () => {
   const user = userEvent.setup();
   const onChange = mock();
@@ -133,9 +130,6 @@ test("a custom window from the URL shows its own dates", () => {
   }
 });
 
-// The page gives the control no key, so a new window keeps the Window list mounted, and the focus
-// a pick left on its trigger. A new window - the control's own pick, or the address changing
-// under it - starts the draft again from that window instead.
 test("a new window starts the fields and the refusal again from it, on the same list", async () => {
   const user = userEvent.setup();
   const view = render(
