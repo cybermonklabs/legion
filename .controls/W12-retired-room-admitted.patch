@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/dispatch/docs/socket_admission.go b/packages/envoy/internal/dispatch/docs/socket_admission.go
+index d00c227..96eb507 100644
+--- a/packages/envoy/internal/dispatch/docs/socket_admission.go
++++ b/packages/envoy/internal/dispatch/docs/socket_admission.go
+@@ -257,9 +257,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	if s.admitDeleteFence(w, r, room) {
+ 		return
+ 	}
+-	if s.refuseRetired(w, r, room) {
+-		return
+-	}
+ 	if err := s.awaitRoomRecovery(r.Context(), room); err != nil {
+ 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+ 		return
+@@ -316,9 +313,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 		s.refuseSwitchedAdmission(w, r, room)
+ 		return
+ 	}
+-	if s.refuseRetired(w, r, room) {
+-		return
+-	}
+ 	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+ }
+ 
