@@ -74,10 +74,17 @@ private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
     simp [NativeChoice.State.capture, neverReady]
   have native : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have configured : s.native.limits.isSome = true := rfl
-    simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, drain]
-    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet,
-      NativeChoice.observesFleet, choice]
+    have captured : (if (s.native.limits.isSome && NativeChoice.observesFleet e) then
+        s.native.choice.capture s.fleet t.fleet else s.native.choice) = t.native.choice := by
+      split
+      · exact choice
+      · rfl
+    unfold RuleRunner.NativeState.captureFleet
+    rw [captured]
+    simp only [configured, ite_true, drain]
+    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet]
     all_goals first
+    | (refine ⟨?_, rfl, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
     | (refine ⟨?_, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
     | (funext id; simp [NativeTiming.meters, noWorkers])
   let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }

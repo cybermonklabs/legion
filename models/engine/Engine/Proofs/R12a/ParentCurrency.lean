@@ -123,7 +123,8 @@ private theorem dutiesCurrency {s t f next z z' p e} (move : NativeDuties.Step s
   case delivery => cases ‹NativeDuties.Duty› <;> exact fun _ => unchanged rfl rfl rfl rfl
   case finalized =>
     have record := ‹NativeFinalization.Step _ _ _ _ _ _›
-    exact trainCurrency record
+    have stable := trainCurrency record
+    exact stable
 
 private theorem observationCurrency {s t : TimedFleet.State} {e}
     (move : AdmissionControls.DispatchObservation s e t) :

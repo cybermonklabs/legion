@@ -89,7 +89,8 @@ private theorem dutyIdentity {s t f next z z' p e} (step : NativeDuties.Step s f
   case delivery => cases ‹NativeDuties.Duty› <;> exact unchanged rfl
   case finalized =>
     have record := ‹NativeFinalization.Step _ _ _ _ _ _›
-    exact trainIdentity record
+    have stable := trainIdentity record
+    exact stable
 
 private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) : Preserves (world s) (world t) := by
@@ -109,7 +110,8 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
   case acceptReady =>
     have received := ‹Move _ _ (.receiveRunning _) _›
     unfold NativeTiming.acceptReady
-    split <;> exact coreIdentity received
+    have stable := coreIdentity received
+    split <;> exact stable
   case applyStop =>
     intro id a found
     by_cases older : NativeTiming.retires (Original.stopFromView _ _) a
