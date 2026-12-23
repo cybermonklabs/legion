@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ISOLATED = {
+    "delivery_whole_commit_list_head_write_down_files_test": "TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark",
+    "delivery_whole_commit_list_head_write_migrations_test": "TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark",
+    "delivery_whole_commit_list_walk_down_files_test": "TestTheWholeCommitListDownFilesRunBesideTheWalk",
+    "delivery_whole_commit_list_walk_migrations_test": "TestTheWholeCommitListMigrationsRunBesideTheWalk",
+}
 
 go_library(
     name = "delivery",
@@ -317,6 +325,10 @@ go_test(
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ISOLATED.values()),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
@@ -407,6 +419,24 @@ go_test_part(
         "exclusive-if-local",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "delivery_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+        shared = True,
+    )
+    for name, test in ISOLATED.items()
+]
 
 # keep
 exports_files(

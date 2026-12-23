@@ -1681,28 +1681,27 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 // not try a deadlocked migration again.
 func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
+	database := openBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
-	t.Run("the migrations", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := openBeforeTheWholeCommitList(t, ctx)
-		requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
-			return database.MigrateThrough(ctx, last)
-		})
-		requireWholeCommitListApplied(t, ctx, database.Pool, true)
+	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
+		return database.MigrateThrough(ctx, last)
 	})
-	t.Run("the down files", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := openBeforeTheWholeCommitList(t, ctx)
-		if err := database.MigrateThrough(ctx, last); err != nil {
-			t.Fatalf("migrate through %d: %v", last, err)
-		}
-		requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the down files", func() error {
-			return runWholeCommitListDownFiles(ctx, database.Pool, nil)
-		})
-		requireWholeCommitListApplied(t, ctx, database.Pool, false)
+	requireWholeCommitListApplied(t, ctx, database.Pool, true)
+}
+
+func TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openBeforeTheWholeCommitList(t, ctx)
+	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
+	if err := database.MigrateThrough(ctx, last); err != nil {
+		t.Fatalf("migrate through %d: %v", last, err)
+	}
+	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the down files", func() error {
+		return runWholeCommitListDownFiles(ctx, database.Pool, nil)
 	})
+	requireWholeCommitListApplied(t, ctx, database.Pool, false)
 }
 
 // requireBesideAHeadWriteTheWalkAndThePark runs change, a schema change named what, beside the
@@ -1810,108 +1809,107 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 // and Postgres ends one of the two with 40P01.
 func TestTheWholeCommitListMigrationsRunBesideTheWalk(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
+	database := openBeforeTheWholeCommitList(t, ctx)
+	pool := database.Pool
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
-	// startWalk begins the walk and runs it, from its judgement to its commit, on a goroutine of
-	// its own; it answers the walk's backend and its end.
-	startWalk := func(t *testing.T, ctx context.Context, pool *store.Pool) (int32, <-chan error) {
-		t.Helper()
-		judgement := releaseBeforeJudgement(t)
-		walk, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the walk: %v", err)
-		}
-		pid := int32(walk.Conn().PgConn().PID())
-		walked := make(chan error, 1)
-		go func() {
-			follows, err := judgeAsTheReleaseBefore(ctx, walk, judgement)
-			if err != nil {
-				walk.Rollback(ctx)
-				walked <- err
-				return
-			}
-			walked <- lockAsTheReleaseBefore(ctx, walk, follows)
-		}()
-		return pid, walked
+	seedWholeCommitListRun(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+			event_at, checked_at, attribution_rule, attribution_complete)
+		values ('acme/widgets', 2, 'h2', 'main', 'open', 'ACME-1', 'title_body', now(), now(), 14, true)
+	`); err != nil {
+		t.Fatalf("store #2, complete and credited by its title: %v", err)
 	}
-	receive := func(t *testing.T, what string, done <-chan error) {
-		t.Helper()
-		if err := testwait.Receive(t, what+" to end", done); err != nil {
-			t.Errorf("%s: %v, want it to finish", what, err)
-		}
+	gate, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the test's lock of check_states_owed: %v", err)
 	}
-	t.Run("the migrations", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := openBeforeTheWholeCommitList(t, ctx)
-		pool := database.Pool
-		seedWholeCommitListRun(t, ctx, pool)
-		if _, err := pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
-				event_at, checked_at, attribution_rule, attribution_complete)
-			values ('acme/widgets', 2, 'h2', 'main', 'open', 'ACME-1', 'title_body', now(), now(), 14, true)
-		`); err != nil {
-			t.Fatalf("store #2, complete and credited by its title: %v", err)
-		}
-		gate, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the test's lock of check_states_owed: %v", err)
-		}
-		defer gate.Rollback(ctx)
-		if _, err := gate.Exec(ctx, `lock table check_states_owed in share mode`); err != nil {
-			t.Fatalf("the test's lock of check_states_owed: %v", err)
-		}
-		migrated := make(chan error, 1)
-		go func() { migrated <- database.MigrateThrough(ctx, last) }()
-		awaitQueuedBehind(t, ctx, pool, "the runner's one-time update", "check_states_owed", "RowExclusiveLock", int32(gate.Conn().PgConn().PID()), migrated)
-		walkPID, walked := startWalk(t, ctx, pool)
-		awaitWaitingBehind(t, ctx, pool, "the walk's judgement", walkPID, 0, walked)
-		if err := gate.Commit(ctx); err != nil {
-			t.Fatalf("end the test's lock of check_states_owed: %v", err)
-		}
-		receive(t, "the walk", walked)
-		receive(t, "the runner", migrated)
-		requireWholeCommitListApplied(t, ctx, pool, true)
-	})
-	t.Run("the down files", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := openBeforeTheWholeCommitList(t, ctx)
-		pool := database.Pool
-		if err := database.MigrateThrough(ctx, last); err != nil {
-			t.Fatalf("migrate through %d: %v", last, err)
-		}
-		seedWholeCommitListRun(t, ctx, pool)
-		paused, resume := make(chan struct{}), make(chan struct{})
-		release := sync.OnceFunc(func() { close(resume) })
-		defer release()
-		var once sync.Once
-		rolledBack := make(chan error, 1)
-		go func() {
-			rolledBack <- runWholeCommitListDownFiles(ctx, pool, func(tables []string) {
-				if slices.Contains(tables, "delivery_pull_requests") {
-					once.Do(func() {
-						close(paused)
-						<-resume
-					})
-				}
-			})
-		}()
-		testwait.UntilBeforeAnswer(t, "the down files to reach their first statement that locks delivery_pull_requests", "the down files", rolledBack, func() (bool, bool) {
-			select {
-			case <-paused:
-				return true, true
-			default:
-				return false, false
+	defer gate.Rollback(ctx)
+	if _, err := gate.Exec(ctx, `lock table check_states_owed in share mode`); err != nil {
+		t.Fatalf("the test's lock of check_states_owed: %v", err)
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- database.MigrateThrough(ctx, last) }()
+	awaitQueuedBehind(t, ctx, pool, "the runner's one-time update", "check_states_owed", "RowExclusiveLock", int32(gate.Conn().PgConn().PID()), migrated)
+	walkPID, walked := startWholeCommitListWalk(t, ctx, pool)
+	awaitWaitingBehind(t, ctx, pool, "the walk's judgement", walkPID, 0, walked)
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatalf("end the test's lock of check_states_owed: %v", err)
+	}
+	requireWholeCommitListStepEnds(t, "the walk", walked)
+	requireWholeCommitListStepEnds(t, "the runner", migrated)
+	requireWholeCommitListApplied(t, ctx, pool, true)
+}
+
+func TestTheWholeCommitListDownFilesRunBesideTheWalk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openBeforeTheWholeCommitList(t, ctx)
+	pool := database.Pool
+	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
+	if err := database.MigrateThrough(ctx, last); err != nil {
+		t.Fatalf("migrate through %d: %v", last, err)
+	}
+	seedWholeCommitListRun(t, ctx, pool)
+	paused, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	var once sync.Once
+	rolledBack := make(chan error, 1)
+	go func() {
+		rolledBack <- runWholeCommitListDownFiles(ctx, pool, func(tables []string) {
+			if slices.Contains(tables, "delivery_pull_requests") {
+				once.Do(func() {
+					close(paused)
+					<-resume
+				})
 			}
 		})
-		walkPID, walked := startWalk(t, ctx, pool)
-		testwait.Until(t, "the walk to wait or end", func() (bool, bool) {
-			ended := len(walked) > 0 || waitsBehind(t, ctx, pool, walkPID, 0)
-			return ended, ended
-		})
-		release()
-		receive(t, "the walk", walked)
-		receive(t, "the down files", rolledBack)
-		requireWholeCommitListApplied(t, ctx, pool, false)
+	}()
+	testwait.UntilBeforeAnswer(t, "the down files to reach their first statement that locks delivery_pull_requests", "the down files", rolledBack, func() (bool, bool) {
+		select {
+		case <-paused:
+			return true, true
+		default:
+			return false, false
+		}
 	})
+	walkPID, walked := startWholeCommitListWalk(t, ctx, pool)
+	testwait.Until(t, "the walk to wait or end", func() (bool, bool) {
+		ended := len(walked) > 0 || waitsBehind(t, ctx, pool, walkPID, 0)
+		return ended, ended
+	})
+	release()
+	requireWholeCommitListStepEnds(t, "the walk", walked)
+	requireWholeCommitListStepEnds(t, "the down files", rolledBack)
+	requireWholeCommitListApplied(t, ctx, pool, false)
+}
+
+func startWholeCommitListWalk(t *testing.T, ctx context.Context, pool *store.Pool) (int32, <-chan error) {
+	t.Helper()
+	judgement := releaseBeforeJudgement(t)
+	walk, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the walk: %v", err)
+	}
+	pid := int32(walk.Conn().PgConn().PID())
+	walked := make(chan error, 1)
+	go func() {
+		follows, err := judgeAsTheReleaseBefore(ctx, walk, judgement)
+		if err != nil {
+			walk.Rollback(ctx)
+			walked <- err
+			return
+		}
+		walked <- lockAsTheReleaseBefore(ctx, walk, follows)
+	}()
+	return pid, walked
+}
+
+func requireWholeCommitListStepEnds(t *testing.T, what string, done <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, what+" to end", done); err != nil {
+		t.Errorf("%s: %v, want it to finish", what, err)
+	}
 }

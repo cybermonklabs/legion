@@ -145,9 +145,10 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 		t.Fatalf("after the approval of a behind head the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
+	if len(told) != 1 || told[0].Role != claim.RoleReviewer || told[0].Phase != phase.Reviewing ||
+		!strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
 		!strings.Contains(told[0].Reason, string(record.MergeStateBehind)) || told[0].Topic != "" {
-		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and behind, with no role topic", told)
+		t.Fatalf("review-stuck notices %+v, want the reviewer's reviewing round naming the head, the pull request and behind, with no role topic", told)
 	}
 
 	if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
@@ -1643,8 +1644,7 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
+func TestAnApprovalOfOtherCodeKeepsTheRoundStuck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -1665,8 +1665,13 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
-				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
+				if r.head != headTwo {
+					t.Fatalf("the stuck round names head %s, want %s", r.head, headTwo)
+				}
+				for _, head := range []string{headOne, headTwo} {
+					if !strings.Contains(r.reason, head) {
+						t.Errorf("the stuck notice %q does not identify head %s", r.reason, head)
+					}
 				}
 			})
 		}
