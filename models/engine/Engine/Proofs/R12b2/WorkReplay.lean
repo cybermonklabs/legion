@@ -27,6 +27,9 @@ inductive CommonWorkEvent : RuleRunner.Event → Prop where
   | choice (key : EscalationKey) (owed : Nat) : CommonWorkEvent (.openChoice key owed)
   | duties (e : NativeDuties.Event) : CommonWorkEvent (.duties e)
   | dutyInput (duty : NativeDuties.Duty) (id : SessionId) : CommonWorkEvent (.dutyInput duty id)
+  | due (attempt : SessionId) (since : Nat) : CommonWorkEvent (.workerClock (.due attempt since))
+  | retain (owed : Nat) (record : NativeTiming.RetentionRecord) : CommonWorkEvent (.workerClock (.retain owed record))
+  | source (e : WorkerDueSource.Event) : CommonWorkEvent (.workerDueSource e)
 
 private theorem normalRetag (fault : WorkFault) (s : RuleRunner.NativeState)
     (normal : Original.allowsNormal s) : fault.rules.allowsNormal s := by
@@ -103,6 +106,17 @@ private theorem sharedWorkStep (fault : WorkFault) {s t : RuleRunner.State} {par
   | dutyInput duty id =>
     cases edge with
     | dutyInput move keepsMode allowed => cases fault <;> exact .dutyInput _ move keepsMode allowed
+  | due attempt since =>
+    cases edge with
+    | workerClock limits configured actual keepsMode _ =>
+      cases fault <;> exact .workerClock _ limits configured actual keepsMode
+  | retain owed record =>
+    cases edge with
+    | workerClock limits configured actual keepsMode _ =>
+      cases fault <;> exact .workerClock _ limits configured actual keepsMode
+  | source e =>
+    cases edge with
+    | workerDueSource actual keepsMode => exact .workerDueSource _ actual keepsMode
 
 private theorem commonWorkUrgency (fault : WorkFault) {s : RuleRunner.State} {event}
     (common : CommonWorkEvent event) (original : RuleRunner.NativeUrgency.permits Original s event) :
