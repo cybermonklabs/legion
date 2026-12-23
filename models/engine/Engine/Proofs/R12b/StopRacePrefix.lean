@@ -476,7 +476,15 @@ private theorem tailTicks {faulty : Bool} {tail : Runner (rules faulty)} {states
 
 private theorem sameRaceStates (n : Nat) (early : n ≤ 6) :
     sample false n = sample true n ∧ sender false n = sender true n := by
-  rcases n with _ | _ | _ | _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
+  rcases n with _ | _ | _ | _ | _ | _ | _ | later
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+  · omega
 
 private theorem sharedStates (a : Runner Original) (b : Runner (rules true))
     (aUniform aAt aMail bUniform bAt bMail) :
@@ -503,16 +511,24 @@ private theorem raceTailMail {faulty : Bool} {tail : Runner (rules faulty)} {sta
     (follows : (policy faulty).Follows tail states actions) : tail.sender 0 = (racePrefix faulty).sender 13 := by
   cases faulty <;> exact (follows.2 0).2.1
 
+private structure RaceTail (faulty : Bool) (r : Runner (rules faulty)) : Prop where
+  uniform : r.originalUntil = 0
+  atCut : r.state 0 = (racePrefix faulty).state 13
+  mailbox : r.sender 0 = (racePrefix faulty).sender 13
+  ticks : ∀ n, r.owner n = .daemon ∧ r.event n = .fleet .tick ∧ r.senderEvent n = none
+  fair : Temporal r
+
+private theorem followsRaceTail {faulty : Bool} {r : Runner (rules faulty)}
+    {states : Nat → Nat} {actions : Nat → Unit} (initial : states 0 = 0)
+    (follows : (policy faulty).Follows r states actions) (fair : Temporal r) : RaceTail faulty r :=
+  ⟨follows.1, tailStarts (faulty := faulty) initial follows, raceTailMail (faulty := faulty) follows,
+    tailTicks (faulty := faulty) follows, fair⟩
+
 private theorem pairedRaceTails :
-    ∃ (a : Runner Original) (b : Runner (rules true))
-      (aUniform : a.originalUntil = 0) (bUniform : b.originalUntil = 0)
-      (aAt : a.state 0 = (racePrefix false).state 13) (bAt : b.state 0 = (racePrefix true).state 13)
-      (aMail : a.sender 0 = (racePrefix false).sender 13) (bMail : b.sender 0 = (racePrefix true).sender 13),
-      (∀ n, a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none) ∧
-      (∀ n, b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none) ∧ Temporal a ∧ Temporal b := by
-  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := Policy.pairedFairRun (policy false) (policy true) rfl 0
-  exact ⟨a, b, ga.1, ba.1, tailStarts start ga, tailStarts start ba, raceTailMail ga, raceTailMail ba,
-    tailTicks ga, tailTicks ba, aFair, bFair⟩
+    ∃ (a : Runner Original) (b : Runner (rules true)), RaceTail false a ∧ RaceTail true b := by
+  have paired := Policy.pairedFairRun (policy false) (policy true) rfl 0
+  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := paired
+  exact ⟨a, b, followsRaceTail (faulty := false) start ga aFair, followsRaceTail (faulty := true) start ba bFair⟩
 
 /-- Both arms fulfill the same external inputs and clean up the exact
 obsolete holding. The mutant's old-ID commitment, not a later release,
@@ -528,16 +544,22 @@ theorem stopRaceMatchedRuns :
         (fleet (good.state 7)).grantReplies reservation.id = some (.refused .staleRevisionOrStatus)) ∧
       (Seen bad 6 (.base (.admission (.reply reservation.id))) ∧
         (fleet (bad.state 7)).grantReplies reservation.id = some (.committed ⟨1, 4⟩)) ∧ ¬ GrantSafe bad (project bad input) := by
-  obtain ⟨a, b, au, bu, aAt, bAt, aMail, bMail, aTicks, bTicks, aFair, bFair⟩ := pairedRaceTails
-  let good := (racePrefix false).join a au aAt aMail
-  let bad := (racePrefix true).join b bu bAt bMail
-  refine ⟨good, bad, raceBoots a au aAt aMail, raceBoots b bu bAt bMail,
-    raceInputsFit a au aAt aMail aTicks, raceInputsFit b bu bAt bMail bTicks,
-    rfl, matchingInput, ?_, sharedStates a b au aAt aMail bu bAt bMail, sharedLabels a b au aAt aMail bu bAt bMail,
-    (racePrefix false).temporalJoin a au aAt aMail (raceCarry false) aFair,
-    (racePrefix true).temporalJoin b bu bAt bMail (raceCarry true) bFair,
-    joinedTrigger a au aAt aMail, joinedTrigger b bu bAt bMail, joinedReply a au aAt aMail,
-    joinedReply b bu bAt bMail, obsoleteGrantRefutesSafety b bu bAt bMail⟩
+  obtain ⟨a, b, ga, ba⟩ := pairedRaceTails
+  let good := (racePrefix false).join a ga.uniform ga.atCut ga.mailbox
+  let bad := (racePrefix true).join b ba.uniform ba.atCut ba.mailbox
+  refine ⟨good, bad, raceBoots (faulty := false) a ga.uniform ga.atCut ga.mailbox,
+    raceBoots (faulty := true) b ba.uniform ba.atCut ba.mailbox,
+    raceInputsFit (faulty := false) a ga.uniform ga.atCut ga.mailbox ga.ticks,
+    raceInputsFit (faulty := true) b ba.uniform ba.atCut ba.mailbox ba.ticks,
+    rfl, matchingInput, ?_, sharedStates a b ga.uniform ga.atCut ga.mailbox ba.uniform ba.atCut ba.mailbox,
+    sharedLabels a b ga.uniform ga.atCut ga.mailbox ba.uniform ba.atCut ba.mailbox,
+    (racePrefix false).temporalJoin a ga.uniform ga.atCut ga.mailbox (raceCarry false) ga.fair,
+    (racePrefix true).temporalJoin b ba.uniform ba.atCut ba.mailbox (raceCarry true) ba.fair,
+    joinedTrigger (faulty := false) a ga.uniform ga.atCut ga.mailbox,
+    joinedTrigger (faulty := true) b ba.uniform ba.atCut ba.mailbox,
+    joinedReply (faulty := false) a ga.uniform ga.atCut ga.mailbox,
+    joinedReply (faulty := true) b ba.uniform ba.atCut ba.mailbox,
+    obsoleteGrantRefutesSafety b ba.uniform ba.atCut ba.mailbox⟩
   exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
     fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
 
