@@ -285,7 +285,12 @@ if [ -s "$labels" ]; then
     done
   done
   if compgen -G "$W/blobs/all/*.zip" > /dev/null; then
-    (cd packages/dispatch && bunx playwright merge-reports --reporter=json "$W/blobs/all") > "$OUT/report.json" 2> "$W/merge.err" \
+    # The checkout can predate the merge config, but Playwright still needs one root for all sandboxes.
+    (
+      jq -nr --arg path "$tree/packages/dispatch/e2e" '"module.exports = { testDir: \($path | @json) };"' > "$W/merge.config.cjs" &&
+        cd packages/dispatch &&
+        bunx playwright merge-reports --config "$W/merge.config.cjs" --reporter=json "$W/blobs/all"
+    ) > "$OUT/report.json" 2> "$W/merge.err" \
       || { rm -f "$OUT/report.json"; echo "BJ-REPORT-FAILED all: $(head -c 300 "$W/merge.err")"; }
     for dir in "$W"/blobs/*/; do
       name=$(basename "$dir")
