@@ -22,16 +22,9 @@ file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes
 declared inputs.
 """
 
-# What the action reserves from Bazel's local resources: the 4 CPUs go compiles packages on at once
-# (-p 4), and a bound on its memory. The dispatch API's binary peaked at 6.31 GiB of go's processes'
-# summed resident memory, 6.21 GiB of it the API package's own compile (run
-# 20261220T173239Z-10dfce3e2110-8c76, arm64, sampled every 0.5 s); 8.5 GB, which rules_go reserves
-# for a compile of that package's size (patches/rules_go-action-memory.patch), bounds it. A
-# resource_set callback must be a top-level function.
 def _resources(_os, _inputs_size):
     return {"cpu": 4, "memory": 8500}
 
-# A generated src's path and the workspace path it is copied to.
 def _generated_pair(src):
     return "%s=%s" % (src.path, src.short_path)
 
@@ -51,8 +44,6 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(ctx.label.package)
     args.add(",".join(ctx.attr.coverpkg))
 
-    # A source file's path is its workspace path; a generated file's is under bazel-out, so it is
-    # copied to its short_path.
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
