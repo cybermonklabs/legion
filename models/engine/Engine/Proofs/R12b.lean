@@ -30,3 +30,4 @@ import Engine.Proofs.R12b.StopRaceCertificate
 import Engine.Proofs.R12b.WorkerCertificate
 import Engine.Proofs.R12b.RetryServices
 import Engine.Proofs.R12b.ReplayCertificate
+import Engine.Proofs.R12b.RetrySettlement

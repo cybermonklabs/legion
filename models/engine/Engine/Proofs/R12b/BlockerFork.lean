@@ -301,7 +301,7 @@ theorem staleBlockerViewReserves :
 
 #print axioms staleBlockerViewReserves
 
-private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
+theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
     (root : w.dispatch.issues issue = some x) (found : w.dispatch.issues j = some y) :
     ∃ row, (w.stopFamily (x.key issue) x actor).dispatch.issues j = some row ∧
       row.modeEpoch = y.modeEpoch ∧ row.stepless = y.stepless := by
@@ -435,7 +435,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms answerStoppedReservation
 
-private def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
   let e : TimedFleet.Event := .base (.admission (.release res.id))
   let w := { (world s) with daemon := { (world s).daemon with
     slots := (world s).daemon.slots.filter (· != res.key.issue) } }
