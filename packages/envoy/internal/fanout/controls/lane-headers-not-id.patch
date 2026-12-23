@@ -6,9 +6,9 @@ It must fail TestALaneCopiesOnlyItsWritersNewMessages:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -190,13 +190,7 @@
- 			return fmt.Errorf("protocol: a message on a writer's lane carries %s, a header of a direct get's answer", name)
- 		}
+@@ -225,12 +225,6 @@
+ 	if !laneHeaderBlockAllowed(src.HeaderBlock) {
+ 		return errors.New("protocol: a message on a writer's lane has a header block that carries a header of a direct get's answer or bytes past its first empty line")
  	}
 -	var id string
 -	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
@@ -17,7 +17,6 @@ It must fail TestALaneCopiesOnlyItsWritersNewMessages:
 -	if !native.LaneMessageIDAllowed(src.Subject, id) {
 -		return fmt.Errorf("protocol: a message on a writer's lane carries Nats-Msg-Id %q, no form of that lane's writer", id)
 -	}
-+	// Control lane-headers-not-id: the headers are checked, the Nats-Msg-Id's form is not.
++	// Control lane-headers-not-id: the header block is checked, the Nats-Msg-Id's form is not.
  	return nil
  }
- 

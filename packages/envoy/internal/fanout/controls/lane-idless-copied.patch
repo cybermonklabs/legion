@@ -6,7 +6,7 @@ It must fail TestALaneCopiesOnlyItsWritersNewMessages:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -194,7 +194,8 @@
+@@ -229,7 +229,8 @@
  	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
  		id = ids[0]
  	}
