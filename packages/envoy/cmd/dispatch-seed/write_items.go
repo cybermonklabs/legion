@@ -53,6 +53,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		followedBy := make([]graphstore.Tuple, 0, len(batch))
 		followed := map[string]struct{}{}
 		opened := make([][]any, 0, len(batch))
+		windowed := make([]string, 0, len(batch))
 		for position, row := range batch {
 			ask, index := row.plan, row.index
 			var issueKey, blockID *string
@@ -138,10 +139,14 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
 				return err
 			}
+			windowed = append(windowed, ask.ID)
 			opened = append(opened, []any{
 				r.askOpenedEventID(index), issueKey, artifactID, nil, seqs[index],
 				"ask.opened", seedActor, payload, false, ask.CreatedAt, ask.CreatedAt,
 			})
+		}
+		if err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, windowed); err != nil {
+			return fmt.Errorf("the asks' windows: %w", err)
 		}
 		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
 			return err
@@ -318,9 +323,6 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	}); err != nil {
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
-		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
-	}
 	return nil
 }
 
@@ -365,16 +367,16 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		return err
 	}
 	columns := "id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
-	parameters := "$1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12"
-	next := 13
+	values := "c.id::uuid, c.issue_key, c.artifact_id::uuid, $1::jsonb, c.body, c.anchor::jsonb, c.reply_to::uuid, c.resolved, " +
+		"c.created_at, c.ask_id::uuid, c.replies_to_block, c.edited_at"
+	arrays := "$3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::boolean[], $10::timestamptz[], " +
+		"$11::text[], $12::text[], $13::timestamptz[]"
+	names := "id, issue_key, artifact_id, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
 	if hasAnswers {
-		columns += ", answers"
-		parameters += fmt.Sprintf(", $%d", next)
-		next++
+		columns, values, arrays, names = columns+", answers", values+", c.answers::uuid", arrays+", $14::text[]", names+", answers"
 	}
-	columns += ", node_kind, node_address"
-	parameters += fmt.Sprintf(", $%d, $%d", next, next+1)
-	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
+	insert := "insert into comments (" + columns + ", node_kind, node_address) select " + values + ", $2, c.id from unnest(" +
+		arrays + ") as c (" + names + ")"
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -387,12 +389,15 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
+		var rows commentRows
 		mentions := newMentionRows("comment")
+		indexings := make([]refs.ItemIndexing, 0, to-from)
+		var edited []editedComment
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt any
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -419,39 +424,87 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
 			if comment.Edited {
-				editedAt = comment.CreatedAt.Add(time.Hour)
+				at := comment.CreatedAt.Add(time.Hour)
+				editedAt = &at
 			}
-			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, editedAt}
-			if hasAnswers {
-				arguments = append(arguments, answers)
-			}
-			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
-				return fmt.Errorf("comment %s: %w", comment.ID, err)
-			}
-			if comment.Edited {
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
-					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
-				}
-			}
-			at := comment.CreatedAt
-			if comment.Edited {
-				at = comment.CreatedAt.Add(time.Hour)
-			}
+			rows.ids = append(rows.ids, comment.ID)
+			rows.issueKeys = append(rows.issueKeys, issueKey)
+			rows.artifactIDs = append(rows.artifactIDs, artifactID)
+			rows.bodies = append(rows.bodies, body)
+			rows.anchors = append(rows.anchors, anchor)
+			rows.replyTos = append(rows.replyTos, replyTo)
+			rows.resolved = append(rows.resolved, index%5 == 0)
+			rows.createdAt = append(rows.createdAt, comment.CreatedAt)
+			rows.askIDs = append(rows.askIDs, askID)
+			rows.repliesTo = append(rows.repliesTo, repliesTo)
+			rows.editedAt = append(rows.editedAt, editedAt)
+			rows.answers = append(rows.answers, answers)
 			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
-				located, nil); err != nil {
-				return fmt.Errorf("index comment %s: %w", comment.ID, err)
-			}
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
-				return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+			if comment.Edited {
+				edited = append(edited, editedComment{plan: comment, body: body, beforeEdit: beforeEdit, located: located})
+			} else {
+				plan, err := refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located)
+				if err != nil {
+					return fmt.Errorf("index comment %s: %w", comment.ID, err)
+				}
+				indexings = append(indexings, plan.For(comment.ID, comment.CreatedAt))
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
 		}
+		arguments := []any{author, graphstore.KindComment, rows.ids, rows.issueKeys, rows.artifactIDs, rows.bodies,
+			rows.anchors, rows.replyTos, rows.resolved, rows.createdAt, rows.askIDs, rows.repliesTo, rows.editedAt}
+		if hasAnswers {
+			arguments = append(arguments, rows.answers)
+		}
+		if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
+			return fmt.Errorf("the comments rows: %w", err)
+		}
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			return refs.QueueNewItems(b, indexings)
+		}); err != nil {
+			return fmt.Errorf("index the comments: %w", err)
+		}
+		for _, comment := range edited {
+			if err := comment.index(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := refs.WriteItemsWindows(ctx, tx, refs.ItemComment, rows.ids); err != nil {
+			return fmt.Errorf("the comments' windows: %w", err)
+		}
 		return mentions.write(ctx, tx)
 	})
+}
+
+type commentRows struct {
+	ids, bodies               []string
+	issueKeys, artifactIDs    []*string
+	anchors, replyTos, askIDs []*string
+	repliesTo, answers        []*string
+	resolved                  []bool
+	createdAt                 []time.Time
+	editedAt                  []*time.Time
+}
+
+// IndexItem reads edited_at when deciding whether a block's making time is known. A new-item
+// plan cannot represent a comment whose first index follows its edit.
+type editedComment struct {
+	plan             commentPlan
+	body, beforeEdit string
+	located          []text.Located
+}
+
+func (c editedComment) index(ctx context.Context, tx pgx.Tx) error {
+	id := c.plan.ID
+	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, c.beforeEdit, seedOrigins,
+		c.plan.CreatedAt, text.ExtractAt(c.beforeEdit, seedOrigins), nil); err != nil {
+		return fmt.Errorf("index comment %s before its edit: %w", id, err)
+	}
+	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, c.body, seedOrigins,
+		c.plan.CreatedAt.Add(time.Hour), c.located, nil); err != nil {
+		return fmt.Errorf("index comment %s: %w", id, err)
+	}
+	return nil
 }
 
 func (r *seedRun) commentsCarryAnswers(ctx context.Context) (bool, error) {

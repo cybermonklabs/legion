@@ -542,14 +542,9 @@ func PlanItemIndex(
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 }
 
-// NewItemPlan is the index of a body planned for an item that does not exist yet, so carries no
-// id and no time: the blocks the body splits into, their ids, their sums and excerpts, and the
-// links located's mentions write. For binds it to each new item it indexes. It lets a write plan
-// that body before its transaction takes a transaction id, rather than read and index the item
-// after its insert (IndexItem): a write holds its transaction id only for its database
-// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
-// the body of a direct message that has a fresh id and answers no message, and binds the plan to
-// the message's id and created_at in its write's batch.
+// NewItemPlan is a block index for a new, unedited item. Plan the body before the write takes a
+// transaction id, then bind the item's id and time with For. QueueNewItems can write several
+// bound plans together without reading the items back after their inserts.
 type NewItemPlan struct {
 	indexing ItemIndexing
 }
@@ -582,6 +577,141 @@ func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
 		indexing.madeAt = &at
 	}
 	return indexing
+}
+
+// QueueNewItems requires distinct, previously unindexed items of one kind. It preserves the
+// blocks, revision texts, references and state that each ItemIndexing.Queue would write.
+// Plans that reconcile an existing index or settle a repair queue require Queue instead.
+func QueueNewItems(b *store.WriteBatch, indexings []ItemIndexing) error {
+	if len(indexings) == 0 {
+		return nil
+	}
+	kind, tables := indexings[0].kind, indexings[0].tables
+	items := make([]string, len(indexings))
+	for index, i := range indexings {
+		if i.kind != kind || !i.firstIndexing || i.settleForms || i.settleGrammar {
+			return fmt.Errorf("index %s %s among new %ss: it is no index of a new %s (NewItemPlan.For)", i.kind, i.itemID, kind, kind)
+		}
+		items[index] = i.itemID
+	}
+	what := fmt.Sprintf("%d new %ss", len(indexings), kind)
+	b.Queue("create the block states of "+what, `
+		insert into `+tables.state+` (`+tables.item+`) select unnest($1::uuid[]) on conflict do nothing
+	`, items)
+	b.Queue("lock the block states of "+what, `
+		select 1 from `+tables.state+` where `+tables.item+` = any($1::uuid[]) order by `+tables.item+` for no key update
+	`, items)
+	queueNewItemBlocks(b, kind, tables, what, indexings)
+	queueNewItemBlockRefs(b, kind, tables, what, indexings)
+	queueNewItemsIndexed(b, tables, what, indexings)
+	return nil
+}
+
+func queueNewItemBlocks(b *store.WriteBatch, kind ItemKind, tables itemTables, what string, indexings []ItemIndexing) {
+	var items, ids, types, sums, excerpts, texts []string
+	var positions, revisions []int32
+	var makers []*string
+	var madeAt []*time.Time
+	var at []time.Time
+	for _, i := range indexings {
+		for _, row := range i.written {
+			items, ids, texts = append(items, i.itemID), append(ids, row.id), append(texts, row.text)
+			positions, revisions = append(positions, int32(row.position)), append(revisions, int32(i.revision))
+			types, sums, excerpts = append(types, row.nodeType), append(sums, row.sum), append(excerpts, row.excerpt)
+			makers, madeAt, at = append(makers, row.madeBy), append(madeAt, i.madeAt), append(at, i.at)
+		}
+	}
+	if len(items) == 0 {
+		return
+	}
+	if !tables.revisions() {
+		b.Queue("record the blocks of "+what, `
+			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			select b.item, b.id, 'message/' || b.item::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, b.at, b.at
+			from unnest($1::uuid[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
+			  as b (item, id, position, type, sum, excerpt, at)
+			on conflict (message_id, block_id) do update set
+				position = excluded.position,
+				type = excluded.type,
+				text_sha256 = excluded.text_sha256,
+				excerpt = excluded.excerpt,
+				changed_at = excluded.changed_at,
+				removed_at = null
+		`, items, ids, positions, types, sums, excerpts, at)
+		return
+	}
+	maker, makerValue, makerUpdate := "", "", ""
+	if tables.makers {
+		maker, makerValue, makerUpdate = ", made_by", ", b.made_by::jsonb", ", made_by = excluded.made_by"
+	}
+	b.Queue("record the blocks of "+what, `
+		insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at`+maker+`)
+		select b.item, b.id, '`+string(kind)+`/' || b.item::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, b.made_at, b.revision, b.at`+makerValue+`
+		from unnest($1::uuid[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::int[], $10::timestamptz[])
+		  as b (item, id, position, type, sum, excerpt, made_by, made_at, revision, at)
+		on conflict (`+tables.item+`, block_id) do update set
+			position = excluded.position,
+			type = excluded.type,
+			text_sha256 = excluded.text_sha256,
+			excerpt = excluded.excerpt,
+			changed_revision = excluded.changed_revision,
+			changed_at = excluded.changed_at,
+			removed_at = null`+makerUpdate+`
+	`, items, ids, positions, types, sums, excerpts, makers, madeAt, revisions, at)
+	b.Queue("record the block texts of "+what, `
+		insert into `+tables.texts+` (`+tables.item+`, block_id, revision, text)
+		select t.item, t.id, t.revision, t.text from unnest($1::uuid[], $2::text[], $3::int[], $4::text[]) as t (item, id, revision, text)
+		on conflict (`+tables.item+`, block_id, revision) do update set text = excluded.text
+	`, items, ids, revisions, texts)
+}
+
+func queueNewItemBlockRefs(b *store.WriteBatch, kind ItemKind, tables itemTables, what string, indexings []ItemIndexing) {
+	var items, blockIDs, kinds, toKinds, toIDs []string
+	var at []time.Time
+	for _, i := range indexings {
+		for _, pair := range i.pairs {
+			items, blockIDs, kinds = append(items, i.itemID), append(blockIDs, pair.blockID), append(kinds, pair.kind)
+			toKinds, toIDs, at = append(toKinds, pair.target.Kind), append(toIDs, pair.target.ID), append(at, i.at)
+		}
+	}
+	if len(items) == 0 {
+		return
+	}
+	b.Queue("record the block mentions of "+what, `
+		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
+		select p.item, p.block_id, $1::text || '/' || p.item::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
+		       coalesce(r.created_at, p.at), r.source_seq
+		from unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
+		  as p (item, block_id, kind, to_kind, to_id, at)
+		left join refs r on r.from_kind = $1 and r.from_id = p.item::text
+		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+	`, string(kind), items, blockIDs, kinds, toKinds, toIDs, at)
+}
+
+func queueNewItemsIndexed(b *store.WriteBatch, tables itemTables, what string, indexings []ItemIndexing) {
+	const owed = `owed_at = null, windows_owed_at = coalesce(s.windows_owed_at, now())`
+	items := make([]string, len(indexings))
+	sums := make([]string, len(indexings))
+	revisions := make([]int32, len(indexings))
+	nextBlocks := make([]int32, len(indexings))
+	for index, i := range indexings {
+		items[index], sums[index] = i.itemID, i.bodySHA256
+		revisions[index], nextBlocks[index] = int32(i.revision), int32(i.nextBlock)
+	}
+	if !tables.revisions() {
+		b.Queue("record the blocks of "+what+" indexed", `
+			update `+tables.state+` s set body_sha256 = u.sum, `+owed+`
+			from unnest($1::uuid[], $2::text[]) as u (item, sum)
+			where s.`+tables.item+` = u.item
+		`, items, sums)
+		return
+	}
+	b.Queue("record the blocks of "+what+" indexed", `
+		update `+tables.state+` s set revision = u.revision, next_block = u.next_block, body_sha256 = u.sum, `+owed+`
+		from unnest($1::uuid[], $2::int[], $3::int[], $4::text[]) as u (item, revision, next_block, sum)
+		where s.`+tables.item+` = u.item
+	`, items, revisions, nextBlocks, sums)
 }
 
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its
@@ -1536,21 +1666,22 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
 // else, in the caller's transaction: it is to an item what WriteDocumentWindows is to a
 // document. Two callers run it: the block-index tick's window arm, for an item whose text was
-// written, and the seed, which writes each item's windows with the item (cmd/dispatch-seed). It
-// takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
-// under it the text the item's blocks were split from - its stored body and its issue's title
-// in one statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's
-// current block rows, and sends the one statement that writes the windows under those ids,
-// stamping the state the blocks are in beside them and clearing the marker that listed it in
-// that same statement (clearItemWindowsOwed, writeWindows). It writes no block row and no
-// reference: the index of this item's blocks stands, and only its windows are missing, so
-// everything it reads is read before it holds a transaction id.
+// written, and the seed, which writes each message's windows with the message, and those of its
+// comments and asks a batch at a time (WriteItemsWindows, cmd/dispatch-seed). It takes the
+// item's owner lock, the lock every writer of the item takes (LockItemOwner), reads under it the
+// text the item's blocks were split from - its stored body and its issue's title in one
+// statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's current
+// block rows, and sends the one statement that writes the windows under those ids, stamping the
+// state the blocks are in beside them and clearing the marker that listed it in that same
+// statement (clearItemWindowsOwed, writeWindows). It writes no block row and no reference: the
+// index of this item's blocks stands, and only its windows are missing, so everything it reads is
+// read before it holds a transaction id.
 //
-// It is the one writer of an item's windows, and the delete of a post is the one other remover
-// of them (TombstoneItem). An index of the item's blocks records the blocks and leaves the
-// windows that stand for them to this arm (ItemIndexing.Queue), so every set of windows an item
-// holds was written here: with the item for a seeded one, and one reconciliation tick behind the
-// write of its text otherwise.
+// It and its batch form are the writers of an item's windows, and the delete of a post is the one
+// other remover of them (TombstoneItem). An index of the item's blocks records the blocks and
+// leaves the windows that stand for them to this arm (ItemIndexing.Queue), so every set of
+// windows an item holds was written here: with the item for a seeded one, and one reconciliation
+// tick behind the write of its text otherwise.
 //
 // It reports whether it wrote them. An item gone since it was listed is no longer anyone's to
 // window. An item whose stored text no longer splits into the blocks the index holds - a parser
@@ -1582,6 +1713,164 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
+// WriteItemsWindows requires distinct item IDs of one kind. It takes their owner locks before
+// reading their text and indexes, then writes their windows and stamps their state together.
+// Missing items are ignored; an index that no longer matches its text is marked owed, as in
+// WriteItemWindows.
+func WriteItemsWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemIDs []string) error {
+	tables, err := kind.tables()
+	if err != nil {
+		return err
+	}
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	owners, err := itemOwners(ctx, tx, kind, tables, itemIDs)
+	if err != nil {
+		return err
+	}
+	locks := make([]store.Owner, 0, len(owners))
+	for _, owner := range owners {
+		if owner != nil {
+			locks = append(locks, *owner)
+		}
+	}
+	if err := store.LockOwners(ctx, tx, locks...); err != nil {
+		return fmt.Errorf("lock the owners of %d %ss for their windows: %w", len(itemIDs), kind, err)
+	}
+	texts, err := itemsWindowText(ctx, tx, kind, tables, itemIDs)
+	if err != nil {
+		return err
+	}
+	stored, err := storedItemsBlocks(ctx, tx, kind, tables, itemIDs)
+	if err != nil {
+		return err
+	}
+	written := make([]ownerWindows, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		if _, found := owners[itemID]; !found {
+			continue
+		}
+		text, found := texts[itemID]
+		if !found {
+			continue
+		}
+		ids, aligned := alignedItemBlockIDs(stored[itemID], text.blocks)
+		if !aligned {
+			if err := markItemBlocksOwed(ctx, tx, kind, tables, itemID); err != nil {
+				return err
+			}
+			continue
+		}
+		written = append(written, ownerWindows{
+			item: itemID, ownerKey: kind.WindowOwnerKey(itemID), windows: ItemWindows(text.context, text.blocks, ids),
+		})
+	}
+	if len(written) == 0 {
+		return nil
+	}
+	statement, args, err := itemsWindowsStatement(kind.WindowKind(), tables, written)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return fmt.Errorf("write the windows of %d %ss: %w", len(written), kind, err)
+	}
+	return nil
+}
+
+func itemOwners(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemIDs []string) (map[string]*store.Owner, error) {
+	artifact := "t.artifact_id::text"
+	if kind == ItemMessage {
+		artifact = "null::text"
+	}
+	rows, err := q.Query(ctx, `
+		select u.id, t.issue_key, `+artifact+` from unnest($1::text[]) as u (id)
+		join `+tables.items+` t on t.id = u.id::uuid
+	`, itemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the owners of %d %ss: %w", len(itemIDs), kind, err)
+	}
+	defer rows.Close()
+	owners := make(map[string]*store.Owner, len(itemIDs))
+	for rows.Next() {
+		var itemID string
+		var issueKey, artifactID *string
+		if err := rows.Scan(&itemID, &issueKey, &artifactID); err != nil {
+			return nil, fmt.Errorf("read the owners of %d %ss: %w", len(itemIDs), kind, err)
+		}
+		owners[itemID] = store.OwnerOf(issueKey, artifactID)
+	}
+	return owners, rows.Err()
+}
+
+type itemWindowSource struct {
+	blocks  []itemblocks.Block
+	context string
+}
+
+func itemsWindowText(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemIDs []string) (map[string]itemWindowSource, error) {
+	texts := make(map[string]itemWindowSource, len(itemIDs))
+	if kind == ItemAsk {
+		rows, err := q.Query(ctx, `
+			select `+askPartColumns+`, u.id from unnest($1::text[]) as u (id) join asks a on a.id = u.id::uuid
+		`, itemIDs)
+		if err != nil {
+			return nil, fmt.Errorf("read the parts of %d asks for their windows: %w", len(itemIDs), err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var askID string
+			ask, _, err := scanAskForParts(rows, "", &askID)
+			if err != nil {
+				return nil, fmt.Errorf("read the parts of ask %s for its windows: %w", askID, err)
+			}
+			ask.ID = askID
+			texts[askID] = itemWindowSource{blocks: AskParts(ask), context: ask.Question}
+		}
+		return texts, rows.Err()
+	}
+	rows, err := q.Query(ctx, `
+		select u.id, t.body, coalesce(i.title, '') from unnest($1::text[]) as u (id)
+		join `+tables.items+` t on t.id = u.id::uuid
+		left join issues i on i.key = t.issue_key
+	`, itemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the text of %d %ss for their windows: %w", len(itemIDs), kind, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var itemID, body, title string
+		if err := rows.Scan(&itemID, &body, &title); err != nil {
+			return nil, fmt.Errorf("read the text of %d %ss for their windows: %w", len(itemIDs), kind, err)
+		}
+		texts[itemID] = itemWindowSource{blocks: itemblocks.Split(body), context: title}
+	}
+	return texts, rows.Err()
+}
+
+func storedItemsBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemIDs []string) (map[string][]itemblocks.Stored, error) {
+	rows, err := q.Query(ctx, `
+		select u.id, b.block_id, b.type, b.text_sha256, coalesce(b.position, -1)
+		from unnest($1::text[]) as u (id) join `+tables.blocks+` b on b.`+tables.item+` = u.id::uuid
+		order by u.id, b.position nulls last, b.removed_at desc, length(b.block_id), b.block_id
+	`, itemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the blocks of %d %ss: %w", len(itemIDs), kind, err)
+	}
+	defer rows.Close()
+	stored := make(map[string][]itemblocks.Stored, len(itemIDs))
+	for rows.Next() {
+		var itemID string
+		var block itemblocks.Stored
+		if err := rows.Scan(&itemID, &block.ID, &block.Type, &block.Hash, &block.Position); err != nil {
+			return nil, fmt.Errorf("read the blocks of %d %ss: %w", len(itemIDs), kind, err)
+		}
+		stored[itemID] = append(stored[itemID], block)
+	}
+	return stored, rows.Err()
+}
+
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context
 // they are embedded under, read as the item's own index reads the text (IndexItem,
 // PlanAskParts): a comment's or a message's body under its issue's title, so a reader
@@ -1594,19 +1883,11 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
 // by the same key: this path runs once per comment, message and ask write now that no write of
-// the text writes its own windows, and the seed pays it per item. Neither read takes a row
-// lock, which would give the transaction a transaction id to hold through everything it then
-// reads and plans: the caller holds the item's owner lock, which every writer of the item takes
-// (WriteItemWindows, LockItemOwner), and the reads come in the statements after it, so each
-// sees what the lock's previous holder committed.
-//
-// main read the comment's or message's row `for no key update` here, which held it against
-// every writer of that row, one holding no owner lock included. This read holds it against the
-// writers that take the owner's lock, and what holds a serving writer of that row to taking it
-// is api's lock table, which queues each of them behind a held owner lock (LockItemOwner,
-// TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites); the census beside it
-// names every writer of the row and reads no lock. A new writer of the row takes that lock, or
-// the text read here can move under the windows written from it.
+// the text writes its own windows. Neither read takes a row lock, which would give the
+// transaction a transaction id to hold through everything it then reads and plans: the caller
+// holds the item's owner lock, which every writer of the item takes (WriteItemWindows,
+// LockItemOwner), and the reads come in the statements after it, so each sees what the lock's
+// previous holder committed.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		ask, _, found, err := askForParts(ctx, tx, itemID)
@@ -1629,28 +1910,35 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	return itemblocks.Split(body), title, true, nil
 }
 
-// currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's readItemBlockRows pairs them: the item's current block rows in
-// body order, one for each block, each standing at that block's identity hash. aligned is false
-// where they do not pair - another count of blocks, or a block whose hash moved - which says the
-// rows were written from another reading of the text than this one.
+// currentItemBlockIDs is alignedItemBlockIDs of the item's stored block rows.
 func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
 	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
 	if err != nil {
 		return nil, false, err
 	}
+	ids, aligned := alignedItemBlockIDs(stored, blocks)
+	return ids, aligned, nil
+}
+
+// alignedItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
+// splits now, paired as api's readItemBlockRows pairs them: stored, the item's block rows in
+// storedItemBlocks' order, holds its current rows in body order, one for each block, each
+// standing at that block's identity hash. aligned is false where they do not pair - another count
+// of blocks, or a block whose hash moved - which says the rows were written from another reading
+// of the text than this one.
+func alignedItemBlockIDs(stored []itemblocks.Stored, blocks []itemblocks.Block) ([]string, bool) {
 	ids := make([]string, 0, len(blocks))
 	for index, block := range blocks {
 		if index >= len(stored) || stored[index].Position != index || stored[index].Hash != block.Hash {
-			return nil, false, nil
+			return nil, false
 		}
 		ids = append(ids, stored[index].ID)
 	}
 	// A block the text no longer holds, which storedItemBlocks lists after the current ones.
 	if len(stored) > len(blocks) && stored[len(blocks)].Position >= 0 {
-		return nil, false, nil
+		return nil, false
 	}
-	return ids, true, nil
+	return ids, true
 }
 
 // markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since
