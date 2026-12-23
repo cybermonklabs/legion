@@ -78,7 +78,7 @@ const NO_TASK: LegionClaimTask = { task: "" };
 /** What a timer sends with a task the daemon records: one lead line that says why it comes, then
  * the task as the daemon wrote it. */
 const recordedTask = (task: string) =>
-  `You are between turns, and Legion records the task below for your step:\n\n${task}`;
+  `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`;
 /** The line a failed task read writes at warn level, once per claim per hour. */
 const TASK_UNREAD_LINE = "legion: the daemon did not say what task it records for this claim";
 

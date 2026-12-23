@@ -2307,7 +2307,7 @@ test("a session holding no claim, as the bridge's seeding /rename turn does, is 
 /** What a timer writes with a task the daemon records for the claim: one lead line, then the task
  * as the daemon wrote it (`@legion/pi-shared/phase-reminder`). */
 const recordedTask = (task: string) =>
-  `You are between turns, and Legion records the task below for your step:\n\n${task}`
+  `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`
 
 // p-plugin-resend P4 on the Claude Code host: an architect's `Stop` settles the reminder, which
 // arms the architect's timer, and the timer writes the task the daemon records for the architect.

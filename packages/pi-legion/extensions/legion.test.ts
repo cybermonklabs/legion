@@ -3675,7 +3675,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(steered(worker)).toEqual([
         steeredReminder(
-          `You are between turns, and Legion records the task below for your step:\n\n${recordedTask}`
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`
         ),
       ]);
       expect(
@@ -3708,7 +3708,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         task: () => Response.json({ task: recordedTask, deliveryId: "outbox:42" }),
       });
       await fires(worker);
-      const text = `You are between turns, and Legion records the task below for your step:\n\n${recordedTask}`;
+      const text = `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`;
       expect(steered(worker)).toEqual([steeredReminder(text)]);
       const carried = () =>
         daemonRequests(worker.requests).flatMap((request) =>
@@ -3999,7 +3999,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(steered(architect)).toEqual([
         steeredReminder(
-          `You are between turns, and Legion records the task below for your step:\n\n${ownerTask}`
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${ownerTask}`
         ),
       ]);
       expect(
