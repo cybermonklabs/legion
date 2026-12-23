@@ -52,6 +52,8 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
     ∃ id event next, timedEvent event = some (.start key id) ∧ RuleRunner.Step Original (r.state n) .daemon event next ∧
       RuleRunner.NativeUrgency.permits Original (r.state n) event := by
   let s := r.state n
+  have quietHere : s.native.pendingInput = none := quiet
+  have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quietHere]
   obtain ⟨⟨wanted, unique, owns⟩, openRelease, due, _⟩ := offered
   obtain ⟨id, fresh, _, noAttempt, noResult, noEffect⟩ := freshNativeStartId r boot configured n key.issue
   obtain ⟨row, res, held, exactRes, found, current, active, noWait, grant⟩ := wanted
@@ -71,8 +73,7 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial, olderRetired,
-        Or.inl ⟨row, found, current.symm, stepless, phase, epoch⟩⟩
+    · exact ⟨normal, trivial, olderRetired, Or.inl ⟨row, found, current.symm, stepless, phase, epoch⟩⟩
   have live : (s.native.drain.ledger s.fleet key.issue).activeAt row ⟨id, .start, .a2, row.modeEpoch⟩ :=
     ⟨up, phase, epoch, rfl, by simp [NativeDrain.issueMode, stepless]⟩
   have drain : Original.permitsDrainFleet s (.start key id) t := by
@@ -81,7 +82,7 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
     · trivial
     · exact architectDrainPermit s key id row found stepless fresh (noEffect .start) live
   have priority (event : RuleRunner.Event) : RuleRunner.NativeUrgency.permits Original s event :=
-    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+    Or.inr (Or.inl normal)
   have sameMode : s.keepsMode t := keeps
   cases route : s.gap with
   | none => exact ⟨id, .fleet _, _, rfl, .fleet s (.native edge) (RuleRunner.State.keepsModeAtOfKeepsMode sameMode)
@@ -92,11 +93,9 @@ theorem offeredArchitectCanAuthor (r : Runner Original) (b : Boundary) (boot : B
     have move : GapControls.Step .original g .daemon (.fleet (.start key id)) (g.afterFleet .daemon t) :=
       .native g edge (Or.inr ready.1) (Or.inl ready.2)
     have nativeGap : Original.permitsNativeGap s (.fleet (.start key id)) t := by
-      simp only [RuleRunner.Rules.permitsNativeGap, (r.configurationIsImmutable n).trans configured]
-      exact native
+      cases cfg : s.native.limits <;> simp [RuleRunner.Rules.permitsNativeGap, cfg, native]
     have drainGap : Original.permitsDrainGap s (.fleet (.start key id)) t := by
-      simp only [RuleRunner.Rules.permitsDrainGap, (r.configurationIsImmutable n).trans configured]
-      exact drain
+      cases cfg : s.native.limits <;> simp [RuleRunner.Rules.permitsDrainGap, cfg, drain]
     exact ⟨id, .gap (.fleet _), _, rfl, .gap s route move (RuleRunner.State.keepsModeAtOfKeepsMode sameMode)
       (Or.inl rfl) nativeGap drainGap, priority _⟩
 
