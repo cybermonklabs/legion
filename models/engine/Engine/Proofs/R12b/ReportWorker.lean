@@ -98,7 +98,7 @@ private theorem sendCapture (merge : OpaqueMerge.State) :
       · have pending : (NativeDrain.world (stagedWorker merge).fleet).daemon.attempts 9 = some attempt := rfl
         simp only [NativeDrain.captureQueue, pending] at queued
         cases old : ((stagedWorker merge).native.drain.rows i).effects (.start, 9) <;>
-          simp [key, attempt, Ne.symm atIssue] at queued
+          simp [old, key, attempt, Ne.symm atIssue] at queued
     · simp [NativeDrain.captureQueue, atId] at queued
   · rintro i ⟨kind, id⟩ wrote
     cases kind <;> try cases wrote
@@ -133,7 +133,9 @@ private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def runningWorld (merge : OpaqueMerge.State) : World :=
   let w := world (buffered merge)
-  { w with daemon := { w.daemon with attempts := put w.daemon.attempts 9 (some ⟨key, .worker, .running⟩) } }
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 9 (some ⟨key, .worker, .running⟩)
+    workerOutbox := w.daemon.emitWorkerTurn 9 .worker } }
 
 private def readyFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   NativeTiming.acceptReady (buffered merge).fleet 9 ticket (runningWorld merge)
