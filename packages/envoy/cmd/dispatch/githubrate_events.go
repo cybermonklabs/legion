@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,6 +33,7 @@ var dispatchGitHubCallers = []string{
 	api.GitHubCaller,      // the API's routes
 	api.GitHubProxyCaller, // the GitHub proxy, /api/github/rest/*
 	api.ResultsCaller,
+	accesslog.HistoryCaller, // a pull request's history read, whichever part asked for it
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),

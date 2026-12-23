@@ -43,12 +43,13 @@ body: |-
 
   The access-log line of a request that called GitHub for a pull request's history counts those
   calls as `github_history_calls`, and they count under the caller kind `commit_history` in the
-  rate reading and in `envoy_dispatch_github_requests_total`. A results read at the present time
-  that has read its checks writes `log_id` on its access-log line and on its own lines, and a
-  result's record that reads its commit's pull requests through from GitHub writes it on its
-  access-log line. New Info lines name a history read a results read's deadline stopped and a read
-  that stamps a pull request head it could not complete, and a not-known line can name the earlier
-  read its cause rests on (`docs/site/src/content/docs/dispatch/server/access-log.md`).
+  rate reading, in `envoy_dispatch_github_requests_total` and in each `github_rate` message's
+  `callers`. A results read at the present time that has read its checks writes `log_id` on its
+  access-log line and on its own lines, and a result's record that reads its commit's pull requests
+  through from GitHub writes it on its access-log line. New Info lines name a history read a
+  results read's deadline stopped and a read that stamps a pull request head it could not
+  complete, and a not-known line can name the earlier read its cause rests on
+  (`docs/site/src/content/docs/dispatch/server/access-log.md`).
 
   Migration `20261223050002` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
