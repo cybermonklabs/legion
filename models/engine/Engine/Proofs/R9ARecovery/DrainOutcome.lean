@@ -191,4 +191,34 @@ theorem completionWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n :
 
 #print axioms completionWritesExactDrainRecord
 
+private theorem inheritAtActualTransfer {s t : RuleRunner.State} {p issue address id limits}
+    (move : RuleRunner.Step Original s p (.drain (.transfer issue address id)) t)
+    (configured : s.native.limits = some limits) (debt : OwedRecord)
+    (recorded : (world t).dispatch.obligations id = some debt) :
+    t.native.dutyDrain.inherited (issue, (s.native.drain.ledger s.fleet issue).epoch - 1, .work id) =
+      some (address, ⟨debt.key, debt.since, debt.deadline, (world t).daemon.nudged id⟩) := by
+  cases move
+  expose_names
+  have sameIssue : issue = issue_1 := Option.some.inj identified
+  subst issue_1
+  change (NativeDuties.world fleet).dispatch.obligations id = some debt at recorded
+  simp [RuleRunner.Rules.afterNativeDutyDrain, configured, NativeDutyDrain.State.inherit,
+    NativeDutyDrain.source, put, recorded]
+
+/-- The transfer's own Dispatch edge installs the source pointer and clock
+in its inherited lineage. This alone does not install the target decider. -/
+theorem actualTransferRecordsInheritedClock {r : Runner Original} (n issue id : Nat) (address : NativeDrain.Addr)
+    (label : r.event n = .drain (.transfer issue address id)) {limits : Limits}
+    (configured : (r.state n).native.limits = some limits) (debt : OwedRecord)
+    (recorded : (world (r.state (n+1))).dispatch.obligations id = some debt) :
+    ((r.state (n+1)).native.dutyDrain).inherited
+      (issue, ((r.state n).native.drain.ledger (timed (r.state n)) issue).epoch - 1, .work id) =
+      some (address, ⟨debt.key, debt.since, debt.deadline, (world (r.state (n+1))).daemon.nudged id⟩) := by
+  have move := r.nativeStepAt n _ label (by intro action impossible; cases impossible)
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exact inheritAtActualTransfer move configured debt recorded
+
+#print axioms actualTransferRecordsInheritedClock
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
