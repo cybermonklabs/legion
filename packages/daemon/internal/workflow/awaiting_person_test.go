@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// awaitingRoot is askRoot waiting on question ask-q, from the hand-back at since.
 func awaitingRoot(since int64) record.Issue {
 	root := askRoot()
 	root.Phase = phase.AwaitingPerson
@@ -27,7 +26,6 @@ func awaitingRoot(since int64) record.Issue {
 	return root
 }
 
-// seedQuestion records the mirror row of a tree question of LEGION-208 at seq, with the person.
 func seedQuestion(t *testing.T, pool *pgxpool.Pool, ask string, seq int64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -36,7 +34,6 @@ func seedQuestion(t *testing.T, pool *pgxpool.Pool, ask string, seq int64) {
 	})
 }
 
-// declaredSeq is what LEGION-208's record holds as its architect's newest hand-back.
 func declaredSeq(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	return recordedRoot(t, pool).DeclaredSeq
@@ -92,7 +89,6 @@ func TestALateHandBackAtOrBelowTheHandoutDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().StartHandout(context.Background(), tx, "LEGION-208") })
-	// The root's record holds sequence 1, so the handout stands there.
 	apply("old", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-old", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(1)})
 	if got := declaredSeq(t, pool); got != 0 {
 		t.Fatalf("declared_seq = %d, want nothing declared at or below the handout", got)
@@ -274,7 +270,6 @@ func TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser(t *testing.T) {
 // (intake.DecodeDispatchEvent).
 func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
 	t.Parallel()
-	// A broker token scoped to the person: the session it proved and the scopes it held.
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
 		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
 	architect := map[string]any{"kind": "session", "id": askArchitect.ID}
@@ -359,7 +354,6 @@ func TestAPersonsReviewOfTheSpecAnswersAQuestionWait(t *testing.T) {
 			review := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
 				Reason: "say more", Mark: tc.mark}
 			if tc.kind == intake.DispatchArtifactApproved {
-				// Only a person's approval answers.
 				review.Actor = askPerson
 			}
 			apply("review", review)
@@ -588,9 +582,6 @@ func TestAChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
 	}
 }
 
-// gateWaitRoot is askRoot waiting on version 2 of its spec document artifact-208, from the
-// hand-back at since, with its gate closed there and the approval request ask-approval with the
-// person.
 func gateWaitRoot(t *testing.T, pool *pgxpool.Pool, since int64) {
 	t.Helper()
 	root := askRoot()
@@ -813,8 +804,6 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 	}
 }
 
-// reconcileGateOff runs one ReconcileAwaiting pass over LEGION-208 with gates.design: off, and
-// returns whether it reported a change.
 func reconcileGateOff(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	engine := testEngine(config.DesignGateOff, nil)

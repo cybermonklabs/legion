@@ -1,8 +1,3 @@
-/**
- * The live editor and the headless engine preserve Markdown behavior across their parser modes
- * and when accepting a suggestion in the live editor.
- */
-
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { ParserState } from "@milkdown/transformer";
@@ -20,10 +15,6 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/**
- * Runs `act` and returns its result and the one parser it built.
- * Any other count is a build this row does not know how to read.
- */
 async function builtBy<T>(
   create: { mock: { calls: unknown[][]; results: { value: unknown }[] } },
   what: string,
@@ -38,7 +29,6 @@ async function builtBy<T>(
   return [result, create.mock.results[before]?.value];
 }
 
-/** A live editor over an empty document, as Dispatch's margin configures it. */
 function liveEditorOptions(): CreateProofEditorOptions {
   return {
     blockSchema: serverBlockSchema,
@@ -50,8 +40,6 @@ function liveEditorOptions(): CreateProofEditorOptions {
   };
 }
 
-/** `node`'s inline content: each text, each `html` atom with its value, each hard break with its
- *  `isInline` (`true` draws as a space, `false` as a line break), each other leaf by type. */
 function inline(node: ProseMirrorNode): string[] {
   const content: string[] = [];
   node.forEach((child) => {
@@ -64,19 +52,13 @@ function inline(node: ProseMirrorNode): string[] {
   return content;
 }
 
-/** An ask as the server writes it, with two of its `server` attributes. */
 const ANSWERED_ASK =
   ':::ask{#a1 urgency="high" state="answered" answered_by="sami"}\nWhich?\n\n- A\n:::\n';
 
-/** A directive the block schema has no type of. */
 const UNKNOWN_DIRECTIVE = ":::bogus\nbody\n:::\n";
 
-/** A mark span of a kind the schema has no parser for, which every parse refuses. */
 const REFUSED = 'see <span data-dispatch="bogus">this</span> now';
 
-/** A run of spaces that no line ending follows, in a text that holds one, so the soft-break step
- *  reads it: `remarkLineBreak`'s `/[\t ]*(?:\r?\n|\r)/g` reads such a run again from each of its
- *  places. */
 const SPACES: CostShape = {
   name: "a run of 100,000 spaces, a word and a soft break",
   grow: (size) => `x${" ".repeat(size)}x\ny`,
@@ -140,8 +122,6 @@ test(
     spies.push(parsers);
     await withDomWindow(async (window) => {
       const root = window.document.body.appendChild(window.document.createElement("div"));
-      // The parser Milkdown's parser plugin builds over `remarkCtx` as the editor boots, and puts in
-      // `parserCtx`, where the editor's own wrappers of it (src/lib.ts) call it.
       const [handle, built] = await builtBy(parsers, "createProofEditor", () =>
         createProofEditor(root as unknown as HTMLElement, liveEditorOptions())
       );
@@ -211,8 +191,6 @@ test(
 );
 
 test("a suggestion's accept parses its soft break through the editor's parserCtx as an inline hard break", async () => {
-  // `proof-sdk-upstream`'s marks plugin parses an accepted suggestion's markdown with the parser the
-  // editor hands it, `parserCtx` (`setDefaultMarkdownParser` in src/lib.ts).
   await withMarksEditor("old\n", ({ view }) => {
     const suggestion = suggestReplace(view, "old", "human:bob", "alpha\nbeta", { from: 1, to: 4 });
     if (suggestion === null) throw new Error("the suggestion was not written");

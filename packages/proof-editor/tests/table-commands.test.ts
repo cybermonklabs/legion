@@ -139,8 +139,6 @@ for (const undo of ["local", "shared"] as const) {
         placeInCell(view, 0, 1);
         const before = view.state.doc;
         const table = documentTable(before);
-        // Keep GFM's alignment plugin out of this fixture so the old header and the promoted
-        // cell can disagree. The command transaction itself must take the old header's value.
         const { tableStart } = selectedRect(view.state);
         const bodyCell = tableStart + TableMap.get(table).map[4];
         const bare = EditorState.create({ doc: before, selection: view.state.selection });

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimFieldsIssue is LEGION-208 in testing, the issue of these tests.
 func claimFieldsIssue() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1, HandedOver: true}

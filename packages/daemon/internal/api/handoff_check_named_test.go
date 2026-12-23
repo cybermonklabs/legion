@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// completeCheck writes the wire member even before the Go request acquires it, so the first
-// run exercises readBody's refusal rather than a compiler error.
 func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", struct {
 		HandoffCompleteRequest
@@ -83,8 +81,6 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 	seedIssueAt(t, h, key, phase.Verifying)
 	seedCheck(t, h, key, claim.RoleTester, false, false)
 	c := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
-	// The plugin prepares a phase completion from the tester's handoff record when the
-	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
 		Commit: headSHA, Report: c.report("test", 1)}),
 		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
@@ -142,7 +138,7 @@ func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused
 		name        string
 		role        claim.Role
 		mergerEntry int64
-		at          phase.Phase // the issue's phase at the completion; zero leaves it in verifying
+		at          phase.Phase
 		task        supervise.RequestDeliver
 		says        []string
 	}{
@@ -274,7 +270,6 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 				}
 				look()
 			case "unconfirmed look":
-				// No turn confirmed the look's task: the look id, not the turn, names the look.
 				if err := m.Handle(t.Context(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
 					t.Fatal(err)
 				}

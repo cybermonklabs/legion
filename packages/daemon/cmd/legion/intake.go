@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// newIntakeCommand is `legion intake`: the operator's replay and discard of the messages the
-// daemon's intake gave up on, which `legion state` lists under its give-up lines.
 func newIntakeCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "intake", Short: "replay or discard the messages the daemon's intake gave up on"},
 		newIntakeReplayCommand(stdout, stderr),
@@ -21,12 +19,8 @@ func newIntakeCommand(stdout, stderr io.Writer) *cobra.Command {
 	)
 }
 
-// intakeTokenUsage is how --operator-token-file reads in the help of both intake commands.
 const intakeTokenUsage = "file holding the operator bearer the daemon's operator_token_file names (required)"
 
-// intakeCall is one `legion intake` command: an operator command whose bearer is required, and the
-// selection of the give-ups it takes, one record by --give-up or a consumer's records at or below
-// --through-seq.
 type intakeCall struct {
 	*operatorCall
 	giveUp     *int64
@@ -42,9 +36,6 @@ func newIntakeCall(cmd *cobra.Command, stdout, stderr io.Writer) *intakeCall {
 	return c
 }
 
-// selection is the give-ups the command names, after its required flags: --give-up alone, or
-// --consumer with --through-seq. Naming neither form, both, or half of the second is a usage error,
-// exit 2, before anything is read or sent; the daemon judges the values themselves.
 func (c *intakeCall) selection(required ...string) (api.IntakeSelection, int, bool) {
 	if code, ok := c.check(required...); !ok {
 		return api.IntakeSelection{}, code, false
@@ -63,9 +54,6 @@ func (c *intakeCall) selection(required ...string) (api.IntakeSelection, int, bo
 	return api.IntakeSelection{GiveUp: *c.giveUp, Consumer: *c.consumer, ThroughSeq: *c.throughSeq}, 0, true
 }
 
-// newIntakeReplayCommand is `legion intake replay`: the daemon applies each give-up selected again
-// through the handling a live delivery takes, and the command prints how each ended and how many
-// open give-ups of the selection are left.
 func newIntakeReplayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "replay --operator-token-file <file> (--give-up <id> | --consumer <name> --through-seq <seq>)",
@@ -109,11 +97,6 @@ func runIntakeReplay(ctx context.Context, c *intakeCall) int {
 	return 0
 }
 
-// replayLines are the lines an operator reads for a replay: one per record it took, `<id>
-// <consumer> seq <n>: <outcome>`, with the error after a failed one, then how many open give-ups
-// of the selection are left: a record that failed, and the records past what one call takes, which
-// the same command run again reaches. The error can carry text a publisher wrote (a decode error
-// names what it read), so it is shown as the terminal shows another party's text (terminalText).
 func replayLines(replay api.IntakeReplayResponse) []string {
 	lines := make([]string, 0, len(replay.Replayed)+1)
 	for _, record := range replay.Replayed {
@@ -126,8 +109,6 @@ func replayLines(replay api.IntakeReplayResponse) []string {
 	return append(lines, fmt.Sprintf("remaining %d", replay.Remaining))
 }
 
-// replayFailed is whether a record of replay failed, which fails the command: its give-up is still
-// open, or still discarded, with the new error.
 func replayFailed(replay api.IntakeReplayResponse) bool {
 	for _, record := range replay.Replayed {
 		if record.Outcome == intake.ReplayFailed {
@@ -137,9 +118,6 @@ func replayFailed(replay api.IntakeReplayResponse) bool {
 	return false
 }
 
-// newIntakeDiscardCommand is `legion intake discard`: the daemon closes each open give-up selected
-// as discarded for --reason, applying nothing and keeping the record, and the command prints the
-// id of each it closed.
 func newIntakeDiscardCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "discard --operator-token-file <file> (--give-up <id> | --consumer <name> --through-seq <seq>) --reason <text>",
