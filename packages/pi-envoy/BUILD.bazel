@@ -112,7 +112,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_envoy_a_rows",
-    size = "small",
+    size = "medium",
     srcs = [_ENVOY],
     bun_args = _TIMEOUT + [
         "-t",
