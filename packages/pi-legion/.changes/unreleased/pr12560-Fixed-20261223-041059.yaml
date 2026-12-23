@@ -1,0 +1,5 @@
+kind: Fixed
+body: If a worker cannot connect to the daemon during startup, it now waits for registration before its first turn. If the wait expires, the worker exits for the daemon to relaunch it.
+time: 2026-12-23T04:10:59.371695451Z
+custom:
+    Issue: pr12560
