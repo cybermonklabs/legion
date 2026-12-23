@@ -55,25 +55,25 @@ based --base-build _main/base
 if based --base-build _main/build >"$work/no-server.out" 2>&1; then echo 'a base build with no server accepted' >&2; exit 1; fi
 grep -qF 'the base build _main/build holds no executable envoy-dispatch' "$work/no-server.out"
 
-# The wall-clock case owns the first shard. The other shards keep the Go partition
+# The dedicated case owns the first shard. The other shards keep the Go partition
 # but cannot run that case. Without the option the runner passes Bazel's shard through.
-export clock_test=TestClockExample
+export dedicated_test=TestDedicatedExample
 export TEST_SHARD_STATUS_FILE="$work/shard-status"
 cat > "$work/list-inner" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $GO_TEST_WRAP = 0 && $1 = -test.list && $2 = "^$clock_test\$" ]]
-printf '%s\n' "$clock_test"
+[[ $GO_TEST_WRAP = 0 && $1 = -test.list && $2 = "^$dedicated_test\$" ]]
+printf '%s\n' "$dedicated_test"
 SCRIPT
 cat > "$work/shard-wrapper" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
 shift
-case $clock_case in
+case $shard_case in
   dedicated)
-    [[ ! -v TEST_TOTAL_SHARDS && ! -v TEST_SHARD_INDEX && $* = "-test.run ^$clock_test\$" ]] ;;
+    [[ ! -v TEST_TOTAL_SHARDS && ! -v TEST_SHARD_INDEX && $* = "-test.run ^$dedicated_test\$" ]] ;;
   regular)
-    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = "-test.skip ^$clock_test\$" ]] ;;
+    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = "-test.skip ^$dedicated_test\$" ]] ;;
   default)
     [[ $TEST_TOTAL_SHARDS = 5 && $TEST_SHARD_INDEX = 4 && $# = 0 ]] ;;
   unsharded)
@@ -82,14 +82,14 @@ esac
 SCRIPT
 chmod +x "$work/list-inner" "$work/shard-wrapper"
 sharded() { bash "$runner" --wrapper "$work/shard-wrapper" "$1"; }
-clock_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST= sharded "$work/list-inner"
-clock_case=unsharded TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=0 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
-clock_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
+shard_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST= sharded "$work/list-inner"
+shard_case=unsharded TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=0 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
+shard_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
 [[ -f $TEST_SHARD_STATUS_FILE ]]
-clock_case=regular TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_CLOCK_TEST=$clock_test sharded "$work/list-inner"
-if clock_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 \
-   DISPATCH_TWOBUILD_CLOCK_TEST=TestDoesNotExist sharded /bin/true > "$work/no-clock-test" 2>&1; then
-  echo 'a clock shard without its test was accepted' >&2
+shard_case=regular TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
+if shard_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 \
+   DISPATCH_TWOBUILD_DEDICATED_TEST=TestDoesNotExist sharded /bin/true > "$work/no-dedicated-test" 2>&1; then
+  echo 'a dedicated shard without its test was accepted' >&2
   exit 1
 fi
-grep -qF 'the inner declares no clock test named TestDoesNotExist' "$work/no-clock-test"
+grep -qF 'the inner declares no dedicated test named TestDoesNotExist' "$work/no-dedicated-test"
