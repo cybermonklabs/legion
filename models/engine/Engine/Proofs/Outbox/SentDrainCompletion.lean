@@ -2,6 +2,7 @@ import Engine.Proofs.Outbox.StartDrainHistory
 import Engine.Proofs.Outbox.StartResultFrame
 import Engine.Proofs.Outbox.TodoTicketProgress
 import Engine.Proofs.R9A.SentExitSettlement
+import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.R9AReady.GrantAddress
 
 namespace Engine.V7.Contracts.Proofs.Outbox
@@ -162,15 +163,14 @@ private theorem exactSettlementOpensCompletion (r : Runner Original) (input : In
   · exact ⟨rfl, ticket, .runtimeRefused (timed (r.state n)).now, .ended, saved, scope,
       failedAtWrites r n effect.id _ _ refused.1 (Or.inr ⟨rfl, rfl⟩), ended, by decide, rfl⟩
 
-/-- A receipt from the actual send of the addressed ticket can be completed
-after that ticket has left pending. The grant receipt for a running result
-and the exact native result both survive to every later sample. -/
-theorem sentDrainReceiptEventuallyCompletable (r : Runner Original) (input : InputTrace) (boot : Boots r)
-    (causal : CausalInputs r input) (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
+private theorem sentDrainReceiptCompletableAfter (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
     (begin issue : Nat) (effect : OpaqueModeDrain.Effect) (stamp : Nat)
     (recorded : ((r.state begin).native.drain.rows issue).receipts (.start, effect.id) = some stamp)
     (queued : ((r.state begin).native.drain.rows issue).effects (.start, effect.id) = some effect)
-    (nonpending : ∃ n ≥ begin, ∃ a, (world (r.state n)).daemon.attempts effect.id = some a ∧ a.phase ≠ .pending) :
+    (settles : ∀ start ≤ begin, ∀ ticket,
+      (timed (r.state start)).pending effect.id ticket → (timed (r.state start)).sent effect.id = some () →
+      ∃ cut ≥ start, (timed (r.state cut)).pending effect.id ticket ∧ StartSettled r (project r input) cut effect.id ticket) :
     ∃ n ≥ begin, ∀ m ≥ n, (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp := by
   obtain ⟨send, earlier, ticket, scope, atSend, seen, sent, execution, sameStamp⟩ :=
     startReceiptHasExactSend r input boot limits cfg begin issue effect.id stamp effect recorded queued
@@ -187,13 +187,7 @@ theorem sentDrainReceiptEventuallyCompletable (r : Runner Original) (input : Inp
     · rw [retired] at seen; cases seen
     · rw [stop] at seen; cases seen
     · rw [cancelled] at seen; cases seen
-  obtain ⟨n, after, attempt, found, left⟩ := nonpending
-  have noPending : ¬ (timed (r.state n)).pending effect.id ticket := by
-    intro still
-    cases Option.some.inj (found.symm.trans still.2.2)
-    exact left rfl
-  obtain ⟨cut, later, pending, settled⟩ := R9A.sentPendingExactExitCut r input boot causal cfg (send+1) effect.id ticket
-    atNext sent ⟨n, by omega, noPending⟩
+  obtain ⟨cut, later, pending, settled⟩ := settles (send+1) (by omega) ticket atNext sent
   have receipt := exactSettlementOpensCompletion r input limits cfg cut issue effect ticket scope pending
     (R9A.sentBitPersists r (send+1) effect.id sent cut later)
     (R9.queuedEffectPersists r (send+1) issue (.executionGrant, effect.id) _ execution cut later) settled
@@ -201,6 +195,38 @@ theorem sentDrainReceiptEventuallyCompletable (r : Runner Original) (input : Inp
     startCompletionGuardPersists r boot limits cfg (cut+1) issue effect effect.epoch receipt m
       (Nat.le_trans (Nat.le_max_right _ _) after)⟩
 
+/-- The receipt of an actual send becomes completable once that exact attempt
+leaves pending. The result and any execution-grant receipt remain durable. -/
+theorem sentDrainReceiptEventuallyCompletable (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
+    (begin issue : Nat) (effect : OpaqueModeDrain.Effect) (stamp : Nat)
+    (recorded : ((r.state begin).native.drain.rows issue).receipts (.start, effect.id) = some stamp)
+    (queued : ((r.state begin).native.drain.rows issue).effects (.start, effect.id) = some effect)
+    (nonpending : ∃ n ≥ begin, ∃ a, (world (r.state n)).daemon.attempts effect.id = some a ∧ a.phase ≠ .pending) :
+    ∃ n ≥ begin, ∀ m ≥ n, (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp := by
+  apply sentDrainReceiptCompletableAfter r input boot limits cfg begin issue effect stamp recorded queued
+  intro start before ticket pending sent
+  obtain ⟨n, after, attempt, found, left⟩ := nonpending
+  have noPending : ¬ (timed (r.state n)).pending effect.id ticket := by
+    intro still
+    cases Option.some.inj (found.symm.trans still.2.2)
+    exact left rfl
+  exact R9A.sentPendingExactExitCut r input boot causal cfg start effect.id ticket pending sent
+    ⟨n, Nat.le_trans before after, noPending⟩
+
+/-- A fair original run settles the actual sent ticket before completing its
+native drain row, without needing to assume a prior queue exit. -/
+theorem fairSentDrainReceiptEventuallyCompletable (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (service : Temporal r) (limits : Limits)
+    (cfg : (r.state 0).native.limits = some limits) (begin issue : Nat) (effect : OpaqueModeDrain.Effect) (stamp : Nat)
+    (recorded : ((r.state begin).native.drain.rows issue).receipts (.start, effect.id) = some stamp)
+    (queued : ((r.state begin).native.drain.rows issue).effects (.start, effect.id) = some effect) :
+    ∃ n ≥ begin, ∀ m ≥ n, (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp :=
+  sentDrainReceiptCompletableAfter r input boot limits cfg begin issue effect stamp recorded queued
+    (fun start _ ticket pending sent =>
+      R9A.sentPendingSettlesAtExactCut r input boot causal service cfg start effect.id ticket pending sent)
+
+#print axioms fairSentDrainReceiptEventuallyCompletable
 #print axioms sentDrainReceiptEventuallyCompletable
 
 end Engine.V7.Contracts.Proofs.Outbox
