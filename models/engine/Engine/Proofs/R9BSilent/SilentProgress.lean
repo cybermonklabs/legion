@@ -1,34 +1,12 @@
 import Engine.Proofs.R9.SilentReceipt
 import Engine.Proofs.R9.SilentService
-import Engine.Proofs.R9BSilent.WorkDrainResolution
 import Engine.Proofs.FairContinuation.ClockFrame
-import Engine.Proofs.R9BSilent.DrainProgress
-import Engine.Proofs.R9BSilent.TypedConclusion
-import Engine.Proofs.R9BSilent.RetainedSilence
-import Engine.Proofs.R9BSilent.WorkWait
 import Engine.Proofs.R9BSilent.ReceiptHistory
 import Engine.Proofs.R9BSilent.NudgeRecords
-import Engine.Proofs.R9.TypedDrainSupport
-import Engine.Proofs.Outbox.GrantDrainCoverage
-import Engine.Proofs.Outbox.StartDrainProgress
-import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.R9BSilent.ReplacementDebt
 import Engine.Proofs.R9BSilent.ArchitectSlot
-import Engine.Proofs.R9BSilent.OrdinaryCoverage
-import Engine.Proofs.R9BSilent.TypedWindow
-import Engine.Proofs.R9BSilent.WorkDutyCoverage
-import Engine.Proofs.R9BSilent.DrainSlot
-import Engine.Proofs.R9BSilent.ConclusionSlot
-import Engine.Proofs.R9BSilent.AdmittedConclusion
-import Engine.Proofs.R9BSilent.TerminalRelease
-import Engine.Proofs.R9BSilent.PeripheralTypedSources
-import Engine.Proofs.R9BSilent.TypedProvenance
-import Engine.Proofs.R9BSilent.SilentFence
-import Engine.Proofs.R9BSilent.RetentionClock
-import Engine.Proofs.R9BSilent.AbortRetirement
 import Engine.Proofs.R9ARecovery.PreTicketOutcome
-import Engine.Proofs.R9BSilent.RefusalDutyCoverage
-import Engine.Proofs.R9BSilent.ParentDutyCoverage
+import Engine.Proofs.R9.WorkerNudgeFrame
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
