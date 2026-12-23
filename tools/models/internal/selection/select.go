@@ -153,8 +153,13 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(props) != 0 || checksModel) {
 			m.Properties = props
-			if leg.Part == "scripted" {
+			switch leg.Part {
+			case "scripted":
 				m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !f.InTest() })
+			case "faults":
+				m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !slices.Contains(leg.Members, f.Name) })
+			case "inductive", "hold", "witness":
+				m.Faults = nil // Clean parts do not run or report the controls of another part.
 			}
 			candidate := Model{Model: m, Stages: stages, Part: leg}
 			if checkBun &&

@@ -38,6 +38,8 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 			holds = append(holds, p)
 		}
 		if part.Part == "witness" && p.Kind == "witness" {
+			// This part's member list, not the property's stage, decides which misses fail.
+			p.Stage = ""
 			witnesses = append(witnesses, p)
 		}
 	}

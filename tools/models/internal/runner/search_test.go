@@ -611,7 +611,7 @@ func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
 			m.Properties = []manifest.Property{
 				{Name: "safe", Kind: "hold", Stage: "inductive"},
 				{Name: "picked", Kind: "witness"},
-				{Name: "missed", Kind: "witness"},
+				{Name: "missed", Kind: "witness", Stage: "simulate"},
 			}
 			part := manifest.Leg{Part: "witness", Shard: 1, Shards: 2, Members: []string{tc.required}}
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
