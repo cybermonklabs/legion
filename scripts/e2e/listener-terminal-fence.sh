@@ -104,6 +104,32 @@ run_private() {
   "$@" >"$work/$step.log" 2>&1
 }
 
+create_fence_kind() {
+  local name=$1 row=$2
+  kind_cluster=$name kind_context=kind-$name kind_kubeconfig=$row/kubeconfig kind_node=$name-control-plane
+  # Kubeadm's default discovery uses the API server's external address for
+  # JWKS. The two backends must read the real keys over the in-cluster DNS name.
+  cat >"$row/kind-config.yaml" <<'YAML'
+apiVersion: kind.x-k8s.io/v1alpha4
+kind: Cluster
+networking:
+  apiServerAddress: "127.0.0.1"
+kubeadmConfigPatchesJSON6902:
+  - group: kubeadm.k8s.io
+    version: v1beta4
+    kind: ClusterConfiguration
+    patch: |
+      - op: add
+        path: /apiServer/extraArgs/-
+        value:
+          name: service-account-jwks-uri
+          value: https://kubernetes.default.svc.cluster.local/openid/v1/jwks
+YAML
+  "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" \
+    --config "$row/kind-config.yaml" --image "$kind_node_image" --wait 180s
+  kind_k get node "$kind_node" -o name
+}
+
 mkdir -- "$work/bin"
 for binary in cipherd dispatch listener listener-fence; do
   run_private "build-$binary" go -C "$code" build -o "$work/bin/$binary" "./cmd/$binary"
@@ -168,7 +194,7 @@ for transport in "${transports[@]}"; do
         exit "$rc"
       }
       trap cleanup_row EXIT
-      run_private "kind-$transport-$scenario" kind_sandbox_create "$cluster" "$row"
+      run_private "kind-$transport-$scenario" create_fence_kind "$cluster" "$row"
       api=$(kind_k config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
       [[ $api =~ ^https://127\.0\.0\.1:[0-9]+$ ]] || fail 'kind API is not loopback HTTPS'
       # This case process owns its forwards and keeps them alive through setup, preflight and the
