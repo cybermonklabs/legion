@@ -1436,4 +1436,190 @@ theorem answeredDecisionStep (merge : OpaqueMerge.State) (bad : Bool) :
 #print axioms answeredDutyTakeStep
 #print axioms answeredDecisionStep
 
+private def answeredCommitDuty (bad : Bool) : DispatchDuty := .commit 7 (answeredDecision bad)
+
+def answeredDecisionQueued (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredDecisionAuthored merge bad
+  let f := fleet s
+  let act := Fleet.Action.work (.enqueue 8 (answeredCommitDuty bad))
+  let next := s.fleet.afterBase act (f.applyWork
+    { f.work with requests := put f.work.requests 8 (some (answeredCommitDuty bad)) })
+  { s with fleet := next, native := s.native.captureFleet s.fleet (.base act) next }
+
+theorem answeredDecisionQueueStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredDecisionAuthored merge bad) .daemon
+      (.fleet (.base (.work (.enqueue 8 (answeredCommitDuty bad))))) (answeredDecisionQueued merge bad) := by
+  let s := answeredDecisionAuthored merge bad
+  let t := answeredDecisionQueued merge bad
+  let act : Fleet.Action := .work (.enqueue 8 (answeredCommitDuty bad))
+  have ready : (answeredCommitDuty bad).effect.ready (world s) := by
+    cases bad <;>
+      exact ⟨answeredOwed, row, put (fun _ => none) answeredRequest (some answeredWork), rfl, rfl, rfl, rfl,
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩
+  have moves : Fleet.Step s.fleet.fleet .daemon act t.fleet.fleet :=
+    .work _ _ _ _ (.enqueue _ 8 (answeredCommitDuty bad) ready (by cases bad <;> rfl) (by cases bad <;> rfl)
+      (by intro _ existsRequest; cases bad <;> cases existsRequest)) trivial
+  have drain : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native (.base _ _ _ _ moves trivial trivial))
+    (by intro _ impossible; cases bad <;> cases impossible) (by cases bad <;> rfl)
+    trivial (Or.inl (by cases bad <;> rfl)) (by cases bad <;> exact ⟨trivial, trivial⟩) drain
+
+def answeredDecisionCommitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredDecisionQueued merge bad
+  let f := fleet s
+  let w := world s
+  let updated := put (w.dispatch.work 0) answeredRequest (some answeredWork)
+  let next := { w with dispatch := { w.dispatch with
+    work := fun i => if i = 0 then updated else w.dispatch.work i
+    decided := put w.dispatch.decided 7 (some answeredWork) } }
+  let act := Fleet.Action.work (.answer 8)
+  let timed := s.fleet.afterBase act (f.applyWork
+    { f.work with engine := { f.engine with world := next }, replies := put f.work.replies 8 (some .committed) })
+  { s with fleet := timed, native := s.native.captureFleet s.fleet (.base act) timed }
+
+theorem answeredDecisionCommitStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredDecisionQueued merge bad) .dispatch
+      (.fleet (.base (.work (.answer 8)))) (answeredDecisionCommitted merge bad) := by
+  let s := answeredDecisionQueued merge bad
+  let t := answeredDecisionCommitted merge bad
+  let act : Fleet.Action := .work (.answer 8)
+  let updated : V3.WorkRecord := put ((world s).dispatch.work 0) answeredRequest (some answeredWork)
+  have core : Move (world s) .dispatch (.workCommitted 7 (answeredDecision bad)) (world t) := by
+    cases bad <;> exact .commitWork _ 7 _ answeredOwed row updated rfl rfl rfl rfl
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
+  have moves : Fleet.Step s.fleet.fleet .dispatch act t.fleet.fleet :=
+    .work _ _ _ _ (.execute _ 8 (answeredCommitDuty bad) _ (by cases bad <;> rfl) (by cases bad <;> rfl) core) trivial
+  have drain : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      by_cases numbered : id = 7
+      · subst id
+        have here : i = 0 := by
+          change decide (7 = 7 ∧ 0 = i ∧ (world s).agents.decisions 7 = some (answeredDecision bad) ∧
+            (world s).dispatch.decided 7 = none ∧ (world t).dispatch.decided 7 = some answeredWork) = true at taken
+          exact (of_decide_eq_true taken).2.1.symm
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro stamp recorded
+        cases bad <;> cases Option.some.inj recorded <;>
+          exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
+            rfl, rfl, trivial⟩
+      · have request : s.fleet.fleet.workRequests 8 = some (answeredCommitDuty bad) := by cases bad <;> rfl
+        simp [NativeDrain.captureCommit, act, request, answeredCommitDuty, Ne.symm numbered] at taken
+  exact .fleet s (.native (.base _ _ _ _ moves trivial trivial))
+    (by intro _ impossible; cases bad <;> cases impossible) (by cases bad <;> rfl)
+    trivial (Or.inl (by cases bad <;> rfl)) (by cases bad <;> exact ⟨trivial, trivial⟩) drain
+
+#print axioms answeredDecisionQueueStep
+#print axioms answeredDecisionCommitStep
+
+private def answeredServiceState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  match n with
+  | 0 => afterAnsweredWake merge bad
+  | 1 => answeredRelaunch merge bad
+  | 2 => answeredRelaunchSent merge bad
+  | 3 => answeredRelaunchBuffered merge bad
+  | 4 => answeredArchitectRunning merge bad
+  | 5 => answeredDutyTaken merge bad
+  | 6 => answeredDecisionAuthored merge bad
+  | 7 => answeredDecisionQueued merge bad
+  | _ => answeredDecisionCommitted merge bad
+
+private def answeredServiceEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  let actor := answeredRelaunchId bad
+  match n with
+  | 0 => .fleet (.start key actor)
+  | 1 => .fleet (.send actor)
+  | 2 => .ingress (.ready actor)
+  | 3 => .acceptReady actor
+  | 4 => .dutyInput (.work 7) actor
+  | 5 => .fleet (e (.workDecided 7))
+  | 6 => .fleet (.base (.work (.enqueue 8 (answeredCommitDuty bad))))
+  | _ => .fleet (.base (.work (.answer 8)))
+
+private def answeredServiceOwner (n : Nat) : Part :=
+  match n with
+  | 5 => .agent
+  | 7 => .dispatch
+  | _ => .daemon
+
+private theorem answeredServiceEdge (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    ComposedStep (answeredProfile bad).rules (answeredServiceState merge bad n) {} (answeredServiceOwner n)
+      (answeredServiceEvent bad n) none (answeredServiceState merge bad (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨answeredRelaunchStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · exact ⟨answeredRelaunchSendStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · exact ⟨(answeredRelaunchReadySteps merge bad).1, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · cases bad <;> exact ⟨(answeredRelaunchReadySteps merge _).2.1, rfl,
+      Or.inr (Or.inr ⟨.ready _, rfl, Or.inl rfl⟩)⟩
+  · exact ⟨answeredDutyTakeStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · exact ⟨answeredDecisionStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · exact ⟨answeredDecisionQueueStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · exact ⟨answeredDecisionCommitStep merge bad, rfl, waitPrefixUrgency _ (by cases bad <;> rfl)⟩
+  · omega
+
+def servicedAnswerPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (answeredProfile bad).rules 23 where
+  state n := if n < 15 then (answeredPrefix merge bad).state n else answeredServiceState merge bad (n - 15)
+  sender _ := {}
+  owner n := if n < 15 then waitOwner n else answeredServiceOwner (n - 15)
+  event n := if n < 15 then waitEvent n else answeredServiceEvent bad (n - 15)
+  senderEvent _ := none
+  valid n within := by
+    by_cases early : n < 15
+    · have lastState : (if n + 1 < 15 then (answeredPrefix merge bad).state (n + 1)
+          else answeredServiceState merge bad (n + 1 - 15)) = (answeredPrefix merge bad).state (n + 1) := by
+        by_cases last : n + 1 = 15
+        · rw [last] <;> rfl
+        · simp only [show n + 1 < 15 by omega, ite_true]
+      rw [lastState]
+      simpa only [early, ite_true, answeredPrefix] using (answeredPrefix merge bad).valid n early
+    · simpa only [early, show ¬ n + 1 < 15 by omega, ite_false, show n + 1 - 15 = n - 15 + 1 by omega]
+        using answeredServiceEdge merge bad (n - 15) (by omega)
+
+#print axioms servicedAnswerPrefix
+
+private def settledAnswerState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n < 23 then (servicedAnswerPrefix merge bad).state n else answeredDecisionCommitted merge bad
+
+def settledAnswerPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (answeredProfile bad).rules 26 where
+  state := settledAnswerState merge bad
+  sender n := settleOne {} (.grant 3) waitGrantReply (n - 23)
+  owner n := if n < 23 then (servicedAnswerPrefix merge bad).owner n else settleOnePart (.grant 3) (n - 23)
+  event n := if n < 23 then (servicedAnswerPrefix merge bad).event n else settleOneEvent (.grant 3) (n - 23)
+  senderEvent n := if n < 23 then none else settleOneTag (.grant 3) (n - 23)
+  valid n within := by
+    by_cases early : n < 23
+    · have successor : settledAnswerState merge bad (n + 1) = (servicedAnswerPrefix merge bad).state (n + 1) := by
+        by_cases last : n + 1 = 23
+        · rw [last] <;> rfl
+        · simp only [settledAnswerState, show n + 1 < 23 by omega, ite_true]
+      rw [successor]
+      simpa only [servicedAnswerPrefix, settledAnswerState, early, ite_true,
+        show n - 23 = 0 by omega, show n + 1 - 23 = 0 by omega, settleOne]
+        using (servicedAnswerPrefix merge bad).valid n early
+    · let s := answeredDecisionCommitted merge bad
+      have recorded : RequestRecorded s (.grant 3) := by
+        intro absent
+        cases bad <;> cases absent
+      have durable : DurableReply s (.grant 3) = some waitGrantReply := by cases bad <;> rfl
+      have actual := settleOneEdge (answeredProfile bad).rules s {} (.grant 3) waitGrantReply
+        (by cases bad <;> rfl) (by intro _ impossible; cases impossible)
+        recorded durable rfl rfl rfl (n - 23) (by omega)
+      simpa only [settledAnswerState, early, show ¬ n + 1 < 23 by omega, ite_false,
+        show n + 1 - 23 = n - 23 + 1 by omega] using actual
+
+#print axioms settledAnswerPrefix
+
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
