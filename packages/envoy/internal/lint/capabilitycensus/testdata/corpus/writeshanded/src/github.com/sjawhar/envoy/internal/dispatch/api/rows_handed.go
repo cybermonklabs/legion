@@ -5,17 +5,20 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 )
 
 // judgeHanded judges a step of POST /api/v2/writes/handed: it builds an encoder of the step's key,
-// derives a cancellable context from the step's, and reads the step's key in a byte order.
+// derives a cancellable context from the step's, reads the step's key in a byte order, and tests
+// whether the step is gone.
 func (s *server) judgeHanded(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {
 	_ = encodeStep(step)
 	watchStep(ctx)
 	if _, err := readStepOrder(step); err != nil {
 		return nil, err
 	}
+	_ = stepIsGone(step)
 	return nil, nil
 }
 
@@ -86,4 +89,26 @@ func readStepOrder(step ruleStep) (uint16, error) {
 	var value uint16
 	err := binary.Read(bytes.NewReader([]byte(step.key)), stepOrder{}, &value)
 	return value, err
+}
+
+// errStepMissing is the error a step's read answers where no step is held.
+var errStepMissing = errors.New("step missing")
+
+// stepGone is a step's absence, which errors.Is matches through its Is.
+type stepGone struct{ key string }
+
+func (gone stepGone) Error() string { return "step " + gone.key + " is gone" }
+
+// A write on the pool in the Is of a module error that errors.Is is handed, which it runs on each
+// error of the chain.
+// corpus: writes/errors-is-module-writer
+func (gone stepGone) Is(target error) bool {
+	_, _ = sharedPool.Exec(context.Background(), `insert into step_gone_checks (key) values ($1)`, gone.key)
+	return target == errStepMissing
+}
+
+// stepIsGone hands errors.Is a stepGone of the step's key.
+// corpus+: writes/errors-is-module-writer
+func stepIsGone(step ruleStep) bool {
+	return errors.Is(stepGone{key: step.key}, errStepMissing)
 }

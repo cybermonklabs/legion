@@ -128,8 +128,8 @@ var (
 		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
 )
 
-// writesResultOnly is the writes tree's standard-library list: frameResultOnly, and slog, whose
-// Write and handler methods the walk enters all the same. writesFormatResultOnly is the
+// writesLogResultOnly is the writeslog tree's standard-library list: frameResultOnly, and slog,
+// whose logger hands its handler each record. writesFormatResultOnly is the
 // writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes;
 // writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
 // and its reader that copies into a writer; writesHandedResultOnly the writeshanded tree's:
@@ -138,11 +138,11 @@ var (
 // and writesBoxedResultOnly the writesrequest, writesslice, writeskept (and writesmethodexpr) and
 // writesboxed trees': frameResultOnly, and the dump of a request, the gob encoder, the buffered
 // writer and the gob encoder and the buffer it writes into that their rows hand values of the
-// module; and writesFuncResultOnly the writesfunc tree's: frameResultOnly, and the registry of
-// zip's compressors, the func that calls another once and the pull of a sequence its rows hand
-// funcs.
+// module; and writesFuncResultOnly the writesfunc (and writespool) tree's: frameResultOnly, and the
+// registry of zip's compressors, the func that calls another once and the pull of a sequence its
+// rows hand funcs, and the pool whose New its rows store funcs in.
 var (
-	writesResultOnly = func() map[string]string {
+	writesLogResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
 		held["log/slog"] = "a log line, which the logger hands its handler"
 		return held
@@ -191,6 +191,7 @@ var (
 		held["archive/zip"] = "it registers the compressors an archive writes its files through, and writes into the writers it is given"
 		held["sync.OnceValue"] = "it answers a func that calls the func it is handed once and answers its result"
 		held["iter.Pull"] = "it answers a func that runs the sequence it is handed to its next value, and a func that stops the sequence"
+		held["sync.Pool.Get"] = "it answers a value the pool keeps, or what its New makes"
 		return held
 	}()
 )
@@ -503,7 +504,7 @@ var corpusTables = map[string]corpusTable{
 	"writes": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
-		resultOnly:      writesResultOnly,
+		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"api.server.storeTreesDetached": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store runs detached from the request, drops its failure, " +
@@ -615,10 +616,22 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
+	"writespool": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesFuncResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
 	"writesmethodexpr": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesKeptResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writeslog": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesLogResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {
