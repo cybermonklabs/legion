@@ -106,12 +106,16 @@ func TestVerdictTimeMatchesTheLabelOnADerivedPeerReadRow(t *testing.T) {
 }
 
 // TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow adds a derived peer-read row to
-// a passing day: it joins no source event and adds no decision-time sample, so the day's counts
-// and percentiles stay as they were.
+// a passing day with its independent source-event manifest: the row joins no source event, is no
+// manifest event and adds no decision-time sample, so the day's counts and percentiles stay as
+// they were.
 func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing.T) {
 	t.Parallel()
+	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
 	plain := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	plain.SourceManifest = slices.Clone(manifest)
 	derived := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	derived.SourceManifest = slices.Clone(manifest)
 	at := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
 	derived.Decisions = append(derived.Decisions, journalRow{Number: 12, Head: "h12b", Kind: "peer_read_decision", Source: "dispatch",
 		EventAt: at, DecidedAt: &at, Verdict: "free", Changed: true})
@@ -121,8 +125,47 @@ func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing
 			return !strings.HasPrefix(line, "events on ") && !strings.HasPrefix(line, "decision time of ")
 		})
 	}
+	if len(want.failures) != 0 || len(want.unknown) != 0 {
+		t.Fatalf("the control day with its manifest: failures %q, unknown %q; want neither", want.failures, want.unknown)
+	}
 	if len(got.failures) != 0 || len(got.unknown) != 0 || len(timing(want.summary)) != 2 || !slices.Equal(timing(got.summary), timing(want.summary)) {
 		t.Fatalf("with a derived row: failures %q, unknown %q, timing %q; want no failure and the timing %q", got.failures, got.unknown, timing(got.summary), timing(want.summary))
+	}
+}
+
+// TestVerdictTimeReadsADerivedRowWhoseTimesDisagreeAsUnknown: a derived peer-read row's event_at
+// picks the day that judges its label, so one whose decided_at differs from it, as across the
+// day's last midnight, or is missing, makes the day UNKNOWN; one at the same instant on either
+// side of midnight is read as written.
+func TestVerdictTimeReadsADerivedRowWhoseTimesDisagreeAsUnknown(t *testing.T) {
+	t.Parallel()
+	at := func(day, h, m, s int) *time.Time {
+		v := time.Date(2026, 12, day, h, m, s, 0, time.UTC)
+		return &v
+	}
+	for _, tc := range []struct {
+		name             string
+		eventAt, decided *time.Time
+		unknown          bool
+	}{
+		{"decided after midnight", at(7, 23, 59, 59), at(8, 0, 0, 1), true},
+		{"decided before midnight", at(8, 0, 0, 1), at(7, 23, 59, 59), true},
+		{"no decided_at", at(7, 12, 0, 0), nil, true},
+		{"the same instant before midnight", at(7, 23, 59, 59), at(7, 23, 59, 59), false},
+		{"the same instant after midnight", at(8, 0, 0, 1), at(8, 0, 0, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+			r.SourceManifest = readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
+			r.Decisions = append(r.Decisions, journalRow{Number: 12, Head: "h12b", Kind: "peer_read_decision", Source: "dispatch",
+				EventAt: *tc.eventAt, DecidedAt: tc.decided, Verdict: "free", Changed: true})
+			out := checkVerdictTime(&r, options{})
+			named := slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "derived peer_read_decision row of #12") })
+			if named != tc.unknown || len(out.failures) != 0 {
+				t.Fatalf("unknown %q, failures %q; want the derived row named UNKNOWN: %t, and no failure", out.unknown, out.failures, tc.unknown)
+			}
+		})
 	}
 }
 

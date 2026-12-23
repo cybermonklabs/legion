@@ -76,11 +76,28 @@ type journalRow struct {
 // peerReadDecisionKind is the kind of the journal row the merge window derives when a peer-read
 // decision changes and no source-event row covers that head (source dispatch, event_at ==
 // decided_at). Such a row is held to the label alone (checkLabelWrites): it joins no source event,
-// since dispatchEvents makes no event of this kind, so it is no decision-time sample.
+// since dispatchEvents makes no event of this kind, so it is no decision-time sample. A derived
+// row whose decided_at is missing or differs from its event_at makes the day UNKNOWN
+// (derivedRowFaults): its event_at decides which day judges its label.
 const peerReadDecisionKind = "peer_read_decision"
 
 func (row journalRow) peerReadDecision() bool {
 	return row.Source == "dispatch" && row.Kind == peerReadDecisionKind
+}
+
+func (r *verdictTimeRecord) derivedRowFaults() []string {
+	var faults []string
+	for _, row := range r.Decisions {
+		if row.peerReadDecision() && (row.DecidedAt == nil || !row.DecidedAt.Equal(row.EventAt)) {
+			decided := "no decided_at"
+			if row.DecidedAt != nil {
+				decided = "decided_at " + row.DecidedAt.Format(time.RFC3339Nano)
+			}
+			faults = append(faults, fmt.Sprintf("the derived %s row of #%d at event_at %s has %s, not its event_at",
+				peerReadDecisionKind, row.Number, row.EventAt.Format(time.RFC3339Nano), decided))
+		}
+	}
+	return faults
 }
 
 type pullHead struct {
@@ -377,6 +394,9 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.unread("%s", labelsUnknown)
 	}
 	for _, fault := range r.rulesetFaults(day) {
+		out.unread("%s", fault)
+	}
+	for _, fault := range r.derivedRowFaults() {
 		out.unread("%s", fault)
 	}
 	if len(out.unknown) > 0 {
