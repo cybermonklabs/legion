@@ -622,10 +622,9 @@ type standingWalk struct {
 //
 // An issue that a finish marked since the last walk (endPodOperation) is decided with its records
 // unread, as the walk decided an issue right after finishing its records itself, and the next
-// periodic walk hands them on again: the walk a finish asks for hands nothing on (walkPodUpdates'
-// handOn). So the first record that needs a read is read again about once a sweep; while a round
-// is open, a later record that needs a read may wait for it until the round is over
-// (decideStanding's budget). claims is the sweep's snapshot.
+// periodic walk hands them on again (walkPodUpdates); while a round is open, a later record that
+// needs a read may wait for the first until the round is over (decideStanding's budget). claims is
+// the sweep's snapshot.
 func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (standingWalk, error) {
 	// Take this snapshot before reading records. An operation can finish and post its end beside
 	// this pass; an issue active at this read stays excluded for the whole pass, even if its

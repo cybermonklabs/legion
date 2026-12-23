@@ -26,9 +26,7 @@ import (
 // return, so no read of the API server holds a pass. A finish after which no record it left
 // standing holds its issue asks for a walk at once (rewalk), outside the alternation, so the issue
 // is decided right after its records are, as when the walk finished them itself before its
-// issues. That walk hands no records on (walkPodUpdates' handOn): only the periodic walk does, so
-// a record whose act keeps reading uncertain is read again once a walk interval, as when the walk
-// finished the records itself, and one issue's finish never asks for a walk that starts another's.
+// issues. That walk hands no records on, as walkPodUpdates says.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
@@ -50,16 +48,16 @@ func (s *supervision) schedulePodUpdates(ctx context.Context) {
 }
 
 // podUpdateWalkPass is the scheduler's walk pass: the claims' read, the walk and the start of
-// each operation it registered (walkAndStart), each on a supervised goroutine of its own. handOn
-// is whether the walk hands standing records on to finishes (walkPodUpdates).
-func (s *supervision) podUpdateWalkPass(ctx context.Context, rewalk chan<- struct{}, handOn bool) {
+// each operation it registered (walkAndStart), each on a supervised goroutine of its own. periodic
+// is whether it is the periodic walk (walkPodUpdates).
+func (s *supervision) podUpdateWalkPass(ctx context.Context, rewalk chan<- struct{}, periodic bool) {
 	started := time.Now().UTC()
 	claims, ok := s.passClaims(ctx)
 	if !ok {
 		return
 	}
 	claimsSeconds := time.Since(started).Seconds()
-	walkSeconds, dispatchSeconds := s.walkAndStart(ctx, claims, rewalk, s.goSupervised, handOn)
+	walkSeconds, dispatchSeconds := s.walkAndStart(ctx, claims, rewalk, s.goSupervised, periodic)
 	completed := time.Now().UTC()
 	s.log.Info("supervise: pod update scheduling pass completed",
 		"mode", "walk", "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
@@ -97,16 +95,16 @@ func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) 
 	return claims, true
 }
 
-// walkAndStart is the walk pass's work over claims: the walk (walkPodUpdates, which hands standing
-// records on where handOn is set), then the start of each operation it registered under its turn
+// walkAndStart is the walk pass's work over claims: the walk (walkPodUpdates, periodic or not),
+// then the start of each operation it registered under its turn
 // (runPodOperation) through start, which the scheduler gives a supervised goroutine
 // (goSupervised). Every registered operation starts, even once ctx has ended, since only its
 // operation ends its registration. Each operation takes its connections under a guard mark of its
 // own (pg.Worker): operations run side by side, and under one shared mark the pool would refuse an
 // operation's connection while another held one. It answers how long the walk and the starts took.
-func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func()), handOn bool) (walkSeconds, dispatchSeconds float64) {
+func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func()), periodic bool) (walkSeconds, dispatchSeconds float64) {
 	step := time.Now()
-	operations := s.walkPodUpdates(ctx, claims, handOn)
+	operations := s.walkPodUpdates(ctx, claims, periodic)
 	walkSeconds = time.Since(step).Seconds()
 	step = time.Now()
 	for _, op := range operations {
@@ -202,11 +200,9 @@ func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervis
 }
 
 // askLivePodRound asks each live member of issue's open round that is due its ask (askRound),
-// before the round's bound. It asks nothing of a round found open at the boot whose pod's drift no
-// walk has read yet (bootRoundUnread): that reading can end the round or write its reasons again,
-// and the ask's text promises a keep or a replacement from those reasons, so an ask before it could
-// promise that work keeps a pod the round then replaces whatever it holds. The walk after the
-// reading asks with the terms it wrote.
+// before the round's bound. A round found open at the boot that no walk has read yet is asked too,
+// with text that promises no keep (askRound), so a role whose issue a standing record holds is
+// still asked within its two minutes.
 //
 // askLivePodRound never posts PodUpdateOpen. In particular an active replacement can end beside
 // this read: roundOver prevents using its pending end, and the outbox rechecks under the machine
@@ -221,7 +217,7 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 	}
 	group := s.noticeGroup(claims)
 	round := openPodRound(group)
-	if round == "" || s.roundOver(issue, group, round) || s.bootRoundUnread(group, round) {
+	if round == "" || s.roundOver(issue, group, round) {
 		return
 	}
 	clock, err := s.clockWithHoldsNow(ctx, issue, group)

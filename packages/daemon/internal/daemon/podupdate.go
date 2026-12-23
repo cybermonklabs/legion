@@ -202,13 +202,13 @@ const callerPodUpdate = "pod_update"
 // (supervision.awaitPodUpdates), so a walk that read the mark clear ends, and registers every
 // operation it leaves, before the release waits for those operations and records anything.
 //
-// handOn is whether the walk hands standing records on to finishes: the scheduler's periodic walk
-// does, and a walk a finish asked for does not (schedulePodUpdates). That walk decides the issues
-// finishes marked, and each issue whose records the walk would decide before their finish, and
-// holds every other issue whose records need a read until the next periodic walk hands them on.
-// So a record whose act keeps reading uncertain is read at most once a walk interval, and two
-// issues' finishes do not each ask for a walk that starts the other's again.
-func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim, handOn bool) []podOperation {
+// periodic is whether the walk is the scheduler's periodic walk, the only walk that hands standing
+// records on to finishes; a walk a finish asked for hands none on (schedulePodUpdates). That walk
+// decides the issues finishes marked, and each issue whose records the walk would decide before
+// their finish, and holds every other issue whose records need a read until the next periodic walk
+// hands them on. So a record whose act keeps reading uncertain is read again once a walk interval,
+// and two issues' finishes do not each ask for a walk that starts the other's again.
+func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim, periodic bool) []podOperation {
 	issues, byIssue := s.supervisor.podUpdateGroups(claims)
 	turn := s.podUpdateWalkTurn()
 	select {
@@ -245,7 +245,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		return nil
 	}
-	if !handOn {
+	if !periodic {
 		standing.finishing = nil
 	}
 	// The starts that wait for their issue's pod, of a role or a slot the pod was built without,
@@ -5131,6 +5131,13 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // An ask-only pass reads its claims beside a full walk that may have ended the round since that
 // read (roundOver): a round that is over is asked nothing, since its ask would name a round its
 // claims have left.
+//
+// The ask's text promises a keep or a replacement from the round's terms (supervise.UpdateTask).
+// A round found open at the boot whose pod's drift no walk has read yet (bootRoundUnread) has
+// terms that reading can still mark as a drift that breaks the pod, so its ask promises no keep
+// (supervise.UnreadUpdateTask). It is asked all the same, by the ask-only pass and by the walk
+// while its issue is held, so a role is asked within its two minutes whether or not a walk reads
+// the round first.
 func (s *supervision) askRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) {
 	var asking []supervise.Claim
 	for _, c := range unaskedClaims(group, round, clock) {
@@ -5171,7 +5178,11 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	if s.roundOver(issue, group, round) {
 		return
 	}
-	text := supervise.UpdateTask(round, s.roundTerms(group, round), *bound)
+	terms := s.roundTerms(group, round)
+	text := supervise.UpdateTask(round, terms, *bound)
+	if s.bootRoundUnread(group, round) {
+		text = supervise.UnreadUpdateTask(round, terms, *bound)
+	}
 	rows := make([]record.OutboxPayload, len(asking))
 	for i, c := range asking {
 		rows[i] = record.UpdateAsk{Role: c.Role, Claim: intake.NamedClaim(c), Round: round, Pod: pod, Text: text}

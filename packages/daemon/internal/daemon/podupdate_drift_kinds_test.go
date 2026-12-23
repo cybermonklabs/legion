@@ -163,9 +163,8 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 // pod whose drift holds a kind that breaks goes on.
 func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	t.Parallel()
-	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	inRound := func(role podUpdateRole) podUpdateRole {
-		role.round, role.reasons = podUpdateRound, olderReasons
+		role.round, role.reasons = podUpdateRound, bootRoundReasons
 		return role
 	}
 	// held delivers a task to role, a member that answered the round, which the round holds back
@@ -244,67 +243,94 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	})
 }
 
-// The ask-only pass asks nothing of a round found open at the boot until a walk has read its pod's
-// drift (bootRoundUnread). The first pass after a start is an ask-only pass, half a sweep interval
-// before the first walk (schedulePodUpdates), and the round's reasons decide what its ask promises
-// (supervise.UpdateTask): reasons with no mark of a drift that breaks promise that work keeps the
-// pod. The walk's reading can mark them, after which the pod is replaced whatever it holds, or end
-// the round over drift that drains. So the walk asks, with the terms its reading wrote, and a round
-// the reading ends is asked nothing.
+// bootRoundReasons is what a round records over drift with no mark of a kind that breaks the pod,
+// as an older daemon's round over an image change records it.
+const bootRoundReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
+
+// unaskedInBootRound is role ready in the rig's round over bootRoundReasons and not asked yet: on
+// the rig's fresh daemon, a member of a round found open at the boot that no walk has read.
+func unaskedInBootRound(role claim.Role) podUpdateRole {
+	member := readyWorker(role)
+	member.round, member.reasons, member.unasked = podUpdateRound, bootRoundReasons, true
+	return member
+}
+
+// wantNoKeepPromise requires the rig's one ask to state the text of a round whose terms no walk
+// has read (supervise.UnreadUpdateTask), not the round's own, which promises that work keeps the
+// pod (supervise.UpdateTask).
+func (r *podUpdateRig) wantNoKeepPromise(what string) {
+	r.t.Helper()
+	asks := r.asks()
+	if len(asks) != 1 {
+		r.t.Fatalf("%s: the implementer was asked %d times, want once", what, len(asks))
+	}
+	bound := podUpdateStart.Add(podUpdateGrace)
+	if want := supervise.UnreadUpdateTask(podUpdateRound, bootRoundReasons, bound); asks[0].Text != want {
+		keep := asks[0].Text == supervise.UpdateTask(podUpdateRound, bootRoundReasons, bound)
+		r.t.Fatalf("%s: the ask says (the keep text: %t):\n%s\nwant the text that promises no keep:\n%s", what, keep, asks[0].Text, want)
+	}
+}
+
+// The first pass after a start is the ask-only pass, half a sweep interval before the first walk
+// (schedulePodUpdates). It asks a round found open at the boot that no walk has read yet
+// (bootRoundUnread), with text that promises no keep (supervise.UnreadUpdateTask): the walk's
+// reading can still mark the round's reasons as a drift that breaks the pod, after which the pod
+// goes whatever it holds, and an ask with the round's own unmarked reasons promises that work keeps
+// the pod.
 //
-// The negative control is the ask-only pass without its read of the boot mark: it asks the
-// implementer before the walk with the older reasons, which promise a keep, and fails both cases.
-func TestTheAskOnlyPassAsksNothingOfABootRoundBeforeAWalkReadsIt(t *testing.T) {
+// The negative controls: an ask-only pass that asks nothing of such a round fails on the missing
+// ask, and one that asks with the round's own terms fails on the keep text.
+func TestTheAskOnlyPassAsksABootRoundWithNoKeepPromise(t *testing.T) {
 	t.Parallel()
-	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
-	unaskedInRound := func(role claim.Role) podUpdateRole {
-		member := readyWorker(role)
-		member.round, member.reasons, member.unasked = podUpdateRound, olderReasons, true
-		return member
+	rig := newPodUpdateRig(t, unaskedInBootRound(claim.RoleImplementer))
+	rig.driftsBy(driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount))
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	rig.wantNoKeepPromise("the ask-only pass before the first walk")
+}
+
+// A round the project's controller asked for keeps its terms at the boot (keepsItsTermsAtBoot), so
+// no reading of drift changes what it is over, and the ask-only pass before the first walk asks it
+// with its own terms (supervise.UpdateTask), which promise that work keeps the pod.
+//
+// The negative control is bootRoundUnread without its keepsItsTermsAtBoot check: the pass then asks
+// the controller's round with the text that promises no keep.
+func TestTheAskOnlyPassAsksAControllerRoundFoundAtTheBootWithItsOwnTerms(t *testing.T) {
+	t.Parallel()
+	member := unaskedInBootRound(claim.RoleImplementer)
+	member.reasons = requestedPodUpdateReasons
+	rig := newPodUpdateRig(t, member)
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	want := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+	if asks := rig.asks(); len(asks) != 1 || asks[0].Text != want {
+		t.Fatalf("the ask-only pass made the asks %+v, want one with the round's own terms:\n%s", asks, want)
 	}
-	image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
-	for _, tc := range []struct {
-		name  string
-		drift []runtime.DriftReason
-		// asked is the reasons the walk's ask states, "" where the reading ends the round.
-		asked string
-	}{
-		{name: "a reading that marks the round breaking", drift: []runtime.DriftReason{image, account},
-			asked: runtime.BreakingDrift + account.Text + ", " + image.Text},
-		{name: "a reading that ends the round over drift that drains", drift: []runtime.DriftReason{image}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRig(t, unaskedInRound(claim.RoleImplementer))
-			rig.driftsBy(tc.drift...)
-			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
-			if asks := rig.asks(); len(asks) != 0 {
-				t.Fatalf("the ask-only pass before the first walk asked %+v, want nothing: no walk has read the round found open at the boot", asks)
-			}
-			if tc.asked == "" {
-				rig.tick()
-				rig.awaitClaim(claim.RoleImplementer, "the boot round to end over drift that drains", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-				rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
-				if asks := rig.asks(); len(asks) != 0 {
-					t.Fatalf("the round the reading ended was asked %+v, want nothing", asks)
-				}
-				return
-			}
-			for range 3 {
-				if len(rig.asks()) > 0 {
-					break
-				}
-				rig.tick()
-			}
-			asks := rig.asks()
-			if len(asks) == 0 {
-				t.Fatal("no walk asked the implementer after its reading of the boot round")
-			}
-			if want := supervise.UpdateTask(podUpdateRound, tc.asked, podUpdateStart.Add(podUpdateGrace)); asks[0].Text != want {
-				t.Errorf("the first ask says:\n%s\nwant the terms the walk's reading wrote:\n%s", asks[0].Text, want)
-			}
-		})
+}
+
+// A role of a round found open at the boot is asked at the first walk while its issue stays held.
+// Here the record of the round's own replacement stands and every read of its act fails, so each
+// walk holds the issue, hands the record to a finish that leaves it standing, and never reads the
+// round (reconcileIssuePodUpdate). The first walk asks the role from its path for a held issue
+// (askLivePodRound), with text that promises no keep (supervise.UnreadUpdateTask), since a later
+// reading can still mark the round's drift as one that breaks the pod, and the second walk asks it
+// nothing more.
+//
+// The negative controls: a held path that asks nothing of an unread boot round never asks the role,
+// and one that asks with the round's own terms promises a keep.
+func TestARoleOfABootRoundItsOwnRecordHoldsIsAskedWithNoKeepPromise(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, unaskedInBootRound(claim.RoleImplementer))
+	ownRecord(viaIssue)(t, rig)
+	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{podUpdatePod: readFails}}
+	rig.tick()
+	rig.wantNoKeepPromise("the first walk, which held the issue")
+	rig.tick()
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records after two walks, want the round's own one standing, which holds the issue", records)
 	}
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != bootRoundReasons {
+		t.Fatalf("the implementer records round %q for %q, want the boot round unread as it was opened", c.UpdateRound, c.UpdateReasons)
+	}
+	rig.wantNoKeepPromise("a second walk that held the issue")
 }
 
 // A round open at the boot over drift that drains is not ended while the repository the issue's
@@ -315,9 +341,8 @@ func TestTheAskOnlyPassAsksNothingOfABootRoundBeforeAWalkReadsIt(t *testing.T) {
 // read: it ends at the first sweep (TestARoundOpenAtBootOverDrainingDriftEnds).
 func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
-	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	inRound := func(role podUpdateRole) podUpdateRole {
-		role.round, role.reasons, role.repository = podUpdateRound, olderReasons, podUpdateRepo
+		role.round, role.reasons, role.repository = podUpdateRound, bootRoundReasons, podUpdateRepo
 		return role
 	}
 	unread := func(rig *podUpdateRig) (restore func()) {

@@ -484,19 +484,43 @@ type PodUpdateOpen struct {
 // Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
 // and no word that has a second reading.
 func UpdateTask(round, reasons string, endsAt time.Time) string {
-	ends := endsAt.UTC().Format(time.RFC3339)
-	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
+	if runtime.Breaks(reasons) {
+		return updateTask(round, reasons, endsAt, breakingRead, heldToRelaunch)
+	}
+	return updateTask(round, reasons, endsAt, keepingRead, heldToRelaunchOrKeep)
+}
+
+// UnreadUpdateTask is UpdateTask for a round whose terms the daemon has not read yet: a round found
+// open at the boot whose pod's drift no walk has read (internal/daemon's bootRoundUnread). That
+// reading can mark the round's drift as one that breaks the pod, after which the pod goes whatever
+// the workspace holds, or end the round. So the text promises no keep: it tells the role to do the
+// steps as if the pod goes, which is safe whatever the reading finds.
+func UnreadUpdateTask(round, reasons string, endsAt time.Time) string {
+	return updateTask(round, reasons, endsAt, unreadRead, heldToRelaunchOrKeep)
+}
+
+// The pieces of the ask's text that tell what the end of the round does with the pod (UpdateTask,
+// UnreadUpdateTask), and what the daemon holds the role's next task until.
+const (
+	keepingRead = "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
 		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
 		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
 		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
-	}
+	breakingRead = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
+		"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
+		"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
+	unreadRead = "The daemon has not read yet if this change stops each role from working in this pod. If the change does, the daemon replaces the pod when the round ends, whatever the workspace holds. " +
+		"So do the steps below as if the daemon replaces the pod. " +
+		"When the daemon replaces the pod, it deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
+	heldToRelaunch       = "The daemon holds your next task until your process runs again."
+	heldToRelaunchOrKeep = "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
+)
+
+// updateTask is the ask's text over read and held, the pieces that differ by what the round's end
+// does with the pod.
+func updateTask(round, reasons string, endsAt time.Time, read, held string) string {
+	ends := endsAt.UTC().Format(time.RFC3339)
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
