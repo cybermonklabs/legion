@@ -205,6 +205,8 @@ type consumerRun struct {
 	remade       *remadeFailures
 	refused      *RecentKeys[string]
 	applied      *appliedEvents
+	projectWake  *projectWake
+	wakeStreamID string
 }
 
 // streamMessage is what the keep and the recording read of a delivery (kept.go): its stream
@@ -233,8 +235,9 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 // the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
-		Payload: message.Data(), EventSource: source, EventID: eventID}
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: r.wakeStreamID,
+		StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
+		EventSource: source, EventID: eventID}
 }
 
 // mayHaveFailed says whether a delivery's message may have an open failure: JetStream has
@@ -620,13 +623,36 @@ type sweptPass struct {
 // failureSweep is the sweep of the three durable consumers.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
-	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+	names := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+	if p := c.projectWake.Load(); p != nil {
+		names = append(names, p.progress.name)
+	}
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
 // sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
-	return c.failureSweep().run(ctx, c.sweepEvery)
+	ticker := time.NewTicker(c.sweepEvery)
+	defer ticker.Stop()
+	sweep := c.failureSweep()
+	seen := make(map[string]uint64)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if p := c.projectWake.Load(); p != nil && !slices.Contains(sweep.names, p.progress.name) {
+				sweep.names = append(sweep.names, p.progress.name)
+			}
+			sweep.pass(ctx)
+		}
+		if c.spec.WakeTrustFile != "" {
+			read, cancel := context.WithTimeout(ctx, consumerLagBound)
+			c.saveWakeFloors(read, seen)
+			cancel()
+		}
+	}
 }
 
 // run makes a pass each period of every until ctx ends.

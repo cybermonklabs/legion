@@ -106,8 +106,9 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 // and the repositories GitHub intake hears at boot (SetRepositories changes them at runtime);
 // intake owns only the fixed stream and consumer identities.
 type ConsumerSpec struct {
-	Project      string
-	Repositories []ghrepo.Repository
+	Project       string
+	Repositories  []ghrepo.Repository
+	WakeTrustFile string
 	// RankWatch reports whether an issue of another project or one of its blockers matters
 	// to admission's rank read. Nil leaves other projects' issues untouched.
 	RankWatch func(key string, blockers []string) bool
@@ -368,7 +369,8 @@ type Consumers struct {
 	// (decodeListenerWake). A report that finds its own claim live in a release that has not
 	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
 	// that finds its claim released wakes it.
-	wake jetstream.Consumer
+	wake        jetstream.Consumer
+	projectWake atomic.Pointer[projectWake]
 	// names is how the three durables are reached, chosen once by ConsumerSpec.Names: fixedNaming
 	// on the fixed names, durableNames on fresh ones.
 	names consumerNaming
@@ -499,6 +501,9 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
+	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo()); err != nil {
+		spec.Logger.Error("intake: project wake intake refused", "error", err)
+	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
 	return consumers, nil
@@ -692,7 +697,8 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 // (NewGiveUps): the pool, the consumers' spec, the repositories GitHub intake hears now, the
 // decoder's index of the pull requests the issues link, and when the stream was made.
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created,
+		projectWake: c.projectWake.Load, js: c.js}
 }
 
 // openConsumer updates the durable consumer config names, keeping the start position it was created
@@ -728,6 +734,26 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 // next message delivers none of them again, and the sweep gives up those it moved past.
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
+	if spec.WakeTrustFile != "" && (config.Durable == WakeConsumerName(spec.Project) || config.Durable == projectWakeConsumerName(spec.Project)) {
+		current, err := js.Stream(ctx, notificationStream)
+		if err != nil {
+			return nil, err
+		}
+		floor, err := wakeFloor(ctx, pool, current.CachedInfo(), config.Durable)
+		if err != nil {
+			return nil, err
+		}
+		if floor > 0 {
+			config.OptStartSeq = max(floor+1, config.OptStartSeq)
+			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+		}
+	}
+	if config.OptStartSeq > 0 {
+		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
+			return nil, err
+		}
+		return stream.CreateConsumer(ctx, config)
+	}
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
 		return nil, err
@@ -1016,6 +1042,9 @@ func (p *consumerProgress) lastHandled() time.Time {
 // itself never fails, so the state that shows it is still served.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	progress := []*consumerProgress{c.progress.dispatch, c.progress.github, c.progress.wake}
+	if p := c.projectWake.Load(); p != nil {
+		progress = append(progress, p.progress)
+	}
 	lags := make([]ConsumerLag, len(progress))
 	var reads sync.WaitGroup
 	for i, consumer := range progress {
@@ -1156,6 +1185,9 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group.Go(func() error {
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
+	if c.spec.WakeTrustFile != "" {
+		group.Go(func() error { return c.runProjectWake(consumeContext, handlers) })
+	}
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
 	})
@@ -1185,6 +1217,19 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
+		if p := c.projectWake.Load(); p != nil && progress == p.progress {
+			run.projectWake = p
+			id, err := c.projectWakeEvidence(ctx, p, metadata)
+			if err != nil {
+				spec := c.spec
+				spec.Logger.Error("intake: project wake stream could not be verified", "consumer", progress.name, "error", err)
+				if err := message.NakWithDelay(spec.NakDelay); err != nil {
+					spec.Logger.Warn("intake: give back the unverifiable project wake", "consumer", progress.name, "error", err)
+				}
+				return
+			}
+			run.wakeStreamID = id
+		}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
 		}
@@ -1421,6 +1466,11 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
+	if ownProjectWake(message.Subject(), spec.Project) &&
+		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
+		spec.Logger.Warn("intake: refused a project wake outside the committed boundary", "consumer", projectWakeConsumerName(spec.Project))
+		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
+	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)

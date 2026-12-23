@@ -170,11 +170,14 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	var projectKey string
 	var claimedSeq int64
 	switch {
-	case subject == legionWakeSubject:
+	case subject == legionWakeSubject || ownProjectWake(subject, project):
 		if envelope.Source != "envoy" {
 			return decodedMessage{}, fmt.Errorf("the listener wake subject has envelope source %q", envelope.Source)
 		}
 		fact, err = decodeListenerWake(envelope.EventID, project, envelope.Payload)
+		if wake, ok := fact.(ListenerWake); ok && wake.Kind == ListenerWakeReady && subject != legionWakeSubject {
+			fact = nil
+		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
@@ -274,12 +277,7 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
-// notifications.legion.>, which the stream already carries, so it needs no stream change and no
-// new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
-// A role report names its project in its token, so a daemon decodes another project's role
-// report to no fact (decodeListenerWake) and acknowledges it with no transaction.
+// legionWakeSubject stays readable throughout migration and carries listener readiness.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

@@ -1990,9 +1990,12 @@ The send route keys its wake on the request envelope's dedupe key at each of its
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`keyedEventID`).
 
-Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.
-The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
+Sessions cannot register to read either project wake subject or the shared wake subject (`bus.ReachesPrivateStreamSubject`).
+The listener's publish route refuses those subjects, while the stream can retain a report the listener writes internally.
+A daemon without a committed project wake record reads the shared subject alone.
+A daemon with the record also reads its project's subject, `private.<PROJECT>.notifications.legion.<project token>.wake` for a private project.
+It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.
+The daemon records the two copies as one event and holds the same boundary across restarts and give-up replay.
 
 ### Followed-topic wakes
 

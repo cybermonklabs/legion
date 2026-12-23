@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -54,6 +55,8 @@ type Records struct {
 	Held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
+	projectWake  func() *projectWake
+	js           jetstream.JetStream
 	Handoff      HandoffHandler
 }
 
@@ -69,6 +72,8 @@ type GiveUps struct {
 	held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
+	projectWake  func() *projectWake
+	js           jetstream.JetStream
 	handlers     []Handler
 	handoff      HandoffHandler
 	token        string
@@ -94,7 +99,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 		return nil, err
 	}
 	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
-		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+		created: records.created, projectWake: records.projectWake, js: records.js,
+		handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 // ReplayHeldError is the error of a replay of a Dispatch event of an issue admission holds a newer
@@ -205,6 +211,24 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
+	}
+	if ownProjectWake(given.Subject, g.spec.Project) {
+		if g.projectWake == nil {
+			return g.failed(ctx, replayed, errors.New("project wake intake is not active"))
+		}
+		p := g.projectWake()
+		if !p.accepts(given.Subject, given.WakeStreamID, given.StreamSeq) {
+			return g.failed(ctx, replayed, errors.New("recorded project wake has no verified sequence above the committed boundary"))
+		}
+		read, cancel := context.WithTimeout(ctx, g.spec.AckWait)
+		stream, err := g.js.Stream(read, notificationStream)
+		cancel()
+		if err == nil {
+			err = p.trust.validate(g.spec.Project, stream.CachedInfo())
+		}
+		if err != nil {
+			return g.failed(ctx, replayed, fmt.Errorf("verify the project wake stream before replay: %w", err))
+		}
 	}
 	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
 	if err != nil {

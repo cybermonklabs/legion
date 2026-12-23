@@ -381,6 +381,7 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
 		"notifications.envoy.github_rate.>",
+		"private.*.notifications.legion.*.wake",
 	}
 	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
 		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)

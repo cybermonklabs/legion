@@ -285,6 +285,8 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
+const PrivateLegionWakeSubjects = "private.*." + contracts.LegionNoticeTopicPrefix + "*.wake"
+
 // IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
 // notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
 // a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
@@ -295,6 +297,13 @@ const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 func IsLegionWakeSubject(topic string) bool {
 	if topic == LegionWakeTopic {
 		return true
+	}
+	if scoped, ok := strings.CutPrefix(topic, "private."); ok {
+		project, subject, ok := strings.Cut(scoped, ".")
+		if !ok || project == "" {
+			return false
+		}
+		topic = subject
 	}
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
@@ -741,15 +750,10 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// readerOwnStreamLanes are the subjects the stream carries for a reader outside the listener: each
-// program's GitHub API use (contracts.GithubRateTopicPrefix), which ClickHouse's durable reads
-// (clickHouseFilters). No consumer filter the listener builds over the stream's subjects takes one
-// (consumerFilterSubjects, StreamSubjects), so the listener's fan-out reads none.
-var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+// The listener's fan-out must not consume the analytics reader's GitHub API reports or a
+// daemon's private wakes (consumerFilterSubjects, StreamSubjects).
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">", PrivateLegionWakeSubjects}
 
-// streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
-// the listener's own lanes (listenerOwnStreamLanes) and the lanes of a reader outside it
-// (readerOwnStreamLanes).
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
@@ -771,6 +775,7 @@ var privateStreamSubjects = []string{
 	// controller, which only the session holding that project's controller role may register
 	// (ControllerNoticeRole), and no other session may.
 	contracts.LegionNoticeTopicPrefix + ">",
+	PrivateLegionWakeSubjects,
 	// A failed delivery's report, carrying the undelivered message's payload and the session it
 	// was for (cmd/listener publishDeliveryException); a session's own lane included.
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
@@ -914,13 +919,11 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether the stream retains a publish to topic.
 func StreamCaptures(topic string) bool {
+	if strings.HasPrefix(topic, "private.") && IsLegionWakeSubject(topic) {
+		return true
+	}
 	for _, subject := range streamCarriedSubjects {
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {

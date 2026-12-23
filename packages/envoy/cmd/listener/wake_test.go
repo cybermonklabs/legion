@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -400,6 +401,7 @@ var (
 		"notifications.legion.INFRA.wake",
 		"notifications.legion.*.wake",
 		"notifications.legion.>.wake",
+		"private.ACME.notifications.legion.acme.wake",
 	}
 	listedOtherSubjects = []string{
 		"notifications.legion.acme.state",
@@ -407,6 +409,9 @@ var (
 		"notifications.legion.acme.wake.more",
 		"notifications.legion.wake.more",
 		"notifications.team.acme.wake",
+		"private.ACME.notifications.legion.wake",
+		"private..notifications.legion.acme.wake",
+		"private.ACME.notifications.legion.acme.wake.more",
 	}
 )
 
@@ -480,7 +485,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					what := fmt.Sprintf("a publish to %q under source %q", topic, source)
 					refused := publish(topic, source)
 					refusal := requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
-					notNotifications := strings.HasPrefix(topic, " ") && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
+					notNotifications := !strings.HasPrefix(topic, bus.NotificationTopicPrefix) && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
 					if !notNotifications && !strings.Contains(refusal.Error, "cannot publish to "+subject+";") {
 						t.Errorf("%s was refused %q, want the refusal to name %s", what, refusal.Error, subject)
 					}
@@ -747,14 +752,13 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	})
 }
 
-// The stream the listener declares captures each project's wake subject beside the shared one,
-// under notifications.legion.>, so a project copy is retained with no stream change, and none of
-// them travels over core NATS.
+// The stream retains public and private project wakes without adding the private family
+// to the listener's delivery filter.
 func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 	t.Parallel()
-	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject} {
-		if !slices.ContainsFunc(bus.StreamSubjects(), func(captured string) bool { return bus.SubjectContains(captured, subject) }) {
-			t.Errorf("no subject of %v captures %s, so a daemon's durable would never read a wake there", bus.StreamSubjects(), subject)
+	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject, "private.ACME.notifications.legion.acme.wake"} {
+		if !slices.ContainsFunc(bus.StreamCarriedSubjects(), func(captured string) bool { return bus.SubjectContains(captured, subject) }) {
+			t.Errorf("no declared stream subject captures %s", subject)
 		}
 		if !bus.StreamCaptures(subject) {
 			t.Errorf("the stream does not retain %s", subject)
@@ -762,5 +766,36 @@ func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 		if (&bus.Client{}).UsesCoreTransport(subject) {
 			t.Errorf("%s travels over core NATS; a wake must be retained", subject)
 		}
+	}
+}
+
+func TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	const subject = "private.ACME.notifications.legion.acme.wake"
+	response, _ := publishThrough(d, messageJSON(t, map[string]any{
+		"topic": subject, "message": "not a listener wake",
+	}, nil))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("public route status = %d, want refusal", response.Code)
+	}
+	ctx := testwait.Context(t)
+	if held, err := readStored(ctx, client, subject); err != nil || len(held) != 0 {
+		t.Fatalf("after the refusal, the stream holds %d private wakes (error %v), want none", len(held), err)
+	}
+	log := logging.NewWithWriter("test", &lockedBuffer{})
+	const key = "private-wake-proof"
+	item, ok := wakeReportEnvelope(log, wakeReport{Kind: wakeKindAgent, Session: "test-session", At: contracts.NowMillis()}, keyedEventID(key), key)
+	if !ok {
+		t.Fatal("build test wake")
+	}
+	item.Topic = subject
+	ack, err := publishWithinBudget(ctx, clock.Real(), client, subject, item, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := readStored(ctx, client, subject)
+	if err != nil || len(held) != 1 || held[0].Sequence != ack.Sequence {
+		t.Fatalf("internal publish ack = %+v; stream kept %d wakes (error %v), want the acknowledged wake", ack, len(held), err)
 	}
 }

@@ -161,11 +161,14 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	})
 }
 
-// StreamCaptures reads each stream subject as a literal prefix and `.>`; a subject of any other
-// shape needs a matcher that splits tokens.
+// The private wake family is classified by tokens. StreamCaptures handles every other
+// stream subject as a literal prefix and `.>`.
 func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 	t.Parallel()
 	for _, subject := range streamCarriedSubjects {
+		if subject == PrivateLegionWakeSubjects {
+			continue
+		}
 		prefix, ok := strings.CutSuffix(subject, ".>")
 		if !ok || prefix == "" || strings.ContainsAny(prefix, "*>") {
 			t.Errorf("stream subject %q is not a literal prefix followed by .>", subject)

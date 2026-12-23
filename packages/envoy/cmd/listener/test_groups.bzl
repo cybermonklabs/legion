@@ -370,6 +370,7 @@ GROUPS = [
         "TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent",
         "TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo",
         "TestEveryProjectsWakeSubjectIsRetainedByTheStream",
+        "TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish",
         "TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment",
         "TestFullMux_StartingState",
         "TestHealthzAnswersAHookStallPastTheRepairGrace",
