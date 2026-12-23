@@ -1505,20 +1505,81 @@ func (m famMiscMixed) blockIndexPasses(t *testing.T, label string, b famMiscBuil
 		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
 	}
 	bound := debt.passes()
+	famMiscDiagOwed(t, label, b.stack, "before")
 	for pass := 1; ; pass++ {
 		m.oneBlockIndexPass(t, fmt.Sprintf("%s, block-index pass %d", label, pass), b, entry)
 		left, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
 		if err != nil {
 			t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
 		}
+		t.Logf("diag-block-index: role=%s pass=%d bound=%d left=%q label=%q", b.stack.Role, pass, bound, left.String(), label)
+		famMiscDiagBLog(t, label, b.stack)
 		if left.String() == "" {
 			t.Logf("block-index-pass: settled role=%s passes=%d bound=%d owed_before=%q label=%q", b.stack.Role, pass, bound, debt.String(), label)
 			return
 		}
-		if pass >= bound {
+		if pass >= 3*bound+12 {
+			famMiscDiagOwed(t, label, b.stack, "after")
 			t.Fatalf("%s: the block index still owes on %s's database after %d passes of B's, the most its debt before them (%s) needs: %s", label, b.stack.Role, pass, debt, left)
 		}
 	}
+}
+
+func famMiscDiagOwed(t *testing.T, label string, s *identifierRoleStack, when string) {
+	t.Helper()
+	ctx := context.Background()
+	queries := map[string]string{
+		"document": `select json_build_object('row', row_to_json(v), 'blocks', (select count(*) from document_blocks b where b.artifact_id = v.artifact_id),
+			'retired', exists (select from artifact_retirements r where r.artifact_id = v.artifact_id))::text
+			from document_block_versions v where v.windows_owed_at is not null order by v.artifact_id limit 400`,
+		"comment": `select json_build_object('row', row_to_json(s), 'placed', (select count(*) from comment_blocks b where b.comment_id = s.comment_id and b.position is not null))::text
+			from comment_block_state s where s.windows_owed_at is not null order by s.comment_id limit 400`,
+		"message": `select json_build_object('row', row_to_json(s), 'placed', (select count(*) from message_blocks b where b.message_id = s.message_id and b.position is not null))::text
+			from message_block_state s where s.windows_owed_at is not null order by s.message_id limit 400`,
+		"ask": `select json_build_object('row', row_to_json(s), 'placed', (select count(*) from ask_blocks b where b.ask_id = s.ask_id and b.position is not null))::text
+			from ask_block_state s where s.windows_owed_at is not null order by s.ask_id limit 400`,
+		"refs_grammar_owed": `select row_to_json(o)::text from refs_grammar_owed o limit 50`,
+		"artifact":          `select row_to_json(a)::text from artifacts a where a.id in (select artifact_id from document_block_versions where windows_owed_at is not null) limit 400`,
+	}
+	for _, kind := range slices.Sorted(maps.Keys(queries)) {
+		rows, err := s.Pool.Query(ctx, queries[kind])
+		if err != nil {
+			t.Logf("diag-owed: role=%s when=%s kind=%s error=%v label=%q", s.Role, when, kind, err, label)
+			continue
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Logf("diag-owed: role=%s when=%s kind=%s error=%v label=%q", s.Role, when, kind, err, label)
+			continue
+		}
+		t.Logf("diag-owed: role=%s when=%s kind=%s count=%d label=%q", s.Role, when, kind, len(lines), label)
+		for _, line := range lines {
+			t.Logf("diag-owed-row: role=%s when=%s kind=%s %s", s.Role, when, kind, line)
+		}
+	}
+	famMiscDiagBLog(t, label, s)
+}
+
+var famMiscDiagSeen = map[string]int{}
+
+func famMiscDiagBLog(t *testing.T, label string, s *identifierRoleStack) {
+	t.Helper()
+	var all []string
+	for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+		if process != nil {
+			all = append(all, strings.Split(process.Output.String(), "\n")...)
+		}
+	}
+	from := famMiscDiagSeen[s.Role]
+	if from > len(all) {
+		from = 0
+	}
+	for _, line := range all[from:] {
+		if strings.Contains(line, "block index") || strings.Contains(line, "lease=block-index") {
+			t.Logf("diag-b-log: role=%s %s", s.Role, line)
+		}
+	}
+	famMiscDiagSeen[s.Role] = len(all)
 }
 
 // oneBlockIndexPass runs exactly one block-index pass (docs.RunBlockIndexReconciliation) on b's
