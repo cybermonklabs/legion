@@ -28,10 +28,9 @@ private theorem lawfulExactOffer (r : Runner Original) (boot : Boots r) {m : Nat
   have deliverKeeps : (r.state m).keepsMode (NativeDuties.deliver (timed (r.state m)) duty.native attempt) := by
     cases duty <;> exact keeps
   refine ⟨⟨_, _, _, .delivery _ _ _ _ _ key exactDuty current reader intake, deliverKeeps, ?_⟩, ?_⟩
-  · intro observed saved
-    have eq : key = observed := Option.some.inj (by simpa [put] using saved)
-    subst observed
-    exact active
+  · rcases active with unconfigured | native
+    · exact Or.inl unconfigured
+    · exact (r.state m).intakeOfReader duty.native attempt key (Or.inl native)
   · have uniform : r.policy m = Original := by simp [Runner.policy]
     rw [uniform]
     exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
