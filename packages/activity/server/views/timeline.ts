@@ -25,6 +25,7 @@ const pageOffset = z.coerce.number().int().min(0).max(100_000);
 const NO_DATA_LIMIT = 2000;
 const markerNames: Readonly<Record<string, string>> = {
   "issue.created": "Issue filed",
+  "issue.closed": "Issue closed",
   "issue.claimed": "Claimed",
   "issue.updated": "State changed",
   "issue.released": "Claim released",

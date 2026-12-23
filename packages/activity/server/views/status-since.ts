@@ -46,8 +46,10 @@ export async function readPulls(store: Store, keys: string[], toMs: number, sign
     "status-since/pulls",
     pullsSql,
     { keys, toMs },
-    { limit: 2000, signal }
+    { limit: 2001, signal }
   );
+  if (records.length > 2000)
+    throw new RequestError(422, "More than 2,000 pull requests match. Choose a smaller tree.");
   return records.map((row) => ({
     ...row,
     number: Number(row.number),
@@ -82,8 +84,13 @@ export const statusSinceRoute: Route = {
         fromMs: chosen ?? 0,
         operator,
       },
-      { limit: 2000, signal: request.signal }
+      { limit: 2001, signal: request.signal }
     );
+    if (rows.length > 2000)
+      throw new RequestError(
+        422,
+        "More than 2,000 status records match. Choose a later check-in or smaller tree."
+      );
     const records = rows.map((row) => ({ ...row, at: Number(row.at) }));
     const pulls = await readPulls(store, keys, toMs, request.signal);
     const keySet = new Set(keys);

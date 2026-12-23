@@ -25,7 +25,7 @@ WITH
         FROM events.dispatch_events_public
         WHERE project IN {projects:Array(String)} AND issue_key IN {keys:Array(String)}
           AND issued_at >= lower AND issued_at < upper
-          AND (type IN ('issue.created', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created', 'ask.opened', 'ask.answered', 'ask.resolved')
+          AND (type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created', 'ask.opened', 'ask.answered', 'ask.resolved')
             OR (type = 'issue.updated' AND has(JSONExtract(payload, 'changed', 'Array(String)'), 'status')))
         UNION ALL
         SELECT
