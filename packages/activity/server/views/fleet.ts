@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { basename, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { FleetActivity, FleetReading, FleetUsage } from "../../shared/fleet";
 import type { SessionTie } from "../../shared/types";
@@ -10,12 +12,13 @@ import { readCommand, readRoster } from "./fleet-runtime";
 const minute = 60_000;
 const limit = 20_001;
 const batchSize = 1_000;
-const [lineageSql, activitySql, claimsSql, starterSql, spendSql] = await Promise.all([
+const [lineageSql, activitySql, claimsSql, starterSql, spendSql, frontiersSql] = await Promise.all([
   Bun.file(new URL("../sql/fleet/lineage.sql", import.meta.url)).text(),
   Bun.file(new URL("../sql/fleet/activity.sql", import.meta.url)).text(),
   Bun.file(new URL("../sql/fleet/claims.sql", import.meta.url)).text(),
   Bun.file(new URL("../sql/fleet/starter.sql", import.meta.url)).text(),
   Bun.file(new URL("../sql/fleet/spend.sql", import.meta.url)).text(),
+  Bun.file(new URL("../sql/fleet/frontiers.sql", import.meta.url)).text(),
 ] as const);
 
 const bounds = z.object({
@@ -58,6 +61,24 @@ interface LineageRow extends FleetSession {
   folderKey: string;
 }
 
+interface ImportRow {
+  host: string;
+  at: number;
+  loadedAt: number;
+  id: string;
+  path: string;
+  covered: boolean | number;
+}
+
+async function newerLocalFile(row: ImportRow, root: string) {
+  if (!row.path.startsWith(`${root}${sep}`) || !basename(row.path).endsWith(`_${row.id}.jsonl`))
+    return false;
+  const path = await realpath(row.path).catch(() => null);
+  if (!path?.startsWith(`${root}${sep}`)) return false;
+  const file = await stat(path).catch(() => null);
+  return file?.isFile() === true && file.mtimeMs > Number(row.loadedAt);
+}
+
 export const fleetRoute: Route = {
   method: "GET",
   path: "/api/fleet",
@@ -86,6 +107,9 @@ export const fleetRoute: Route = {
     const activity = new Map<string, FleetActivity>();
     const ties = new Map<string, SessionTie[]>();
     const usage = new Map<string, FleetUsage>();
+    const hosts = new Map(roster.map(({ host, kind }) => [host, kind]));
+    const imports = new Map<string, { at: number; covered: Set<string> }>();
+    const newerLocalFiles = new Set<string>();
     const read = <Row>(name: string, statement: string, params: QueryParams) => {
       request.signal.throwIfAborted();
       return store.query<Row>(
@@ -153,19 +177,45 @@ export const fleetRoute: Route = {
           for (const { id } of found) people.add(id);
         } catch {
           request.signal.throwIfAborted();
-          coverage.push("Who typed the first message: not recorded in this read.");
+          coverage.push("Evidence about the first message could not be read.");
         }
       }
       try {
-        for (const { id, at, label } of await read<FleetActivity & { id: string }>(
-          "activity",
-          activitySql,
-          { ids: live }
-        ))
-          activity.set(id, { at: Number(at), label });
+        for (const { id, at, label, sourceHost } of await read<
+          FleetActivity & { id: string; sourceHost: string }
+        >("activity", activitySql, { ids: live }))
+          activity.set(id, { at: Number(at), label, host: sourceHost });
       } catch {
         request.signal.throwIfAborted();
         coverage.push("Transcript activity could not be read. The quiet count is not recorded.");
+      }
+      try {
+        const readouts = await read<ImportRow>("frontiers", frontiersSql, {
+          ids: live,
+          hosts: [...hosts.keys()],
+        });
+        const localRoot = resolve(homedir(), ".omp/agent/sessions");
+        const localHost = hostname();
+        const nativeChecks: Promise<void>[] = [];
+        for (const row of readouts) {
+          let host = imports.get(row.host);
+          if (!host) {
+            host = { at: Number(row.at), covered: new Set() };
+            imports.set(row.host, host);
+          }
+          if (!row.id) continue;
+          if (row.covered) host.covered.add(row.id);
+          if (cutoff === null && row.host === localHost)
+            nativeChecks.push(
+              newerLocalFile(row, localRoot).then((newer) => {
+                if (newer) newerLocalFiles.add(row.id);
+              })
+            );
+        }
+        await Promise.all(nativeChecks);
+      } catch {
+        request.signal.throwIfAborted();
+        coverage.push("Import frontiers could not be read. Activity gaps are not recorded.");
       }
       for (const id of live) {
         const session = sessions.get(id);
@@ -222,8 +272,14 @@ export const fleetRoute: Route = {
       to,
       historical: cutoff !== null,
       coverage,
+      frontiers: [...hosts].map(([host, kind]) => ({
+        host,
+        kind,
+        at: imports.get(host)?.at ?? null,
+      })),
       ...buildFleet({
-        to,
+        imports,
+        newerLocalFiles,
         quietMs: query.data.quiet * minute,
         roster,
         sessions: [...sessions.values()],

@@ -16,7 +16,8 @@ export interface FleetSession {
 }
 
 interface FleetInput {
-  to: number;
+  imports?: ReadonlyMap<string, { at: number; covered: ReadonlySet<string> }>;
+  newerLocalFiles?: ReadonlySet<string>;
   quietMs: number;
   roster: FleetPlacement[];
   sessions: FleetSession[];
@@ -27,7 +28,8 @@ interface FleetInput {
 }
 
 export function buildFleet({
-  to,
+  imports,
+  newerLocalFiles,
   quietMs,
   roster,
   sessions,
@@ -63,10 +65,20 @@ export function buildFleet({
           title: live.get(parentId)?.title || byId.get(parentId)?.title || null,
         }
       : !placement.fan && people.has(id)
-        ? { kind: "human" }
+        ? { kind: "typed" }
         : { kind: "unknown" };
     const lastActivity = activity?.get(id) ?? null;
-    const quiet = lastActivity !== null && to - lastActivity.at > quietMs;
+    const frontier = imports?.get(placement.host);
+    const sameHost = lastActivity && (!lastActivity.host || lastActivity.host === placement.host);
+    const activityCoverage: FleetRow["activityCoverage"] =
+      sameHost && frontier && frontier.at - lastActivity.at <= quietMs
+        ? "current"
+        : newerLocalFiles?.has(id)
+          ? "unimported"
+          : sameHost && frontier?.covered.has(id)
+            ? "quiet"
+            : "unknown";
+    const quiet = activityCoverage === "quiet";
     if (quiet) quietCount++;
     return {
       ...placement,
@@ -74,6 +86,7 @@ export function buildFleet({
       starter,
       lastActivity,
       quiet,
+      activityCoverage,
       ties: ties?.get(id) ?? [],
     };
   });

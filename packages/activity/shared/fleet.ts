@@ -13,11 +13,12 @@ export interface FleetPlacement {
 export interface FleetActivity {
   at: number;
   label: string;
+  host?: string;
 }
 
 export type FleetStarter =
   | { kind: "parent"; id: string; title: string | null }
-  | { kind: "human" }
+  | { kind: "typed" }
   | { kind: "unknown" };
 
 export interface FleetRow extends FleetPlacement {
@@ -25,6 +26,7 @@ export interface FleetRow extends FleetPlacement {
   ties: SessionTie[];
   lastActivity: FleetActivity | null;
   quiet: boolean;
+  activityCoverage: "current" | "quiet" | "unknown" | "unimported";
 }
 
 export interface FleetUsage {
@@ -53,6 +55,7 @@ export interface FleetReading {
   readAt: number;
   historical: boolean;
   coverage: string[];
+  frontiers: { host: string; kind: FleetPlacement["kind"]; at: number | null }[];
   rows: FleetRow[];
   trees: FleetTree[];
   quietCount: number;

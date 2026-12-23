@@ -65,9 +65,9 @@ export function FleetView() {
     ["trees", result?.trees.length, "Launch trees"],
     [
       "quiet",
-      result?.coverage.some((line) => line.startsWith("Transcript activity could not"))
-        ? undefined
-        : result?.quietCount,
+      result?.rows.some((row) => row.activityCoverage === "current" || row.quiet)
+        ? result.quietCount
+        : undefined,
       "No activity recorded",
     ],
   ] as const;
@@ -152,7 +152,7 @@ export function FleetView() {
             <span className="text-[11px] leading-tight text-text-muted sm:text-sm">{label}</span>
             {id === "quiet" && (
               <span className="text-[10px] leading-tight text-text-muted sm:text-xs">
-                over {threshold?.toLowerCase()}
+                over {threshold?.toLowerCase()} before import
               </span>
             )}
           </button>
@@ -183,6 +183,37 @@ export function FleetView() {
           </select>
         </label>
       </div>
+      {result && result.frontiers.length > 0 && (
+        <div className="shrink-0 space-y-1 text-xs text-text-muted">
+          {result.frontiers
+            .filter(({ kind }) => kind === "box")
+            .map(({ host, at }) => (
+              <p key={host}>
+                {host} ·{" "}
+                {at
+                  ? `Box records imported up to ${time.format(at)}`
+                  : "Box import time not recorded"}
+              </p>
+            ))}
+          {result.frontiers.some(({ kind }) => kind === "pod") && (
+            <details>
+              <summary className="cursor-pointer rounded">Pod import times by host</summary>
+              <ul className="max-h-24 space-y-1 overflow-auto p-2">
+                {result.frontiers
+                  .filter(({ kind }) => kind === "pod")
+                  .map(({ host, at }) => (
+                    <li key={host}>
+                      {host} ·{" "}
+                      {at
+                        ? `Records imported up to ${time.format(at)}`
+                        : "Import time not recorded"}
+                    </li>
+                  ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
       {result?.coverage.length ? (
         <p role="status" className="text-xs text-text-muted">
           {result.coverage[0]} {result.coverage.slice(1).join(" ")}
@@ -203,9 +234,9 @@ export function FleetView() {
         <summary className="cursor-pointer rounded py-1">What the records can show</summary>
         <div className="max-h-32 space-y-2 overflow-auto rounded-md border border-border bg-surface p-2">
           <p>
-            Running means the box registry or pod reported the session. The last transcript import
-            can lag; no recorded activity is not proof that a session stopped working. The activity
-            count uses only sessions with a known last activity.
+            The activity count compares the last activity with the newest records imported for that
+            host. It excludes sessions when the import does not cover them or the box has a newer
+            local transcript. A gap in these records does not mean the agent stopped working.
           </p>
           <p>
             Who authorized a launch, whether work overlaps, what work remains, and whether it is
