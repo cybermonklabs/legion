@@ -1,6 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import type { ReadCut, Sources } from "../sources/types";
-import { type Migration, migrate, tables } from "./schema";
+import { type Migration, migrate, tableColumns, tables } from "./schema";
 
 export { type Migration, migrate } from "./schema";
 
@@ -104,6 +104,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ORDER BY c.host, c.session_id`
   );
   const issue = db.query("INSERT INTO stage_issues VALUES (?, ?, ?, ?)");
+  const missingIssueKeys = db.query<{ issue_key: string }, []>(`
+    SELECT issue_key FROM stage_memberships
+    UNION SELECT issue_key FROM stage_markers
+    EXCEPT SELECT issue_key FROM stage_issues`);
   const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
   const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
@@ -162,22 +166,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       } else {
         db.query(`DELETE FROM ${table}`).run();
       }
-      db.query(`INSERT INTO ${table} SELECT * FROM stage_${table}`).run();
+      const columns = tableColumns[table];
+      db.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM stage_${table}`).run();
     }
     db.run("DELETE FROM classifier_coverage");
     db.run(`INSERT INTO classifier_coverage
       SELECT host, group_concat(classifier, ', ' ORDER BY classifier)
       FROM (SELECT DISTINCT host, classifier FROM intervals) GROUP BY host`);
-    db.run("DELETE FROM issue_ranks");
-    db.run(`INSERT INTO issue_ranks
-      WITH events AS (
-        SELECT host, session_id, sum(count) AS total FROM activity GROUP BY host, session_id
-      ), scored AS (
-        SELECT issue_key, -sum(coalesce(total, 0)) AS activity_rank, -count(*) AS session_rank
-        FROM memberships LEFT JOIN events USING (host, session_id) GROUP BY issue_key
-      )
-      SELECT issue_key, coalesce(activity_rank, 0), coalesce(session_rank, 0)
-      FROM issues LEFT JOIN scored USING (issue_key)`);
     const id = crypto.randomUUID();
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
@@ -217,10 +212,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_spans").run();
         let sessionCut = cut;
         operation = "reading issues";
+        let unknownSnapshots = 0;
         for await (const row of sources.issues(cut, signal)) {
           signal.throwIfAborted();
           issue.run(row.key, row.project, row.title, row.status);
-          for (const key of row.ancestors) ancestor.run(key, row.key);
+          if (row.ancestors === null) unknownSnapshots++;
+          else for (const key of row.ancestors) ancestor.run(key, row.key);
         }
         operation = "reading memberships";
         for await (const row of sources.memberships(cut, signal)) {
@@ -291,11 +288,27 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             row.sessionId ?? null
           );
         }
+        for (const { issue_key: key } of missingIssueKeys.all()) {
+          const separator = key.lastIndexOf("-");
+          if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
+          issue.run(key, key.slice(0, separator), null, null);
+          unknownSnapshots++;
+        }
         operation = "reading coverage";
         for (const row of await sources.coverage(cut, signal)) {
           const completeThrough =
             row.completeThrough ?? (row.state === "complete" ? row.through : null);
           coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
+        }
+        if (unknownSnapshots > 0) {
+          coverage.run(
+            "issue snapshots",
+            null,
+            null,
+            "partial",
+            `${unknownSnapshots} issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.`,
+            null
+          );
         }
         if (sessionCut.sessions?.length !== 0) {
           operation = "reading activity";

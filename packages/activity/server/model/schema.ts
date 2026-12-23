@@ -5,7 +5,7 @@ export interface Migration {
   sql: string;
 }
 
-const sourceTables = {
+const tablesAtCore001 = {
   issues: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT`,
   issue_ancestors: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (ancestor, issue_key)`,
   memberships: `issue_key TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -23,10 +23,22 @@ const sourceTables = {
 } as const;
 
 export const tables = {
-  ...sourceTables,
+  ...tablesAtCore001,
   outside_intervals: `host TEXT NOT NULL, session_id TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
     PRIMARY KEY (host, session_id, start_at)`,
 } as const;
+
+export const tableColumns: Record<keyof typeof tables, string> = {
+  issues: "issue_key, project, title, status",
+  issue_ancestors: "ancestor, issue_key",
+  memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
+  activity: "host, session_id, at, count",
+  intervals: "host, session_id, start_at, end_at, state, classifier",
+  interval_revisions: "host, session_id, revision",
+  markers: "issue_key, id, at, kind, label, href, host, session_id",
+  coverage: "source, host, through, state, detail, complete_through",
+  outside_intervals: "host, session_id, start_at, end_at",
+};
 
 const core: Migration = {
   id: "core.001",
@@ -36,7 +48,7 @@ const core: Migration = {
       id TEXT, start_at INTEGER, end_at INTEGER, observed_at INTEGER, published_at INTEGER, refresh_error TEXT
     ) STRICT;
     INSERT INTO generation (singleton) VALUES (1);
-    ${Object.entries(sourceTables)
+    ${Object.entries(tablesAtCore001)
       .map(([name, columns]) => `CREATE TABLE ${name} (${columns}) STRICT;`)
       .join("\n")}
     CREATE INDEX issues_project ON issues (project, issue_key);
@@ -51,7 +63,10 @@ const core: Migration = {
 const transcriptCoverage: Migration = {
   id: "core.002",
   sql: `
-    CREATE TABLE outside_intervals (${tables.outside_intervals}) STRICT;
+    CREATE TABLE outside_intervals (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
+      PRIMARY KEY (host, session_id, start_at)
+    ) STRICT;
     CREATE INDEX outside_intervals_end ON outside_intervals (end_at);
     CREATE TABLE classifier_coverage (host TEXT PRIMARY KEY, versions TEXT NOT NULL) STRICT;
     CREATE INDEX markers_session ON markers (host, session_id);
@@ -59,17 +74,8 @@ const transcriptCoverage: Migration = {
   `,
 };
 
-const issueOrder: Migration = {
-  id: "core.003",
-  sql: `
-    CREATE TABLE issue_ranks (issue_key TEXT PRIMARY KEY, activity_rank INTEGER NOT NULL, session_rank INTEGER NOT NULL) STRICT;
-    CREATE INDEX issue_rank_order ON issue_ranks (activity_rank, session_rank, issue_key);
-    INSERT INTO issue_ranks SELECT issue_key, 0, 0 FROM issues;
-  `,
-};
-
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
-  const registered = [core, transcriptCoverage, issueOrder, ...migrations];
+  const registered = [core, transcriptCoverage, ...migrations];
   const ids = new Set<string>();
   for (const { id } of registered) {
     if (ids.has(id)) throw new Error(`Duplicate migration: ${id}`);

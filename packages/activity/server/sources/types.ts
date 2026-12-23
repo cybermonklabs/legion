@@ -13,7 +13,7 @@ export interface IssueRecord {
   project: string;
   title: string | null;
   status: string | null;
-  ancestors: string[];
+  ancestors: string[] | null;
 }
 
 export type Evidence = "title" | "folder" | "parent" | "claim";
@@ -63,6 +63,7 @@ export interface CoverageRecord {
   source: string;
   host: string | null;
   through: number | null;
+  // A certified boundary can precede the end of the refresh window.
   completeThrough?: number;
   state: "complete" | "partial" | "unknown";
   detail: string | null;

@@ -1,0 +1,78 @@
+import { Button } from "@legion/design/ui";
+import type { Coverage, Receipt } from "../../shared/contract";
+
+const receiptTime = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const coverageLabels: Record<Coverage["state"], string> = {
+  complete: "Complete",
+  partial: "Partial",
+  unknown: "Unknown",
+};
+
+export function LoadError({
+  error,
+  reload,
+  action = "Retry",
+}: {
+  error: Error;
+  reload: () => void;
+  action?: string;
+}) {
+  return (
+    <div className="load-error" role="alert">
+      <span>{error.message}</span>
+      <Button variant="secondary-compact" onClick={reload}>
+        {action}
+      </Button>
+    </div>
+  );
+}
+
+export function CoverageNotice({ receipt }: { receipt: Receipt }) {
+  const unknown = receipt.coverage.every((item) => item.state === "unknown");
+  const partial = receipt.coverage.some((item) => item.state !== "complete");
+  return (
+    <details className="coverage">
+      <summary>
+        <span className="coverage-toggle" data-incomplete={partial || undefined}>
+          {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Coverage"}
+        </span>
+        <span>
+          {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
+          <time dateTime={receipt.publishedAt}>
+            {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
+          </time>
+        </span>
+      </summary>
+      <div className="coverage-detail">
+        {receipt.refreshError && (
+          <p className="form-error">Refresh failed: {receipt.refreshError}</p>
+        )}
+        <ul>
+          {receipt.coverage.map((item) => (
+            <li key={JSON.stringify([item.source, item.host])}>
+              <strong>{item.source}</strong> · {item.host ?? "All hosts"} ·{" "}
+              {coverageLabels[item.state]}
+              {item.through && (
+                <>
+                  {" "}
+                  through{" "}
+                  <time dateTime={item.through}>
+                    {receiptTime.format(Date.parse(item.through))} UTC
+                  </time>
+                </>
+              )}
+              {!item.through && " · latest time unknown"}
+              {item.detail && <p>{item.detail}</p>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
+  );
+}

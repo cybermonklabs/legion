@@ -8,6 +8,11 @@
   --activity-medium: var(--color-accent);
   --activity-high: light-dark(var(--color-primary), var(--color-sky-200));
   --activity-link: light-dark(var(--color-primary), var(--color-sky-300));
+  --activity-coverage-hatch: repeating-linear-gradient(
+    -45deg,
+    transparent 0 3px,
+    color-mix(in oklab, var(--color-text-muted) 35%, transparent) 3px 5px
+  );
 }
 
 body {
@@ -272,6 +277,11 @@ h1 {
   color: var(--color-text-muted);
   font-weight: 400;
 }
+.work-coverage-note {
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
 .timeline-card {
   min-width: 0;
   border: 1px solid var(--color-border);
@@ -320,6 +330,9 @@ h1 {
 .map-heading p {
   color: var(--color-text-muted);
   font-size: 12px;
+}
+.minimap-frame {
+  position: relative;
 }
 .minimap-plot {
   width: 100%;
@@ -478,6 +491,11 @@ h1 {
   font-size: 10px;
   color: var(--color-text-muted);
 }
+.row-effort .row-work-coverage {
+  white-space: normal;
+  text-align: right;
+  line-height: 1.1;
+}
 .lane {
   position: relative;
   display: grid;
@@ -491,6 +509,14 @@ h1 {
 .lane-heat {
   height: 13px;
   border-radius: 3px;
+}
+.activity-coverage-tail {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  background: var(--activity-coverage-hatch);
+  border-inline-start: 1px solid var(--color-border-strong);
+  pointer-events: none;
 }
 .marker-tick {
   position: absolute;
@@ -560,6 +586,11 @@ h1 {
 }
 .density-legend i:nth-of-type(3) {
   background: var(--activity-high);
+}
+.plot-legend .activity-coverage-key {
+  width: 11px;
+  background: var(--activity-coverage-hatch);
+  border: 1px solid var(--color-border-strong);
 }
 
 .inspector {
@@ -636,6 +667,10 @@ h1 {
 .ins-facts dd {
   font-size: 13px;
   font-weight: 650;
+}
+.ins-facts dd.work-coverage-note {
+  font-size: 11px;
+  font-weight: 400;
 }
 .ins-note,
 .time-split p {
@@ -773,7 +808,7 @@ h1 {
     --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 60px;
   }
   .row-description,
-  .row-effort small,
+  .row-effort small:not(.row-work-coverage),
   .row-label[data-level="session"] .session-suffix {
     display: none;
   }

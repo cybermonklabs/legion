@@ -33,7 +33,7 @@ export async function readActivity<T extends { receipt: Selection & { generation
   const result = schema.safeParse(body);
   if (!result.success) throw new Error("The server returned an invalid activity response.");
   if (query.generation && query.generation !== result.data.receipt.generation) {
-    throw new ActivityReadError("The data changed. Reload the Timeline.", "stale_generation");
+    throw new ActivityReadError("The data changed. Reload this view.", "stale_generation");
   }
   return result.data;
 }

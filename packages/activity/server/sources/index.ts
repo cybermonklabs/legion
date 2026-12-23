@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { issueKeySchema, projectKeySchema } from "../../shared/contract";
 import { queries } from "./queries";
 import { createReader } from "./store";
 import type { CoverageRecord, ReadCut, SessionKey, Sources, TranscriptRecord } from "./types";
@@ -11,13 +12,22 @@ const integer = z
   .pipe(z.number().int());
 const nullableInteger = integer.nullable();
 const session = z.object({ host: key, sessionId: key });
-const issue = z.object({
-  key,
-  project: key,
-  title: nullableText,
-  status: nullableText,
-  ancestors: z.array(key),
-});
+const issue = z
+  .object({
+    key: issueKeySchema,
+    project: projectKeySchema.nullable(),
+    title: nullableText,
+    status: nullableText,
+    ancestors: z.array(key),
+    hasSnapshot: z.boolean(),
+  })
+  .transform(({ key, project, title, status, ancestors, hasSnapshot }) => ({
+    key,
+    project: project ?? key.slice(0, key.lastIndexOf("-")),
+    title,
+    status,
+    ancestors: hasSnapshot ? ancestors : null,
+  }));
 const membership = session.extend({
   issueKey: key,
   title: nullableText,
@@ -61,6 +71,7 @@ const lag = z.object({
   refused: integer,
   aboveCut: integer,
   invalidations: integer,
+  unverifiedIssueLinks: integer,
 });
 
 function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) => z.output<S> {
@@ -183,15 +194,19 @@ export function createSources(env: NodeJS.ProcessEnv = process.env): Sources {
     async coverage(cut, signal) {
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
+      let unverifiedIssueLinks = 0;
       for await (const row of read(queries.coverage, params, decoder("coverage", lag), signal)) {
+        unverifiedIssueLinks += row.unverifiedIssueLinks;
+        const transcriptThrough = row.heldSince === null ? (row.loaded ?? undefined) : undefined;
         result.push({
           source: "transcripts",
           host: row.host,
           through: row.loaded,
+          ...(transcriptThrough === undefined ? {} : { completeThrough: transcriptThrough }),
           state:
             row.loaded === null
               ? "unknown"
-              : row.loaded >= cut.to && row.heldSince === null
+              : transcriptThrough !== undefined && transcriptThrough >= cut.to
                 ? "complete"
                 : "partial",
           detail:
@@ -245,6 +260,13 @@ export function createSources(env: NodeJS.ProcessEnv = process.env): Sources {
       for (const source of ["dispatch", "memberships", "stage_visits", "pull_requests"]) {
         result.push({ source, host: null, through: null, state: "unknown", detail });
       }
+      result.push({
+        source: "issue links",
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. The store does not link sessions from claims or inherit links from claimed parents (Dispatch INFRA-979, row 32).`,
+      });
       return result;
     },
     async transcript(host, sessionId, from, to, after, limit, signal, observedAt = Date.now()) {

@@ -10,9 +10,18 @@ import {
   transcriptSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
+import { useActivityPages } from "../../pages";
+import { LoadError } from "../../receipt";
 import { markerTone } from "./plot";
-import { countLabel, hours, LoadError, measured, stamp, words } from "./present";
-import { useActivityPages } from "./queries";
+import {
+  activeEffortLabel,
+  countLabel,
+  hours,
+  measured,
+  stamp,
+  words,
+  workCoverageLabel,
+} from "./present";
 
 export type Target =
   | { kind: "issue"; issue: IssueRow }
@@ -25,26 +34,30 @@ export function sessionName(session: SessionRow) {
 
 function TimeSplit({
   target,
-  receipt,
-  work,
+  timeByState,
+  coverage,
 }: {
   target: Target;
-  receipt: Receipt;
-  work: IssueRow["work"];
+  timeByState: IssueRow["timeByState"];
+  coverage: string | null;
 }) {
-  const total = measured(work);
-  if (!work || total === null)
+  const total = measured(timeByState);
+  if (timeByState === null || total === null || (total === 0 && coverage))
     return (
-      <EmptyState
-        label="Time unavailable"
-        message="No measured time is available for this selection."
-      />
+      <div className="time-split">
+        <EmptyState
+          label="Time unavailable"
+          message="No measured time is available for this selection."
+        />
+        {coverage && <p className="work-coverage-note">{coverage}</p>}
+      </div>
     );
-  const entries = Object.entries(work).sort((a, b) => b[1] - a[1]);
-  const intervals = receipt.coverage.filter((item) => item.source.includes("interval"));
+  const entries = Object.entries(timeByState).sort((a, b) => b[1] - a[1]);
   return (
     <div className="time-split">
       <h3>Measured time by state</h3>
+      <p>Total measured time across all states: {hours(total)}</p>
+      {coverage && <p className="work-coverage-note">{coverage}</p>}
       {entries.map(([state, duration]) => (
         <div className="time-part" key={state}>
           <div>
@@ -59,9 +72,6 @@ function TimeSplit({
           ? "Unclassified time appears only when both transcript bounds are known."
           : "These totals describe linked sessions. They do not allocate time to this issue."}
       </p>
-      {intervals.some((source) => source.state !== "complete") && (
-        <p>Work time has incomplete source coverage. See Coverage for affected hosts.</p>
-      )}
     </div>
   );
 }
@@ -236,13 +246,10 @@ export function Inspector({
       : target.kind === "role"
         ? words(target.role.role)
         : sessionName(target.session);
-  const work =
-    target.kind === "issue"
-      ? target.issue.work
-      : target.kind === "role"
-        ? target.role.work
-        : target.session.work;
-  const total = measured(work);
+  const data =
+    target.kind === "issue" ? target.issue : target.kind === "role" ? target.role : target.session;
+  const sessions = "sessions" in data ? data.sessions : undefined;
+  const coverage = workCoverageLabel(data.partialWorkSessions, sessions);
   return (
     <aside className="inspector" aria-labelledby="inspector-title">
       <header className="ins-heading">
@@ -277,8 +284,9 @@ export function Inspector({
         <TabPanel value="summary" className="ins-body">
           <dl className="ins-facts">
             <div>
-              <dt>Measured time</dt>
-              <dd>{total === null ? "Unknown" : hours(total)}</dd>
+              <dt>Active effort (model and tools)</dt>
+              <dd>{activeEffortLabel(data.timeByState, data.partialWorkSessions)}</dd>
+              {coverage && <dd className="work-coverage-note">{coverage}</dd>}
             </div>
             {target.kind !== "session" && (
               <div>
@@ -325,7 +333,7 @@ export function Inspector({
           </p>
         </TabPanel>
         <TabPanel value="time" className="ins-body">
-          <TimeSplit target={target} receipt={receipt} work={work} />
+          <TimeSplit target={target} timeByState={data.timeByState} coverage={coverage} />
         </TabPanel>
         <TabPanel value="events" className="ins-body">
           <Events target={target} selection={selection} receipt={receipt} reload={reload} />

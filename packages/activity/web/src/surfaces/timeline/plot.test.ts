@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { markerTone } from "./plot";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import Minimap from "./minimap";
+import { Lane, markerTone } from "./plot";
 import { words } from "./present";
 
 test("native pull request markers use the delivery tone and a readable label", () => {
@@ -7,4 +10,58 @@ test("native pull request markers use the delivery tone and a readable label", (
   expect(markerTone("pull.merged")).toBe("delivery");
   expect(markerTone("issue.claimed")).toBe("other");
   expect(words("pull.opened")).toBe("Pull request opened");
+});
+
+const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:10:00.000Z" };
+const frontier = "2026-01-01T00:07:30.000Z";
+const lane = {
+  buckets: [0, 2],
+  ceiling: 2,
+  inspect: () => {},
+  label: "TEST-1",
+  bucketMs: 300_000,
+  duration: 600_000,
+};
+
+test("a lane shades an incomplete tail without erasing recorded activity there", () => {
+  const html = renderToStaticMarkup(
+    createElement(Lane, { ...lane, activityFrom: window.from, activityThrough: frontier })
+  );
+  expect(html).toContain("inset-inline-start:75%");
+  expect(html).toContain("Peak 2 sessions with recorded activity");
+  expect(html).toContain("Activity coverage incomplete");
+});
+
+test("an unknown frontier shades the whole lane without reporting a zero peak", () => {
+  const html = renderToStaticMarkup(
+    createElement(Lane, {
+      ...lane,
+      buckets: [0, 0],
+      activityFrom: window.from,
+      activityThrough: null,
+    })
+  );
+  expect(html).toContain("inset-inline-start:0%");
+  expect(html).not.toContain("Peak 0");
+});
+
+test("a window covered through its end has no shading", () => {
+  const html = renderToStaticMarkup(
+    createElement(Lane, { ...lane, activityFrom: window.from, activityThrough: window.to })
+  );
+  expect(html).not.toContain("activity-coverage-tail");
+});
+
+test("the minimap shades at the frontier even when the last category is a short bucket", () => {
+  const html = renderToStaticMarkup(
+    createElement(Minimap, {
+      window,
+      bucketMs: 360_000,
+      density: [0, 2],
+      zoom: () => {},
+      activityThrough: "2026-01-01T00:08:00.000Z",
+    })
+  );
+  expect(html).toContain("inset-inline-start:75%");
+  expect(html).toContain("Activity coverage incomplete");
 });

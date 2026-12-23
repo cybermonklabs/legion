@@ -15,11 +15,20 @@ import {
   timelineSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
+import { useActivityPages } from "../../pages";
+import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { Inspector, sessionName, type Target } from "./inspector";
 import { Lane, Ruler } from "./plot";
-import { CoverageNotice, countLabel, hours, LoadError, measured, stamp, words } from "./present";
-import { useActivityPages } from "./queries";
+import {
+  activeEffort,
+  activeEffortLabel,
+  countLabel,
+  hours,
+  stamp,
+  words,
+  workCoverageLabel,
+} from "./present";
 
 const Minimap = lazy(() => import("./minimap"));
 const timelinePath = "/api/timeline";
@@ -113,7 +122,8 @@ function TimelineRows({
 
   const ceiling = Math.max(1, ...first.density);
   const bucketMs = first.bucketMs;
-  const duration = Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from);
+  const activityFrom = first.receipt.window.from;
+  const duration = Date.parse(first.receipt.window.to) - Date.parse(activityFrom);
   const columns = useMemo<ColumnDef<RowData>[]>(
     () => [
       {
@@ -206,13 +216,15 @@ function TimelineRows({
               label={target.issue.key}
               bucketMs={bucketMs}
               duration={duration}
+              activityFrom={activityFrom}
+              activityThrough={data.activityThrough}
             />
           );
         },
       },
       {
         id: "effort",
-        header: "Measured",
+        header: "Active effort",
         cell: ({
           row: {
             original: { target },
@@ -224,18 +236,32 @@ function TimelineRows({
               : target.kind === "role"
                 ? target.role
                 : target.session;
-          const time = measured(data.work);
-          const count = "sessions" in data ? countLabel(data.sessions, "session") : null;
+          const time = activeEffort(data.timeByState, data.partialWorkSessions);
+          const sessions = "sessions" in data ? data.sessions : undefined;
+          const partial = data.partialWorkSessions;
+          const incomplete = workCoverageLabel(partial, sessions);
           return (
-            <div className="row-effort" title={time === null ? "Measured time unknown" : undefined}>
+            <div className="row-effort">
               <span>{time === null ? "Unknown" : hours(time)}</span>
-              {count && <small>{count}</small>}
+              {incomplete ? (
+                <small className="row-work-coverage" title={incomplete}>
+                  <span className="sr-only">{incomplete}</span>
+                  <span aria-hidden="true">
+                    {sessions === undefined
+                      ? countLabel(partial, "session")
+                      : `${partial} of ${sessions}`}{" "}
+                    incomplete
+                  </span>
+                </small>
+              ) : sessions !== undefined ? (
+                <small>{countLabel(sessions, "session")}</small>
+              ) : null}
             </div>
           );
         },
       },
     ],
-    [issueKey, role, ceiling, bucketMs, duration, open]
+    [issueKey, role, activityFrom, ceiling, bucketMs, duration, open]
   );
   const table = useReactTable({
     data: rows,
@@ -389,11 +415,12 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
       : undefined;
   const reload = () => void query.refetch();
   const stale = isStaleGeneration(query.error);
-  const duration = first && measured(first.totals.work);
   const densityAvailable =
     first !== undefined &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
+  const coverage =
+    first && workCoverageLabel(first.totals.partialWorkSessions, first.totals.sessions);
 
   return (
     <main className="timeline">
@@ -427,7 +454,9 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
             <span>{countLabel(first.totals.issues, "issue")}</span>
             <span>{countLabel(first.totals.sessions, "linked session")}</span>
             <span>
-              {duration == null ? "Measured time unknown" : `${hours(duration)} measured`}
+              Active effort:{" "}
+              {activeEffortLabel(first.totals.timeByState, first.totals.partialWorkSessions)}
+              {coverage && <small className="work-coverage-note"> ({coverage})</small>}
             </span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
@@ -473,6 +502,7 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
                         window={first.receipt.window}
                         bucketMs={first.bucketMs}
                         density={first.density}
+                        activityThrough={first.totals.activityThrough}
                         zoom={(window) => {
                           setZoomState({
                             scope: zoomScope,
@@ -505,7 +535,12 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
                 <div className="plot-legend">
                   {densityAvailable && (
                     <span className="density-legend">
-                      Fewer <i /> <i /> <i /> More sessions with activity
+                      Fewer <i /> <i /> <i /> More sessions with recorded activity
+                    </span>
+                  )}
+                  {densityAvailable && (
+                    <span>
+                      <i className="activity-coverage-key" /> Incomplete activity coverage
                     </span>
                   )}
                   <span>

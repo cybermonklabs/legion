@@ -17,17 +17,20 @@ _APP = glob(
 
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = _TESTS,
     data = _APP,
 )
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
     data = _APP,
 )
 
 bun_script_test(
     name = "build",
+    size = "small",
     data = _APP,
 )
 

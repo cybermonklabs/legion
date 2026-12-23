@@ -1,0 +1,120 @@
+import { expect, spyOn, test } from "bun:test";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import { z } from "zod";
+import { pageSchema, type Receipt, receiptSchema, type Selection } from "../../shared/contract";
+import { isStaleGeneration } from "./api";
+import { activityPageOptions } from "./pages";
+
+const path = "/api/example/records";
+const selection: Selection = {
+  scope: { kind: "project", project: "TEST" },
+  window: { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" },
+};
+const schema = z.strictObject({ receipt: receiptSchema, records: pageSchema(z.string()) });
+const receipt: Receipt = {
+  ...selection,
+  label: "TEST",
+  generation: "example-generation",
+  publishedAt: "2025-01-02T00:00:00Z",
+  coverage: [{ source: "example", host: null, through: null, state: "unknown", detail: null }],
+  refreshError: null,
+};
+const first = { receipt, records: { rows: ["alpha"], next: "after-alpha" } };
+const second = { receipt, records: { rows: ["beta"], next: null } };
+
+function replaceFetch(read: (...args: Parameters<typeof fetch>) => Promise<Response>) {
+  const stub = Object.assign(read, { preconnect: globalThis.fetch.preconnect });
+  return spyOn(globalThis, "fetch").mockImplementation(stub);
+}
+
+function fixture() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const observer = new InfiniteQueryObserver(
+    client,
+    activityPageOptions(path, schema, selection, { kind: "sample" }, (value) => value.records)
+  );
+  return { client, observer };
+}
+
+test("a non-Timeline page uses the same selection, cursor and generation", async () => {
+  const requests: string[] = [];
+  const fetch = replaceFetch(async (input) => {
+    requests.push(String(input));
+    return Response.json(requests.length === 1 ? first : second);
+  });
+  const { client, observer } = fixture();
+  try {
+    await observer.refetch();
+    const result = await observer.fetchNextPage();
+    expect(result.data?.pages.flatMap(({ records }) => records.rows)).toEqual(["alpha", "beta"]);
+    expect(result.hasNextPage).toBe(false);
+    expect(requests).toEqual([
+      "/api/example/records?from=2025-01-01T00%3A00%3A00Z&to=2025-01-02T00%3A00%3A00Z&project=TEST&kind=sample",
+      "/api/example/records?from=2025-01-01T00%3A00%3A00Z&to=2025-01-02T00%3A00%3A00Z&project=TEST&kind=sample&cursor=after-alpha&generation=example-generation",
+    ]);
+  } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test.each([
+  {
+    name: "malformed rows",
+    body: { ...second, records: { rows: [42], next: null } },
+    error: "The server returned an invalid activity response.",
+    stale: false,
+  },
+  {
+    name: "another generation",
+    body: { ...second, receipt: { ...receipt, generation: "new-generation" } },
+    error: "The data changed. Reload this view.",
+    stale: true,
+  },
+])("a non-Timeline continuation rejects $name", async ({ body, error, stale }) => {
+  const fetch = replaceFetch(async (input) =>
+    Response.json(
+      new URL(String(input), "https://example.test").searchParams.has("cursor") ? body : first
+    )
+  );
+  const { client, observer } = fixture();
+  try {
+    await observer.refetch();
+    const result = await observer.fetchNextPage();
+    expect(result.error?.message).toBe(error);
+    expect(isStaleGeneration(result.error)).toBe(stale);
+    expect(result.data?.pages).toEqual([first]);
+  } finally {
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test("leaving a non-Timeline view aborts its in-flight continuation", async () => {
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const fetch = replaceFetch(async (input, init) => {
+    if (!new URL(String(input), "https://example.test").searchParams.has("cursor")) {
+      return Response.json(first);
+    }
+    const signal = init?.signal;
+    const aborted = Promise.withResolvers<Response>();
+    signal?.addEventListener("abort", () => aborted.reject(signal.reason), { once: true });
+    started.resolve(signal);
+    return aborted.promise;
+  });
+  const { client, observer } = fixture();
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await observer.refetch();
+    const continuation = observer.fetchNextPage();
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
+    unsubscribe();
+    expect(signal?.aborted).toBe(true);
+    expect((await continuation).data?.pages).toEqual([first]);
+  } finally {
+    unsubscribe();
+    client.clear();
+    fetch.mockRestore();
+  }
+});

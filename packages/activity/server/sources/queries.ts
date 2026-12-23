@@ -4,9 +4,12 @@ const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const previous = "fromUnixTimestamp64Milli({previous:Int64}, 'UTC')";
 const issueFilter = "(empty({issueKeys:Array(String)}) OR issue_key IN {issueKeys:Array(String)})";
 const pairs = "(SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
-const memberBounds = `started_at < ${upper} AND (started_at >= ${lower} OR ended_at > ${lower})`;
-const memberRows = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
+const memberBounds = `started_at < ${upper} AND (ended_at IS NULL OR ended_at > ${lower})`;
+const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
+const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
+const memberRows = `${liveMembers} AND ${canonicalIssue}`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
+const snapshotType = "type IN ('issue.created', 'issue.updated', 'issue.closed')";
 
 function transcriptSpans(selected: string) {
   return `SELECT toString(host) AS host, session_id AS sessionId,
@@ -37,18 +40,26 @@ function compactions(selected: string) {
 }
 
 export const queries = {
-  issues: `SELECT issue_key AS key, toString(snapshot.1) AS project,
-    nullIf(JSONExtractString(snapshot.2, 'title'), '') AS title,
-    nullIf(JSONExtractString(snapshot.2, 'status'), '') AS status,
-    arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(
-      JSONExtract(snapshot.2, 'ancestors', 'Array(String)'), JSONExtractString(snapshot.2, 'parent')))) AS ancestors
-  FROM (
-    SELECT issue_key, argMax(tuple(project, payload), tuple(issued_at, event_id)) AS snapshot
+  issues: `WITH public_issues AS (
+    SELECT issue_key, argMax(toString(project), tuple(issued_at, event_id, written_at)) AS eventProject,
+      argMaxIf(payload, tuple(issued_at, event_id, written_at), ${snapshotType}) AS snapshot,
+      countIf(${snapshotType}) > 0 AS observedSnapshot
     FROM events.dispatch_events_public
-    WHERE type IN ('issue.created', 'issue.updated', 'issue.closed') AND issue_key != ''
-      AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
+    WHERE issue_key != '' AND written_at < ${observed} AND issued_at < ${upper} AND ${issueFilter}
     GROUP BY issue_key
-  ) ORDER BY key`,
+  ), member_issues AS (
+    SELECT DISTINCT issue_key ${memberRows}
+  )
+  SELECT coalesce(nullIf(p.issue_key, ''), m.issue_key) AS key,
+    if(empty(ifNull(p.issue_key, '')), NULL, p.eventProject) AS project,
+    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'title'), '') AS title,
+    nullIf(JSONExtractString(ifNull(p.snapshot, ''), 'status'), '') AS status,
+    arrayDistinct(arrayFilter(x -> x != '', arrayPushBack(
+      JSONExtract(ifNull(p.snapshot, ''), 'ancestors', 'Array(String)'),
+      JSONExtractString(ifNull(p.snapshot, ''), 'parent')))) AS ancestors,
+    CAST(ifNull(p.observedSnapshot, 0), 'Bool') AS hasSnapshot
+  FROM public_issues AS p FULL OUTER JOIN member_issues AS m ON p.issue_key = m.issue_key
+  ORDER BY key`,
 
   members: `WITH members AS (
     SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role
@@ -100,12 +111,10 @@ export const queries = {
     UNION ALL
     SELECT host, session_id FROM events.issue_sessions FINAL
     WHERE version >= toUInt64({previous:Int64}) * 1000 AND version < toUInt64({observedAt:Int64}) * 1000
-      AND ${memberBounds} AND ${issueFilter}
+      AND ${memberBounds} AND ${issueFilter} AND ${canonicalIssue}
     UNION ALL
-    SELECT host, session_id FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${issueFilter}
-      AND {previousTo:Int64} < {to:Int64} AND ${memberBounds}
-      AND (started_at >= fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC')
-        OR ended_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
+    SELECT host, session_id ${memberRows} AND {previousTo:Int64} < {to:Int64}
+      AND (ended_at IS NULL OR ended_at > fromUnixTimestamp64Milli({previousTo:Int64}, 'UTC'))
   )
   SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed
   ORDER BY host, sessionId`,
@@ -197,14 +206,17 @@ export const queries = {
     SELECT host, cut_taken_at, held_since, pending_sessions, refused_sessions, commits_above_cut, invalidations_above_cut
     FROM events.session_intervals_lag
   ), hosts AS (
-    SELECT host ${memberRows} GROUP BY host
-    UNION DISTINCT SELECT host FROM loads
-    UNION DISTINCT SELECT host FROM lag
+    SELECT host, sum(unverifiedIssueLinks) AS unverifiedIssueLinks FROM (
+      SELECT host, countIf(NOT ${canonicalIssue}) AS unverifiedIssueLinks ${liveMembers} GROUP BY host
+      UNION ALL SELECT host, toUInt64(0) FROM loads
+      UNION ALL SELECT host, toUInt64(0) FROM lag
+    ) GROUP BY host
   )
   SELECT toString(h.host) AS host, toUnixTimestamp64Milli(l.loaded) AS loaded,
     toUnixTimestamp64Milli(g.cut_taken_at) AS classified, toUnixTimestamp64Milli(g.held_since) AS heldSince,
     g.pending_sessions AS pending, g.refused_sessions AS refused,
-    g.commits_above_cut AS aboveCut, g.invalidations_above_cut AS invalidations
+    g.commits_above_cut AS aboveCut, g.invalidations_above_cut AS invalidations,
+    h.unverifiedIssueLinks AS unverifiedIssueLinks
   FROM hosts AS h LEFT JOIN loads AS l ON h.host = l.host LEFT JOIN lag AS g ON h.host = g.host
   ORDER BY host`,
 
@@ -212,21 +224,30 @@ export const queries = {
     SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}
   ), committed AS (
     SELECT batch FROM loads WHERE loaded_at < ${observed}
-  ), entries AS (
-    SELECT concat('message-', toString(seq)) AS id, toUnixTimestamp64Milli(assumeNotNull(ts)) AS at,
-      if(role = 'compaction', 'compaction', toString(kind)) AS kind, substringUTF8(text, 1, 3500) AS text
-    FROM transcripts.messages
-    WHERE host = {host:String} AND session_id = {session:String} AND ts >= ${lower} AND ts < ${upper}
-      AND batch IN (SELECT batch FROM committed)
-      AND (kind IN ('assistant', 'user', 'system', 'error') OR role = 'compaction') AND text != ''
-    UNION ALL
-    SELECT concat('tool-', call_id), toUnixTimestamp64Milli(assumeNotNull(started_at)),
-      coalesce(tool, 'Tool call'), substringUTF8(coalesce(nullIf(intent, ''), command, ''), 1, 3500)
-    FROM transcripts.calls
+  ), current_calls AS (
+    SELECT call_id, started_at, tool, intent, command, rev, batch FROM transcripts.calls
     WHERE host = {host:String} AND session_id = {session:String} AND started_at >= ${lower} AND started_at < ${upper}
-      AND batch IN (SELECT batch FROM committed)
+  ), entries AS (
+    SELECT concat('message-', hex(SHA256(toJSONString((
+        m.seq, at, toString(m.role), toString(m.kind), m.text,
+        m.raw_file, m.raw_line, m.source_entry_id, m.source_entry_row
+      ))))) AS id,
+      toUnixTimestamp64Milli(assumeNotNull(m.ts)) AS at,
+      if(m.role = 'compaction', 'compaction', toString(m.kind)) AS kind,
+      substringUTF8(m.text, 1, 3500) AS text
+    FROM transcripts.messages AS m
+    WHERE m.host = {host:String} AND m.session_id = {session:String} AND m.ts >= ${lower} AND m.ts < ${upper}
+      AND m.batch IN (SELECT batch FROM committed)
+      AND (m.kind IN ('assistant', 'user', 'system', 'error') OR m.role = 'compaction') AND m.text != ''
+    UNION ALL
+    SELECT concat('tool-', hex(SHA256(toJSONString((
+        c.call_id, toolAt, c.rev, toString(c.tool), c.intent, c.command
+      ))))),
+      toUnixTimestamp64Milli(assumeNotNull(c.started_at)) AS toolAt,
+      coalesce(c.tool, 'Tool call'), substringUTF8(coalesce(nullIf(c.intent, ''), c.command, ''), 1, 3500)
+    FROM current_calls AS c WHERE c.batch IN (SELECT batch FROM committed)
   ), page AS (
-    SELECT at, id, kind, text FROM entries
+    SELECT DISTINCT at, id, kind, text FROM entries
     WHERE {hasAfter:UInt8} = 0 OR (at, id) > ({afterAt:Int64}, {afterId:String})
     ORDER BY at, id LIMIT {limit:UInt32}
   )
@@ -236,8 +257,7 @@ export const queries = {
     SELECT toInt64(0), '', 'source.snapshot_changed', ''
     WHERE (SELECT count() FROM transcripts.load_starts
       WHERE host = {host:String} AND batch NOT IN (SELECT batch FROM loads)) > 0
-      OR (SELECT count() FROM events.session_batches WHERE host = {host:String} AND session_id = {session:String}
-        AND batch IN (SELECT batch FROM loads WHERE loaded_at >= ${observed})) > 0
+      OR (SELECT count() FROM current_calls WHERE batch NOT IN (SELECT batch FROM committed)) > 0
       OR (SELECT count() FROM transcripts.resets FINAL WHERE host = {host:String} AND session_id = {session:String}
         AND ifNull(scope, '') != 'usage' AND batch NOT IN (SELECT batch FROM committed)) > 0
       OR (SELECT count() FROM events.session_invalidations

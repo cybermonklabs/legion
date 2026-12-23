@@ -40,6 +40,24 @@ export function markerTone(kind: string) {
   return "other";
 }
 
+export function coverageOffset(activityThrough: string | null, from: number, duration: number) {
+  if (activityThrough === null) return 0;
+  const offset = Math.max(0, Date.parse(activityThrough) - from);
+  return offset < duration ? offset : null;
+}
+
+export const incompleteActivity = "Activity coverage incomplete in the shaded area.";
+
+export function ActivityCoverageTail({ start }: { start: number }) {
+  return (
+    <span
+      className="activity-coverage-tail"
+      aria-hidden="true"
+      style={{ insetInlineStart: `${start}%` }}
+    />
+  );
+}
+
 export function Lane({
   buckets,
   ceiling,
@@ -48,6 +66,8 @@ export function Lane({
   label,
   bucketMs,
   duration,
+  activityFrom,
+  activityThrough,
 }: {
   buckets: number[] | null;
   ceiling: number;
@@ -56,9 +76,21 @@ export function Lane({
   label: string;
   bucketMs: number;
   duration: number;
+  activityFrom?: string;
+  activityThrough?: string | null;
 }) {
   const peak = buckets === null ? null : Math.max(0, ...buckets);
   const denom = Math.max(1, duration);
+  const uncovered =
+    buckets !== null && activityFrom !== undefined
+      ? coverageOffset(activityThrough ?? null, Date.parse(activityFrom), duration)
+      : null;
+  const activityLabel =
+    peak === null
+      ? "Activity density unavailable"
+      : peak === 0 && uncovered !== null
+        ? "No activity recorded"
+        : `Peak ${peak} sessions with recorded activity per bucket`;
   const shade = (count: number) =>
     count === 0 ? 0 : count === 1 ? 1 : count >= ceiling / 2 ? 3 : 2;
   const stops: string[] = [];
@@ -83,11 +115,7 @@ export function Lane({
       <div
         className="lane-heat"
         role="img"
-        aria-label={
-          peak === null
-            ? "Activity density unavailable"
-            : `Peak ${peak} sessions with recorded activity per bucket`
-        }
+        aria-label={uncovered === null ? activityLabel : `${activityLabel}. ${incompleteActivity}`}
         style={{
           backgroundImage:
             stops.length > 0
@@ -95,6 +123,7 @@ export function Lane({
               : undefined,
         }}
       />
+      {uncovered !== null && <ActivityCoverageTail start={(100 * uncovered) / denom} />}
       {[...byBucket].map(([bucket, kinds]) => {
         const title = `${[...new Set(kinds)].map(words).join(", ")} for ${label}`;
         const offset = Math.min(duration, bucket * bucketMs + bucketMs / 2);

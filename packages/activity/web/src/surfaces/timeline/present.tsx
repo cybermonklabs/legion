@@ -1,6 +1,3 @@
-import { Button } from "@legion/design/ui";
-import type { Receipt } from "../../../../shared/contract";
-
 const utc = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",
@@ -30,63 +27,32 @@ export function hours(ms: number) {
   return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimal.format(ms / 3_600_000)} h`;
 }
 
-export function measured(work: Record<string, number> | null) {
-  return work === null ? null : Object.values(work).reduce((total, part) => total + part, 0);
+export function measured(timeByState: Record<string, number> | null) {
+  return timeByState === null
+    ? null
+    : Object.values(timeByState).reduce((total, part) => total + part, 0);
 }
 
-export function LoadError({
-  error,
-  reload,
-  action = "Retry",
-}: {
-  error: Error;
-  reload: () => void;
-  action?: string;
-}) {
-  return (
-    <div className="load-error" role="alert">
-      <span>{error.message}</span>
-      <Button variant="secondary-compact" onClick={reload}>
-        {action}
-      </Button>
-    </div>
-  );
+export function activeEffort(timeByState: Record<string, number> | null, partialWorkSessions = 0) {
+  if (timeByState === null) return null;
+  const active = (timeByState.model ?? 0) + (timeByState.tool_work ?? 0);
+  return active === 0 && partialWorkSessions > 0 ? null : active;
 }
 
-export function CoverageNotice({ receipt }: { receipt: Receipt }) {
-  const unknown = receipt.coverage.every((item) => item.state === "unknown");
-  const partial = receipt.coverage.some((item) => item.state !== "complete");
-  return (
-    <details className="coverage">
-      <summary>
-        <span className="coverage-toggle" data-incomplete={partial || undefined}>
-          {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Coverage"}
-        </span>
-        <span>
-          {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
-          <time dateTime={receipt.publishedAt}>{stamp(receipt.publishedAt)} UTC</time>
-        </span>
-      </summary>
-      <div className="coverage-detail">
-        {receipt.refreshError && (
-          <p className="form-error">Refresh failed: {receipt.refreshError}</p>
-        )}
-        <ul>
-          {receipt.coverage.map((item) => (
-            <li key={JSON.stringify([item.source, item.host])}>
-              <strong>{item.source}</strong> · {item.host ?? "All hosts"} · {words(item.state)}
-              {item.through && (
-                <>
-                  {" "}
-                  through <time dateTime={item.through}>{stamp(item.through)} UTC</time>
-                </>
-              )}
-              {!item.through && " · latest time unknown"}
-              {item.detail && <p>{item.detail}</p>}
-            </li>
-          ))}
-        </ul>
-      </div>
-    </details>
-  );
+export function activeEffortLabel(
+  timeByState: Record<string, number> | null,
+  partialWorkSessions = 0
+) {
+  const active = activeEffort(timeByState, partialWorkSessions);
+  if (active === null) return "Unknown";
+  return partialWorkSessions > 0 ? `${hours(active)} recorded` : hours(active);
+}
+
+export function workCoverageLabel(partial = 0, sessions?: number) {
+  if (partial === 0) return null;
+  const affected =
+    sessions !== undefined && partial < sessions
+      ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
+      : countLabel(partial, "session");
+  return `${affected} with incomplete work coverage`;
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { createSources, TranscriptObservationError } from "./index";
+import { queries } from "./queries";
 import type { Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
@@ -13,7 +14,10 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return out;
 }
 
-async function fixture(run: (source: Sources, requests: FormData[]) => Promise<void>) {
+async function fixture(
+  run: (source: Sources, requests: FormData[]) => Promise<void>,
+  issues: unknown[] = []
+) {
   const requests: FormData[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -22,6 +26,8 @@ async function fixture(run: (source: Sources, requests: FormData[]) => Promise<v
       const form = await request.formData();
       requests.push(form);
       const sql = String(form.get("query"));
+      if (sql.replaceAll("\r\n", "\n") === queries.issues)
+        return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
       const rows = sql.includes("events.session_intervals_lag")
         ? [
             {
@@ -33,6 +39,7 @@ async function fixture(run: (source: Sources, requests: FormData[]) => Promise<v
               refused: "0",
               aboveCut: "0",
               invalidations: "0",
+              unverifiedIssueLinks: "2",
             },
             {
               host: "fixture-no-coverage",
@@ -43,6 +50,7 @@ async function fixture(run: (source: Sources, requests: FormData[]) => Promise<v
               refused: "0",
               aboveCut: "0",
               invalidations: "0",
+              unverifiedIssueLinks: "0",
             },
             {
               host: "fixture-lagging",
@@ -53,6 +61,18 @@ async function fixture(run: (source: Sources, requests: FormData[]) => Promise<v
               refused: "0",
               aboveCut: "0",
               invalidations: "0",
+              unverifiedIssueLinks: "3",
+            },
+            {
+              host: "fixture-held",
+              loaded: cut.to,
+              classified: cut.to,
+              heldSince: cut.to - 1,
+              pending: "0",
+              refused: "0",
+              aboveCut: "0",
+              invalidations: "0",
+              unverifiedIssueLinks: "0",
             },
           ]
         : sql.includes("transcripts.messages") && form.has("param_session")
@@ -84,6 +104,55 @@ async function fixture(run: (source: Sources, requests: FormData[]) => Promise<v
     await server.stop(true);
   }
 }
+
+test("distinguishes no snapshot from known empty ancestors", async () => {
+  await fixture(
+    async (source) => {
+      expect(await collect(source.issues(cut, new AbortController().signal))).toEqual([
+        { key: "DEMO-1", project: "DEMO", title: "Root", status: "todo", ancestors: [] },
+        { key: "FARM-DEMO-9", project: "FARM-DEMO", title: null, status: null, ancestors: null },
+      ]);
+    },
+    [
+      {
+        key: "DEMO-1",
+        project: "DEMO",
+        title: "Root",
+        status: "todo",
+        ancestors: [],
+        hasSnapshot: true,
+      },
+      {
+        key: "FARM-DEMO-9",
+        project: null,
+        title: null,
+        status: null,
+        ancestors: [],
+        hasSnapshot: false,
+      },
+    ]
+  );
+});
+
+test("rejects malformed projects reported by a public event", async () => {
+  await fixture(
+    async (source) => {
+      await expect(collect(source.issues(cut, new AbortController().signal))).rejects.toThrow(
+        "The activity store returned an invalid issue row."
+      );
+    },
+    [
+      {
+        key: "DEMO-1",
+        project: "bad project",
+        title: null,
+        status: null,
+        ancestors: [],
+        hasSnapshot: false,
+      },
+    ]
+  );
+});
 
 test("reads the canonical membership identity and preserves each evidence kind", async () => {
   await fixture(async (source) => {
@@ -160,6 +229,22 @@ test("a changed transcript cannot return an empty page under the old observation
   });
 });
 
+test("a committed transcript load certifies its clean frontier even before the selected end", async () => {
+  await fixture(async (source) => {
+    const rows = (await source.coverage(cut, new AbortController().signal)).filter(
+      (row) => row.source === "transcripts"
+    );
+    expect(
+      rows.map(({ host, state, completeThrough }) => ({ host, state, completeThrough }))
+    ).toEqual([
+      { host, state: "partial", completeThrough: cut.to - 1 },
+      { host: "fixture-no-coverage", state: "unknown", completeThrough: undefined },
+      { host: "fixture-lagging", state: "complete", completeThrough: cut.to },
+      { host: "fixture-held", state: "partial", completeThrough: undefined },
+    ]);
+  });
+});
+
 test("only a clean interval frontier can certify a historical selection", async () => {
   await fixture(async (source) => {
     const rows = (await source.coverage(cut, new AbortController().signal)).filter(
@@ -171,6 +256,7 @@ test("only a clean interval frontier can certify a historical selection", async 
       { host, state: "partial", completeThrough: cut.to - 1 },
       { host: "fixture-no-coverage", state: "unknown", completeThrough: undefined },
       { host: "fixture-lagging", state: "partial", completeThrough: undefined },
+      { host: "fixture-held", state: "partial", completeThrough: undefined },
     ]);
   });
 });
@@ -180,7 +266,7 @@ test("a non-host source receipt reports the observation without claiming complet
     const observedAt = cut.to + 100;
     const rows = (
       await source.coverage({ ...cut, observedAt }, new AbortController().signal)
-    ).filter((row) => row.host === null);
+    ).filter((row) => row.host === null && row.source !== "issue links");
     expect(rows.map((row) => row.source)).toEqual([
       "dispatch",
       "memberships",
@@ -192,6 +278,19 @@ test("a non-host source receipt reports the observation without claiming complet
       expect(row.through).toBeNull();
       expect(row.detail).toContain(new Date(observedAt).toISOString());
     }
+  });
+});
+
+test("issue link coverage reports rejected memberships without certifying claims", async () => {
+  await fixture(async (source) => {
+    const rows = await source.coverage(cut, new AbortController().signal);
+    expect(rows.find((row) => row.source === "issue links")).toMatchObject({
+      host: null,
+      through: null,
+      state: "unknown",
+      detail:
+        "Rejected membership rows with invalid issue keys: 5. The store does not link sessions from claims or inherit links from claimed parents (Dispatch INFRA-979, row 32).",
+    });
   });
 });
 

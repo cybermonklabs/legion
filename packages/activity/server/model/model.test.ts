@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
 import { migrate, openModel, openReadModel, type RefreshStep } from "./index";
 
@@ -266,51 +265,47 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
   }
 });
 
+const walDirectory = temporaryDirectories("activity-wal");
+
 test("a readonly WAL connection sees the old snapshot during publication and advances after commit", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "activity-wal-"));
-  const path = join(directory, "timeline.sqlite");
+  const path = join(await walDirectory(), "timeline.sqlite");
+  const model = openModel(path);
   try {
-    const model = openModel(path);
+    const reader = openReadModel(path);
     try {
-      const reader = openReadModel(path);
-      try {
-        expect(reader.db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-        expect(reader.db.query("SELECT name FROM sqlite_temp_schema").all()).toEqual([]);
-        expect(() => reader.db.run("DELETE FROM issues")).toThrow(/readonly/i);
-        expect(reader.current()).toBeNull();
-        const before = await model.refresh(source(), first, signal());
-        const replacement = source();
-        replacement.issues = async function* () {
-          yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
-        };
-        const whilePublishing: RefreshStep = {
-          async prepare() {
-            return (db) => {
-              expect(db.inTransaction).toBe(true);
-              expect(db.query("SELECT issue_key FROM issues").get()).toEqual({
-                issue_key: "DEMO-2",
-              });
-              expect(reader.current()).toEqual(before);
-              expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
-                issue_key: "DEMO-1",
-              });
-              return undefined;
-            };
-          },
-        };
-        const after = await model.refresh(replacement, second, signal(), [whilePublishing]);
-        expect(reader.current()).toEqual(after);
-        expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
-          issue_key: "DEMO-2",
-        });
-      } finally {
-        reader.close();
-      }
+      expect(reader.db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(reader.db.query("SELECT name FROM sqlite_temp_schema").all()).toEqual([]);
+      expect(() => reader.db.run("DELETE FROM issues")).toThrow(/readonly/i);
+      expect(reader.current()).toBeNull();
+      const before = await model.refresh(source(), first, signal());
+      const replacement = source();
+      replacement.issues = async function* () {
+        yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
+      };
+      const whilePublishing: RefreshStep = {
+        async prepare() {
+          return (db) => {
+            expect(db.inTransaction).toBe(true);
+            expect(db.query("SELECT issue_key FROM issues").get()).toEqual({
+              issue_key: "DEMO-2",
+            });
+            expect(reader.current()).toEqual(before);
+            expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
+              issue_key: "DEMO-1",
+            });
+            return undefined;
+          };
+        },
+      };
+      const after = await model.refresh(replacement, second, signal(), [whilePublishing]);
+      expect(reader.current()).toEqual(after);
+      expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
+        issue_key: "DEMO-2",
+      });
     } finally {
-      model.close();
+      reader.close();
     }
   } finally {
-    for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
-    rmdirSync(directory);
+    model.close();
   }
 });

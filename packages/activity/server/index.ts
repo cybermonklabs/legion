@@ -1,12 +1,14 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { serveAssets } from "./assets";
 import { createHandler } from "./http";
-import { openModel, openReadModel } from "./model";
+import { openReadModel } from "./model";
 import { createSources } from "./sources";
 import { loadSurfaceModules } from "./surface-modules";
+import { registerSurfaces } from "./surface-registry";
+import { superviseWriter } from "./writer-process";
 
 const positiveInteger = z.coerce.number().int().positive();
 const config = z.object({
@@ -31,16 +33,19 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
   const dbPath = resolve(settings.ACTIVITY_DB_PATH);
   await mkdir(dirname(dbPath), { recursive: true, mode: 0o700 });
   const sources = createSources(env);
-  const surfaces = await loadSurfaceModules();
-  if (!surfaces.length) throw new Error("The Activity build has no registered surfaces.");
-  openModel(
-    dbPath,
-    surfaces.flatMap((surface) => surface.migrations ?? [])
-  ).close();
+  const registry = registerSurfaces(await loadSurfaceModules());
+  try {
+    await (await open(dbPath, "wx", 0o600)).close();
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "EEXIST")) throw cause;
+  }
+  registry.openWriter(dbPath).close();
   const model = openReadModel(dbPath);
-  const routes = surfaces.flatMap((surface) =>
-    surface.routes({ model, sources, dispatchOrigin: settings.ACTIVITY_DISPATCH_URL })
-  );
+  const routes = registry.routes({
+    model,
+    sources,
+    dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+  });
 
   const assets = serveAssets(web);
   const fetch = createHandler(routes, {
@@ -54,20 +59,26 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
   });
 
   // SQLite's synchronous publish runs in a separate process so it cannot block the HTTP event loop.
-  const writer = Bun.spawn({
-    cmd: [process.execPath, import.meta.path, "--refresh"],
-    env,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
+  const lifetime = new AbortController();
+  const writer = superviseWriter(
+    {
+      database: dbPath,
+      retryMs: settings.ACTIVITY_REFRESH_SECONDS * 1000,
+      spawn: () =>
+        Bun.spawn({
+          cmd: [process.execPath, import.meta.path, "--refresh"],
+          env,
+          stdout: "inherit",
+          stderr: "inherit",
+        }),
+    },
+    lifetime.signal
+  );
   let closing: Promise<void> | undefined;
-  void writer.exited.then((code) => {
-    if (closing === undefined) console.error("The Activity writer stopped.", code);
-  });
   async function close() {
-    if (writer.exitCode === null) writer.kill("SIGTERM");
+    lifetime.abort();
     await server.stop(true);
-    await writer.exited;
+    await writer;
     model.close();
   }
   return { server, stop: () => (closing ??= close()) };
@@ -76,12 +87,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env) {
 async function refresh(env: NodeJS.ProcessEnv) {
   const settings = config.parse(env);
   const sources = createSources(env);
-  const surfaces = await loadSurfaceModules();
-  const steps = surfaces.flatMap((surface) => surface.refresh ?? []);
-  const model = openModel(
-    resolve(settings.ACTIVITY_DB_PATH),
-    surfaces.flatMap((surface) => surface.migrations ?? [])
-  );
+  const registry = registerSurfaces(await loadSurfaceModules());
+  const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
   process.once("SIGINT", stop);
@@ -95,6 +102,7 @@ async function refresh(env: NodeJS.ProcessEnv) {
   const saved = model.current();
   const sameWindow =
     saved &&
+    saved.refreshError === null &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let waitMs = sameWindow ? Math.max(0, saved.publishedAt + refreshMs - Date.now()) : 0;
@@ -108,8 +116,7 @@ async function refresh(env: NodeJS.ProcessEnv) {
         const generation = await model.refresh(
           sources,
           { from: to - retainedMs, to },
-          lifetime.signal,
-          steps
+          lifetime.signal
         );
         console.info(
           "Activity published generation",

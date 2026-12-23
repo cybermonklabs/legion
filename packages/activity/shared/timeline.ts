@@ -5,7 +5,11 @@ export const activityResolutionMs = 60_000;
 
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
-const work = z.record(z.string().min(1), count).nullable();
+const measures = {
+  timeByState: z.record(z.string().min(1), count).nullable(),
+  partialWorkSessions: count,
+  activityThrough: timestampSchema.nullable(),
+};
 const evidence = z.enum(["title", "folder", "parent", "claim"]);
 const sourceLink = z
   .string()
@@ -25,14 +29,14 @@ export const issueRowSchema = z.strictObject({
   href: sourceLink.optional(),
   sessions: count,
   buckets,
-  work,
+  ...measures,
   marks: z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) })),
 });
 export const roleRowSchema = z.strictObject({
   role: z.string().min(1),
   sessions: count,
   buckets,
-  work,
+  ...measures,
 });
 export const sessionRowSchema = z.strictObject({
   host: z.string().min(1),
@@ -42,7 +46,8 @@ export const sessionRowSchema = z.strictObject({
   endedAt: timestampSchema.nullable(),
   evidence: z.array(evidence).min(1),
   buckets,
-  work,
+  ...measures,
+  partialWorkSessions: count.max(1),
 });
 export const markerSchema = z.strictObject({
   id: z.string().min(1),
@@ -59,7 +64,7 @@ export const entrySchema = z.strictObject({
 });
 export const summarySchema = z.strictObject({
   receipt: receiptSchema,
-  totals: z.strictObject({ issues: count, sessions: count, work }),
+  totals: z.strictObject({ issues: count, sessions: count, ...measures }),
 });
 export const timelineSchema = summarySchema
   .safeExtend({

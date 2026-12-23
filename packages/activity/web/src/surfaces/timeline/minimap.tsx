@@ -4,6 +4,7 @@ import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 import type { Window } from "../../../../shared/contract";
+import { ActivityCoverageTail, coverageOffset, incompleteActivity } from "./plot";
 import { stamp } from "./present";
 
 use([BarChart, GridComponent, BrushComponent, TooltipComponent, CanvasRenderer]);
@@ -13,22 +14,37 @@ export default function Minimap({
   bucketMs,
   density,
   zoom,
+  activityThrough,
 }: {
   window: Window;
   bucketMs: number;
   density: number[];
   zoom: (window: Window) => void;
+  activityThrough?: string | null;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const applyZoom = useRef(zoom);
+  const from = Date.parse(window.from);
+  const to = Date.parse(window.to);
+  const duration = to - from;
+  const uncovered =
+    activityThrough !== undefined && density.length > 0
+      ? coverageOffset(activityThrough, from, duration)
+      : null;
+  let start: number | null = null;
+  if (uncovered !== null) {
+    // ECharts draws equal-width categories even when the last bucket is shorter.
+    const category = Math.floor(uncovered / bucketMs);
+    const categoryStart = category * bucketMs;
+    const fraction = (uncovered - categoryStart) / Math.min(bucketMs, duration - categoryStart);
+    start = (100 * (category + fraction)) / density.length;
+  }
   useEffect(() => {
     applyZoom.current = zoom;
   }, [zoom]);
   useEffect(() => {
     if (!element.current || density.length === 0) return;
     const chart = init(element.current, undefined, { renderer: "canvas" });
-    const from = Date.parse(window.from);
-    const to = Date.parse(window.to);
     const range = Array.from(density, (_, i) => stamp(from + i * bucketMs));
     const setColors = () => {
       if (!element.current) return;
@@ -52,7 +68,12 @@ export default function Minimap({
         throttleDelay: 60,
       },
       series: [
-        { type: "bar", name: "Sessions with activity", data: density, barCategoryGap: "14%" },
+        {
+          type: "bar",
+          name: "Sessions with recorded activity",
+          data: density,
+          barCategoryGap: "14%",
+        },
       ],
     });
     setColors();
@@ -109,13 +130,17 @@ export default function Minimap({
       observer.disconnect();
       chart.dispose();
     };
-  }, [window, bucketMs, density]);
+  }, [from, to, bucketMs, density]);
   return (
     <div
       role="img"
-      aria-label="Activity density. Drag across the chart to narrow the window."
-      className="minimap-plot"
-      ref={element}
-    />
+      aria-label={`Activity density. Drag across the chart to narrow the window.${
+        start === null ? "" : ` ${incompleteActivity}`
+      }`}
+      className="minimap-frame"
+    >
+      <div className="minimap-plot" ref={element} />
+      {start !== null && <ActivityCoverageTail start={start} />}
+    </div>
   );
 }

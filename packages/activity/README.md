@@ -36,21 +36,34 @@ The edge must remove any caller-supplied `Tailscale-User-Login` header and set i
 Only grant access to callers who can see the store reader's full data.
 Do not expose the SQLite file or its journal files.
 
+For browser development with synthetic data, run the fixture and Vite in separate terminals from `packages/activity`:
+
+```sh
+bun web/test/timeline-fixture.ts 8789
+ACTIVITY_PORT=8789 bunx --no-install vite --host 127.0.0.1
+```
+
+Use the URL Vite prints. The fixture does not read the store.
+To use real data in a browser, run the built service behind the authenticated edge.
+
 ## Read with an agent
 
 Get `/api/openapi.json` from the authenticated preview for request and response shapes.
-Use the same scope and time bounds for each page of a read.
 A root and any `related` keys select the named issues and their descendants.
 Do not combine roots with a project or with `scope=all`.
 
 For example, use `/api/timeline?root=DEMO-17&related=DEMO-25&hours=24` to read one day for two roots.
-Use `from` and `to` instead of `hours` to pin the window across requests.
+Use explicit UTC `from` and `to` bounds to pin the window for independent requests such as opening details.
 
 1. Read `/api/overview` for totals or `/api/timeline` for buckets and the first issue page.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
-3. Use the returned continuation as `cursor`. Keep the selection the same.
+3. Use the returned continuation as `cursor`. Repeat the same selection parameters. A rolling continuation keeps the first request's time bounds.
 4. Pass `receipt.generation` as `generation` when you open detail. On a conflict, reload the overview before you continue.
 
 Session identity includes the host and session ID.
 A membership link alone does not prove activity on that issue at a given time.
 Use classified work time only where interval coverage supports it.
+`timeByState` gives milliseconds for each classifier state, not total active work.
+Model and tool work are the active states.
+`partialWorkSessions` counts linked sessions whose interval coverage does not reach the window end.
+`activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

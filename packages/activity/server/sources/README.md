@@ -4,9 +4,16 @@
 It does not supply a store hostname or a credential.
 The endpoint can authenticate its caller, or the reader can use a projected token file or a configured metadata identity endpoint.
 
-- Issues use Dispatch snapshots and keep the recorded ancestors.
+- Public Dispatch events supply issue keys, including events before the start of the retained window.
+  Live session memberships that overlap the retained window also supply issue keys.
+  Only Dispatch snapshots supply titles, states, and ancestors.
+  A missing snapshot gives unknown ancestors, not an empty list.
+  The reader uses the recorded event project or, for membership alone, the issue key's project prefix.
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.
+  Memberships with no recorded end are open, including when they started before the window.
+  Activity rejects membership rows whose issue key does not match the issue contract and counts them in issue-link coverage.
+  A dated claim adds evidence to an existing link; the store does not create links from claims or inherit them from claimed parents.
   A date on a claim does not turn folder or parent evidence into a time allocation.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
@@ -25,13 +32,20 @@ Reset and invalidation records also identify sessions whose previously stored ro
 On a rolling event window, the new tail can require reads even without a new import.
 The writer replaces affected session rows rather than adding counts to the prior generation.
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
-A missing classifier frontier is unknown, not zero work.
-A clean host frontier certifies classification of the imported records, not that every native transcript has arrived.
-Dispatch, membership, stage and pull request receipts report the generation observation, not a completeness claim.
+A transcript host without a held load certifies imports through its last committed load, even if the selected window ends later.
+A host with no held load, pending or refused sessions, or changes above the classifier cut certifies intervals through the earlier of that load and the classifier cut.
+An uncertified part of the window is unknown, not zero work or activity.
+These frontiers certify the imports the store knows about, not that every native transcript has arrived.
+The generation observation bounds committed transcript imports and public Dispatch receipts.
+Memberships, session metadata, classifier rows and lag, stage visits, and pull request milestones reflect current rows at refresh time, even for an earlier observation.
+Dispatch, membership, stage and pull request receipts report the observation without claiming completeness.
 
 Transcript pages bind `(host, sessionId)`, the event window, the generation observation and the `(time, id)` cursor.
-A page cannot recover transcript rows that a later reset or revision removed.
-When the store cannot reproduce that observation, the reader rejects the page rather than returning incomplete history.
+Transcript entry identifiers distinguish different native rows even when their sequence and timestamp match.
+Identical rows with the same native identity collapse across repeat imports, before page limits apply.
+A later message append does not invalidate an older page; the new batch is outside the observation cut.
+The reader rejects a page after a transcript reset or invalidation, or while the host has a held load.
+The store exposes only current tool-call versions, so an in-window call from a later batch also prevents the reader from certifying the older page.
 The caller signal cancels the HTTP read and row iteration.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
 
@@ -49,3 +63,13 @@ bun packages/activity/server/sources/sql-controls.ts
 
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.
+
+Run the production links control with the same read-only login:
+
+```sh
+bun packages/activity/server/sources/sql-links-control.ts
+```
+
+It compares exact issue, host, and session keys for Linux, Verified Linux, and all projects.
+The event window ends at a fixed time.
+The membership reference reads the live index at query time.

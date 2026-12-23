@@ -4,7 +4,7 @@ const host = "fixture-host";
 const sessionId = "fixture-session-00a1b2";
 const generation = "fixture-generation";
 const buckets = [0, 1, 2, 1, 0, 1, 1, 0];
-const work = { model: 3_600_000, stalled: 120_000 };
+const timeByState = { model: 3_600_000, tool_work: 1_800_000, stalled: 720_000 };
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -14,11 +14,18 @@ const server = Bun.serve({
     const from = params.get("from");
     const to = params.get("to");
     if (!from || !to) return invalid("Supply the selected window.");
+    const start = Date.parse(from);
+    const end = Date.parse(to);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+      return invalid("Supply a valid selected window.");
+    const bucketMs = Math.ceil((end - start) / buckets.length);
     const root = params.get("root");
     const large = root === "TEST-500";
     if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
     if (root === issue && params.getAll("related").join() !== "TEST-2")
       return invalid("Supply the related root.");
+    const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
+    const measures = { timeByState, activityThrough, partialWorkSessions: 1 };
     const receipt = {
       scope: { kind: "roots", roots: root === issue ? [issue, "TEST-2"] : [root] },
       window: { from, to },
@@ -29,7 +36,7 @@ const server = Bun.serve({
         {
           source: "intervals",
           host,
-          through: "2026-01-02T03:00:00.000Z",
+          through: activityThrough,
           state: "partial",
           detail: "The host is not current.",
         },
@@ -47,13 +54,13 @@ const server = Bun.serve({
         status: "todo",
         sessions: 1,
         buckets,
-        work,
+        ...measures,
         marks: [],
       }));
       return Response.json({
         receipt,
-        totals: { issues: 51, sessions: 51, work },
-        bucketMs: Math.ceil((Date.parse(to) - Date.parse(from)) / buckets.length),
+        totals: { ...measures, issues: 51, sessions: 51, partialWorkSessions: 51 },
+        bucketMs,
         density: buckets,
         issues: { rows, next: cursor ? null : "next-issue" },
       });
@@ -64,9 +71,11 @@ const server = Bun.serve({
         totals: {
           issues: root === issue ? 1 : 0,
           sessions: root === issue ? 2 : 0,
-          work: root === issue ? work : null,
+          ...(root === issue
+            ? measures
+            : { timeByState: null, activityThrough: to, partialWorkSessions: 0 }),
         },
-        bucketMs: Math.ceil((Date.parse(to) - Date.parse(from)) / buckets.length),
+        bucketMs,
         density: root === issue ? buckets : buckets.map(() => 0),
         issues: {
           rows:
@@ -79,7 +88,7 @@ const server = Bun.serve({
                     status: "in_progress",
                     sessions: 2,
                     buckets,
-                    work,
+                    ...measures,
                     marks: [{ bucket: 2, kind: "compaction" }],
                   },
                 ],
@@ -89,7 +98,7 @@ const server = Bun.serve({
     if (params.get("generation") !== generation || params.get("issue") !== issue)
       return invalid("Use the issue's generation.");
     if (pathname === "/api/timeline/roles")
-      return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, work }] });
+      return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
     if (pathname === "/api/timeline/sessions" && params.get("role") === role)
       return Response.json({
         receipt,
@@ -103,7 +112,7 @@ const server = Bun.serve({
               endedAt: null,
               evidence: ["title"],
               buckets,
-              work,
+              ...measures,
             },
           ],
           next: null,
