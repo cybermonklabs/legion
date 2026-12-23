@@ -58,10 +58,20 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-		if err != nil || !found || issue.Mode != "a2" {
+		if err != nil || !found {
 			return err
 		}
 		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
+			return supervise.ErrStartLeft
+		}
+		if issue.Mode == "a1" {
+			// A1 still gets its prompt and checkout from the legacy step. Its start
+			// carries the authority's current run, not the step's historical key.
+			start = runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a1",
+				RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
+			return nil
+		}
+		if issue.Mode != "a2" {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))

@@ -2518,6 +2518,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 		spec.Session = start
 	} else {
 		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
+		if start.Mode == "a1" {
+			spec.Session = start
+		}
 	}
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)

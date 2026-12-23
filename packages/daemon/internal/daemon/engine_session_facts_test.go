@@ -323,3 +323,21 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 		t.Fatalf("wrong replacement ready: %+v", running)
 	}
 }
+
+func TestA1RuntimeStartCarriesTheDispatchEpochWithoutAnA2Request(t *testing.T) {
+	t.Parallel()
+	w, _, _ := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	const issue = "TEST-215"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
+			Status: "in_progress", Revision: 11, RunEpoch: 3, Mode: "a1", ModeEpoch: 2, Legion: true, AppliedEventSeq: 11})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start, err := w.prepareEngineLaunch(ctx, supervise.Claim{Issue: issue, Role: claim.RoleImplementer})
+	if err != nil || start.Mode != "a1" || start.RunEpoch != 3 || start.ModeEpoch != 2 || start.AttemptID != "" || start.RequestID != "" {
+		t.Fatalf("A1 runtime start = %+v, error %v; want Dispatch epoch 3 and no A2 attempt", start, err)
+	}
+}
