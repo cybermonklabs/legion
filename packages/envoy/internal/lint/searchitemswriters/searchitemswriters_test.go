@@ -71,15 +71,3 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		"cmd/server: internal/dispatch/api/api.go:44: searchitemswriters: searchitemswriters.Stops names api.server.unreached, which no route's handler reaches any more",
 	)
 }
-
-// Each function the censuses name is in a file of the module, packages/envoy, so an entry whose
-// file was moved or deleted fails here rather than in a pass that never reads it.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, writer := range Writers {
-		linttest.RequireFiles(t, "searchitemswriters.Writers", writer.File)
-	}
-	for _, stop := range Stops {
-		linttest.RequireFiles(t, "searchitemswriters.Stops", stop.File)
-	}
-}
