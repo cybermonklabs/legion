@@ -188,6 +188,7 @@ go_library(
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
@@ -478,7 +479,9 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
@@ -645,11 +648,15 @@ go_test_part(
 
 # The driver receives each service and binary independently. The receiver
 # starts no browser and never touches the dashboard or the released CLI.
+# Each test below carries issue_create_inner's args and data, which go_test_part
+# gives the inner, and issue-create.sh passes the args on to it
+# (bazel/test-inventory.sh).
 # keep
 _ISSUE_CREATE_DATA = [
     "issue-create.sh",
     ":dispatch_test_plain",
     ":issue_create_inner",
+    ":test_files",
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
     "//packages/envoy/scripts:issue_create_producer",
@@ -674,6 +681,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateReceiverLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
     deadline = 720,
@@ -694,6 +702,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateClientsLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + [
         "//packages/dispatch:package.json",

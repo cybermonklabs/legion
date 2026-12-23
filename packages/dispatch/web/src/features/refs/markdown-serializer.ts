@@ -151,7 +151,6 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
     heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
-    serialize: proof.serializeMarkdown,
     draw(tree) {
       try {
         // Built node by node rather than through `Node.fromJSON`, for the reason

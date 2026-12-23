@@ -31,7 +31,7 @@ var (
 	reviewedAfter = []phase.Phase{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging}
 	// The line of `implementer planner`, whose planner's step follows the implementer.
 	plannedAfter = []phase.Phase{phase.Implementing, phase.Planning, phase.Retro, phase.Merging}
-	// The line of `implementer checker`, whose step of a role the deployment defines follows the
+	// The line of `implementer checker`, whose step of a role the issue's plan defines follows the
 	// implementer.
 	checkedAfter = []phase.Phase{phase.Implementing, phase.Step, phase.Retro, phase.Merging}
 )
@@ -206,7 +206,7 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 // A head that conflicts with its base can still have checks running, and a merge pushed onto it
 // while they run cancels them. So in each phase where ConflictNeedsMerge
 // decides a confirmed conflict by the base's rules - implementing, a planner's step after the
-// implementer, a step of a role the deployment defines, and an acceptance a step of the task
+// implementer, a step of a role the issue's plan defines, and an acceptance a step of the task
 // follows - and held from each, a required check with no pass on the head asks for nothing while
 // the read shows a check of the head running (record.HeadChecksRunning), and asks for the merge
 // (record.ConflictCheckNotGreen) once the read shows the checks ended, naming the required check
@@ -239,8 +239,8 @@ func TestConflictNeedsMergeWaitsWhileTheHeadsChecksRun(t *testing.T) {
 		{"held from implementing", heldFrom(phase.Implementing), phase.Order},
 		{"a planner's step after the implementer", issueIn(phase.Planning), plannedAfter},
 		{"held from a planner's step after the implementer", heldFrom(phase.Planning), plannedAfter},
-		{"a step of a role the deployment defines", issueIn(phase.Step), checkedAfter},
-		{"held from a step of a role the deployment defines", heldFrom(phase.Step), checkedAfter},
+		{"a step of a role the issue's plan defines", issueIn(phase.Step), checkedAfter},
+		{"held from a step of a role the issue's plan defines", heldFrom(phase.Step), checkedAfter},
 		{"accepting a step follows", issueIn(phase.Accepting), reviewedAfter},
 		{"held from accepting a step follows", heldFrom(phase.Accepting), reviewedAfter},
 	} {
@@ -315,8 +315,8 @@ func TestAConfirmedConflictReadsTheHeadsChecks(t *testing.T) {
 		{"held from implementing", heldFrom(phase.Implementing), phase.Order, nil, true},
 		{"a planner's step after the implementer", issueIn(phase.Planning), plannedAfter, nil, true},
 		{"held from a planner's step after the implementer", heldFrom(phase.Planning), plannedAfter, nil, true},
-		{"a step of a role the deployment defines", issueIn(phase.Step), checkedAfter, nil, true},
-		{"held from a step of a role the deployment defines", heldFrom(phase.Step), checkedAfter, nil, true},
+		{"a step of a role the issue's plan defines", issueIn(phase.Step), checkedAfter, nil, true},
+		{"held from a step of a role the issue's plan defines", heldFrom(phase.Step), checkedAfter, nil, true},
 		{"accepting a step follows", issueIn(phase.Accepting), reviewedAfter, nil, true},
 		{"held from accepting a step follows", heldFrom(phase.Accepting), reviewedAfter, nil, true},
 		{"reviewing after a technical handoff at the head", issueIn(phase.Reviewing), phase.Order, handoff, true},
