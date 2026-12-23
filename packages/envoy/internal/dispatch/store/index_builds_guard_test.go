@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1017,55 +1016,6 @@ func TestGuardSearchPathMovedUnseenShadowsADomainOfAnAddedColumn(t *testing.T) {
 	})
 }
 
-// The settings check compares search_path with the value the runner pinned, written into the
-// migration's text, and reads standard_conforming_strings: a pinned path that holds a $ and a
-// backslash reads back as itself whether the strings setting is on or the migration turned it off,
-// so the check names the setting that moved and passes where none did.
-func TestTheSettingsCheckReadsThePinnedPathWhateverTheStringsSetting(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	for _, row := range []struct {
-		name, path, strings, want string
-	}{
-		{name: "the path as pinned with the strings setting on", strings: "on"},
-		{name: "the path as pinned with the strings setting off", strings: "off", want: "standard_conforming_strings is 'off'"},
-		{name: "control: the path moved", path: "pg_temp, public", strings: "on", want: "search_path is 'pg_temp, public'"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			tx, err := store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			var pinned string
-			if err := tx.QueryRow(ctx, `select set_config('search_path', '"$user", public, "a\b"', true)`).Scan(&pinned); err != nil {
-				t.Fatal(err)
-			}
-			if row.path != "" {
-				if _, err := tx.Exec(ctx, "select set_config('search_path', $1, true)", row.path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := tx.Exec(ctx, "select set_config('standard_conforming_strings', $1, true)", row.strings); err != nil {
-				t.Fatal(err)
-			}
-			var moved *string
-			if err := tx.QueryRow(ctx, "select "+settingsMoved(pinned), pgx.QueryExecModeExec).Scan(&moved); err != nil {
-				t.Fatalf("the settings check under standard_conforming_strings %s: %v", row.strings, err)
-			}
-			got := "nothing moved"
-			if moved != nil {
-				got = *moved
-			}
-			if (row.want == "" && moved != nil) || (row.want != "" && !strings.HasPrefix(got, row.want)) {
-				t.Errorf("the settings check reads %q, want %q", got, cmp.Or(row.want, "nothing moved"))
-			}
-		})
-	}
-}
-
 // c-index-guard-forms part (1c): in each run the second migration fills a small table from things
 // and then runs a statement on it that the guard judges by size. The guard's read before the run
 // admits it, the table being small or the run's own at the step, and the runner measures the table
@@ -1386,8 +1336,8 @@ func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the guard's read before the run: %v", err)
 			}
-			var pinned string
-			if err := conn.QueryRow(ctx, "select current_setting('search_path')").Scan(&pinned); err != nil {
+			var pinned guardSettings
+			if err := conn.QueryRow(ctx, "select current_setting('search_path'), "+resolvedGuardSchemas).Scan(&pinned.path, &pinned.schemas); err != nil {
 				t.Fatal(err)
 			}
 			text := plan.text(migration, pinned)

@@ -1478,11 +1478,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// The horizon requires a writer's xid before an event insert draws its id. Record already
 		// needs an xid; take it before Exec, including its first-table locks. This keeps the xid
 		// visible, disabling the horizon's fast path until the attempt commits or rolls back. The
-		// same read takes search_path as Pin gave it, which the guard's settings checks compare it
-		// with (guardPlan.text).
-		var pinned string
-		if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path') from pg_catalog.pg_current_xact_id()", pgx.QueryExecModeExec).Scan(&pinned); err != nil {
-			return fmt.Errorf("take the migration's transaction id and search_path: %w", err)
+		// same read takes search_path as Pin gave it and the schemas it resolves to, which the
+		// guard's settings checks compare with (guardPlan.text).
+		var pinned guardSettings
+		if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path'), "+resolvedGuardSchemas+" from pg_catalog.pg_current_xact_id()", pgx.QueryExecModeExec).Scan(&pinned.path, &pinned.schemas); err != nil {
+			return fmt.Errorf("take the migration's transaction id and resolved search_path: %w", err)
 		}
 		// A migration with a statement the guard admitted by its table's size at the step runs with
 		// a measure of that table right before the statement (guardPlan.text), whose size read takes

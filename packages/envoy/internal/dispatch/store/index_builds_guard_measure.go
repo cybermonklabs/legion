@@ -82,6 +82,39 @@ func guardPlanOf(ctx context.Context) guardPlan {
 	return plan
 }
 
+// guardSettings is what the runner read at a migration's start, right after Pin: search_path as
+// written, and the oids of the schemas it resolves to (resolvedGuardSchemas).
+type guardSettings struct {
+	path, schemas string
+}
+
+// resolvedGuardSchemas is the SQL text of the oids of the schemas search_path resolves to. A SET
+// ROLE leaves search_path's text as it was and can still change what "$user" resolves to, so the
+// guard compares these too. It leaves out the session's temporary schema, which a landed
+// migration's own temporary table brings into being; what that schema holds is read by
+// temporaryShadow instead, since PostgreSQL searches it first for a relation's or a type's name.
+const resolvedGuardSchemas = `(select coalesce(pg_catalog.array_agg(dispatch_measure_n.oid order by dispatch_measure_p.ord), array[]::pg_catalog.oid[])::pg_catalog.text
+	from pg_catalog.unnest(pg_catalog.current_schemas(false)) with ordinality dispatch_measure_p(name, ord)
+	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname = dispatch_measure_p.name)`
+
+// temporaryShadow is the SQL text of what a relation or a type of the session's temporary schema
+// shadows, null where none does: one that bears the name of a relation or a type of another schema
+// search_path reaches, pg_catalog included, which an unqualified name then resolves to in its place.
+// A session with no temporary schema reads nothing more.
+const temporaryShadow = `(case when pg_catalog.pg_my_temp_schema() <> 0 then (select 'the temporary ' || dispatch_measure_t.kind || ' '
+		|| pg_catalog.quote_ident(dispatch_measure_t.name) || ' shadows the one of schema ' || pg_catalog.quote_ident(dispatch_measure_n.nspname)
+	from (select dispatch_measure_c.relname::pg_catalog.text, 'relation' from pg_catalog.pg_class dispatch_measure_c
+			where dispatch_measure_c.relnamespace = pg_catalog.pg_my_temp_schema()
+		union all select dispatch_measure_y.typname::pg_catalog.text, 'type' from pg_catalog.pg_type dispatch_measure_y
+			where dispatch_measure_y.typnamespace = pg_catalog.pg_my_temp_schema()) dispatch_measure_t(name, kind)
+	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname = any(pg_catalog.current_schemas(true))
+		and dispatch_measure_n.oid <> pg_catalog.pg_my_temp_schema()
+	where exists (select from pg_catalog.pg_class dispatch_measure_o
+			where dispatch_measure_o.relnamespace = dispatch_measure_n.oid and dispatch_measure_o.relname::pg_catalog.text = dispatch_measure_t.name)
+		or exists (select from pg_catalog.pg_type dispatch_measure_o
+			where dispatch_measure_o.typnamespace = dispatch_measure_n.oid and dispatch_measure_o.typname::pg_catalog.text = dispatch_measure_t.name)
+	order by 1 limit 1) end)`
+
 // text is m's text as the runner applies it in its transaction: where the plan holds m, m's
 // top-level statements' texts in their order, with a do block that checks the settings the runner
 // pinned (settingsBlock) right before each top-level statement after the first, a do block that
@@ -89,9 +122,8 @@ func guardPlanOf(ctx context.Context) guardPlan {
 // PL/pgSQL statement that measures it (measureStatement) written into a do body right before each
 // body statement the plan measures, all in the one text the runner applies, so the migration's set
 // local and its other settings hold for each statement as in its own text; else m's text as it
-// stands. pinned is search_path as the runner pinned it at the migration's start, which the checks
-// compare it with.
-func (p guardPlan) text(m pgmigrate.Migration, pinned string) string {
+// stands. pinned is what the runner read at the migration's start, which the checks compare with.
+func (p guardPlan) text(m pgmigrate.Migration, pinned guardSettings) string {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
 		return m.SQL
@@ -102,7 +134,7 @@ func (p guardPlan) text(m pgmigrate.Migration, pinned string) string {
 // pieceTexts is text cut at its top-level statements: each statement's text with the settings
 // check and the measures the plan writes before it and into it, which joined in order are text;
 // for a migration the plan does not hold, its top-level statements' texts (pgmigrate.StatementTexts).
-func (p guardPlan) pieceTexts(m pgmigrate.Migration, pinned string) ([]string, error) {
+func (p guardPlan) pieceTexts(m pgmigrate.Migration, pinned guardSettings) ([]string, error) {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
 		return pgmigrate.StatementTexts(m.SQL)
@@ -111,7 +143,7 @@ func (p guardPlan) pieceTexts(m pgmigrate.Migration, pinned string) ([]string, e
 }
 
 // measuredPieces is each piece of planned with its settings check and its measures (text).
-func (p guardPlan) measuredPieces(planned measuredMigration, pinned string) []string {
+func (p guardPlan) measuredPieces(planned measuredMigration, pinned guardSettings) []string {
 	texts := make([]string, len(planned.pieces))
 	next := 0
 	for i, piece := range planned.pieces {
@@ -260,7 +292,7 @@ const settingsHead = "settings"
 // settingsBlock is a do block that reads the settings the runner pinned (settingsMoved) as they
 // stand right before the top-level statement numbered piece, from 0, and raises measureSQLState
 // with settingsHead, piece and what moved where one of them moved.
-func settingsBlock(piece int, pinned string) string {
+func settingsBlock(piece int, pinned guardSettings) string {
 	return fmt.Sprintf(settingsBlockTemplate, settingsMoved(pinned), measureSQLState, settingsHead, piece)
 }
 
@@ -279,20 +311,27 @@ $dispatch_measure$
 `
 
 // settingsMoved is the SQL expression of which setting moved of those pgmigrate.Locking.Pin gives
-// a migration that decide what a name resolves to and how a string reads, null where neither did:
-// search_path where it is not pinned, its reset value, which Pin gave it at the migration's start,
-// and standard_conforming_strings where it is not pgmigrate.StandardConformingStrings. It reads
-// pinned as a literal rather than reset_val from pg_settings, whose every read writes out each of
-// the server's settings: a settings check runs before each statement after the first of each
-// migration. Its only quote is ' and it holds no $ (sqlText).
-func settingsMoved(pinned string) string {
+// a migration that decide what a name resolves to and how a string reads, null where none did:
+// search_path where its text is not pinned's, its reset value, which Pin gave it at the migration's
+// start, or where it resolves to other schemas than it did then, as after a SET ROLE whose role
+// has a schema of its name; standard_conforming_strings where it is not
+// pgmigrate.StandardConformingStrings; and else a temporary relation or type that shadows one of a
+// schema search_path reaches (temporaryShadow). It reads pinned as literals rather than reset_val from
+// pg_settings, whose every read writes out each of the server's settings: a settings check runs
+// before each statement after the first of each migration. Its only quote is ' and it holds no $
+// (sqlText).
+func settingsMoved(pinned guardSettings) string {
 	return `(case
-			when pg_catalog.current_setting('search_path') is distinct from ` + sqlText(pinned) + `
+			when pg_catalog.current_setting('search_path') is distinct from ` + sqlText(pinned.path) + `
 				then 'search_path is ' || pg_catalog.quote_literal(pg_catalog.current_setting('search_path'))
-					|| ', where the runner pinned it to ' || pg_catalog.quote_literal(` + sqlText(pinned) + `)
+					|| ', where the runner pinned it to ' || pg_catalog.quote_literal(` + sqlText(pinned.path) + `)
+			when ` + resolvedGuardSchemas + ` is distinct from ` + sqlText(pinned.schemas) + `
+				then 'search_path resolves to the schemas of oids ' || ` + resolvedGuardSchemas + `
+					|| ', where it resolved to those of oids ' || ` + sqlText(pinned.schemas) + ` || ' at the migration''s start'
 			when pg_catalog.current_setting('standard_conforming_strings') is distinct from '` + pgmigrate.StandardConformingStrings + `'
 				then 'standard_conforming_strings is ' || pg_catalog.quote_literal(pg_catalog.current_setting('standard_conforming_strings'))
 					|| ', where the runner pinned it to ` + pgmigrate.StandardConformingStrings + `'
+			else ` + temporaryShadow + `
 		end)`
 }
 
@@ -306,7 +345,7 @@ func settingsMoved(pinned string) string {
 // verdict, since the verdict's names stand only in the executed string and its variable is its own
 // block's. An execute leaves FOUND as it was. Its only quote is ' and it holds no $, so it reads
 // alike inside any dollar quote.
-func measureStatement(number int, m measure, bound int64, pinned string) string {
+func measureStatement(number int, m measure, bound int64, pinned guardSettings) string {
 	query := "'" + strings.ReplaceAll(inBodyVerdict(m, bound, pinned), "'", "''") + "'"
 	return fmt.Sprintf(measureStatementTemplate, query, measureSQLState, number)
 }
@@ -320,7 +359,7 @@ const measureStatementTemplate = `declare dispatch_measure_verdict pg_catalog.te
 // inBodyVerdict is the query of the in-body measure's verdict: what moved of the settings the
 // runner pinned (settingsMoved), else pass where m's verdict (stepVerdict) admits the statement,
 // else the verdict's text, or null where the name resolves to no relation.
-func inBodyVerdict(m measure, bound int64, pinned string) string {
+func inBodyVerdict(m measure, bound int64, pinned guardSettings) string {
 	return "select case when dispatch_measure_q.dispatch_measure_m is not null then pg_catalog.jsonb_build_object('moved', dispatch_measure_q.dispatch_measure_m)::pg_catalog.text " +
 		"when pg_catalog.jsonb_extract_path_text(dispatch_measure_q.dispatch_measure_v, 'refuse') = 'false' then 'pass' " +
 		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + stepVerdict(m, bound) + " as dispatch_measure_v, " +
