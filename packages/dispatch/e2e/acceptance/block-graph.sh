@@ -84,7 +84,7 @@ cleanup() {
     close_written "$key"
   fi
   if [[ -n "$source_path" ]]; then
-    send DELETE "$source_path" "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}}')"
+    person_send DELETE "$source_path"
     [[ "$status" == 2?? ]] ||
       printf 'block-graph.sh: could not remove the architecture source %s: HTTP %s: %s\n' \
         "$source_path" "$status" "$(body)" >&2
@@ -124,6 +124,17 @@ body() { head -c 600 "$work/body"; }
 
 want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
+}
+
+dev_signin() {
+  [[ ! -s "$work/jar" ]] || return 0
+  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
+    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
+    status="curl failed: $(<"$work/curl")"
+  want_status 302 "$1" "dev sign-in as $dev_login"
+  grep -q $'\tdsession\t' "$work/jar" ||
+    fail "$1" "dev sign-in as $dev_login" "the answer set no session cookie"
+  pass "$1" "signed in as $dev_login"
 }
 
 expect() {
@@ -609,6 +620,9 @@ component_node() {
 
 case "$component_source" in
   fixture)
+    [[ -n "$dev_login" ]] || fail R12 component \
+      "COMPONENT_SOURCE=fixture adds an architecture source, a write of a setting, which needs the settings scope: set DEV_SIGNIN_LOGIN, whose person holds it"
+    dev_signin R12
     arch_repo="acme/r12-arch"
     jq -cn --arg repo "$arch_repo" '{($repo): {contents: "read", installation_id: 367, files: {
       "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
@@ -620,8 +634,7 @@ case "$component_source" in
       status="curl failed: $(<"$work/curl")"
     want_status 200 R12 "seed the fake GitHub with $arch_repo"
     source_path="/api/v1/projects/$project/architecture-sources/$arch_repo"
-    send PUT "$source_path" \
-      "$(jq -cn --arg s "$session" '{branch: "main", actor: {kind: "session", id: $s}}')"
+    person_send PUT "$source_path" '{"branch": "main"}'
     want_status 200 R12 "add $arch_repo as an architecture source of $project"
     send POST "$source_path/sync"
     want_status 200 R12 "sync $arch_repo"
@@ -834,13 +847,7 @@ node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
   "Node: block $mx_ref#b-b1 · made by session $session" " at " " · part of $mx_ref"
 
 if [[ -n "$dev_login" ]]; then
-  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
-    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
-    status="curl failed: $(<"$work/curl")"
-  want_status 302 A13 "dev sign-in as $dev_login"
-  grep -q $'\tdsession\t' "$work/jar" ||
-    fail A13 "dev sign-in as $dev_login" "the answer set no session cookie"
-  pass A13 "signed in as $dev_login"
+  dev_signin A13
 fi
 
 person_comment() {

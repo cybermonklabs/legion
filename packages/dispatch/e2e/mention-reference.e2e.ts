@@ -1,7 +1,13 @@
 /** @stack real each row sends a comment and reads the stored record back - the party set the server
  *  reads out of the body, its delivery rows and the frames the fake Envoy listener took - and the
  *  refusals are the server's own */
-import { getSentMessages, plannerMention, plannerSession, setLiveSessions } from "./agents";
+import {
+  type FakeSession,
+  getSentMessages,
+  plannerMention,
+  plannerSession,
+  setLiveSessions,
+} from "./agents";
 import { createComment, createIssue, createProject, listComments } from "./api";
 import { commentField, pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
@@ -83,11 +89,13 @@ async function expandedComment(page: Page, id: string): Promise<Locator> {
   return card;
 }
 
+const steerPlanner: FakeSession = { ...plannerSession, capabilities: ["aside", "btw", "steer"] };
+
 // SLOW(>=2s): two saves of one comment, each of which the page reads back, with the listener
-test("an edit adds and removes a party in its text and sends no frame for either", async ({
+test("an edit that adds a party delivers to it once, and one that removes the party sends nothing more", async ({
   browser,
 }) => {
-  await setLiveSessions([plannerSession]);
+  await setLiveSessions([steerPlanner]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Edited mentions" });
   const comment = await createComment(issue.key, { body: "Nobody is named here." });
@@ -110,16 +118,37 @@ test("an edit adds and removes a party in its text and sends no frame for either
     await edit(`${plannerMention} is named now.`);
     await expect
       .poll(() => listComments(issue.key))
-      .toMatchObject([{ body: `${plannerMention} is named now.`, deliveries: [], mentions: [] }]);
+      .toMatchObject([
+        {
+          body: `${plannerMention} is named now.`,
+          deliveries: [
+            {
+              attempt: 1,
+              delivery: "steer",
+              state: "sent",
+              target: `session:${plannerSession.session_id}`,
+            },
+          ],
+          mentions: [{ delivery: "steer", target: `session:${plannerSession.session_id}` }],
+        },
+      ]);
     await expect(named).toHaveAttribute("href", `/agents/${plannerSession.session_id}/live`);
-    expect(await getSentMessages()).toEqual([]);
+    expect(await getSentMessages()).toMatchObject([{ target_session: plannerSession.session_id }]);
 
     await edit("Nobody is named here, after all.");
     await expect
       .poll(() => listComments(issue.key))
-      .toMatchObject([{ body: "Nobody is named here, after all.", mentions: [] }]);
+      .toMatchObject([
+        {
+          body: "Nobody is named here, after all.",
+          deliveries: [
+            { attempt: 1, state: "sent", target: `session:${plannerSession.session_id}` },
+          ],
+          mentions: [{ target: `session:${plannerSession.session_id}` }],
+        },
+      ]);
     await expect(named).toHaveCount(0);
-    expect(await getSentMessages()).toEqual([]);
+    expect(await getSentMessages()).toMatchObject([{ target_session: plannerSession.session_id }]);
   } finally {
     await alice.close();
   }

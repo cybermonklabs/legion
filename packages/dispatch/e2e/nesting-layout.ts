@@ -14,6 +14,7 @@ import {
   dashboardOrigin,
   getArtifactText,
   getArtifactVersion,
+  getIssue,
   listIssueAsks,
   listPriorities,
 } from "./api";
@@ -213,9 +214,24 @@ function treeOf(value: unknown): DocumentJSON | undefined {
     : undefined;
 }
 
-export function seedView(view: "version", markdown: string, title: string): Promise<SeededVersion>;
-export function seedView(view: View, markdown: string, title: string): Promise<SeededView>;
-export async function seedView(view: View, markdown: string, title: string): Promise<SeededView> {
+export function seedView(
+  view: "version",
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededVersion>;
+export function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededView>;
+export async function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  { waitForOpenAsk = false }: { readonly waitForOpenAsk?: boolean } = {}
+): Promise<SeededView> {
   if (view === "description") {
     const priority = await createPriority({ description: markdown, owner: "alice", title });
     return {
@@ -228,6 +244,17 @@ export async function seedView(view: View, markdown: string, title: string): Pro
     };
   }
   const issue = await createIssue({ force: true, project: PROJECT, spec: markdown, title });
+  if (waitForOpenAsk) {
+    await expect
+      .poll(
+        async () =>
+          ((await getIssue(issue.key)).open_asks ?? []).some(
+            (ask) => ask.state === "open" && ask.waiting_on !== undefined
+          ),
+        { message: `${issue.key}: settlement opened the seeded ask and the issue knows its turn` }
+      )
+      .toBe(true);
+  }
   const id = issue.primary_artifact_id;
   if (view === "editable") {
     return {

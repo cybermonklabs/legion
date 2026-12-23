@@ -583,7 +583,8 @@ test("a mention of a session the listener holds no record of is still refused as
   }
 });
 
-test("a mention of a session the listener could not read is refused with the listener's reason, not as no live session", async ({
+// SLOW(>=2s): a write whose mention the relay first tries through a silent bus, then delivers on
+test("a mention of a session the listener could not read stays pending, not refused as no live session, and is delivered when the bus answers", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -601,13 +602,36 @@ test("a mention of a session the listener could not read is refused with the lis
       body: "[@Planner](dispatch://agent/planner)",
       delivery: "btw",
     });
+    await expect
+      .poll(() => listComments(issue.key), {
+        message: "the relay's try through the silent bus was not recorded on the attempt",
+      })
+      .toMatchObject([
+        {
+          deliveries: [
+            {
+              attempt: 1,
+              resolve_error:
+                "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available",
+              state: "pending",
+            },
+          ],
+        },
+      ]);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText("failed");
-    await expect(deliveries).toContainText(
-      "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available"
-    );
+    await expect(deliveries).toContainText("pending");
+    await expect(deliveries).not.toContainText("failed");
     await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
     expect(await getSentMessages()).toEqual([]);
+
+    await setSessionRecord("planner", "present");
+    await expect
+      .poll(() => getSentMessages(), {
+        message: "the relay did not deliver the mention after the bus answered again",
+        timeout: 0,
+      })
+      .toMatchObject([{ target_session: "planner" }]);
+    await expect(deliveries).toContainText("sent");
   } finally {
     await alice.close();
   }

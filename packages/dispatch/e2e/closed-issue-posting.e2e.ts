@@ -180,37 +180,35 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
   }
 });
 
-test("Retry of a failed delivery on a closed issue posts a new attempt", async ({ browser }) => {
+// SLOW(>=2s): the tester's listener refuses every send while the row reads the delivery pending,
+test("a delivery on a closed issue waits for the listener and lands once it takes sends again", async ({
+  browser,
+}) => {
   const { issueKey, testerMessageId } = await seedClosedIssue();
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
     const card = await openMessage(page, issueKey, testerMessageId);
-    await expect(card).toContainText(
-      "Failed: envoy listener: listener returned 503: service starting"
-    );
-    const retry = card.getByRole("button", { exact: true, name: "Retry" });
-    await expect(retry).toBeVisible();
+    await expect(card).toContainText("Sending to tester (BTW)");
+    await expect(card).not.toContainText("Failed:");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+
     await setSessionSendStatus(tester.session_id, 200);
-    const posted = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/messages/${testerMessageId}/deliveries`
-    );
-    await retry.click();
-    expect((await posted).ok()).toBe(true);
     await expect
-      .poll(async () =>
-        ((await getMessage(issueKey, testerMessageId)).message.deliveries ?? []).map((delivery) => [
-          delivery.attempt,
-          delivery.state,
-        ])
+      .poll(
+        async () =>
+          ((await getMessage(issueKey, testerMessageId)).message.deliveries ?? []).map(
+            ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+          ),
+        {
+          message: "the relay did not land the tester's delivery after the listener took sends",
+          timeout: 0,
+        }
       )
-      .toEqual([
-        [1, "failed"],
-        [2, "sent"],
-      ]);
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(card).toContainText("Asking tester (BTW)");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

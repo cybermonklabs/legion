@@ -23,7 +23,7 @@ sections:
   own-post      own edits and deletes of comments and issue messages under three credentials,
                 and NOT_AUTHOR naming both writers
   reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
-  kept          the OpenAPI scope comparison and its two controls, then each refusal that stays,
+  kept          the OpenAPI scope comparison and its five controls, then each refusal that stays,
                 refused and then admitted
   text          command help and issue-update's close-with-children and cascade validation
 USAGE
@@ -1929,6 +1929,33 @@ readonly -a openapi_optional_losers=(
   'DELETE /api/v2/artifacts/{id}'
 )
 
+readonly -a openapi_settings_gains=(
+  'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
+  'settings|PUT /api/v1/projects/{key}/legion/daemon'
+  'settings|DELETE /api/v1/projects/{key}/legion/daemon'
+  'settings|PUT /api/v2/projects/{key}/legion/daemon'
+  'settings|DELETE /api/v2/projects/{key}/legion/daemon'
+  'settings|PUT /api/v1/projects/{key}/proven-sessions'
+  'settings|DELETE /api/v1/projects/{key}/proven-sessions'
+  'settings|PUT /api/v1/projects/{key}/default-assignee'
+  'settings|PUT /api/v1/projects/{key}/default-repository'
+  'settings|PUT /api/v1/settings/delivery'
+  'settings|PUT /api/v2/settings/delivery'
+  'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
+  'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
+  'settings|PATCH /api/v2/projects/{key} authority body:proven_sessions=null'
+)
+
+readonly -a openapi_settings_losses=(
+  'person|DELETE /api/v1/projects/{key}/proven-sessions'
+  'person|PUT /api/v1/projects/{key}/default-assignee'
+  'person|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
+  'person|PATCH /api/v2/projects/{key} authority body:proven_sessions=false'
+)
+
 readonly openapi_units_filter='[.paths | to_entries[] | .key as $path | .value | to_entries[]
   | select(.key as $m | ["get", "put", "post", "delete", "patch", "head", "options", "trace"] | any(. == $m))
   | "\(.key | ascii_upcase) \($path)" as $op
@@ -1940,21 +1967,39 @@ readonly openapi_compare_filter='
   def byunit: map({key: .unit, value: .scopes}) | from_entries;
   def ops: map({key: .op, value: true}) | from_entries;
   def set: map({key: ., value: true}) | from_entries;
+  def listed: map(index("|") as $i | {unit: .[$i + 1:], scope: .[:$i]})
+    | group_by(.unit) | map({key: .[0].unit, value: map(.scope)}) | from_entries;
   ($base | add) as $b | ($head | add) as $h | ($main | add | ops) as $mo
   | ($b | byunit) as $bu | ($h | byunit) as $hu | ($b | ops) as $bo | ($h | ops) as $ho
   | ($expected | set) as $want | ($optional | set) as $may
+  | ($gains | listed) as $mayGain | ($losses | listed) as $mayLose
   | [($bo | keys[] | select($ho[.] | not)
        | if $mo[.] then {fail: true, text: "only at the base: \(.)"}
          else {fail: false, text: "gone on main at \($main_at), not compared: \(.)"} end),
      ($ho | keys[] | select($bo[.] | not) | {fail: false, text: "only at the head, not compared: \(.)"}),
      ($b[] | select($ho[.op]) | . as $u | ($u.scopes - ($hu[$u.unit] // [])) as $lost | select($lost != [])
-       | {lost: $u.unit, fail: (($want[$u.unit] // $may[$u.unit] // false) | not),
+       | ($lost - ($mayLose[$u.unit] // [])) as $unlisted
+       | {lost: $u.unit, scopes: $lost,
+          fail: ((($want[$u.unit] // $may[$u.unit] // false) or ($unlisted == [])) | not),
           text: "lost \($lost | join(",")) at \($u.unit): \(if $want[$u.unit] then "an expected loser"
-            elif $may[$u.unit] then "it may lose it or keep it" else "not an expected loser" end)"}),
+            elif $may[$u.unit] then "it may lose it or keep it" elif $unlisted == [] then "a listed loss"
+            else "not an expected loser" end)"}),
      ($h[] | select($bo[.op]) | . as $u | ($u.scopes - ($bu[$u.unit] // [])) as $gained | select($gained != [])
-       | {fail: true, text: "gained \($gained | join(",")) at \($u.unit)"})] as $differences
+       | ($gained - ($mayGain[$u.unit] // [])) as $unlisted
+       | {gained: $u.unit, scopes: $gained, fail: ($unlisted != []),
+          text: "gained \($gained | join(",")) at \($u.unit)\(if $unlisted == [] then ": a listed gain" else "" end)"})]
+    as $differences
   | ($differences | map(.lost // empty) | set) as $lost
-  | $differences + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
+  | ($differences | map(select(.lost) | {key: .lost, value: .scopes}) | from_entries) as $lostAt
+  | ($differences | map(select(.gained) | {key: .gained, value: .scopes}) | from_entries) as $gainedAt
+  | $differences
+    + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
+    + [$mayGain | to_entries[] | .key as $unit | .value[] as $s
+       | select(($gainedAt[$unit] // []) | any(.[]; . == $s) | not)
+       | {fail: true, text: "did not gain \($s) at \($unit): a listed gain"}]
+    + [$mayLose | to_entries[] | .key as $unit | .value[] as $s
+       | select(($lostAt[$unit] // []) | any(.[]; . == $s) | not)
+       | {fail: true, text: "kept \($s) at \($unit): a listed loss"}]
   | .[] | "\(if .fail then "FAIL" else "ok" end)\t\(.text)"'
 
 openapi_main_commit=""
@@ -1974,6 +2019,8 @@ openapi_compare() {
     --slurpfile main "$work/openapi-main.units" --arg main_at "$openapi_main_commit" \
     --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
     --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
+    --argjson gains "$(jq -cn '$ARGS.positional' --args "${openapi_settings_gains[@]}")" \
+    --argjson losses "$(jq -cn '$ARGS.positional' --args "${openapi_settings_losses[@]}")" \
     "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
     fixture_fail "compare the OpenAPI documents (${1})" "$(<"$work/jq")"
   ! grep -q '^FAIL' "$work/openapi-$1.diff"
@@ -2031,6 +2078,13 @@ kept_openapi() {
     'lost person at POST /api/v1/asks/{id}/answer: not an expected loser'
   openapi_control kept-openapi-fewer '.paths["/api/v1/artifacts/{id}"].patch["x-oauth-scopes"] = ["person"]' \
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
+  openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
+    'gained settings at POST /api/v1/asks/{id}/answer'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-person-kept \
+    '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
+    'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
 }
 
 readonly live_session="ses-live"
@@ -2123,7 +2177,7 @@ kept_proven_sessions_off() {
   person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send DELETE "/api/v1/projects/${side_project}/proven-sessions"
-  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
   person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
   kept_admitted "$row" 200 || return 0

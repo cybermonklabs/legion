@@ -420,11 +420,13 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     const answer = await answered;
     expect(answer.status()).toBe(201);
     expect(answer.headers()["idempotency-replayed"]).toBeUndefined();
-    const comment: { id: string; deliveries: { session_id?: string; state: string }[] } =
-      await answer.json();
+    const comment: {
+      id: string;
+      deliveries: { target: string; session_id?: string | null; state: string }[];
+    } = await answer.json();
     expect(
       comment.deliveries
-        .filter((delivery) => delivery.session_id === plannerSession.session_id)
+        .filter((delivery) => delivery.target === `session:${plannerSession.session_id}`)
         .map((delivery) => delivery.state)
     ).toEqual(["pending"]);
     await expect(field).toHaveValue("");

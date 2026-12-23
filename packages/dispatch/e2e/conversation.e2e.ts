@@ -496,12 +496,13 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   }
 });
 
-test("an agent's answer on a failed attempt is accepted and shown as the answer", async ({
+// SLOW(>=2s): the listener refuses every send while the row reads the attempt pending, and the
+test("a delivery the listener cannot take waits pending, lands once when it can, and the agent's answer on it is shown", async ({
   browser,
 }) => {
   await Promise.all([setLiveSessions([planner]), createProject({ key: "CORE", name: "Core" })]);
   await setSessionSendStatus("s1", 503);
-  const issue = await createIssue({ project: "CORE", title: "Failed receipt" });
+  const issue = await createIssue({ project: "CORE", title: "A listener that cannot take it" });
   const question = "Did you get this?";
   const message = await createMessage(issue.key, {
     body: question,
@@ -514,9 +515,25 @@ test("an agent's answer on a failed attempt is accepted and shown as the answer"
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = turn(page, question);
-    await expect(card).toContainText(
-      "Failed: envoy listener: listener returned 503: service starting"
-    );
+    await expect(card).toContainText("Sending to planner (BTW)");
+    await expect(card).not.toContainText("Failed:");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+
+    await setSessionSendStatus("s1", 200);
+    await expect
+      .poll(
+        async () =>
+          ((await getMessage(issue.key, message.id)).message.deliveries ?? []).map(
+            ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+          ),
+        {
+          message: "the relay did not land the attempt after the listener took sends again",
+          timeout: 0,
+        }
+      )
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(card).toContainText("Asking planner (BTW)");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
     const answer = (await replyToMessageDelivery(
       message.id,

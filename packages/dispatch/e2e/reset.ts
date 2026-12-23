@@ -22,6 +22,10 @@ const tables = [
   "legion_reads",
   "legion_settings",
   "delivery_settings",
+  // The search bar's new-issue label and session (migration 20261222194901), which overrides the
+  // server's environment once a row is stored: a row a scenario left would route the next
+  // scenario's new issues to its session.
+  "new_issue_settings",
   "delivery_changes",
   "delivery_changes_pending",
   "delivery_session_group_members",
@@ -61,6 +65,11 @@ const tables = [
   "comment_fallback_copies",
   "comments",
   "kept_delivery_expiries",
+  // The delivery intents the posts commit (migration 20261222210717_delivery_intents). Each names
+  // its post, its attempt and its event by id without a foreign key, so the closure below does
+  // not reach it from comments, messages or broadcasts: an intent a scenario left pending would
+  // be relayed into the next one.
+  "delivery_intents",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",
