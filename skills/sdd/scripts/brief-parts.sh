@@ -8,8 +8,8 @@
 # - core/: core/common.md and core/<role>.md hold no daemon mechanics.
 # - whole role files: common.md and the text of <role>.md above "## Working with Legion".
 # The script appends Legion's mechanics/interactive.md in both layouts.
-# The layout is read from the listing of roles/ at that commit, so no part a layout lacks is
-# fetched. In either layout every part passes the marker filter Legion
+# The split layout's common file is probed directly. Only HTTP 404 selects the older layout.
+# In either layout every part passes the marker filter Legion
 # applies to every part for a project at `review_on_github: approve`: a line marked `approve` is
 # kept without its marker, a line marked `comment` is left out.
 #
@@ -32,11 +32,15 @@ die() {
   exit 1
 }
 
-# fetch_part URL prints the body at URL; a status other than 200 or an empty body stops.
+# A layout probe may return 44 on HTTP 404. Every other failed read stops.
 fetch_part() {
   local out code
   out=$(mktemp)
   code=$(curl -sS -o "$out" -w '%{http_code}' "$1") || { rm -f "$out"; die "$1 (curl: $code)"; }
+  if [ "$code" = 404 ] && [ "${2:-}" = layout-probe ]; then
+    rm -f "$out"
+    return 44
+  fi
   [ "$code" = 200 ] || { rm -f "$out"; die "$1 (HTTP $code)"; }
   [ -s "$out" ] || { rm -f "$out"; die "$1 (HTTP 200, empty body)"; }
   cat "$out"
@@ -107,8 +111,6 @@ else
     die "git ls-remote of $repo failed"
 fi
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "no full commit of $repo: '$sha'"
-listing=$(fetch_part "https://api.github.com/repos/$repo/contents/$roles?ref=$sha" | jq -er '.[].name') ||
-  die "the listing of $roles at $sha failed"
 raw=https://raw.githubusercontent.com/$repo/$sha/$roles
 
 # part ARG... appends the output of ARG... to parts; its failure stops the script.
@@ -119,10 +121,11 @@ part() {
 }
 
 parts=()
-if grep -qx core <<<"$listing"; then
-  part fetch_part "$raw/core/common.md"
+if common=$(fetch_part "$raw/core/common.md" layout-probe); then
+  parts+=("$common")
   if [ -n "$role" ]; then part fetch_part "$raw/core/$role.md"; fi
 else
+  [ "$?" -eq 44 ] || exit 1
   part fetch_part "$raw/common.md"
   if [ -n "$role" ]; then
     whole=$(fetch_part "$raw/$role.md")

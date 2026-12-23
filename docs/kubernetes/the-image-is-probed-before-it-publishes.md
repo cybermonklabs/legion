@@ -32,7 +32,7 @@ The Legion plugin ships these in `agents/`:
 - `fresh-reader`, a fresh reader for a cross-check
 
 All task agents ship in the canonical `agents/` directory.
-It ships the Legion skills that rows of `packages/pi-shared/src/role-skills.json` name in its `dist/skills`: `legion-fast-feedback`, `legion-plan-review`, `legion-retro` and `legion-stalled-work`.
+It ships the Legion skills named by `packages/pi-shared/src/role-skills.json` in `dist/skills`, including `sdd` and its worker brief script.
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
 Each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
 The launch probes resolve every skill some row names.

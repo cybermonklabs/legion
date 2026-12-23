@@ -35,14 +35,16 @@ function whole(above: string) {
   return `# Reviewer\n\n## Principles\n\n${above}\n## Working with Legion\n\n- daemon step\n`;
 }
 
-function serve(layout: "core" | "whole", fragment: string | null) {
+function serve(layout: "core" | "whole", fragment: string | null, failedProbe = false) {
   const tmp = mkdtempSync(path.join(scratch, "case-"));
   // Keep the real script and replace only the HTTP reads. A wrong URL or commit is a 404.
   writeFileSync(
     path.join(tmp, "curl"),
     `#!/usr/bin/env bash
 fixture="\${0%/*}/\${6#https://}"
-if [[ -f "$fixture" ]]; then
+if [[ -f "$fixture.http" ]]; then
+  cat "$fixture.http"
+elif [[ -f "$fixture" ]]; then
   cat "$fixture" > "$3"
   printf 200
 else
@@ -51,24 +53,31 @@ fi
 `,
     { mode: 0o755 },
   );
-  const listing = path.join(tmp, `api.github.com/repos/${repo}/contents/${roles}?ref=${commit}`);
   const raw = path.join(tmp, `raw.githubusercontent.com/${repo}/${commit}/${roles}`);
   const roleDir = layout === "core" ? path.join(raw, "core") : raw;
-  mkdirSync(path.dirname(listing), { recursive: true });
   mkdirSync(roleDir, { recursive: true });
-  const names = layout === "core" ? ["core", "mechanics"] : ["common.md", "implementer.md", "mechanics"];
-  writeFileSync(listing, JSON.stringify(names.map((name) => ({ name }))));
   writeFileSync(path.join(roleDir, "common.md"), "# Common\n");
   writeFileSync(
     path.join(roleDir, "implementer.md"),
     layout === "core" ? "# Implementer\n" : "# Implementer\n\n## Working with Legion\n\n- daemon step\n",
   );
+  if (failedProbe) {
+    mkdirSync(path.join(raw, "core"), { recursive: true });
+    writeFileSync(path.join(raw, "core/common.md.http"), "503");
+  }
   if (fragment !== null) {
     mkdirSync(path.join(raw, "mechanics"));
     writeFileSync(path.join(raw, "mechanics/interactive.md"), fragment);
   }
   return run(["implement", commit], tmp);
 }
+
+test("a raw split-layout probe failure does not silently use the whole-file layout", () => {
+  const result = serve("whole", mechanics, true);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("core/common.md (HTTP 503)");
+});
 
 test("cuts the daemon section and keeps only the approving variant", () => {
   const result = filter("--cut", whole(`- plain\n- approve line${approve}\n- comment line${comment}\n`));
