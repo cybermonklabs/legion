@@ -108,7 +108,9 @@ var transactionFixtures = map[string]transactionFixtureRun{
 // RunTransactionFixture opens the transaction fixture names on this serving process's
 // connections, holds it and ends it, and answers the identities it read. It refuses a way it does
 // not know (ErrUnknownTransactionFixture) and a store no transaction watch follows. The error of a
-// fixture asked to fail is the failure it was asked for.
+// fixture asked to fail is the failure it was asked for. A fixture's transactions are the test's,
+// never a write of the request that asked for them, so none takes a commit step ctx carries
+// (WithoutBeforeCommit), such as a keyed request's mark of its key.
 func (p *Pool) RunTransactionFixture(ctx context.Context, fixture TransactionFixture) (TransactionFixtureResult, error) {
 	run, ok := transactionFixtures[fixture.Way]
 	if !ok {
@@ -118,7 +120,7 @@ func (p *Pool) RunTransactionFixture(ctx context.Context, fixture TransactionFix
 		return TransactionFixtureResult{}, errors.New("a transaction fixture runs on a serving process's store (OpenServer), which this one is not")
 	}
 	var result TransactionFixtureResult
-	err := run(ctx, p, fixture, &result)
+	err := run(WithoutBeforeCommit(ctx), p, fixture, &result)
 	return result, err
 }
 

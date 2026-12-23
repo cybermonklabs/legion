@@ -120,11 +120,13 @@ func GitHubCacheKey(parts ...string) string {
 // No renewal or transaction survives this call. Expired leases can be replaced immediately.
 // Its two writes are tries (TryWrite) in a transaction of their own: a generation row another
 // claim is inserting, and a claim row a publication or a release holds, are waited for outside it,
-// in tries that roll back, before it is made again (Pool.RunHolding).
+// in tries that roll back, before it is made again (Pool.RunHolding). A claim is no part of the
+// request that reads, so its transaction takes no commit step ctx carries (WithoutBeforeCommit),
+// such as a keyed request's mark of its key.
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
 	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
 	var won bool
-	err := s.Pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+	err := s.Pool.RunHolding(WithoutBeforeCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		won = false
 		if _, err := TryWrite(ctx, tx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
@@ -148,9 +150,10 @@ func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitH
 
 // Release gives c's claim back where c still holds it. Its delete is a try (TryWrite) in a
 // transaction of its own: a claim row a replacing claim holds is waited for outside it, in tries
-// that roll back, before it is made again (Pool.RunHolding).
+// that roll back, before it is made again (Pool.RunHolding). As the claim's, its transaction takes
+// no commit step ctx carries (WithoutBeforeCommit).
 func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
-	return s.Pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+	return s.Pool.RunHolding(WithoutBeforeCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		_, err := TryWrite(ctx, tx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
 		return err
 	})

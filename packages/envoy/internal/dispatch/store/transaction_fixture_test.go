@@ -118,6 +118,25 @@ func TestATransactionFixtureNamesItsWayAndTheTransactionItRan(t *testing.T) {
 	}
 }
 
+// A transaction fixture's transactions are the test's, no write of the request that asked for
+// them: each way that begins on a pool of the store, under a caller's context that carries a commit
+// step in each slot, as a keyed request's carries its mark of its key (api's
+// markRequestKeyCommitted), commits its transaction and takes neither step.
+func TestATransactionFixtureTakesNoCommitStepOfItsCaller(t *testing.T) {
+	t.Parallel()
+	store, _ := openWatched(t, watchedDatabase(t), false)
+	for _, way := range []string{"pool-begin", "pool-begin-tx", "migration-runner", "outbox", "text-trees", "observer-held"} {
+		ctx, took := callerSteps(t.Context())
+		result, err := store.Pool.RunTransactionFixture(ctx, TransactionFixture{Way: way, Hold: 10 * time.Millisecond, Keep: 10 * time.Millisecond})
+		if err != nil || len(result.Transactions) != 1 {
+			t.Errorf("%s answered %+v, %v; want one transaction it committed", way, result, err)
+		}
+		if ran := took(); len(ran) > 0 {
+			t.Errorf("%s took its caller's commit steps %q, want none", way, ran)
+		}
+	}
+}
+
 // With the evidence threshold at 2.5 s, a transaction fixture held 3 s has one evidence record,
 // under the identity the fixture read from inside its transaction: its tx, pid, backend_start and
 // vxid are the fixture's, its path and its initiating_path name the fixture's own function first,

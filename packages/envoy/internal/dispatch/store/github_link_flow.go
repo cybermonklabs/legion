@@ -73,10 +73,12 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 // ClaimLink takes the link flow nonce for its completion by person's principal: one statement
 // marks the row consumed, so a second completion of the same flow, on any process, finds it taken.
 // A row of another person or principal, one created lifetime ago or longer, one already consumed
-// and one an unlink deleted are not taken (ErrGitHubLinkNotPending).
+// and one an unlink deleted are not taken (ErrGitHubLinkNotPending). The claim comes before the
+// completion's own write (CompleteLink) and is no part of it, so its transaction takes no commit
+// step ctx carries (WithoutBeforeCommit), such as a keyed request's mark of its key.
 func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
-	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+	err := s.pool.RunHolding(WithoutBeforeCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		return TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&claim.ConnectionGeneration, &claim.ClaimedAt) },
 			`update github_pending_links set consumed_at = clock_timestamp()
 			where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null

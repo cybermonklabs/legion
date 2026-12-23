@@ -61,14 +61,17 @@ const (
 //
 // The claim and each write of an outcome is a try (TryWrite) in a transaction of its own: a row
 // another refresh, a link, an unlink, an authority event or a snippet publication holds is waited
-// for outside it, in tries that roll back, and the write made again (Pool.RunHolding).
+// for outside it, in tries that roll back, and the write made again (Pool.RunHolding). None of
+// these transactions is part of the request that found the token expired, so none takes a commit
+// step ctx carries (WithoutBeforeCommit): a keyed request's mark of its key would commit with the
+// claim, and a repeat of that request, failed before its own write, would be answered as made.
 func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, provider GitHubProvider) (GitHubConnection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
 	for {
 		claimant := uuid.NewString()
 		var sealed *string
 		var claimed GitHubConnection
-		err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		err := s.pool.RunHolding(WithoutBeforeCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 			sealed = nil
 			return TryRow(ctx, tx, func(row pgx.Row) error {
 				var err error
@@ -258,7 +261,7 @@ func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Pr
 func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
-	if err := s.pool.RunHolding(record, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+	if err := s.pool.RunHolding(WithoutBeforeCommit(record), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		_, err := TryWrite(record, tx, `update github_connections set state = 'reconnect_required', access_token = null,
 			refresh_token = null, refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
 			where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
@@ -276,7 +279,7 @@ func (s *GitHubConnections) endRefresh(ctx context.Context, claimed GitHubConnec
 func (s *GitHubConnections) releaseRefresh(ctx context.Context, claimed GitHubConnection, claimant string, cause error) (GitHubConnection, error) {
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubRefreshOutcomeTimeout)
 	defer cancel()
-	if err := s.pool.RunHolding(record, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+	if err := s.pool.RunHolding(WithoutBeforeCommit(record), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 		_, err := TryWrite(record, tx, `update github_connections set refresh_claimant = null, refresh_claim_until = null
 			where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid`, claimed.Issuer, claimed.Subject, claimant)
 		return err
