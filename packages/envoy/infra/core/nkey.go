@@ -11,30 +11,15 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// An nkey's text is RFC 4648 base32, unpadded, of its prefix, its ed25519 bytes and a
-// CRC-16/XMODEM checksum, little-endian. isPublicKey and UserSeedPublicKey take a value only
-// as nkeys writes it. nkeys v0.4's decoder read more, and nats-server 2.15.3 and earlier link it:
-// it skips line breaks, takes a key of any length and masks a public key's prefix byte.
-
 const (
-	// publicKeyLength is a public key's decoded length: the prefix byte, the 32 bytes of the key
-	// (ed25519, or X25519 for a curve key) and the checksum. Its 56 characters hold exactly these
-	// 35 bytes, so a key has one spelling.
 	publicKeyLength = 1 + 32 + 2
-	// seedLength is a user seed's decoded length: two prefix bytes, the 32 bytes of the ed25519
-	// seed and the checksum.
-	seedLength = 2 + 32 + 2
+	seedLength      = 2 + 32 + 2
 )
 
 // IsUserPublicKey reports whether key is a user public key: 56 base32 characters whose 35 bytes are
 // the user prefix byte, the key and a valid checksum, and a key nkeys takes.
 func IsUserPublicKey(key string) bool { return isPublicKey(key, nkeys.PrefixByteUser) }
 
-// isPublicKey reports whether key is a public key of the type prefix names (user, account, curve):
-// 56 base32 characters whose 35 bytes are that prefix byte, the key and a valid checksum, and a key
-// nkeys.IsValidPublicKey takes. That last refuses an ed25519 key of small order, such as all
-// zeros (nkeys v0.5.1 strkey.go:735-741), which nats-server 2.15.4 refuses as a user's key or the
-// auth callout's issuer when it loads its configuration (server/opts.go:4941-4944, 4989-4992).
 func isPublicKey(key string, prefix nkeys.PrefixByte) bool {
 	raw, ok := decodeBase32([]byte(key))
 	return ok && len(raw) == publicKeyLength && raw[0] == byte(prefix) && checksumMatches(raw) &&
@@ -69,8 +54,6 @@ func UserSeedPublicKey(value []byte) (string, error) {
 		return "", err
 	}
 	defer clear(canonical)
-	// The last character carries two bits no byte uses, so two spellings decode alike; only the
-	// one nkeys writes is taken, which makes every one-character change a refusal.
 	if !bytes.Equal(canonical, value) {
 		return "", errors.New("the value is not the canonical encoding of its seed")
 	}
@@ -92,9 +75,6 @@ func SeedRefusal(field string) error {
 
 const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
-// decodeBase32 decodes value as RFC 4648 base32 after padding it to a multiple of eight
-// characters, and reports false for anything else: a byte outside the alphabet and '=' (a line
-// break, which Go's decoder alone would skip, or a lowercase letter), or padding out of place.
 func decodeBase32(value []byte) ([]byte, bool) {
 	for _, b := range value {
 		if b != '=' && strings.IndexByte(base32Alphabet, b) < 0 {
@@ -116,14 +96,11 @@ func decodeBase32(value []byte) ([]byte, bool) {
 	return raw[:n], true
 }
 
-// checksumMatches reports whether raw's last two bytes are the checksum of the bytes before them.
-// Its callers have checked raw's length.
 func checksumMatches(raw []byte) bool {
 	n := len(raw) - 2
 	return crc16(raw[:n]) == binary.LittleEndian.Uint16(raw[n:])
 }
 
-// crc16 is CRC-16/XMODEM, the checksum nkeys appends to a key.
 func crc16(data []byte) uint16 {
 	var crc uint16
 	for _, b := range data {
