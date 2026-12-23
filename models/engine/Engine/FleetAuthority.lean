@@ -46,8 +46,8 @@ def FleetFact.Value : FleetFact → Type
   | .startResults => Table SessionId StartResult
   | .releaseActor => Option ReleaseActor
   | .deliveries => Table (ParentDutyKey × SessionId) Unit
-  | .refusalDuties => Table Nat RefusalDuty
-  | .refusalDecisions => Table Nat RefusalDecision
+  | .refusalDuties => Table RefusalAddress RefusalDuty
+  | .refusalDecisions => Table RefusalAddress RefusalDecision
   | .releasePolicy => Bool
   | .parentChoices => Table ParentDutyKey ParentChoice
   | .cancelledParentChoices => Table ParentDutyKey ParentCancellation
@@ -98,19 +98,17 @@ private theorem baseRefusalDutyFrame {s : State} {p : Part} {e : Fleet.Action} {
     rename_i e _ _ _
     cases e <;> try rfl
     exact (other (handler ‹TerminalStep _ _ _ _›)).elim
+  case work =>
+    rename_i e _ _ _
+    cases e <;> try rfl
+    all_goals cases ‹WorkStep _ _ _ _› <;> exact (other rfl).elim
   all_goals rfl
 
 private theorem afterBaseRead {s : State} {e : Fleet.Action} {next : Fleet.State}
     (f : FleetFact) (notRefusal : match f with | .refusalDuties => False | _ => True) :
     (s.afterBase e next).read f = ({ s with fleet := next } : State).read f := by
   unfold State.afterBase
-  split
-  · split
-    · split
-      · cases f <;> first | rfl | contradiction
-      · rfl
-    · rfl
-  · rfl
+  split <;> cases f <;> first | rfl | contradiction
 
 private theorem admissionFrame {s t : Fleet.State} {p : Part} {e : Admission.Action}
     (move : Admission.Step s.admission p e t.admission) :
@@ -164,14 +162,16 @@ theorem reportCommitUsesCurrentEvidence {s t : World} {p : Part} {id : Nat}
   cases step
   exact ⟨_, _, by assumption, by assumption, by assumption, by assumption, by simp [put]⟩
 
-theorem workCommitUsesAuthoredDecision {s t : World} {p : Part} {i : IssueId} {key : V3.RequestKey}
-    (step : Move s p (.workCommitted i key) t) :
-    ∃ id decision issue owed, s.agents.decisions id = some decision ∧
-      s.dispatch.obligations id = some owed ∧ owed.key.issue = i ∧ owed.key = decision.key ∧
-      s.dispatch.issues i = some issue ∧ decision.request = key ∧ s.decisionMayCommit decision issue ∧
+theorem workCommitUsesAuthoredDecision {s t : World} {p : Part} {id : Nat} {decision : AuthoredDecision}
+    (step : Move s p (.workCommitted id decision) t) :
+    ∃ issue owed, s.agents.decisions id = some decision ∧
+      s.dispatch.obligations id = some owed ∧ owed.key = decision.key ∧
+      s.dispatch.issues decision.key.issue = some issue ∧ s.workDecisionMayApply id decision issue ∧
       t.dispatch.decided id = some decision.work := by
   cases step
-  exact ⟨_, _, _, _, by assumption, by assumption, rfl, by assumption, by assumption, rfl,
+  expose_names
+  have same : owed.key = decision.key := by assumption
+  exact ⟨_, _, by assumption, by assumption, same, by simpa only [← same] using current,
     by assumption, by simp [put]⟩
 
 theorem closeCommitChecksCustodyAndEpoch {s t : World} {key : EscalationKey} {actor mode authority : Nat}

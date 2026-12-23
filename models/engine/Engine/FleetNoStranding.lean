@@ -270,7 +270,7 @@ def State.inScope (s : State) (key : EscalationKey) : Prop :=
 inductive NextAct (s : State) (key : EscalationKey) : Prop where
   | grant (r : Admission.Reservation) (matched : r.key = key) (todoRoute : r.route = .needsGrant)
       (stored : s.fleet.grants r.id = some r) (unanswered : s.fleet.grantReplies r.id = none)
-  | refusal (id : Nat) (duty : RefusalDuty) (recorded : s.refusalDuties id = some duty)
+  | refusal (id : RefusalAddress) (duty : RefusalDuty) (recorded : s.refusalDuties id = some duty)
       (matched : duty.key = key) (undecided : s.refusalDecisions id = none)
   | wake (recorded : s.wakeReady key.issue)
   | start (wanted : s.fleet.admission.wanted key)
@@ -384,15 +384,15 @@ theorem refusalRecordsCurrentArchitectDuty {s t : State} {p : Part} {id : Nat}
     (step : Step s p (.base (.terminal (.answer id))) t)
     (sent : s.fleet.finalRequests id = some req) (refused : t.fleet.finalReplies id = some .refused)
     (current : t.fleet.engine.world.dispatch.issues req.key.issue = some row) :
-    t.refusalDuties id = some ⟨row.key req.key.issue, s.now + s.startLimit⟩ := by
+    t.refusalDuties (.terminal id) = some ⟨row.key req.key.issue, s.now + s.startLimit⟩ := by
   have terminal := Fleet.stepProjectsTerminal (projectsFleet step)
   have routed := r9B_refusedTerminalRequestLeavesArchitect terminal sent refused
   cases step
   simp only [afterBaseFleet] at refused current routed
   simp only [Fleet.State.terminal] at routed
-  simp [State.afterBase, refused, routed, current, put]
+  simp [State.afterBase, newRefusal, refused, routed, current, put]
 
-theorem currentArchitectCanDecideRefusal (s : State) (id : Nat) (duty : RefusalDuty)
+theorem currentArchitectCanDecideRefusal (s : State) (id : RefusalAddress) (duty : RefusalDuty)
     (decision : RefusalDecision) (owed : s.refusalDuties id = some duty)
     (undecided : s.refusalDecisions id = none) (current : s.current duty.key)
     (live : ∃ reader, s.fleet.engine.world.daemon.attempts reader = some ⟨duty.key, .architect, .running⟩) :

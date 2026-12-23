@@ -132,10 +132,12 @@ def Action.terminalView : Action → TerminalAction
 private theorem nativeWorkFrames {s t : WorkState} {p : Part} {e : WorkAction}
     (move : WorkStep s p e t) (allowed : allowWork e) :
     ∀ f : Fact, p ≠ f.owner → t.engine.world.read f = s.engine.world.read f := by
-  cases move <;> intro f other <;> first
+  cases move <;> intro f other
+  all_goals first
   | rfl
   | exact everyWriteUsesFactOwner (by assumption) f other
   | contradiction
+  | (cases f <;> first | rfl | exact (other rfl).elim)
 
 private theorem nativeTerminalFrames {s t : TerminalState} {p : Part} {e : TerminalAction}
     (move : TerminalStep s p e t) (allowed : allowTerminal e) :
