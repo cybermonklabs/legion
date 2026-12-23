@@ -1,4 +1,5 @@
 import Engine.Proofs.R9BSilent.TypedDispositionProgress
+import Engine.Proofs.R9.TypedDrainSupport
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
