@@ -242,11 +242,16 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, err
 	}
 	if movedBack {
-		sender := handoff.Role
+		// A move back a worker or the owner requested (backward) reaches here with no report, as
+		// a return the core makes on its own does; its send_back names the request's trigger.
+		sender, trigger := handoff.Role, coreTrigger(handoff, true)
 		if sender == "" && standing {
 			sender = claim.Role(left.role)
 		}
-		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(coreTrigger(handoff, true))); err != nil {
+		if handoff.Role == "" && runs.requestedBack(issue.Key, id) {
+			trigger = TriggerBackward
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(trigger)); err != nil {
 			return false, err
 		}
 	}
