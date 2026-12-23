@@ -32,7 +32,6 @@ const BLOCK_LABELS: Record<InsertBlock, string> = {
 
 interface Place {
   id: string;
-  /** The Insert button and its key open the menu on an empty line, a slash its query. */
   trigger: "slash" | "button" | "key";
 }
 
@@ -100,7 +99,6 @@ class InsertMenu {
     if (!empty) return slashQuery($head)?.toLowerCase();
   }
 
-  /** Whether the Insert button or its key opened the menu, still open on the empty line. */
   isOpenOnEmptyLine(): boolean {
     const { opened } = this;
     return !!opened?.menu.isOpen && opened.trigger !== "slash" && this.query(opened) === "";
@@ -145,7 +143,6 @@ class InsertMenu {
     view.focus();
   }
 
-  /** A pick that opens a chooser starts it on the line without the menu's query. */
   private clearSlashQuery(opened: Place): void {
     if (opened.trigger !== "slash") return;
     const { view } = this;
@@ -223,8 +220,6 @@ export const insertMenuPlugin = $prose((ctx) => {
         if (text === "/") {
           view.dispatch(insert());
         } else if (controller.isOpenOnEmptyLine() && /^\p{L}+$/u.test(text)) {
-          // A letter typed into the menu that the Insert button or its key opened starts its
-          // query, which the line shows as a slash query.
           view.dispatch(view.state.tr.insertText(`/${text}`, from, to));
         } else {
           return false;

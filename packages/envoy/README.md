@@ -112,6 +112,22 @@ declared files even if the build leaves them out. `//packages/envoy:code_rules_v
 findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
 sets against the source build constraints.
 
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
+of the repository, whatever Go module holds it, by its syntax. A Bazel package whose Go tests keep
+a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each
+file and category, `<path> <count> <category> <reason>`, with the path relative to that
+directory. Each Bazel package that holds a Go file, in its own directory or in a subdirectory with
+no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against
+its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and
+`seed.txt` by their form and against those at the change's base. A sleep that stays is a line with
+its reason. A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or
+deletes the lines of the files that lost them, and deletes a list left with no line, and commits
+the lists it rewrote; no change adds a line or raises a count. Run the lists' test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it
+judges them against `seed.txt` alone. `sleeplist check -root <checkout> [-base <commit>]` makes the
+same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints
+the census `seed.txt` is held to.
+
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
 vet `infra/` too (`infra/README.md`, "Changing the module").
@@ -123,6 +139,10 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
 The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+
+`bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the
+listener image and checks its notices without Docker. On a host with Docker, run
+`bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -202,7 +222,9 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+`docker/merge-window.Dockerfile`. To build the worker image without Docker, run
+`bazel build //packages/envoy:merge_window_image`. Bazel builds the executable and adds it to
+digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 

@@ -7,18 +7,11 @@ import (
 	"testing"
 )
 
-// policyRow is one row of a hand-made table: name is "<method> <pattern>", and next is the
-// /api/v2 route an /api/v1 row names as its successor. A /api/v2 row is the mount of a routeRow,
-// which the decoder reads (apiRoute.decoded).
 func policyRow(name string, version apiVersion, next successor, body requestBody) apiRoute {
 	method, pattern, _ := strings.Cut(name, " ")
 	return apiRoute{routeRow: routeRow{Method: method, Pattern: pattern, Body: body}, Version: version, Successor: next, columns: version == apiV2}
 }
 
-// policyTable is a table the approve list is compiled against in the tests below: /api/v1 routes
-// with a successor taken whole, one taken by state, one
-// taken by state that the decoder does not read (a row of the INFRA-979 tree), one that is
-// deleted, one that is unmounted and one that is none, and the /api/v2 routes that answer for them.
 func policyTable() []apiRoute {
 	states := requestBody{Kind: bodyStateUnion, Arms: map[string]any{"approved": struct{}{}, "denied": struct{}{}, "dismissed": struct{}{}}}
 	undecoded := policyRow("PUT /api/v2/old/{id}/state", apiV2, successor{}, states)
@@ -90,9 +83,8 @@ func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
 func TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		list []approveRoute
-		// faults is what each fault begins with, in the order they are reported.
+		name   string
+		list   []approveRoute
 		faults []string
 	}{
 		{"a route the table does not mount", []approveRoute{{v1: "POST /api/v1/nowhere"}}, []string{"POST /api/v1/nowhere"}},

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// suspendedBy is who the store records suspended token's claim: the column the daemon's resume by
-// rule reads after a restart.
 func (h *harness) suspendedBy(token claim.Token) string {
 	h.t.Helper()
 	var by string
@@ -23,11 +21,13 @@ func (h *harness) suspendedBy(token claim.Token) string {
 	return by
 }
 
+// If this test fails because it is brittle, delete it.
 // Who suspended a claim is stored with it: the operator's suspend route records the operator, and a
 // tree root's own exit, which suspends the root, records the exit. The daemon resumes a suspended
 // claim by rule unless an operator suspended it, so the record is what that rule reads, after a
 // restart as before one. A resume clears it: a claim that runs again is suspended by nobody.
 func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspended, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	h.registered(boot, "ses_architect")
@@ -49,7 +49,6 @@ func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
 		t.Fatalf("the root's own exit recorded %q, want exit", got)
 	}
 
-	// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/resume", nil); recorder.Code != http.StatusAccepted {
 		t.Fatalf("resume = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
@@ -62,6 +61,7 @@ func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
 // route, the claim and the caller, so a day's operator requests can be counted from the log alone.
 // A request the claim refuses logs no such line.
 func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	var logged bytes.Buffer
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -88,7 +88,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 			t.Fatalf("%s %s = %d, want %d; body %s", s.method, s.target, recorder.Code, want, recorder.Body)
 		}
 	}
-	// operatorLines is every Info line an operator request logged, in order.
 	operatorLines := func() []string {
 		var lines []string
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -120,7 +119,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 		case s.target == "/legion/v1/operator/claims":
 			want = http.StatusCreated
 		case strings.HasSuffix(s.target, "/resume"):
-			// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
 			want = http.StatusAccepted
 		}
 		run(s, want)
@@ -128,7 +126,6 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 	run(step{method: http.MethodGet, target: "/legion/v1/operator/claims"}, http.StatusOK)
 
 	lines := operatorLines()
-	// The first spawn succeeded too, before the refused suspend.
 	if len(lines) != len(succeeded)+1 {
 		t.Fatalf("logged %d operator request lines, want one per successful request (%d):\n%s", len(lines), len(succeeded)+1, logged.String())
 	}

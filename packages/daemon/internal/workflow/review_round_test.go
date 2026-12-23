@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// deliveredTask is the task of the one start of LEGION-208's reviewer the outbox holds, the task
-// the reviewer is DELIVERED, failing the test unless that start hands the reviewer the entry the
-// reviewer's run holds (or, for a resume level with its entry, no number at all), and unless its
-// row, read back from the outbox, carries the typed fact that its task holds the daemon's sentence
-// (record.SuperviseRequest.RoundNamed), so the claim's send adds none.
 func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 	t.Helper()
 	start, entry := onlyReviewerStart(t, pool), reviewerEntry(t, pool)
@@ -36,6 +31,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 	return start.Task
 }
 
+// If this test fails because it is brittle, delete it.
 // Each task the reviewer is given in reviewing ends with exactly one sentence of the daemon's, its
 // last: the commit its row holds, ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
 // none.` for a row that holds none. One function gives the reviewer's task that sentence
@@ -55,17 +51,9 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	const withCommit, withNone = "a row with a commit", "a row with none"
 	both := []string{withCommit, withNone}
 	for _, tc := range []struct {
-		name string
-		// rows is each kind of row the path is run for: one that holds a commit, one that holds
-		// none, or both.
-		rows []string
-		// walk takes LEGION-208 to the path's start, its reviewer's row holding no commit where
-		// noCommit says so, with only that start in the outbox, and returns the pool and what the
-		// start's task must read before the daemon's sentence where that is a value read off the
-		// daemon (a wake's task, the stored task), "" where the path's own words are not read.
-		walk func(t *testing.T, noCommit bool) (*pgxpool.Pool, string)
-		// raises is whether the path raises the entry and stores the text it sends (enter), so the
-		// run's stored task is the delivered one word for word.
+		name   string
+		rows   []string
+		walk   func(t *testing.T, noCommit bool) (*pgxpool.Pool, string)
 		raises bool
 	}{
 		{
@@ -97,8 +85,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 					promotesTheReviewer(t, pool, engine, engine.now().Add(time.Hour))
 					return pool, ""
 				}
-				// A carried hand-over keeps the reviewed commit, and its promotion raises the entry.
-				// Round 2's start reached the reviewer before the hand-over (deliveredToCore).
 				pool, engine, _ := reviewRoundTwo(t)
 				deliveredToCore(t, pool, engine, "LEGION-208")
 				outboxRan(t, pool)
@@ -219,7 +205,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	}
 }
 
-// commitNamed is the commit row's sentence names, the commit it holds or `none`.
 func commitNamed(row record.PhaseRow) string {
 	if row.ReviewedHead == "" {
 		return "none"
@@ -227,11 +212,6 @@ func commitNamed(row record.PhaseRow) string {
 	return row.ReviewedHead
 }
 
-// reviewRoundTwoNaming is LEGION-208 in its second review round, after the reviewer requested
-// changes at headOne in its first, its reviewer's row holding headOne, or no commit where noCommit
-// says so: a round whose deciding review recorded none, as a person's review or the reviewer's own
-// with no entry leaves it, stands in for that by taking the commit and the reviewer's history of
-// it (record.PhaseRow.Reviews) off the row before round 2 enters.
 func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	if !noCommit {
@@ -249,7 +229,6 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 	return pool, engine, apply
 }
 
-// wakesTheReviewerInRoundTwoNaming is wakesTheReviewerInRoundTwo on reviewRoundTwoNaming's round.
 func wakesTheReviewerInRoundTwoNaming(kind string) func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 	return func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 		pool, engine, _ := reviewRoundTwoNaming(t, noCommit)
@@ -269,11 +248,8 @@ func wakesTheReviewerInRoundTwoNaming(kind string) func(t *testing.T, noCommit b
 func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// walk takes LEGION-208 to a round of the reviewer, its entry raised and its task stored.
-		walk func(t *testing.T) (*pgxpool.Pool, *Engine)
-		// names is the commit the stored task names, "" for none; moved is the commit the row is
-		// moved to.
+		name         string
+		walk         func(t *testing.T) (*pgxpool.Pool, *Engine)
 		names, moved string
 	}{
 		{name: "a stored task that names no commit", moved: headOne, walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
@@ -325,9 +301,7 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// firstRound is whether the retry is of the reviewer's first round, whose row holds no
-		// commit; else it is of round 2, whose row holds headOne.
+		name       string
 		firstRound bool
 		reason     string
 	}{
@@ -358,9 +332,6 @@ func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 	}
 }
 
-// bootResumesTheReviewer is the boot's resume of LEGION-208's reviewer, a claim the daemon
-// suspended level with the entry its run holds (startSuspendedOwner), with only that start in the
-// outbox: the reviewer relaunched in the middle of its round.
 func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
@@ -398,20 +369,10 @@ func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	}
 }
 
-// aKindStillToCome is a wake no fact reports today: WakeTask's default, which the one act of every
-// wake (wakeReleased) gives any kind it is handed. A start names only a kind of the pods wake kinds
-// (record.SuperviseRequest's WakeKind), so the delivery kind, which no workflow wake takes and
-// WakeTask names no sentence of its own for, stands in for a kind still to come.
 const aKindStillToCome = pods.WakeDelivery
 
-// wakeKinds is each kind of wake that brings a released role back (wake.go): the CI settlement,
-// the role message, the agent message, the followed-topic message, the backstop, and any other.
 var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
 
-// releasesTheReviewer leaves LEGION-208's reviewer claim as an idle release leaves a pod's claims
-// (seedReleasedClaim): suspended with the source `released`, serving the issue's generation, under
-// the project as a claim token spells it, and it hands engine the project's pod records, so a wake
-// of the reviewer is a wake of the claim the fixtures record the reviewer's session on.
 func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	engine.cfg.Pods = wakePods(t, pool)
@@ -422,10 +383,6 @@ func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// wakes brings LEGION-208's released role back by a wake of kind and answers the task that wake
-// gives it (WakeTask): a CI settlement of the pull request at head, a message published to the
-// role's topic, a message sent to session, a message on a topic session follows, the backstop
-// running out, and any other kind through the one act every wake performs (wakeReleased).
 func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, session, head, kind string) string {
 	t.Helper()
 	apply, token := applyFacts(t, pool, engine), string(wakeToken(t, role))
@@ -433,8 +390,6 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	case pods.WakeChecks:
 		fact := settlement(head)
 		apply("wake-checks", fact)
-		// The list names every check the record holds for the head once the settlement applied,
-		// an earlier settlement's runs among them; the round's sentences are what this walk checks.
 		return WakeTask(kind, settlementDetail(fact)+checksListed(recordedPR(t, pool, "LEGION-208"), false), StoppedByRelease)
 	case pods.WakeRoleMessage:
 		apply("wake-role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: reviewTestedAt, Report: "report-role"})
@@ -473,9 +428,6 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	return WakeTask(kind, "its detail", StoppedByRelease)
 }
 
-// wakesTheReviewerInRoundTwo is the walk of a wake of kind: LEGION-208's reviewer in its second
-// round, released while it waits and brought back by that wake, with only the wake's start in the
-// outbox.
 func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, string) {
 	return func(t *testing.T) (*pgxpool.Pool, string) {
 		pool, engine, _ := reviewRoundTwo(t)
@@ -521,13 +473,9 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name string
-		// role is the role the wake brings back.
-		role claim.Role
-		// walk takes LEGION-208 to the state the wake finds, with no supervise row in the outbox.
-		walk func(t *testing.T) (*pgxpool.Pool, *Engine)
-		// after is what the delivered task holds after the wake's task: the daemon's sentence
-		// naming none, or nothing.
+		name  string
+		role  claim.Role
+		walk  func(t *testing.T) (*pgxpool.Pool, *Engine)
 		after string
 	}{
 		{
@@ -607,8 +555,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// servesEntry is whether the review's record names the entry the woken claim serves.
+		name        string
 		servesEntry bool
 		want        string
 	}{

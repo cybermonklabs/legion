@@ -13,18 +13,14 @@ E2E_CLOCK_SPECS = [
 ]
 
 # The other files the full lane's parallel projects leave out (e2e/playwright.config.ts's
-# testIgnore of chromium, iphone, webkit and firefox): the bus file, the ask card's pictures (run
-# only where their project is named), the verified GitHub snippet file (the OIDC two-process
-# profile), the view-switch timings (on demand), the other stub engines' spec, the visual file and
-# the nesting-layout specs (E2E_LAYOUT_SPECS, below). The .multiprocess.e2e.ts files are left out
-# by their suffix.
+# testIgnore of chromium, iphone, webkit and firefox): the bus file, the verified GitHub snippet
+# file (the OIDC two-process profile), the other stub engines' spec, the visual file and the
+# nesting-layout specs (E2E_LAYOUT_SPECS, below). The .multiprocess.e2e.ts files are left out by
+# their suffix.
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
-    "e2e/ask-card-pictures.e2e.ts",
     "e2e/deep-layout.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
-    "e2e/issue-page-view-ack.e2e.ts",
-    "e2e/margin-ask-layout.e2e.ts",
     "e2e/shallow-layout.e2e.ts",
     "e2e/stub-engines.stub.e2e.ts",
     "e2e/visual.e2e.ts",
@@ -34,6 +30,5 @@ E2E_OTHER_STEP_SPECS = [
 # (configurations.ts's nestingLayoutSpecs), run in parts apart from the other spec groups.
 E2E_LAYOUT_SPECS = [
     "e2e/deep-layout.e2e.ts",
-    "e2e/margin-ask-layout.e2e.ts",
     "e2e/shallow-layout.e2e.ts",
 ]

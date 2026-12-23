@@ -19,8 +19,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -67,15 +65,12 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-/** What `renderDialog` hands a row: the query client, the row's user and its teardown. */
 interface RenderedDialog {
   queryClient: QueryClient;
   user: UserEvent;
   unmount: () => void;
 }
 
-/** The dialog, its project list and its related-item check answered here; `readProjects` answers
- *  the project list, at once by default. */
 function renderDialog(
   user: UserEvent,
   create: (input: CreateIssueInput) => Promise<Issue>,
@@ -84,7 +79,6 @@ function renderDialog(
   readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
 ): RenderedDialog {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
-  // Answer the dialog's related-item check here instead of reaching the network.
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
     outcome: "none",
     related: [],
@@ -115,16 +109,11 @@ function renderDialog(
   };
 }
 
-/** The reason a refused control carries, as a reader meets it: the text of the line its
- *  `aria-describedby` names. */
 function refusalOf(control: HTMLElement): string | null {
   const describedBy = control.getAttribute("aria-describedby");
   return describedBy === null ? null : (document.getElementById(describedBy)?.textContent ?? null);
 }
 
-/** Waits until the project read has answered and the dialog has picked its first project: the
- *  Project list's trigger is drawn at once with no project, and Create does nothing while no
- *  project is picked. */
 async function projectPicked(): Promise<void> {
   const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
   await waitFor(() =>
@@ -148,7 +137,6 @@ test("preselects the route's project, submits title and spec, and opens the crea
     const trigger = await screen.findByRole("button", { name: pickNamed("Project") });
     await waitFor(() => expect(trigger).toHaveAccessibleName("Project OPS · Operations"));
     const create = screen.getByRole("button", { name: "Create" });
-    // With no title there is nothing to create: Create is held, not disabled.
     expect(create.getAttribute("aria-disabled")).toBe("true");
     expect(create).not.toHaveAttribute("disabled");
 
@@ -171,9 +159,6 @@ test("preselects the route's project, submits title and spec, and opens the crea
   }
 });
 
-// The spec is Markdown, so Create sends it as the reader wrote it: a trim would read the opening
-// indented code as a paragraph and nest the indented list's second item under its first. A spec
-// of whitespace alone is no spec.
 test("Create sends the spec as written, and no spec for whitespace alone", async () => {
   for (const [spec, sent] of [
     ["\n    code\n1) b  \n", { spec: "\n    code\n1) b  \n" }],
@@ -202,11 +187,6 @@ test("Create sends the spec as written, and no spec for whitespace alone", async
   }
 });
 
-// Create issue names its Title as the field it opens on (`useDialog`'s `initialFocusRef`), and a
-// field that takes text takes the focus in the commit that opens the dialog, so the keys a reader
-// types straight after `c` are the title's. A loaded machine draws the dialog's first frame late,
-// so the row holds the frames while it types: a title that waited for that frame, as a named
-// button does, would leave those keys on the dialog itself, and the title empty.
 test("a key typed in the dialog's first frame lands in its title", async () => {
   const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
   let view: RenderedDialog | undefined;
@@ -227,8 +207,6 @@ test("a key typed in the dialog's first frame lands in its title", async () => {
   }
 });
 
-// A 5xx is no verdict: the write is tried again under its key on its own. Dispatch's refusal is
-// one, so the dialog keeps the draft, says why, and Retry asks again.
 test("a refused create keeps the dialog and draft, shows the server message, and retries", async () => {
   let attempts = 0;
   const view = renderDialog(userEvent.setup(), async (input) => {
@@ -261,9 +239,6 @@ test("a refused create keeps the dialog and draft, shows the server message, and
   }
 });
 
-// Dispatch made the issue and lost its answer (`409 KEY_COMMITTED`): the dialog has no issue to
-// open, so it lets go of the draft and says what was made - and a second press, with the draft
-// gone, sends nothing, where the old draft would have made a second issue.
 test("a create answered KEY_COMMITTED drops the draft, says the issue was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
   let attempts = 0;
@@ -306,9 +281,6 @@ test("a create answered KEY_COMMITTED drops the draft, says the issue was made, 
   }
 });
 
-// The spec box stays as the dialog drops a made create's draft, and the write that empties it
-// replaces the whole draft: words typed into it and taken back with Ctrl+Z before the create do
-// not come back on Ctrl+Shift+Z after it.
 test("a create answered KEY_COMMITTED leaves nothing to redo in the spec box", async () => {
   const view = renderDialog(userEvent.setup(), async () => {
     throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
@@ -366,10 +338,6 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
   }
 });
 
-// While the create is out, the field or the button the reader submitted from is held -
-// `aria-disabled`, and a field read-only - never disabled (`pressHeld`). A disabled control drops
-// the focus to the page's body in a browser, out of the open modal dialog. So the pressed control
-// keeps the focus through the create, and a second press sends nothing.
 test.each([
   { label: "Title", name: "Title", press: "{Enter}", role: "textbox" },
   { label: /^Spec/, name: "Spec", press: "{Control>}{Enter}{/Control}", role: "textbox" },
@@ -378,7 +346,6 @@ test.each([
   "$name, held while the create is out, keeps the focus, and a second press sends nothing",
   async ({ label, name, press, role }) => {
     const calls: CreateIssueInput[] = [];
-    // The create's answer, held until the case gives it inside `act`.
     const answer = Promise.withResolvers<Issue>();
     const view = renderDialog(userEvent.setup(), (input) => {
       calls.push(input);
@@ -419,12 +386,6 @@ test("pressing Create with no title writes nothing and keeps focus on Create", a
   }
 });
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The Create issue dialog's Project is such a list: its options are every project,
-// which grow with the deployment. Opened inside the dialog, it holds a text box of its own, and a
-// word typed into it leaves only the projects that match. Escape there closes the list alone,
-// with the focus back on its trigger inside the dialog; a pick sets the project the issue is
-// filed in, and puts the focus back on the trigger too.
 test("the Create issue dialog's Project list holds a text box that narrows the projects, and a pick files the issue there", async () => {
   const calls: CreateIssueInput[] = [];
   let closed = 0;
@@ -480,9 +441,6 @@ test("the Create issue dialog's Project list holds a text box that narrows the p
   }
 });
 
-// INFRA-3135, round 12: a list whose read is out or failed says so. While the projects are being
-// read the Project list says they are loading, and after the read failed that they could not be
-// loaded, and it never calls an unread list empty.
 test("the Create issue dialog's Project list says its projects are loading, then that they could not be loaded, and never that there are none", async () => {
   const read = Promise.withResolvers<Project[]>();
   const view = renderDialog(
@@ -511,11 +469,6 @@ test("the Create issue dialog's Project list says its projects are loading, then
   }
 });
 
-// The Project list is no longer disabled while it has no project to offer, so it can say why;
-// that lets nobody file an issue in no project. With no project picked - the read still out,
-// failed, or answering none - Create refuses whatever the title, by `aria-disabled` with its
-// reason and never `disabled` (`RefusableButton`): a press of it sends nothing, and the form's
-// own submit sends nothing.
 test("with no project picked, Create refuses and the dialog files nothing", async () => {
   for (const [state, readProjects] of [
     ["still being read", () => new Promise<Project[]>(() => {})],
@@ -547,7 +500,6 @@ test("with no project picked, Create refuses and the dialog files nothing", asyn
       expect(refusalOf(create), `with the projects ${state}`).toBe(
         "Pick a project and write a title."
       );
-      // A press on a control the refusal already holds: user-event will not click what it reads
       // as unpressable.
       fireEvent.click(create);
       // The form's own submit: user-event has no form for it.
@@ -560,8 +512,6 @@ test("with no project picked, Create refuses and the dialog files nothing", asyn
   }
 });
 
-// A draft with no title cannot be filed, so Create refuses it: it stays in the tab order, where
-// a greyed-out button would have dropped out of it, sends nothing, and says what is missing.
 test("Create refused by an empty draft keeps focus, sends nothing and says why", async () => {
   const calls: CreateIssueInput[] = [];
   const view = renderDialog(userEvent.setup(), async (input) => {
@@ -572,7 +522,6 @@ test("Create refused by an empty draft keeps focus, sends nothing and says why",
     await projectPicked();
     const create = screen.getByRole("button", { name: "Create" });
     create.focus();
-    // A press on a control the refusal already holds, with the focus the line above set:
     // user-event will not click what it reads as unpressable, which is the row's subject.
     fireEvent.click(create);
 
@@ -584,8 +533,6 @@ test("Create refused by an empty draft keeps focus, sends nothing and says why",
   }
 });
 
-// The duplicate's override is refused by the same empty draft, and the same way: the title
-// cleared after the refusal leaves nothing to file.
 test("Create anyway refused by a cleared title keeps focus, sends nothing and says why", async () => {
   const calls: CreateIssueInput[] = [];
   const view = renderDialog(userEvent.setup(), async (input) => {
@@ -598,7 +545,6 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
   try {
     await projectPicked();
     const title = screen.getByRole("textbox", { name: "Title" });
-    // The title field's own `change`, written and then cleared, and presses on a refused
     // Create: user-event has no form for a press it reads as unpressable.
     fireEvent.change(title, { target: { value: "Astrolabe calibration" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -618,8 +564,6 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
   }
 });
 
-// A create the reader stopped may have made the issue: the dialog says so, and that its Retry
-// asks again under the create's key (`retryLast`), rather than a failure it cannot know of.
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
   jest.useFakeTimers();
   const view = renderDialog(userOnFakeClock(), () =>
@@ -632,7 +576,6 @@ test("a create the reader stopped says Retry asks again under its key, not that 
     // The form's own submit: user-event has no form for it.
     fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
     await stopTheLateWrite(view.queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
         method: "POST",

@@ -1,5 +1,6 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 alias(
     name = "clickhouse",
@@ -45,9 +46,7 @@ sh_binary(
     srcs = ["keeper-ready.sh"],
 )
 
-# The replicas listen on separate loopback addresses at the same native port. The
-# reader dials localhost, which resolves to both, just as it dials the headless
-# Service in a deployment. Keeper keeps running while the test stops either replica.
+# Keeper keeps running while the test stops either replica.
 itest_service(
     name = "keeper",
     data = [
@@ -68,7 +67,6 @@ itest_service(
     named_ports = [
         "client",
         "raft",
-        "replicas_native",
     ],
     so_reuseport_aware = False,
 )
@@ -78,7 +76,6 @@ itest_service(
     itest_service(
         name = name,
         data = _SERVER_DATA,
-        deps = [":keeper"] if replica else [],
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -86,15 +83,27 @@ itest_service(
             "CLICKHOUSE_FIXTURE_CONFIG": "$(rlocationpath %slegion.xml)" % _FIXTURE,
             "CLICKHOUSE_FIXTURE_REPLICA": "$(rlocationpath %sreplica.xml)" % _FIXTURE,
             "CLICKHOUSE_FIXTURE_USERS": "$(rlocationpath %susers.xml)" % _FIXTURE,
-            "CLICKHOUSE_HOST": host,
-            "CLICKHOUSE_HTTP_PORT": named_port(":" + name, "http"),
-            "CLICKHOUSE_INTERSERVER_PORT": named_port(":" + name, "interserver"),
-            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(":" + name, "keeper"),
+            "CLICKHOUSE_HTTP_PORT": named_port(
+                ":" + name,
+                "http",
+            ),
+            "CLICKHOUSE_INTERSERVER_PORT": named_port(
+                ":" + name,
+                "interserver",
+            ),
+            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(
+                ":" + name,
+                "keeper",
+            ),
             "CLICKHOUSE_MEMORY": memory,
-            "CLICKHOUSE_NATIVE_PORT": named_port(":keeper", "replicas_native") if replica else named_port(":" + name, "native"),
-            # Replicated DDL serializes a peer as host:port, so give IPv6 a name.
-            "CLICKHOUSE_PEER_HOST": "ip6-localhost" if host == "::1" else host,
-            "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(":" + name, "raft"),
+            "CLICKHOUSE_NATIVE_PORT": named_port(
+                ":" + name,
+                "native",
+            ),
+            "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(
+                ":" + name,
+                "raft",
+            ),
             "LEGION_REPLICA": replica,
             # The container's small memory limit made ClickHouse disable dirty-page retention.
             # Apply that setting here, where it sees the whole worker's memory, and keep
@@ -103,20 +112,31 @@ itest_service(
         },
         exe = ":run_clickhouse",
         health_check_timeout = "90s",
-        http_health_check_address = "http://%s:%s/ping" % ("[::1]" if host == "::1" else host, named_port(":" + name, "http")),
+        http_health_check_address = "http://127.0.0.1:%s/ping" % named_port(
+            ":" + name,
+            "http",
+        ),
         hygienic = False,
-        named_ports = ["http", "interserver"] + ([] if replica else ["keeper", "native", "raft"]),
+        named_ports = [
+            "http",
+            "interserver",
+            "native",
+        ] + ([] if replica else [
+            "keeper",
+            "raft",
+        ]),
         # A replica can still have a reader insert in flight when the test sends SIGTERM.
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
+        deps = [":keeper"] if replica else [],
     )
-    for name, host, memory, replica in [
-        ("server", "127.0.0.1", "858993459", ""),
-        ("server_volume", "127.0.0.1", "1717986918", ""),
-        ("server_claims", "127.0.0.1", "3435973836", ""),
-        ("replica_1", "127.0.0.1", "858993459", "clickhouse-1"),
-        ("replica_2", "::1", "858993459", "clickhouse-2"),
+    for name, memory, replica in [
+        ("server", "858993459", ""),
+        ("server_volume", "1717986918", ""),
+        ("server_claims", "3435973836", ""),
+        ("replica_1", "858993459", "clickhouse-1"),
+        ("replica_2", "858993459", "clickhouse-2"),
     ]
 ]
 
@@ -129,3 +149,5 @@ itest_service_group(
     ],
     visibility = ["//visibility:public"],
 )
+
+all_files()
