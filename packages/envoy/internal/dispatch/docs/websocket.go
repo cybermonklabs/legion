@@ -363,8 +363,6 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
 	if err != nil {
-		// A refusal for the delete or the closed issue starts the close and drops the update,
-		// whose instance the append has marked already (appendRoomTx).
 		return false, a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
@@ -564,13 +562,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	// The document's count of deletes, read from a live row, is the instance's own from here: the
-	// gate refuses every run of an instance that recorded a count below the row's, so a room that
-	// is open when the document is deleted stores nothing after it, whether or not the room's
-	// close has run by the time a restore commits. A document deleted since the issue was read
-	// above, or since the admission read it, fails this load as the issue's read fails the load of
-	// a deleted document (issueOpen). No browser types into the room before this hook returns, so
-	// none types before the instance holds the count.
 	deletes, err := readLiveDeletes(ctx, rooms, room)
 	if err != nil {
 		return err
@@ -657,11 +648,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
-			// A repair's update is classified like any other, and its class names the room
-			// instance it was made in. A browser update carrying the repair's exact bytes can
-			// take the repair's slot first (consumeSuppressedPersistence); the repair's own update
-			// then finds its class queued stored (classifyDrained) and is not stored again: the
-			// repair's writer stores it (storeRepair).
 		} else {
 			s.delayObserver()
 			if s.beforeObserveUpdate != nil {
@@ -691,11 +677,6 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
-	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
-	// applies the update once, and reads the peer's next frame only after the hook returns. The
-	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
-	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
-	// the process.
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
 	// The socket is named by the origin its updates apply with before the apply, so a guarded
@@ -760,9 +741,6 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	}
 }
 
-// errUnobservedCommit fails a room whose update log handed its drain a commit ygo called no
-// observer for (crdt.LoggedUpdate.Unobserved, classifyDrained): the live document holds what that
-// commit changed, and no store will.
 var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
@@ -810,14 +788,8 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 	}
 	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
-		// A repair's writer appends its update in its own transaction, under the document's
-		// advisory lock it holds while the room takes the update, so the class is queued stored:
-		// no durable writer of the room stores it again, and it is no work the room's state
-		// waits on. It is queued all the same, so the room's persistence, which ygo hands it as
-		// any other update, finds it stored when it falls outside its suppression slot
-		// (consumeSuppressedPersistence). The room sends the repair to its sockets before that
-		// transaction commits, so the instance holds it among its open repairs, which a document
-		// message waits for (send_hold.go).
+		// A repair can reach the room's send hook before its transaction commits. The instance
+		// lists it as an open repair so the hook waits before sending it (send_hold.go).
 		s.queueUpdateClass(room, logged.Update, class, true)
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false

@@ -2643,10 +2643,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
-  // a 503 to that resend can come after an earlier statement of the write committed, so the write
-  // ends there as one that may have taken effect: one attempt, since the refused send counts as
-  // none, no key, and the 503 as its last.
   test.each([
     ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
     [

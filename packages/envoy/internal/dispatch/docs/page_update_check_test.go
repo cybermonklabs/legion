@@ -1350,7 +1350,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	page.sendSync(ygsync.EncodeUpdate(u))
 	page.readToTheEnd("refusal log")
 	lines := logs.Lines("dispatch: refuse a page's")
-	// The rule of a refusal that quotes no value keeps its words.
 	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `never admits child \"bullet_list\"`, "error="} {
 		if !strings.Contains(lines, field) {
 			t.Fatalf("log misses %s: %s", field, lines)
@@ -1364,9 +1363,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 		t.Fatalf("refusal minima = %v", got)
 	}
 
-	// A refused typed-block value is text the page wrote. Neither the refusal of the page's update
-	// nor the later refusal of a parked part logs it: each line names the attribute, and the rule
-	// and the refusal by their classes instead.
 	const secret = "sk-live-7f3a9c41-page-refusal-value"
 	valueRule := `rule="` + pmdoc.ErrUnknownElement.Error() + `"`
 	s, valueRoom, valuePage, parkedPage, valueLogs := pageCheckRoom(t, "")
@@ -1380,8 +1376,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 		}
 	}
 
-	// P adds a check, and U, written after P by another client, sets that check's surface to the
-	// value: U parks until P arrives, and P's landing refuses it.
 	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(parkedPage.doc, nil), 836)
 	fragment := writer.GetXmlFragment(fragmentName)
 	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
@@ -1392,7 +1386,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 		paragraph.InsertText(tx, 0, run)
 		run.Insert(tx, 0, "Parked.", nil)
 	})
-	// The new check stands first, so U sets the value on it and not on the seed's check.
 	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
 	done := make(chan error, 1)
 	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
@@ -1426,8 +1419,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	}
 }
 
-// sizeHoldSeed is a plan whose tasks hold sizes as builds of 16 to 18 stored them: zero holds 0
-// and big 20000, counts outside the bound a write sets a size within, and plain holds 45.
 const sizeHoldSeed = ":::plan_task{#zero size=\"0m\"}\nZero.\n:::\n\n:::plan_task{#big size=\"20000m\"}\nBig.\n:::\n\n:::plan_task{#plain size=\"45\"}\nPlain.\n:::\n"
 
 func sizeTask(t *testing.T, fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int) {

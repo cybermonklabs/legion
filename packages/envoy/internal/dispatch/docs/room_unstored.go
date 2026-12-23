@@ -11,8 +11,7 @@ func (instance *roomInstance) listUnstored(class *queuedClass) {
 	instance.unstored = append(instance.unstored, class)
 }
 
-// unlistUnstored takes class off the instance's unstored updates once its append has returned,
-// whichever writer stored it, and reports whether class left the list unstored. Such a class was
+// unlistUnstored removes a class after the append returns, whoever stored it, and reports whether it was
 // dropped - with a failed room, by the append gate's refusal, or with its failed append - and the
 // store will never hold it through this instance, which fails (failDelivery). A nil instance is a
 // class nothing listed.

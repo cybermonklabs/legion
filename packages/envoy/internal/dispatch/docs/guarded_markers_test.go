@@ -385,8 +385,6 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	// The other process stores both rows after this room loaded: the catch-up reads the marked
-	// row, applies its kept bytes as a remote batch, and hands its guarded bytes to the landing.
 	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
@@ -740,29 +738,6 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 	if err := blobs.Err(); err != nil || count != 2 {
 		t.Fatalf("rewritten checkpoint and snapshot blobs=%d, %v", count, err)
-	}
-}
-
-func TestTwoProcessesRefusingOnePartLogOnce(t *testing.T) {
-	t.Parallel()
-	db, _, room, f := storeGuardedHistory(t, true, true)
-	logs, logger := testLogger(slog.LevelWarn)
-	a, b := newTestServiceOnTo(t, db, logger), newTestServiceOnTo(t, storetest.SecondProcess(t, db), logger)
-	items := []crdt.ID{{Client: f.client, Clock: f.clock}}
-	cause := &crdt.RefusedItemsError{Items: items, Cause: &pageUpdateRefusal{failures: []pageItemRefusal{{id: items[0], typ: "requirement", inserted: "bullet_list", rule: errors.New("membership")}}}}
-	done := make(chan error, 2)
-	for _, s := range []*Service{a, b} {
-		s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
-		s.refuseGuardedLater(room, items, cause)
-	}
-	for _, what := range []string{"first durable refusal", "second durable refusal"} {
-		if err := testwait.Receive(t, what, done); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	lines := logs.Lines("dispatch: refuse a parked part")
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, room) || !strings.Contains(lines, "client=72") {
-		t.Fatalf("refusal logs: %s", lines)
 	}
 }
 

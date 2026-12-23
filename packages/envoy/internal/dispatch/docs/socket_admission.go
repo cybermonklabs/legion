@@ -220,14 +220,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	// The socket's admission lives on a context of its own: the answer to the Hocuspocus
-	// token this socket sends is that admission and no other's (authorizeSchemaVersion), since two
-	// sockets of one room can present one token, and cancelling that context with errSchemaRevoked
-	// is how a re-check closes the socket (RunSchemaAdmission). That cancel, a schema switch's
-	// (CloseDocumentSockets), or the request's own end (the API ends a socket whose credential has
-	// ended) ends the socket on its connection before it returns: nothing more of the room goes
-	// out but an admitted frame's remaining payload and any close frame; no message the page
-	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
@@ -521,10 +513,6 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}
-	// A reader joining a room already resident here asks the other processes for their readers'
-	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
-	// load finishes (awarenessRelay.RoomActivated), and the connection registered above is what
-	// lets the answers in (holdsRoomForReaders).
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}

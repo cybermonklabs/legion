@@ -134,8 +134,6 @@ describe("formatZodIssues", () => {
     ).toEqual(['unknown field "summary" in --ops-json[0]; name it with its own flag, --summary']);
   });
 
-  // An empty with is how a caller deletes a replace's match on purpose; only a replace that names
-  // no with at all is refused.
   test("passes a replace whose with is empty", () => {
     const schema = dispatchToolSchema(specFor("dispatch_doc_edit"), zodSchemaApi(z), {
       strict: true,

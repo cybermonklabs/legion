@@ -103,9 +103,7 @@ type droppedAnswerRoom struct {
 	artifactID string
 	page       *gws.Conn
 	// answers is what the page's socket received after its probe's answer.
-	answers *answerWatch
-	// evicting and refusing are closed once the failed room's eviction, or the close for the
-	// room's closed issue, has started and waits.
+	answers            *answerWatch
 	evicting, refusing chan struct{}
 	release            func()
 }

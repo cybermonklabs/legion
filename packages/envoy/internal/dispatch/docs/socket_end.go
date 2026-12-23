@@ -20,9 +20,7 @@ type socketEnd struct {
 	passing         bool
 	frames          int
 	framesBeforeEnd int
-	// parts is decide's answer, reused from one write to the next: a connection takes one write
-	// at a time (socketEndConn), which clears it once it is done with it.
-	parts [][]byte
+	parts           [][]byte
 	// closing is set while the frame in hand is a close frame: the write that carries its last byte
 	// finishes the socket.
 	closing bool
@@ -62,10 +60,8 @@ func (e *socketEnd) refusesMessage() bool {
 	return e.ended
 }
 
-// decide reads p, the next bytes ygo's connection writes, and returns what of them goes out:
-// whole when every byte of p goes out as it is, else the parts that do, in order, which may
-// start with header bytes an earlier write left waiting; and closes when p carries the last byte
-// of a close frame that goes out.
+// decide can return parts starting with header bytes an earlier write left waiting. It reports
+// closes when p carries the last byte of a close frame that goes out.
 func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -76,7 +72,6 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 	e.noteEnd()
 	e.parts = e.parts[:0]
 	whole = len(e.header) == 0
-	// headerAt is where in p the header being read began, or -1 when an earlier write began it.
 	headerAt := -1
 	for i := 0; i < len(p); {
 		if e.left > 0 {
@@ -137,7 +132,6 @@ type socketEndConn struct {
 
 func (c *socketEndConn) Write(p []byte) (int, error) {
 	parts, whole, closes := c.end.decide(p)
-	// The parts are the caller's bytes; none is kept past this write.
 	defer clear(parts)
 	written, err := len(p), error(nil)
 	switch {

@@ -37,30 +37,22 @@ func writableStatusFramePage() url.Values {
 }
 
 type statusFramePage struct {
-	t          *testing.T
-	connection *gws.Conn
-	serverURL  string
-	artifactID string
-	doc        *crdt.Doc
-	// lines are the trace's message lines: "sent <hex>" and "read <hex>", and after the read line
-	// of each stateless message its "stateless <payload>" line.
-	lines []string
-	// reads is the Hocuspocus type of each message the page read, in order.
-	reads    []uint64
-	statuses []uint64
-	step2s   int
-	updates  int
-	answered int
-	// tokenAnswers counts the room's answers to the page's token (dialWritableStatusFramePage).
+	t            *testing.T
+	connection   *gws.Conn
+	serverURL    string
+	artifactID   string
+	doc          *crdt.Doc
+	lines        []string
+	reads        []uint64
+	statuses     []uint64
+	step2s       int
+	updates      int
+	answered     int
 	tokenAnswers int
 	step1At      []int
-	// stateless is the payload of each stateless message the page read, in order.
-	stateless []string
-	// refused is the client and clock a row whose room refuses a frame names, which the room's
-	// refusal message must name alone (refusing); nil for a row whose room refuses nothing.
-	refused *[2]uint64
-	// ended is the error the read that found the socket's end returned, nil while it is open.
-	ended error
+	stateless    []string
+	refused      *[2]uint64
+	ended        error
 }
 
 func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.Values) *statusFramePage {
@@ -289,10 +281,6 @@ func TestARefusalEndingDoesNotAcceptAnExtraSuccess(t *testing.T) {
 	}
 }
 
-// closeFrame is the close frame the room ended the socket with, and whether it sent one. gorilla
-// reports a connection that ended with no close frame either as an error of the connection or as
-// a CloseError of the code 1006 (CloseAbnormalClosure), which RFC 6455 keeps out of every close
-// frame.
 func (s *statusFramePage) closeFrame() (*gws.CloseError, bool) {
 	var closed *gws.CloseError
 	if !errors.As(s.ended, &closed) || closed.Code == gws.CloseAbnormalClosure {

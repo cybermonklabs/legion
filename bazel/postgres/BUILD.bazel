@@ -132,5 +132,4 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

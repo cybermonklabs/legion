@@ -221,8 +221,6 @@ install_commit_trigger() {
   sql "$1" "$text" >/dev/null || die "could not install commit-trigger.sql on $1"
 }
 
-# ---- stack.json --------------------------------------------------------------------------------------
-
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
 
 port() {

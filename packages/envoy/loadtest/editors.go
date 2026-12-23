@@ -382,9 +382,8 @@ func (c *editorConn) received(at time.Time) {
 
 var errNoParagraph = errors.New("no paragraph to edit")
 
-// send types text into the editor's copy by its document's rule (editParagraph) and sends the room
-// the update; marker is the number of the marker text carries, 0 for none. beforeSend, when not
-// nil, runs once the update is made and before it is sent, with the send time.
+// send takes a marker number, or 0 for no marker. beforeSend, if set, runs once the update is
+// made and before it is sent, with the send time.
 func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool, beforeSend func(at time.Time)) error {
 	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
 	if update == nil {
@@ -471,9 +470,7 @@ type editorWorkload struct {
 	probeErr error
 	markers  atomic.Int64
 	// current is each editor's open connection, nil while it has none.
-	current []*atomic.Pointer[editorConn]
-	// schedules is done once every editor's schedule has ended (the window's end); all once every
-	// goroutine has stopped, after the step's context ended.
+	current   []*atomic.Pointer[editorConn]
 	schedules sync.WaitGroup
 	all       sync.WaitGroup
 }
@@ -561,10 +558,8 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	return w
 }
 
-// startTyping runs each editor's schedule from the step's start to the window's end: updates at
-// cfg.rate a second, open-loop on stream 3+i of the step's RNG seed (openLoop). An update is
-// scheduled whether or not its editor is connected; one whose editor is not connected and synced
-// is counted as not sent. The step's window is open (openWindow).
+// startTyping runs each editor's schedule from the step's start to the end of its open window
+// (openWindow). An update for a disconnected editor or one that has not synced counts as not sent.
 func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 	for i, current := range w.current {
 		d := w.docs[i%w.cfg.docs]
@@ -618,12 +613,10 @@ type editorsSummary struct {
 	ConnectFailures     map[string]int `json:"connect_failures"`
 	ReadOnlyConnections int            `json:"readonly_connections"`
 	AuthDenied          int            `json:"auth_denied"`
-	// Closes are the connections the room ended, by close code ("1006" for no close frame).
-	Closes  map[string]int `json:"closes"`
-	RelayMs stat           `json:"relay_ms"`
-	// Markers are the in-window updates that carried a marker; MarkersFound those the durable
-	// probe found in doc_updates; DurableMs the times from each found marker's send to its row's
-	// commit.
+	Closes              map[string]int `json:"closes"`
+	RelayMs             stat           `json:"relay_ms"`
+	// MarkersFound counts markers the probe found in doc_updates. DurableMs measures from send
+	// to the row's commit.
 	Markers      int    `json:"markers"`
 	MarkersFound int    `json:"markers_found"`
 	DurableMs    stat   `json:"durable_ms"`

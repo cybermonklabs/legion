@@ -27,127 +27,42 @@ type roomState struct {
 	askBlocks         map[string]struct{}
 	askAuthors        map[string]model.Actor
 	pendingAskAuthors map[string]model.Actor
-	// lastActor is the most recent edit's source this process saw: the actor of a service
-	// mutation, or the sole connected peer of a browser edit. A settlement names the source the
-	// document's pending-settlement row holds, which every process's appends and commits write
-	// (settlementAuthors), not this one; the record keeps its own for what has not reached that row
-	// - closing an issue writes it there (setRoomIssueOpen) - and takes the row's when a room loads.
-	lastActor *model.Actor
-	// unsettled marks a lastActor no settlement has read since: the settlement it was recorded
-	// for names it, so the state holds it until one commits (settleRoomWithin). Closing persists
-	// it on the pending-settlement row before clearing it (setRoomIssueOpen), so that row carries it
-	// through a room release or restart. The authors themselves are in F and R, never only here.
-	unsettled bool
-	// updateClasses is the queue of classes the room's update observer recorded, in the order it
-	// recorded them, which is seq order for each room instance (queuedClass). pendingUpdates
-	// counts the durable classes whose update no call of the room's persistence has taken yet,
-	// and queuedBytes is the bytes of the queue's updates, which a batch of the room's browser
-	// appends is bounded by (roomAppendBatchBytes).
-	updateClasses  []*queuedClass
-	pendingUpdates int
-	queuedBytes    int
-	// appendLinger is what a lingering browser append of the room waits on, woken to end every
-	// linger at once: when a wait for the room's appends begins (waitForRoomIdle) or another
-	// process's room query asks for them (askRoomAppends) - each records appendsFlushed, so an
-	// update recorded before the ask no longer lingers, and counts itself in appendWaiters, so
-	// no append lingers while it waits - when the queue reaches a batch's cap
-	// (queueUpdateClass), and when the record is handed over (handOverFailedRoomLocked).
-	appendLinger   wakeSignal
-	appendsFlushed time.Time
-	appendWaiters  int
-	// idle is the room's idle signal: what a wait for the room's appends waits on
-	// (waitForRoomIdle) once it finds pendingUpdates or durableAppends above zero, woken once both
-	// are zero again (countsFellLocked), or when the record is handed over with its counts
-	// (handOverFailedRoomLocked). Every place either count falls tells countsFellLocked.
-	idle wakeSignal
-	// parked are the parked bytes of commits that parked something and changed nothing, which no
-	// OnUpdate hands to the room's persistence (classifyDrained). They wait here, with the room
-	// instance that parked them, until the room's appender, which holds no room's deliver and no
-	// document lock, takes them (appendParked): a drain can run under a settlement's document lock,
-	// and the store takes that lock. appendingParked is whether an appender runs for the room
-	// (handOffParked), which holds the record until it ends.
+	lastActor         *model.Actor
+	unsettled         bool
+	updateClasses     []*queuedClass
+	pendingUpdates    int
+	queuedBytes       int
+	appendLinger      wakeSignal
+	appendsFlushed    time.Time
+	appendWaiters     int
+	idle              wakeSignal
+	// Parked bytes not handed to persistence by OnUpdate wait here with the instance that
+	// parked them. The appender takes them without holding the room's delivery or document lock.
+	// appendingParked marks an appender that holds the record until it ends (handOffParked).
 	parked          []parkedBytes
 	appendingParked bool
-	// shadow is what the latest committed live write left the room to measure again the classes
-	// of the browser updates stored after its own (roomShadow), nil while none is left.
-	shadow *roomShadow
-	settle clock.Timer
-	// settleDue is when settle was armed to fire, on the service's clock (Deps.Clock): the moment
-	// scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest reads it
-	// (settlesBeforeForTest).
-	settleDue  time.Time
-	unrecorded map[pmdoc.MarkRef]time.Time
-	// departed is when each user whose browsers have all left this room lost the last of them,
-	// under both spellings a mark's `by` can carry (recordMarkAuthorDeparture). An unrecorded
-	// mark ages from its author's entry rather than from the sweep that last saw that author, so
-	// a browser that drops between two sweeps keeps its mark for the whole TTL after the drop.
-	// Coming back clears the entry, and the sweep drops one older than the TTL, which can no
-	// longer change what it decides (sweepUnrecordedMarks).
-	departed       map[string]time.Time
-	durableAppends atomic.Int64
-	// roomGeneration moves at each of this room's own in-process invalidations (a reload, a
-	// failure, a settlement's own commit): a settlement compares the value it started at against
-	// the room's current one to tell a read still good from one a change since has invalidated.
-	// Every value is drawn from the service's one counter (nextRoomGeneration), so it also tells
-	// this state from any state that replaced it.
-	roomGeneration uint64
-	// liveWriter is the open transaction writing this document (see liveWrite), or nil. While
-	// it is set no settlement is armed; settleDeferred records one that opening the write took
-	// over (armed, fired or running) or that was asked for meanwhile, which finishing the write
-	// arms.
-	liveWriter     *liveWrite
-	settleDeferred bool
-	// settleWarming is set while a settlement loads the room it is about to settle, so that load
-	// arms no second settlement for the document's pending-settlement row (onLoadDocument).
-	settleWarming bool
-	// warmed is the room instance a late departure's settlement loaded (withSettlementLoad): its
-	// warm-up's load, or the load the retire of that room made, unless a writer held the record's
-	// writer slot as that load took the record (onLoadDocument). It is retired once nothing holds
-	// the record (retireSettlementRoom). It is forgotten when a browser joins the room or a writer
-	// takes the record's writer slot, which take the room up (takeUpSettlementRoom, openLiveWrite),
-	// and once its load's count has ended, which only that room's leaving ygo's map allows
-	// (warmedRoom): a retirement's close ends it by the room's unload, and a close ygo refused
-	// leaves it for the next retirement. So it keeps no retired room alive and is kept for a room
-	// still loading.
-	warmed *warmedRoom
-	// retiring is the reservation a retirement of that room holds on the record from its last look
-	// at the record until ygo's close of the room has returned (reserveRetirement, endRetirement),
-	// closed as it ends. A writer taking the writer slot, a settlement taking the room and another
-	// retirement wait for it (awaitRetirement). So no writer or settlement takes up a room the close
-	// then takes away, and a retirement whose close the other's presence in the room refused is
-	// followed by one that closes the room once the other has left it. Each goes on with the room
-	// once the close was refused, or with no room once it closed. It holds the record
-	// (unusedLocked), so it is ended on the record it was taken on.
-	retiring       chan struct{}
-	settleFailures int
-	// settling counts the settlements running on this state (settleRoomWithin), which hold it
-	// across their database work.
-	settling int
-	// closed is whether the document's issue is closed as of closedRead: when the newest read of
-	// the issue recorded here began, or when a close or reopen of the issue was recorded
-	// (setRoomIssueOpen). A read that began earlier than the one recorded never replaces it
-	// (recordIssueLocked), so the record is at least as fresh as any read a holder made before it.
-	// A zero closedRead is no record, and closed then says nothing.
-	closed     bool
-	closedRead time.Time
-	// admitting counts the document sockets whose admission holds this record (holdForAdmission):
-	// from the moment it records its read of the issue here until the socket ends. A cold room's
-	// load takes that read instead of reading the issue again (admittedIssueRead), and a close of
-	// the issue while the socket loads its document reaches the socket through it.
-	admitting  int
-	failed     error
-	failedDone chan struct{}
-	// reloading marks a state whose room a close is about to retire because the room stands behind
-	// the durable head (reserveRoomCloseLocked): no transaction takes its writer slot from then on
-	// (openLiveWrite), until the close has returned, whether or not it closed the room it checked
-	// (closeReservedRoom). reservedFor is the instance that close checked: a reservation outlasts
-	// that instance when it is retired and a load replaces it on this state before the close
-	// returns, and the replacement is not the reserving close's to answer for (closeRoomBehindHead).
-	reloading   bool
-	reservedFor *crdt.Doc
-	// released marks a state the service has forgotten (forgetLocked), so a lookup that found it
-	// before it went takes the document's current state instead.
-	released bool
+	shadow          *roomShadow
+	settle          clock.Timer
+	settleDue       time.Time
+	unrecorded      map[pmdoc.MarkRef]time.Time
+	departed        map[string]time.Time
+	durableAppends  atomic.Int64
+	roomGeneration  uint64
+	liveWriter      *liveWrite
+	settleDeferred  bool
+	settleWarming   bool
+	warmed          *warmedRoom
+	retiring        chan struct{}
+	settleFailures  int
+	settling        int
+	closed          bool
+	closedRead      time.Time
+	admitting       int
+	failed          error
+	failedDone      chan struct{}
+	reloading       bool
+	reservedFor     *crdt.Doc
+	released        bool
 }
 
 type documentUpdateClass struct {

@@ -65,38 +65,15 @@ func readDeletes(ctx context.Context, q store.Queryer, artifactID string) (delet
 	return deletes, marked, nil
 }
 
-// admitDeleteFence is the part of a document socket's admission that holds the socket to the
-// document's count of deletes (artifact_deletions.delete_count): the page's, and the room's it would join.
-// It runs once the document is found live, before the socket takes a place under any cap or loads
-// anything, so a refusal has nothing to give back. It answers the count it held the socket to,
-// which the socket's token step reads against the document's again (authorizeSchemaVersion), and
-// whether it has answered the request.
-//
-// A writer takes part only while its count equals the row's current count, and one with a lower
-// count is stale: it is dropped or closed, and never synced with. Two writers meet here.
-//
+// admitDeleteFence returns the count for the socket's token step (authorizeSchemaVersion) and
+// whether it has already answered the request.
 // The page. A page with the document-delete capability is held to the count it carries, and to 0
 // where it carries none: a page whose read of the text answered no count read it from a server
-// before the count, and must read the text again before it writes. A carried count that is not a
-// whole number from 0 is refused 400. One below the row's (readLiveDeletes) is refused with
-// documentDeletedCloseCode before anything of the document is sent (refuseDeletedSinceOpened),
-// since the page read the document before a delete that has committed since: what the page holds
-// of it, and what it typed while the document was deleted, is no longer the document's, and a
-// restore that cleared the mark would leave nothing else to refuse it by. A count at the row's, or
-// above it, is the count of a page that read the document after the delete. An earlier page is held
+// before counts went in text reads and must read again before it writes. A count at or above the
+// row's is from a read after the delete. An earlier page is held
 // to earlierDeletes, the count refuseEarlierPage read before the document's issue, which is 0 while
 // the capability check is on; an earlier page that carries a count is held to it too.
-//
-// The room. A resident room instance that loaded at a lower count than the row's, or that holds an
-// update the store never will - one the gate refused, or one ygo logged unobserved - and has not
-// closed yet, holds what its browsers typed while the document was deleted, or that update, and
-// it is about to close. A page that joined it would be handed that text by the room's first
-// frames, and would send it to the room that loads next, whose gate has no count to refuse it by.
-// So such an instance is closed here, as a writer that finds it outlived closes it
-// (dropOutlivedInstance), and the socket is closed before anything of it is sent, with a code on
-// which the provider reconnects (refuseStaleRoom): its reconnect, with the document the page held
-// before, is admitted to an instance loaded from the store. This holds for every page, since the
-// room is stale whoever joins it.
+// A socket that reconnects after a stale room closes joins an instance loaded from the store.
 func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query url.Values, room string, earlier bool, earlierDeletes int64) (deletes int64, refused bool) {
 	carried := query.Has(deleteCountParameter)
 	var count int64
@@ -114,7 +91,6 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, query
 		deletes, err = readLiveDeletes(r.Context(), s.queryFrom(r.Context()), room)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			// The document was deleted, or has gone, since the read of its issue a moment ago.
 			http.Error(w, "document not found", http.StatusNotFound)
 			return 0, true
 		case err != nil:

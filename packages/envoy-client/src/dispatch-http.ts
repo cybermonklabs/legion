@@ -226,12 +226,6 @@ export class DispatchServiceError extends Error {
   /** A `409 DOC_SCHEMA` text read's count of the document's deletes (`delete_count`), which a
    *  Dispatch older than the count does not answer. */
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
-  /**
-   * Whether Dispatch marked the answer as its refusal of a text for the text alone
-   * (`TEXT_REFUSAL_HEADER`), whatever its status: the refusals of the two markdown round trips,
-   * inline and of a file, which are an upload's refusals of the same text. False for any other
-   * answer.
-   */
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -316,35 +310,9 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
   }
 }
 
-/**
- * A write that ended, once an attempt may have landed (write-outcome.ts), without a 2xx Dispatch
- * wrote, read whole (not an empty, untyped or non-JSON one; a bodiless 204 or 205 is one; not one
- * that names no key back or another request's, `keyNamedBack`), its `409 KEY_COMMITTED` or a
- * final refusal, so it may or may not have taken effect.
- * A final refusal names exactly this request's key back and is an answer marked
- * `Idempotency-Replayed: ?1` (including a recovery replay), `422 KEY_REUSED`, or a fresh answer
- * Dispatch stores, a 4xx (not 401, 408 or 429) or `503 CHECK_STATES_UNSETTLED`, with no
- * keyed-layer code (`answerEvent`, `isStoredKeyAnswer`).
- * Everything else — any other 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx
- * that is no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming
- * another key or none, a credential failure, a transport failure after the request went out, a
- * silence cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a
- * DELETE or `sendRoute`'s write), which carries no key and is sent again only after an answer that
- * says nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
- * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
- * since Dispatch sends one when a write fails, which can be after the write committed, but for the
- * two it answers at the bound of one server transaction, whose words say what they mean
- * (`boundEnding`). This is deliberately no `DispatchServiceError`, which a caller reads as a
- * refusal Dispatch decided.
- * `last` (also the `cause`) is what ended it, so a caller still reads a 5xx's code and status
- * there. `key` is the `Idempotency-Key` every attempt of the write carried, each attempt that may
- * have landed as one identity: a resend under it, as that identity, is answered from what
- * Dispatch stored, never written twice; a write of `#send`'s carries none. A named deadline that
- * ends the wait for Dispatch's run sets `running`: the message says the write is still running
- * where Dispatch said so (`running.told`), or may still be running after silence alone, and that
- * the same request under its key collects the outcome. Other endings tell the caller to read the
- * write back before sending a new command under a new key.
- */
+// A server error can follow a committed write. The two replies at the transaction bound
+// distinguish a rollback from an unknown outcome (`boundEnding`). This is not a
+// `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
 export class DispatchWriteUnsettledError extends Error {
   override readonly name = "DispatchWriteUnsettledError";
   readonly answer: string;
@@ -401,14 +369,12 @@ export class DispatchWriteUnsettledError extends Error {
   }
 }
 
-/**
- * What a write says of its outcome where Dispatch's last answer to it was one of the two 503s of
- * the bound of one server transaction, and undefined for any other code. `TRANSACTION_TIMEOUT`
- * stopped that attempt before its commit, so it wrote nothing; `TRANSACTION_OUTCOME_UNKNOWN` ended
- * while its commit ran, so it may have been applied. Either way sending the write again is safe:
- * Dispatch answers a keyed write's key from what the key holds, and every route that answers either
- * code makes no second change when the same write is sent again.
- */
+// What a write says of its outcome where Dispatch's last answer to it was one of the two 503s of
+// the bound of one server transaction, and undefined for any other code. `TRANSACTION_TIMEOUT`
+// stopped that attempt before its commit, so it wrote nothing; `TRANSACTION_OUTCOME_UNKNOWN` ended
+// while its commit ran, so it may have been applied. Either way sending the write again is safe:
+// Dispatch answers a keyed write's key from what the key holds, and every route that answers either
+// code makes no second change when the same write is sent again.
 function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
   const again =
     key === undefined
@@ -424,7 +390,6 @@ function boundEnding(code: string, attempts: number, key: string | undefined): s
   }
 }
 
-/** Why a write is taken to be still running on Dispatch (`DispatchWriteUnsettledError.running`). */
 export interface WriteRunning {
   readonly told: boolean;
 }
@@ -1033,48 +998,6 @@ function storedNothing(status: number, code: string | undefined): boolean {
   return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
 }
 
-/**
- * The table's event for an answer (`WriteEvent`, write-outcome.ts).
- * - An answer Cipher's proxy wrote itself, which `proxyOwnAnswer` reads once for every write
- *   (`Cipher-Proxy-Code`), is read before anything else, by the rule `proxyEvent` states, which
- *   reads its headers and its status. A service's answer it carried names no code, and is read
- *   as Dispatch's.
- * - A 2xx is `applied` once its body was read whole, except where it is no answer of Dispatch's
- *   (`foreign-2xx`): its body is empty or not JSON-typed where its status carries one (`notJson`),
- *   a captive portal's 200 page for one; or it names no key back, or another request's, though
- *   Dispatch's keyed layer names the request's key on every answer it gives a keyed write
- *   (`keyedWrites`, request_keys.go), whatever it holds. A 2xx whose body is not the JSON it says
- *   it is was cut short on the way (`body-malformed`). Dispatch answers a 2xx only after the write
- *   committed, so an applied answer's row is then read from it (`#writePayload`), and a body that
- *   gives none is a landing whose answer was lost.
- * - Two refusals are read by their codes whatever came back with them, since Dispatch makes both
- *   before any handler or its keyed layer runs: its `401 BROKER_TOKEN_NOT_ACTIVE`
- *   (`brokerTokenActor`), a dead token to present afresh where `canTellDeadToken` (the credential
- *   can be told and has not been told yet in this call), else a refusal nothing judged for the
- *   key; and an old build's `404 NOT_FOUND` "no route for …".
- * - An echoed 401 is no outcome of the key: the keyed layer releases the key on it, and it can
- *   come after the handler committed (`storedStatus`, request_keys.go), so the write may have
- *   landed (`uncommitted-401`).
- * - Dispatch's 503 for a token it could not check yet (`tokenNotCheckedAnswer`) asks again later,
- *   as a 5xx other than `503 CHECK_STATES_UNSETTLED`, a 408 or a 429 does (`retriesUnderKey`), and
- *   `409 KEY_IN_FLIGHT` says an earlier attempt still runs. A refusal Dispatch marks as its refusal
- *   of a text for the text alone (`TEXT_REFUSAL_HEADER`) is its verdict on that text whatever its
- *   status, a 5xx among them: asking again gets the same answer, so it is never asked again.
- * After those, a non-2xx is final (`judged`) only where it names exactly this request's key back,
- * as every answer of the keyed layer does, and:
- * - it carries `Idempotency-Replayed: ?1`, a stored replay or a recovery replay;
- * - it is `409 KEY_COMMITTED`, a write that landed (`#payloadOf` throws it as landed);
- * - it is `422 KEY_REUSED`: every attempt of a call carries the call's one key (`#writeCall`) and
- *   the bytes encoded once for the call, so a key held under another digest
- *   (`writeRequestFields`, request_keys.go) proves no attempt of this write claimed it;
- * - it is a fresh answer `storedAnswer` keeps (`isStoredKeyAnswer`: a 4xx `storedStatus` keeps,
- *   or `503 CHECK_STATES_UNSETTLED`) and none of the keyed layer's own codes: a handler ran under
- *   the claim and its answer is the key's.
- * Every other answer is `unjudged`. A layer before the claim and a build without the keyed layer
- * name no key back. Each rule holds only once every replica runs `b1c42d1d7d`: before it, an
- * attempt could land unkeyed. The key decides only how a final answer reads; every retry goes
- * regardless.
- */
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
   const { status } = answer.response;
   if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
@@ -3219,66 +3142,9 @@ export class DispatchClient {
     };
   }
 
-  /**
-   * A read, a PUT, a DELETE or `sendRoute`'s write: it presents the credential and sends the
-   * request (`#sendOnce`), and sends it again while Dispatch's answer is one it asks the client to
-   * wait out (`waitsOut`: a `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` to any method, a
-   * `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT` to a GET). Each wait is the answer's
-   * `Retry-After` (`retryAfterMs`, delay-seconds or an HTTP date), `WAIT_OUT_DEFAULT_MS` where the
-   * header is missing, unreadable or asks for no wait at all (`0`, or a date already past), plus up
-   * to `WAIT_OUT_JITTER_MS`. Because of these answers the request goes at most
-   * `WAIT_OUT_RETRIES` + 1 times, three, and a wait must end at least `WAIT_OUT_SEND_RESERVE_MS`
-   * before the client's deadline (`#deadlineAt`), for the send after it; none is taken that ends
-   * later. The wait is taken on `writeRetry`'s timer (`pause`), which a test replaces, and
-   * `signal` aborts it beside the client's own signal, as it aborts each send. Giving up throws the
-   * last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice naming the
-   * attempts and the wait, in whole seconds rounded up, and naming `Retry-After` only where that
-   * answer's header set the wait (`retryAfterMs` above 0), else saying it asked for no wait the
-   * client could use. The refusal in hand is thrown, with the advice it gets at the deadline,
-   * where the client's own signal ends the wait for a timeout (`stoppedEvent`'s `deadline`) and
-   * the call's `signal` did not abort: a maker that bounds the client with a timed signal and no
-   * `deadlineMs` leaves `#deadlineAt` `DISPATCH_TOOL_DEADLINE_MS` after the client's construction
-   * while that signal ends sooner, and nothing was sent after the refusal. A wait the call's
-   * `signal` or a stop that is no timeout ends is thrown as it ended. Every other answer goes on
-   * as below.
-   *
-   * It also sends the request once more where Dispatch answers that the token presented is not
-   * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
-   * (`RequestCredential.stale`): the broker ended that token before it lapsed, as a person's
-   * revoke of their sign-in does. The credential is told which presentation was dead, drops that
-   * token alone, and presents the token it holds now, trading at the broker where it holds none;
-   * the request goes again. Dispatch authenticates a request before any handler
-   * runs (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go), so that 401
-   * says it did nothing. The credential is told once per `#send`, whichever of its sends drew that
-   * answer, and a second such answer is returned as any other refusal is; the wait-out's three
-   * sends do not count that resend. A trade the broker refuses throws out of the next
-   * presentation, so the call fails in the broker's own words, which name `agent-secrets login`
-   * after a revoke. It returns the answer, the headers of the presentation that drew it, and every
-   * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
-   * told the credential, and each waited-out send's, so `#route` checks a 2xx against each.
-   * Keyed POST/PATCH calls go through `#sendWrite` instead. `headers` go out on each presentation
-   * beside the credential's own. `writes` is the classification the request entry decided
-   * (`UNKEYED_REQUESTS`), without changing the method sent or the waits `waitsOut` permits.
-   *
-   * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
-   * a write all the same, with no key to ask again under, so the following endings, after which
-   * it may have taken effect, are each a `DispatchWriteUnsettledError` of one attempt and no key:
-   * Dispatch's own 5xx or 408 (`mayHaveReachedServer`), a 5xx being what it sends when a write
-   * fails, which can come after the write committed, but for its answer that it judged no token
-   * (`tokenNotChecked`), which did nothing, and for a 5xx that is its verdict that the write stored
-   * nothing (`storedNothing`: `503 CHECK_STATES_UNSETTLED`, a test handoff that recorded nothing,
-   * and `503 TRANSACTION_TIMEOUT`, a write stopped before its commit), which is thrown as the
-   * refusal it is; no answer once the request went out (`#sendOnce`),
-   * where its transport failed after it went out or the call's deadline ended it in flight; and an
-   * answer whose body broke off after its status came, or whose body the deadline ended, since
-   * `#sendOnce` reads a write's body whole and the request reached whatever answered. A send
-   * Dispatch refused before it ran (a waited-out 429, a dead token) counts as no attempt. Endings
-   * with no definitive answer are thrown as they are: the caller's own stop in flight, before the
-   * answer or during its body, and a transport failure that reached no server (`reachedNothing`,
-   * or a CONNECT the airlock proxy refused, `AirlockTunnelRefusedError`). A gateway's 5xx or 408
-   * stays its `DispatchGatewayError`, whose advice already says the write may or may not have
-   * reached Dispatch. A read is never unsettled: each of its other endings is thrown as it came.
-   */
+  // `tokenNotChecked` means the write did nothing. `storedNothing` is also a final refusal:
+  // `503 CHECK_STATES_UNSETTLED` records nothing, and `503 TRANSACTION_TIMEOUT` stops before commit.
+  // If the request went out but no answer came back, the write may have taken effect.
   async #send(
     method: string,
     url: string,

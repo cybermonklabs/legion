@@ -106,11 +106,9 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
   return undefined;
 }
 
-/**
- * The read `dispatch doc-edit` makes of the live text of the document it edits, for the count of
- * deletes the edit names, answered as a Dispatch older than the count answers it, with none. A
- * test of what the edit sends and prints answers it so. Undefined for every other request.
- */
+// The read `dispatch doc-edit` makes of the live text of the document it edits, for the count of
+// deletes the edit names, answered as a Dispatch older than the count answers it, with none. A
+// test of what the edit sends and prints answers it so. Undefined for every other request.
 function editTextRead(url: RequestInfo | URL): Response | undefined {
   const { pathname } = new URL(String(url));
   return /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(pathname)
@@ -118,10 +116,6 @@ function editTextRead(url: RequestInfo | URL): Response | undefined {
     : undefined;
 }
 
-/**
- * The production attempts at each write, without waiting out the pauses between them: the write
- * clock moves only by the pauses, so a write's windows bound its attempts as they would in time.
- */
 let writeClock = 0;
 const writeRetry: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,

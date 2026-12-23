@@ -329,7 +329,6 @@ func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
 // names, each a client and the first clock of its refused suffix: the refusal message, then the
 // refused-update close.
 func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.PeerClose {
-	// A slice of uint64 pairs always marshals.
 	payload, _ := json.Marshal(pairs)
 	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",
 		"room", room, "client", pairs[0][0], "from_clock", pairs[0][1])
@@ -340,8 +339,6 @@ func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.
 	}
 }
 
-// pageUpdateRefusal describes the inserted items the membership check refused. It holds no
-// document handles: a guarded refusal is written to the store after the apply has returned.
 type pageUpdateRefusal struct {
 	failures []pageItemRefusal
 }

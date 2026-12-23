@@ -559,7 +559,6 @@ export async function liveBlocks(
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
     deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
-    // A Dispatch that names no version at all reads as a document with none.
     version: text.version ?? null,
     blocks: text.blocks,
   };

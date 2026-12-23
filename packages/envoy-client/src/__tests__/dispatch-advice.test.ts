@@ -64,10 +64,6 @@ function textRead(target: URL, method: string): Response | undefined {
     : undefined;
 }
 
-/** A write the tool makes end to end. `requestPaths`, when a row passes one, collects the path
- *  of every request the whole run made, so a row can hold what the run did NOT read. `chain`
- *  answers the read of each issue it names, DSP-42 included, in place of the read below; a key
- *  it maps to "refused" answers 403. */
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,

@@ -24,17 +24,11 @@ type roomRendering struct {
 	deliver   sync.Mutex
 	log       *crdt.UpdateLog
 	delivered uint64
-	// classify records each entry a drain hands over (Service.classifyDrained), set by the room's
-	// load before ygo hands the room to anyone. Nil for a rendering state nothing classifies.
-	classify drainClassifier
-	// cursor is the room instance (its roomCursor), set by the load before it arms the note: the
-	// instance a write's fork read names (forkReadMark), nil for a rendering state no load made.
-	cursor *roomCursor
+	classify  drainClassifier
+	cursor    *roomCursor
 	// instance is that same room instance, whose commit position the note records and whose
 	// classified position each drain moves (send_hold.go); nil where cursor is.
-	instance *roomInstance
-	// sizeHolds is the counts the room's page update check admits as held (heldSizes), set by the
-	// load before it arms the note, which keeps them current; nil for a rendering state no load made.
+	instance  *roomInstance
 	sizeHolds *heldSizes
 
 	rendering *layoutRendering

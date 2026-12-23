@@ -258,7 +258,6 @@ go_test_part(
     services = ["postgres_commit_ts"],
 )
 
-# Report tests use synthetic profile and delivery inputs.
 # gazelle:exclude codepaths_test.go
 # gazelle:exclude delivery_test.go
 # keep

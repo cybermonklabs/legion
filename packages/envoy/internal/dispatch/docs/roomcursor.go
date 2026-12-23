@@ -17,14 +17,7 @@ type roomInstance struct {
 	cursor   roomCursor
 	catchUp  sync.Mutex
 	resident *residentLoad
-	// retired is the clients the document's rebuilds retired (doc_retired_clients), which the
-	// room's load read (readRetiredClients), nil for a document no rebuild retired a client of. Set
-	// once, where the instance is kept (keepInstance). A rebuild that would retire more while the
-	// room is open is refused in the cases holdRoomForRebuild names, which also says what it does
-	// not fence: a rebuild that still runs replaced the history the load read, and the room's
-	// catch-up closes it. A browser update carrying any of their structs is refused
-	// (refuseRetiredClients).
-	retired map[crdt.ClientID]struct{}
+	retired  map[crdt.ClientID]struct{}
 	// refused is, by client, the first clock of the suffix the document refused of that client
 	// (doc_refused_clients): the room's load reads it (readRefusedSuffixes), each refusal this
 	// process stores adds what the table holds for its clients, won here or by another process
@@ -137,23 +130,6 @@ func (s *Service) tookResidentVersion(room string, version persistence.Version) 
 	}
 }
 
-// keepInstance starts the bookkeeping of live, the document room's load read, and lists it for
-// the instance's writes (instanceOf) while live is resident (listResident). The load is the first
-// advance of the instance's cursor: the instance holds every durable update through the head that
-// load read, and every version this process appended while it ran (roomLoad). The load's record
-// goes with the document from here, as the listing does: until then took still reaches this
-// instance through it, which is what ygo's loading window needs it for. counted is the token of
-// the load the instance stands for, which its updates' bytes count against (classifyDrained), and
-// retired the clients the document's rebuilds retired, which the load read (readRetiredClients);
-// both are set before the instance is listed, so every reader of a listed instance reads them too.
-// deletes is the document's count of deletes the load read (readLiveDeletes), the instance's own
-// from here (roomCursor.deletes).
-//
-// It also schedules one catch-up of the instance (roomCatchUps.schedule), which waits for ygo to
-// publish it once this load hook returns (roomCatchUps.takeLoading): a load reads the store with
-// no lock, so another process's append can commit between that read and the moment this room is
-// resident, and its notification can be decided while the room is still loading, when there is no
-// room to catch up. Without this the room would be born behind with nothing left to come for it.
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {

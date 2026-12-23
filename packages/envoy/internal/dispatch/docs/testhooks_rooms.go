@@ -84,25 +84,14 @@ type testHooks struct {
 	counters      map[string]*RoomCounters
 	listenStands  int64
 	catchUpCauses map[string]catchUpCause
-	// forLoads holds, for each room ygo is loading, the causes of a catch-up that found no room
-	// before the load started the room's instance, and the load's record they wait for
-	// (keepForLoadingRoom). A catch-up a request queues takes them on while that record is still
-	// the room's: the one the load's instance schedules (roomCatchUps.schedule), or one a
-	// notification asks for while it loads. Once the load has ended without an instance, its
-	// record is gone or a later load's stands, and the catch-up drops them (takeKeptForLoad): no
-	// catch-up they asked for carries the change to the next room.
-	forLoads map[string]keptForLoad
-	// holds is, per document, the time until which its rooms' appends of browser updates wait.
-	holds map[string]time.Time
-	// flushHolds is, per document whose hold another process's flush query ends
-	// (HoldRoomPersistenceUntilFlush), the channel that query closes (releaseFlushHold).
-	flushHolds map[string]chan struct{}
-	pauses     map[livePauseKey]*livePause
+	forLoads      map[string]keptForLoad
+	holds         map[string]time.Time
+	flushHolds    map[string]chan struct{}
+	pauses        map[livePauseKey]*livePause
 	// socketPauses are the armed pauses of document sockets' token steps (testhooks.go).
 	socketPauses map[socketPauseKey]*livePause
 	// writePauses are the armed pauses of writes of caller content (write_pauses.go).
-	writePauses map[writePauseKey]*livePause
-	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
+	writePauses  map[writePauseKey]*livePause
 	taskProgress *taskProgressWorker
 	// answers is, per document, the hold's record of each SyncStatus it decided
 	// (testhooks_hold_verdicts.go).

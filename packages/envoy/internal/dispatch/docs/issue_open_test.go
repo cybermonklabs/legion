@@ -107,11 +107,6 @@ func currentPageURL(t *testing.T, database *store.Store, serverURL, artifactID s
 	return countedSocketURL(serverURL, artifactID, strconv.FormatInt(deletes, 10))
 }
 
-// requireScopeAndText authenticates login's connected browser as the dashboard's editor does and
-// fails unless the room granted scope ("read-write" or "readonly") and the browser holds the
-// stored document text. It is what connectWithScope does after the dial, for a test whose
-// browser dialled on a goroutine of its own because its admission was parked
-// (connectBrowserAsync).
 func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text string) *docstest.Peer {
 	t.Helper()
 	granted, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
