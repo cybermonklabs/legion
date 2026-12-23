@@ -543,13 +543,27 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 }
 
 func TestAMarkedConclusionChangeKeepsTheClaimAndResettles(t *testing.T) {
+	checkMarkedCompletionUnderClaim(t, false)
+}
+
+func TestTheVerifyAnswerThatRecordsAMarkedCompletionPublishesWithoutASecondRequest(t *testing.T) {
+	checkMarkedCompletionUnderClaim(t, true)
+}
+
+func checkMarkedCompletionUnderClaim(t *testing.T, verifyAnswerWritesRun bool) {
+	t.Helper()
 	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp}))
 	run := verificationObservation(3, "in_progress", "", "2026-11-22T00:07:00Z", windowApp)
 	h.observe(t, run)
 	h.requireClaimStands(t, h.claimed, h.request, "the unfinished marked run")
 
 	run.Status, run.Conclusion = "completed", "failure"
-	if err := h.s.Record(t.Context(), run); err != nil {
+	if verifyAnswerWritesRun {
+		changed, err := h.writer.RecordRuns(t.Context(), []contracts.CIObservation{h.ciOK, h.window, run})
+		if err != nil || !changed {
+			t.Fatalf("verify read did not write the completion: changed=%t, error=%v", changed, err)
+		}
+	} else if err := h.s.Record(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Checks[verificationName].Conclusion == "failure" }, h.s)
@@ -564,7 +578,11 @@ func TestAMarkedConclusionChangeKeepsTheClaimAndResettles(t *testing.T) {
 		t.Fatal("the listener settled before Dispatch answered")
 	}
 
-	h.answer(t, h.request, h.ciOK, h.window, run)
+	if verifyAnswerWritesRun {
+		answer(t, h.writer, h.request, h.s)
+	} else {
+		h.answer(t, h.request, h.ciOK, h.window, run)
+	}
 	h.pass()
 	if got := h.pub.count(); got != 1 || h.settlement(t).Generation != claim.Generation {
 		t.Fatalf("after answer: %d settlements; want one at generation %d", got, claim.Generation)
@@ -577,6 +595,15 @@ func TestAMarkedConclusionChangeKeepsTheClaimAndResettles(t *testing.T) {
 	if got.Generation != claim.Generation+1 || got.Snapshot != claim.Hash ||
 		!slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}) {
 		t.Fatalf("second settlement = %+v; want the concluded run at generation %d on snapshot %s", got, claim.Generation+1, claim.Hash)
+	}
+	reader := &Reader{bucket: h.s.kv()}
+	state, found, err := reader.Head(t.Context(), recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	if err != nil || !found {
+		t.Fatalf("read the window's CI record: found=%t, error=%v", found, err)
+	}
+	window := SummaryOf(state, false)
+	if window.Generation != got.Generation || window.Snapshot != got.Snapshot || !slices.Equal(window.Failed.Checks, []string{verificationName}) {
+		t.Fatalf("window with no App at the new generation did not see the failure: %+v", window)
 	}
 	h.pass()
 	revision, requested = heldRequest(t, h.s)
