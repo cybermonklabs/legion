@@ -19,7 +19,7 @@ body: |-
   counts an expired copy's held role forward. The usage of `natstail` and of
   `envoy-dispatch redeliver-webhooks` says that `NATS_URLS` overrides `envoy.natsUrls` where it is
   set, and names the service token each connects with, as `bus.Connect` reads it, beside the nkey
-  seed.
+  seed. A pending staging half's failed read no longer attributes a database failure to GitHub.
 time: 2026-12-22T09:00:00Z
 custom:
     Issue: INFRA-7393

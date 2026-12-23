@@ -243,7 +243,7 @@ func TestStagingHalfFreshReadFailureTellsItsCause(t *testing.T) {
 		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
 	}
 	r.step(t)
-	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge bot could not read #2 from GitHub")
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge bot could not read #2")
 	if !strings.Contains(r.logs.String(), "GitHub answered 502") {
 		t.Fatalf("the log does not name the failed read's error: %s", r.logs.String())
 	}
