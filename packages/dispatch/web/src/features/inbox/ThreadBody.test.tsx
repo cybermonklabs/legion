@@ -743,9 +743,6 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    // The opening pause's own timer, armed in the first render, would send the page's reads too,
-    // 5 s on; never arming it leaves the near reply's open surface (`ReadTogether interactive`) the
-    // only way they go.
     const realTimeout = window.setTimeout.bind(window);
     let held = 0;
     const timer = spyOn(window, "setTimeout").mockImplementation(((
@@ -776,8 +773,6 @@ for (const paused of [false, true]) {
       viewport.show(card);
     });
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    // The page's reads go on a zero-delay timer, which a frame, an immediate in happy-dom, can
-    // outrun; one batch with both reads is the only answer that ends the wait.
     await waitFor(() =>
       expect(batched.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
         ["/api/v1/comments/margin", reply],

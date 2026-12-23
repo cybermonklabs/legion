@@ -164,7 +164,6 @@ function ThreadEarlierReplies({
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
   const [list, setList] = useState<HTMLDivElement | null>(null);
-  // The pane scrolls the thread, so its replies come near its screen, which clips the page's.
   const cards = useNearCards(list, {
     attribute: "data-inbox-reply",
     root: list?.closest(PANE_SCROLLER_SELECTOR) ?? null,
