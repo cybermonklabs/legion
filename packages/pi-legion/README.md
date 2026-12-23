@@ -89,7 +89,7 @@ declares no contract and the boot gate refuses it.
 ## The community packages
 
 `superpowers` and `compound-engineering` install from tarballs committed beside `package.json`, each named by the commit it was packed from (`superpowers-<commit>.tgz`, `compound-engineering-<commit>.tgz`): this package's `dependencies` name them as `file:./…`, claude-envoy's `devDependencies` as `file:../pi-legion/…`, and `bun.lock` holds each one's digest, so a frozen install fetches neither from GitHub.
-`packages/pi-shared/test/community-packages.test.ts` holds both specs, the commit in each name and each digest in `bun.lock`.
+`packages/pi-shared/test/community-packages.test.ts` checks that both plugins name the same archives with full commit IDs. The offline install check (`//.github/scripts:proof_sdk_offline`) uses the committed lock and refuses a fetch from the old GitHub routes.
 The prepack changes those specs only in the staged manifest to `file:./node_modules/<package>`:
 the released tarball already carries the installed copies there, so neither Bun nor npm needs
 the checkout's archives or a network fetch to install them.

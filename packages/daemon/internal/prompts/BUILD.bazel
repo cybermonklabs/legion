@@ -66,7 +66,7 @@ filegroup(
 )
 
 # Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (packages/pi-shared's skills-partition.test.ts, the skills' guards of pi-envoy and pi-legion).
+# (the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",
@@ -74,6 +74,5 @@ filegroup(
     visibility = [
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
-        "//packages/pi-shared:__pkg__",
     ],
 )

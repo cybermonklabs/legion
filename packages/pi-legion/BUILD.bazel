@@ -551,17 +551,6 @@ bun_script_test(
     data = _PACK_DATA + _PACKS,
 )
 
-# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
-# fields a read in them names.
-filegroup(
-    name = "reads_pi_shared",
-    srcs = glob([
-        "extensions/**",
-        "src/**",
-    ]),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
 # The skill-scenario files //scripts/e2e/lib reads: the modules its typecheck compiles
 # (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts,
 # go-overlay.ts and test/prebuilt.ts), and the rig whose process functions unread-proc.test.ts reads
@@ -584,20 +573,6 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-# The manifests, community tarballs and packaged agent trees community-packages.test.ts reads,
-# besides its sources.
-filegroup(
-    name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob(
-        [
-            "agents/**",
-            "profiles/*/agents/**",
-        ],
-        allow_empty = True,
-    ) + [":community_tarballs"],
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # The file: tarballs the manifest installs (README.md, "The community packages"), which
