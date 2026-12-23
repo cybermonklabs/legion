@@ -1,10 +1,13 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
+# .cache/ is git-ignored scratch, where a local run keeps the build's record of its reads
+# (tests/build-inputs.test.ts) and the test fixtures their files: no file of the package.
 _PACKAGE = glob(
     ["**"],
     exclude = [
         "**/*.test.ts",
+        ".cache/**",
         "dist/**",
         "legion/**",
     ],
@@ -72,8 +75,17 @@ _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n"
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
-# The plugin built from this tree once (tests/built.sh: verify-build.sh's first build and its tar),
-# for the targets that take _BUILT.
+# :built's record of what its build read, where tests/build-inputs.test.ts reads it: the package's
+# .cache/build-reads.json, which a local `scripts/build.ts --out <dir> --reads <file>` writes. The
+# runfile-only variable is _BUILT_ENV's.
+_BUILD_READS = """
+mkdir -p packages/claude-envoy/.cache
+cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
+"""
+
+# The plugin built from this tree once (tests/built.sh: verify-build.sh's first build and its tar,
+# with that build's record of what it read), for the targets that take _BUILT and for
+# bun_test_build_inputs.
 bun_output(
     name = "built",
     srcs = _BUILD_SOURCES,
@@ -141,8 +153,9 @@ _ALONE = [
     "tests/codex-real-terminal.test.ts",
 ]
 
-# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
-# (--path-ignore-patterns in its bun_args).
+# The test file bun_test_build_inputs runs by name. No target that runs `test:main` holds it
+# (_SEPARATE_TESTS), and package.json's `test:main` leaves it out of a local run (its
+# --path-ignore-patterns).
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
@@ -280,19 +293,27 @@ bun_test(
 )
 
 # Job test-arm64: the check that the Claude Code plugin's build input list covers what the build
-# reads (`bun test tests/build-inputs.test.ts`): the build's two halves, run in a subprocess, each
-# read matched against scripts/build-inputs.txt with git in a scratch repository, run by the path
+# reads (`bun test tests/build-inputs.test.ts`): each read of :built's record (_BUILD_READS)
+# matched against scripts/build-inputs.txt with git in a scratch repository, run by the path
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data). The
-# test refuses a read outside the repository's root, and the packages the bundles read are in the
-# install's store, so the store is inside the copy (store_in_copy). Where the sandbox's mounts
-# refuse the store's hard links, the runner copies the store.
+# test runs no build, so how long :built's build takes plays no part in its result. The test probes
+# the manifest of each workspace package a read is in, so the copy holds the files :built read
+# (_BUILD_DATA). --timeout=150000 is the guard test:main gives its rows (package.json's note says
+# why 150 s): with none, Bun ends the row at its 5 s default.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
-    bun_args = [_BUILD_INPUTS_TEST],
-    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
+    before = _BUILD_READS,
+    bun_args = [
+        "--timeout=150000",
+        _BUILD_INPUTS_TEST,
+    ],
+    data = _BUILD_DATA + _PACKS + [
+        ":built",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = _BUILT_ENV,
     script = None,
-    store_in_copy = True,
     tmpdir_left_empty = True,
 )
 

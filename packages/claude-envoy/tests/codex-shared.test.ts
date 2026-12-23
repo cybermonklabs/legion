@@ -59,7 +59,11 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
-  useRowGuard(60_000)
+  // The preload's mark at the row body's end forgets the row's guard, and the command's guard is
+  // shorter than this hook's own bound (`setDefaultTimeout` above), so the hook sets that bound
+  // again: a stop that waits through the shared wait (`waitFor`) then ends within the hook's
+  // bound, naming what it waited for, before Bun's own timeout would end the hook unnamed.
+  useRowGuard(ROW_TIMEOUT_MS)
   for (const stop of stops.splice(0).reverse()) await stop()
 })
 

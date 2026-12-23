@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { gitBinary } from "@legion/test-fixtures/version-control-tools"
+import type { BuildReads } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -27,30 +28,35 @@ async function run(command: string[], cwd: string, env?: Record<string, string>)
   return stdout
 }
 
-/** Every file the build reads, repository-relative, by running it: both halves of the build report
- *  what they read, so a source either of them starts reading is covered here without this test
- *  listing any of them itself. The build runs in a process of its own because a second Bun.build in
- *  a test process that has already run other test files fails reading its sources with EISDIR
- *  (tests/dist-fresh.test.ts builds the same way). */
-async function filesTheBuildReads(scratch: string): Promise<string[]> {
-  const build = JSON.stringify(join(packageRoot, "scripts", "build.ts"))
-  const script = [
-    `import { buildBundles, buildLegionPlugin } from ${build}`,
-    "console.log(",
-    "  JSON.stringify({",
-    `    bundles: await buildBundles(${JSON.stringify(join(scratch, "dist"))}),`,
-    `    legion: await buildLegionPlugin(${JSON.stringify(join(scratch, "legion"))}),`,
-    "  }),",
-    ")",
-  ].join("\n")
-  const read: { bundles: string[]; legion: string[] } = JSON.parse(
-    await run([process.execPath, "--eval", script], packageRoot),
-  )
-  const bundleInputs = read.bundles.map((input) => relative(repoRoot, input))
-  const legionInputs = read.legion.map((input) => relative(repoRoot, input))
-  const outside = [...bundleInputs, ...legionInputs].filter(
-    (input) => input.startsWith("..") || isAbsolute(input),
-  )
+/** Where scripts/build.ts --out writes the record of what the build read when --reads names this
+ *  file. bun_test_build_inputs puts there the record of //packages/claude-envoy:built, the build of
+ *  the tree it tests. */
+const buildReads = join(packageRoot, ".cache", "build-reads.json")
+
+/** Every file the build reads, repository-relative, from the build's own record: both halves of the
+ *  build report what they read, so a source either of them starts reading is covered here without
+ *  this test listing any of them itself. The row runs no build: a build is CPU work that takes as
+ *  long as the machine's load makes it, and what it reads does not depend on that. */
+async function filesTheBuildReads(): Promise<string[]> {
+  let record: string
+  try {
+    record = await readFile(buildReads, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    throw new Error(
+      `no record of what the build reads at ${buildReads}; make it from packages/claude-envoy with ` +
+        `bun scripts/build.ts --out "$(mktemp -d)" --reads .cache/build-reads.json`,
+    )
+  }
+  const { bundles: bundleInputs, legion: legionInputs }: BuildReads = JSON.parse(record)
+  // A record with a half that read nothing would pass every check below on nothing.
+  expect(bundleInputs.length).toBeGreaterThan(0)
+  expect(legionInputs.length).toBeGreaterThan(0)
+  // Resolved first, since a path such as "x/../../.." leaves the root without starting with "..".
+  const outside = [...bundleInputs, ...legionInputs].filter((input) => {
+    const fromRoot = relative(repoRoot, resolve(repoRoot, input))
+    return isAbsolute(input) || fromRoot === ".." || fromRoot.startsWith(`..${sep}`)
+  })
   expect(outside).toEqual([])
 
   // The node_modules and package-root probes below are about how Bun resolved and transpiled a
@@ -107,7 +113,7 @@ async function buildInputPathspecs(): Promise<string[]> {
 test("scripts/build-inputs.txt matches every file the build reads", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-inputs-"))
   try {
-    const probes = await filesTheBuildReads(join(scratch, "build"))
+    const probes = await filesTheBuildReads()
     const pathspecs = await buildInputPathspecs()
     const repository = join(scratch, "repository")
     const git = await gitBinary(scratch)
@@ -126,4 +132,4 @@ test("scripts/build-inputs.txt matches every file the build reads", async () => 
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
-}, 120_000)
+})
