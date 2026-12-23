@@ -134,12 +134,6 @@ var retroLines = []struct {
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
 
-// With the retro-before-merge workflow, a member that the merger sent back has no open retro,
-// including when held for its children after the return. When a person moves the root to the
-// backlog, the start of linger suspends every claim of the member, including the implementer,
-// and takes its pod. The end of linger closes each role (tree_close) and removes the workspace
-// whether linger is longer or shorter than 24 hours. A retro beside the merge instead stays
-// open after the return (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
 func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {
@@ -187,10 +181,6 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 	})
 }
 
-// In the retro-before-merge workflow, a member whose merger sent it back has already completed
-// its retro. Moving that member to done owes no retro and closes its claims. The end of linger
-// closes the member. A retro beside the merge stays open after the return
-// (TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen).
 func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -215,11 +205,6 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 	assertTreeClosesMember(t, r, expired, true)
 }
 
-// A retro beside the merge stays open after the merger sends a member back, including when the
-// member is then held for its children. When a person moves the tree's root to the backlog,
-// the linger's start spares the implementer, the open retro's agent, and the pod it works in, as it
-// spares the agent of any open retro (linger.go's spared claims); and the linger's end leaves the
-// member's close to the end of its retro (closeTreeAfterRetros), with the retro still open.
 func TestAMergersReturnInALingeringTreeKeepsItsRetroBesideTheMergeOpen(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {

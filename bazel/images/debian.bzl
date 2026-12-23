@@ -85,11 +85,14 @@ def debian_layers(name, base, repos):
         deps = [":" + name + "_data"],
         create_parents = False,
     )
-
-    # Package directories must not replace the merged-/usr symlinks in the base.
     _merged_usr_layer(
-        name = name + "_packages",
+        name = name + "_packages_mapped",
         packages = ":" + name + "_packages_unmapped",
+    )
+    pkg_tar(
+        name = name + "_packages",
+        deps = [":" + name + "_packages_mapped"],
+        create_parents = False,
     )
     cacerts(
         name = name + "_cacerts",

@@ -49,8 +49,6 @@ type rankStep struct {
 	run  func(*deliveryRankProof)
 }
 
-// TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
-//
 //nolint:paralleltest // it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
 	broker := os.Getenv(liveNATSURLEnv)

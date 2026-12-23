@@ -29,31 +29,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pathParameter is a wildcard of a route's pattern, which a request for the route names some
-// value of.
 var pathParameter = regexp.MustCompile(`\{[^}]+\}`)
 
-// testEdgeURL is BROKER_EDGE_URL in this file's edges.
 const testEdgeURL = "https://secrets.edge.example"
 
-// newTestEdgeMux is the edge's mux as RegisterEdge mounts it over a Deps it accepts. The edge
-// needs no database to mount: it is built on a provider with no store, which serves nothing, so
-// a test of it may inspect the mux and send it only what the mux answers itself.
 func newTestEdgeMux(t *testing.T) *http.ServeMux {
 	t.Helper()
 	return newTestEdgeMuxPinging(t, nil)
 }
 
-// newTestEdgeMuxPinging is newTestEdgeMux with ping as the Deps' DatabasePing, the ping its GET
-// /healthz answers from, and a health cache whose clock stands still (Edge.Now), so every check
-// of a test falls in one cache window however long the checks take.
 func newTestEdgeMuxPinging(t *testing.T, ping func(context.Context) error) *http.ServeMux {
 	t.Helper()
 	frozen := time.Unix(1_700_000_000, 0)
 	return newTestEdgeMuxClocked(t, ping, func() time.Time { return frozen })
 }
 
-// newTestEdgeMuxClocked is newTestEdgeMuxPinging with now as its health cache's clock.
 func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now func() time.Time) *http.ServeMux {
 	t.Helper()
 	return newTestEdgeMuxOn(t, ping, now, nil, 0)
@@ -93,14 +83,6 @@ func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func()
 	return mux
 }
 
-// TestTheEdgesHealthIsServedFromItsCachedPing: RegisterEdge sets the edge's Deps.DatabasePing to
-// the cached ping (cachedPing) over the Deps' own, and the edge's GET /healthz answers from it, so
-// fifty checks of the edge within one cache window cost one ping of the database, and each
-// answers 200 ok. The cache's clock stands still (newTestEdgeMuxPinging), so no load makes the
-// checks cross a window.
-//
-// The named revert: leave the edge's Deps.DatabasePing the broker's own, so its GET /healthz pings
-// on each check as the API port's does, and the fifty checks cost fifty pings.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgesHealthIsServedFromItsCachedPing(t *testing.T) {
 	t.Parallel()
@@ -237,14 +219,6 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	lines("fifty checks in the next window, the database failing", 2)
 }
 
-// TestAnEdgesOwnPingTimeoutBoundsItsHungPing: Edge.PingTimeout bounds one ping of the edge's
-// health cache in place of healthPingTimeout when non-zero, armed on Deps.Clock. With a timeout
-// of the test's own (3 s, distinct from healthPingTimeout's 2 s), a hung ping arms that deadline
-// on the fake clock, outlives the caller's own 20ms context, answers 503 once the fake moves past
-// it, and leaves no timer armed.
-//
-// The named revert: ignore Edge.PingTimeout in RegisterEdge, and the ping arms healthPingTimeout
-// (2 s) instead of 3 s.
 func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 	t.Parallel()
 	const edgeTestPingTimeout = 3 * time.Second
@@ -314,14 +288,6 @@ func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
 	}
 }
 
-// TestTheEdgeMountsOnlyTheDeviceLoginRoutes walks every row of the broker's route table and asks
-// the edge's mux which pattern it would serve a request for that row with: POST
-// /v1/oauth/device_authorization, POST /v1/oauth/token and GET /healthz each resolve to
-// themselves, and every other row, the enrollment routes, the routes Dispatch relays a person's
-// decisions through and the approval page among them, resolves to none, so the mux answers it 404
-// or 405 and no handler of the broker runs.
-//
-// The named revert: add "POST /v1/enrollments" to edgeRoutes, and this fails naming it.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeMountsOnlyTheDeviceLoginRoutes(t *testing.T) {
 	t.Parallel()
@@ -349,13 +315,6 @@ func TestTheEdgeMountsOnlyTheDeviceLoginRoutes(t *testing.T) {
 	}
 }
 
-// TestTheEdgeAnswersOnlyPostOnItsLoginPaths: the load balancer's route to the edge matches a path
-// and no method, so the method is the edge's to hold. Every method but POST on
-// /v1/oauth/device_authorization and /v1/oauth/token is answered 405 with Allow: POST, before any
-// handler or gate of the broker runs, and GET /healthz is still the health check.
-//
-// The named revert: mount the edge's rows by path alone, so the mux serves any method, and the
-// GET, PUT and DELETE rows reach the login handlers' gates.
 func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 	t.Parallel()
 	mux := newTestEdgeMux(t)
@@ -373,10 +332,6 @@ func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 	}
 }
 
-// TestTheEdgeRefusesADepsItCannotServe: RegisterEdge panics at wiring, as Register does, on a Deps
-// that would leave a login the edge opened unreadable by the routes that decide it — a
-// machine-login service, request machine or launcher credentials' chain that does not take the
-// edge's URL as its EdgeAudience — or that serves no device grant.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	t.Parallel()
@@ -429,17 +384,6 @@ func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	RegisterEdge(http.NewServeMux(), wired(), Edge{URL: testEdgeURL, VerificationURL: "https://dispatch.edge.example/credentials/machine"})
 }
 
-// TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone holds edgeTokenHooks to what it
-// lets through, on the claims the library hands it. A refresh or device code grant runs the
-// broker's own Before only for a login whose operator is an address outside the Workspace, and is
-// refused invalid_grant EDGE_WORKSPACE_LOGIN for any other operator, no operator included. A trade
-// takes only a token the device login's client was issued, and of such a token only one whose
-// person is outside the Workspace: a Google machine's token and a person sign-in's token, which
-// their own trades mint with a credential id, are another client's and refused
-// EDGE_GRANT_REFUSED, wherever their principal points.
-//
-// The named reverts: drop the client check, and the Google machine's and the person sign-in's
-// tokens pass; drop the person check, and the Workspace person's token passes.
 func TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone(t *testing.T) {
 	t.Parallel()
 	var ran int
