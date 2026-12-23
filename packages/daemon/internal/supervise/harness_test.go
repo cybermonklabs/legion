@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,28 +36,18 @@ const (
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-// fakeClock is time that moves only when the test says so. Advance fires every timer that falls
-// due, in deadline order, synchronously and outside the clock's lock — a timer's callback is a
-// machine's Handle, which may arm the next timer.
 type fakeClock struct {
-	mu     sync.Mutex
-	now    time.Time
-	timers []*fakeTimer
-	armed  int
-	// slept is every wait a machine asked to Sleep, in order.
-	slept []time.Duration
-	// advancing is how many Advance calls are moving the clock now, and stood is signalled each
-	// time one ends and each time a posted function returns; posted is how many functions
-	// whenStill posted that have not returned yet, whether they wait for the clock to stand still
-	// or run; settling is how many moves wait for them (settlePosts).
+	mu        sync.Mutex
+	now       time.Time
+	timers    []*fakeTimer
+	armed     int
+	slept     []time.Duration
 	advancing int
 	stood     *sync.Cond
 	posted    int
 	settling  int
 }
 
-// Sleep records d and returns at once, with ctx's error when it has ended: a machine's wait costs
-// the test nothing, and the test reads what it waited.
 func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 	c.mu.Lock()
 	c.slept = append(c.slept, d)
@@ -87,8 +76,6 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
-// setNow moves the clock forward to at without firing unrelated machine timers. Hand-fired
-// registration timers use this so the client's limiter sees the timer's elapsed wait.
 func (c *fakeClock) setNow(at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -109,9 +96,6 @@ func (c *fakeClock) At(at time.Time, f func()) Cancel {
 	return c.armLocked(at, f)
 }
 
-// armLocked arms f for at, or for the clock's own time when at has passed: Advance sets the clock
-// to each timer's moment as it fires it, so a timer left at a passed moment would move the clock
-// back. The caller holds mu.
 func (c *fakeClock) armLocked(at time.Time, f func()) Cancel {
 	if at.Before(c.now) {
 		at = c.now
@@ -132,23 +116,14 @@ func (t *fakeTimer) Stop() bool {
 	return true
 }
 
-// postsSettleBound is the most of the wall clock a move waits for the functions whenStill posted
-// to return (settlePosts). A posted decision that waits for something the test gives only after
-// the move would wait for ever; past this bound the move panics, naming the count, rather than
-// hang the test binary.
 const postsSettleBound = 30 * time.Second
 
-// Advance moves time forward by d, firing what falls due on the way. A move that begins with the
-// clock standing still first lets every function whenStill posted run to its end (settlePosts), so
-// what a grant's decision arms is armed before the clock moves, and the move fires it exactly
-// when it is due.
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	c.settlePosts()
 	until := c.now.Add(d)
 	c.advancing++
 	c.mu.Unlock()
-	// A callback that ends its goroutine (t.Fatal) still leaves the clock standing.
 	defer func() {
 		c.mu.Lock()
 		c.advancing--
@@ -178,12 +153,6 @@ func (c *fakeClock) Advance(d time.Duration) {
 	}
 }
 
-// settlePosts waits, where no Advance moves the clock, until every function whenStill posted has
-// returned: a grant the gate made before this move reaches its machine, and the decision it
-// starts ends, before the clock moves. A move begun while another runs, on any goroutine, waits
-// for none: what it would wait for waits for the running move to end. So a posted function must
-// not move the clock itself; the bound below turns one that does into a panic. Called with mu
-// held.
 func (c *fakeClock) settlePosts() {
 	if c.advancing > 0 || c.posted == 0 {
 		return
@@ -207,8 +176,6 @@ func (c *fakeClock) settlePosts() {
 	}
 }
 
-// whenStill runs f on a goroutine of its own once no Advance is moving the clock: podHarness's
-// post of the gate's grants (PodStarts.post). The next move waits for f to return (settlePosts).
 func (c *fakeClock) whenStill(f func()) {
 	c.mu.Lock()
 	c.posted++
@@ -219,8 +186,6 @@ func (c *fakeClock) whenStill(f func()) {
 			c.stood.Wait()
 		}
 		c.mu.Unlock()
-		// Lowered however f ends, its goroutine's end (t.Fatal off the test goroutine) included,
-		// so the next move does not wait the bound for a function that will never return.
 		defer func() {
 			c.mu.Lock()
 			c.posted--
@@ -231,21 +196,12 @@ func (c *fakeClock) whenStill(f func()) {
 	}()
 }
 
-// waitingPosts is how many functions whenStill posted have not returned yet.
 func (c *fakeClock) waitingPosts() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.posted
 }
 
-// settlingMoves is how many moves wait for the functions whenStill posted (settlePosts).
-func (c *fakeClock) settlingMoves() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.settling
-}
-
-// dropAll is every armed timer dying with the process that armed it.
 func (c *fakeClock) dropAll() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -254,7 +210,6 @@ func (c *fakeClock) dropAll() {
 	}
 }
 
-// Live is how many timers are armed and neither fired nor stopped.
 func (c *fakeClock) Live() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -267,45 +222,33 @@ func (c *fakeClock) Live() int {
 	return live
 }
 
-// movingClock is the harness's clock moved by step right after each read while moving is set, as
-// another goroutine moves a test's clock between a decision's read of it and its arm. A move fires
-// nothing, so the decision that read the clock still runs; a timer that falls due within a move
-// fires at the next Advance at its own moment, which sets the clock back to that moment.
-type movingClock struct {
-	*fakeClock
-	step   time.Duration
-	moving atomic.Bool
-	moves  atomic.Int32
-}
-
-func (c *movingClock) Now() time.Time {
-	c.fakeClock.mu.Lock()
-	defer c.fakeClock.mu.Unlock()
-	now := c.fakeClock.now
-	if c.moving.Load() {
-		c.moves.Add(1)
-		c.fakeClock.now = now.Add(c.step)
-	}
-	return now
-}
-
-// memStore is the store as a double: what was written, in order, and a way to fail a write.
 type memStore struct {
-	mu         sync.Mutex
-	claims     map[claim.Token]Claim
-	deliveries map[claim.Token]Delivery
-	// confirmed is the last write of each claim's delivery that held a confirmation, kept after the
-	// delivery's retirement so a test can read what that confirmation credited (lastConfirmed).
-	confirmed map[claim.Token]Delivery
-	puts      []Claim
-	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
-	writes   []string
-	failures map[string]error
-	// onPut, when set, runs on every PutClaim before it is recorded.
-	onPut func(Claim)
-	// holds is the claim each name of a session is held for, as the store's claim_sessions table
-	// keeps it (HoldSessions); every claim of a harness is of one project.
-	holds map[Hold]claim.Token
+	mu             sync.Mutex
+	claims         map[claim.Token]Claim
+	deliveries     map[claim.Token]Delivery
+	confirmed      map[claim.Token]Delivery
+	puts           []Claim
+	writes         []string
+	failures       map[string]error
+	onPut          func(Claim)
+	retirementMark int64
+	holds          map[Hold]claim.Token
+	stopIn         string
+	stop           func()
+}
+
+func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
+	s.mu.Lock()
+	cut, stop := s.stopIn != "" && s.stopIn == method, s.stop
+	if cut {
+		s.stopIn = ""
+	}
+	s.mu.Unlock()
+	if !cut {
+		return nil
+	}
+	stop()
+	return ctx.Err()
 }
 
 func newMemStore() *memStore {
@@ -318,11 +261,10 @@ func newMemStore() *memStore {
 	}
 }
 
-// HoldSessions is the store's: the first claim to record a name holds it, all of one call's names
-// or none, a call whose new names take the claim past MaxHeldNamesPerClaim records none, and the
-// answer about a name never changes after. Every claim of a harness is of one project. A call on a
-// context already cancelled answers its error and holds nothing, as a query of Postgres does.
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
+	if err := s.stopIfNamed(ctx, "HoldSessions"); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -365,7 +307,6 @@ func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token
 	return holders, nil
 }
 
-// ClaimHolds is the store's.
 func (s *memStore) ClaimHolds(_ context.Context, _ string, token claim.Token) ([]Hold, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -379,9 +320,6 @@ func (s *memStore) ClaimHolds(_ context.Context, _ string, token claim.Token) ([
 	return holds, nil
 }
 
-// ReleaseHolds is the store's one transaction: it writes c and deletes every one of holds held
-// for c's claim, and answers the names it deleted, in kind and then name order. A claim write the
-// store refuses (fail("PutClaim")) frees nothing, as the store's rollback does.
 func (s *memStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		return nil, err
@@ -399,14 +337,12 @@ func (s *memStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]H
 	return freed, nil
 }
 
-// fillHolds holds n session ids of earlier sessions for token, to bring it toward the cap.
 func (s *memStore) fillHolds(token claim.Token, n int) {
 	for i := range n {
 		s.setHold(sessionID(fmt.Sprintf("ses_earlier_%d", i)), token)
 	}
 }
 
-// heldBy is how many names the store holds for token.
 func (s *memStore) heldBy(token claim.Token) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,15 +355,12 @@ func (s *memStore) heldBy(token claim.Token) int {
 	return n
 }
 
-// setHold records holder as h's, as an operator settling a held-for-none name or a migration
-// does, under the store's lock so it may run while a machine does.
 func (s *memStore) setHold(h Hold, holder claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.holds[h] = holder
 }
 
-// holdOf is the claim h is held for, and whether any is.
 func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -435,10 +368,22 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 	return holder, held
 }
 
-// sessionID is the hold of a session id.
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
-func (s *memStore) PutClaim(_ context.Context, c Claim) error {
+func (s *memStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["NextRetirementMark"]; err != nil {
+		return 0, err
+	}
+	s.retirementMark++
+	return s.retirementMark, nil
+}
+
+func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["PutClaim"]; err != nil {
@@ -449,9 +394,6 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	}
 	c = copyClaim(c)
 	c.Pending = nil
-	// The step columns are PutClaimStep's alone, as they are in the store (store's putClaim): a
-	// machine's write carries whatever its in-memory claim last read, and a step recorded since
-	// that read must survive it.
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
 	if stored {
@@ -480,16 +422,13 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	c.WorkAdvance = WorkAdvance{}
 	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
-	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
-	// exception: a write that moves the generation is a launch, and it clears them, as an insert
-	// leaves them at their defaults.
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds, c.ActivityNextReminderAt = time.Time{}, false, nil, time.Time{}
+	c.ActivityBackgroundSince = time.Time{}
 	if stored && held.Generation == c.Generation {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
+		c.ActivityBackgroundSince = held.ActivityBackgroundSince
 	}
-	// So is the message mark the store's own (markMessage), which a write never sets and a move
-	// into retired clears, as the store's putClaim keeps it.
 	c.MessageMarkAt = time.Time{}
 	if stored && c.State != StateRetired {
 		c.MessageMarkAt = held.MessageMarkAt
@@ -499,10 +438,6 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	return nil
 }
 
-// markMessage is the store's mark of token's claim for a message that has waited since at, by the
-// rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
-// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
-// has worked past and never an earlier one that stands.
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -518,9 +453,6 @@ func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	return at
 }
 
-// markMessage is the daemon's mark of m's claim for a message that has waited since at: the store's
-// write of the mark (store.MarkClaimMessage), then, where the store answers a mark, the
-// MessageMarked the daemon posts with that answer once the write has committed.
 func (h *harness) markMessage(m *Machine, at time.Time) {
 	h.t.Helper()
 	token := m.Claim().Token
@@ -583,9 +515,10 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 	return nil
 }
 
-// PutClaimAndDelivery is the store's one transaction: a failure injected on either write leaves
-// both unwritten, which is what the machine relies on.
 func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	for _, method := range []string{"PutClaim", "PutDelivery"} {
 		if err := s.failures[method]; err != nil {
@@ -608,10 +541,6 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	}
 	held, ok := s.deliveries[c.Token]
 	switch {
-	// The real store tells the two refusals of a delete that removed no row apart, because its
-	// table is keyed on the claim: nothing stored under the claim is the retirement it has
-	// already made, and a delivery stored under another id is a write of another delivery that
-	// committed after its answer was lost.
 	case !ok:
 		s.mu.Unlock()
 		return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, ErrNoSuchDelivery)
@@ -635,8 +564,6 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		c.CompletionWrite = PhaseCompletion{}
 	}
 	s.mu.Unlock()
-	// The store writes the claim and the delete together; a failure injected on either leaves
-	// both unwritten, as one transaction does.
 	if err := s.PutClaim(ctx, c); err != nil {
 		return err
 	}
@@ -652,11 +579,6 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	return nil
 }
 
-// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
-// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
-// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
-// under another id, as the retirement is. A failure injected on the delivery's own write
-// (fail("PutDelivery")) fails it too, as the one table both write.
 func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -678,12 +600,6 @@ func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliver
 	return nil
 }
 
-// PutClaimStep is the store's narrow write of the step columns, with the rules the real one
-// holds to (store.Store.PutClaimStep): a zero At records the call without moving the claim's
-// last-step time, a zero TurnStartedAt leaves the stored turn start alone, an empty CallID
-// carries no call and leaves the six call columns as they stand, and a step older than the one
-// recorded is dropped whole. It writes nothing else of the claim, which is the property the
-// machine relies on.
 func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -714,10 +630,6 @@ func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepR
 	return true, nil
 }
 
-// reportActivity is a session's activity report reaching the store, with the rules the real one
-// holds to (store.Store.PutClaimActivity): it is written onto the launch it names alone, so a
-// report of a launch the claim has moved past is refused, and one older than the report recorded
-// is dropped. It answers whether the store holds the claim at that launch.
 func (s *memStore) reportActivity(token claim.Token, generation uint64, report ActivityReport) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -726,16 +638,28 @@ func (s *memStore) reportActivity(token claim.Token, generation uint64, report A
 		return false
 	}
 	if !c.ActivityAt.IsZero() && report.At.Before(c.ActivityAt) {
+		if !report.Background && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(report.At) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
 		return true
 	}
+	since := time.Time{}
+	if report.Background {
+		since = report.At
+		if c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() {
+			since = c.ActivityBackgroundSince
+		} else if c.ActivityBackground {
+			since = c.ActivityAt
+		}
+	}
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = report.At, report.Background, slices.Clone(report.Kinds)
+	c.ActivityBackgroundSince = since
 	s.claims[token] = c
 	return true
 }
 
-// ClaimActivity is the store's read of one launch's activity report (store.Store.ClaimActivity):
-// the report of the launch the row records, and no report for any other launch or for a launch
-// that has reported nothing.
 func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -746,10 +670,10 @@ func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generatio
 	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
 		return ActivityReport{}, false, nil
 	}
-	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
+	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, BackgroundSince: c.ActivityBackgroundSince,
+		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
-// step is the record the store holds for token, as a claim read carries it back.
 func (s *memStore) step(token claim.Token) StepRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -762,14 +686,12 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadLocked(token)
 }
 
-// loadLocked is load for a caller that holds mu.
 func (s *memStore) loadLocked(token claim.Token) Claim {
 	c := copyClaim(s.claims[token])
 	if d, ok := s.deliveries[token]; ok {
@@ -778,9 +700,10 @@ func (s *memStore) loadLocked(token claim.Token) Claim {
 	return c
 }
 
-// ReadClaim is the store's read of one claim (Store.ReadClaim): the row and its delivery, as load
-// reads them, false for a token no row holds, and the error a test injected (fail("ReadClaim")).
-func (s *memStore) ReadClaim(_ context.Context, token claim.Token) (Claim, bool, error) {
+func (s *memStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
+	if err := s.stopIfNamed(ctx, "ReadClaim"); err != nil {
+		return Claim{}, false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["ReadClaim"]; err != nil {
@@ -799,8 +722,6 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// lastConfirmed is the last write of token's delivery that held a confirmation, kept after the
-// delivery's retirement, and false where no such write was made.
 func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -808,11 +729,6 @@ func (s *memStore) lastConfirmed(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
-// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
-// releases what a delivery holds of a person's decisions in the delete alone (its
-// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
-// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -825,22 +741,20 @@ func (s *memStore) history() []Claim {
 	return append([]Claim(nil), s.puts...)
 }
 
-// testSpecs answers every launch with the same environment, or with the error it was told to,
-// names the repository it was told every launch works (none, until names), gives a reviewer the
-// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
-// each launch was built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
 	reviewHead string
+	model      string
+	planRole   bool
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, head := s.repository, s.reviewHead
+	repository, head, model, planRole := s.repository, s.reviewHead, s.model, s.planRole
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -849,27 +763,29 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
 		ReviewHead: head,
+		Model:      model,
+		PlanRole:   planRole,
 	}, nil
 }
 
-// names is a correction of the issue's repository: every launch built from here on names
-// repository, as the daemon's own spec builder names the repository the issue's record holds at
-// that launch.
+func (s *testSpecs) runsPlanRole(model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.model, s.planRole = model, true
+}
+
 func (s *testSpecs) names(repository ghrepo.Repository) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.repository = repository
 }
 
-// setReviewHead is the head every launch built from here on gives a reviewer, as the daemon's own
-// spec builder gives it the head the record holds for the issue's pull request at that launch.
 func (s *testSpecs) setReviewHead(head string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reviewHead = head
 }
 
-// last is the claim the latest launch was built for.
 func (s *testSpecs) last(t *testing.T) Claim {
 	t.Helper()
 	s.mu.Lock()
@@ -880,12 +796,10 @@ func (s *testSpecs) last(t *testing.T) Claim {
 	return s.claims[len(s.claims)-1]
 }
 
-// logBuffer is a log handler's destination that tests read from.
 type logBuffer struct {
 	testlog.Buffer
 }
 
-// lines is every log line containing all of the fragments.
 func (b *logBuffer) lines(fragments ...string) []string {
 	var matched []string
 	for _, line := range strings.Split(b.String(), "\n") {
@@ -900,19 +814,12 @@ func (b *logBuffer) lines(fragments ...string) []string {
 	return matched
 }
 
-// loggedRecord is one record the recorder kept: what a reader of the log sees of it, with the
-// attributes the logger itself carries folded in beside the ones the call site passed. A test
-// reads a record rather than the text buffer where what it holds is the attribute's own value —
-// a generation, a delivery, a level — rather than the shape the text handler renders it in.
 type loggedRecord struct {
 	level   slog.Level
 	message string
 	attrs   []slog.Attr
 }
 
-// attr is the value of one attribute by key, and whether the record carries that key at all. The
-// second answer is what a test holds a line writing no key by means of, as a turn that is no
-// task's writes no delivery.
 func (r loggedRecord) attr(key string) (slog.Value, bool) {
 	for _, a := range r.attrs {
 		if a.Key == key {
@@ -922,17 +829,11 @@ func (r loggedRecord) attr(key string) (slog.Value, bool) {
 	return slog.Value{}, false
 }
 
-// logRecords is every record the machine's logger wrote, in order. It is the handler's
-// destination, as logBuffer is the text handler's, and the two run side by side over the same
-// logger: a test reads whichever answers its question.
 type logRecords struct {
 	mu   sync.Mutex
 	kept []loggedRecord
 }
 
-// of is every record whose message is exactly message, in the order they were written. The match
-// is the whole message, never a fragment, because the two turn lines and the two owed-write lines
-// are pinned constants an operator and a production check read whole.
 func (l *logRecords) of(message string) []loggedRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -945,17 +846,26 @@ func (l *logRecords) of(message string) []loggedRecord {
 	return matched
 }
 
+func (l *logRecords) since(from int) []loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.kept[from:])
+}
+
+func (l *logRecords) levels(message string) []slog.Level {
+	var got []slog.Level
+	for _, r := range l.of(message) {
+		got = append(got, r.level)
+	}
+	return got
+}
+
 func (l *logRecords) add(r loggedRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.kept = append(l.kept, r)
 }
 
-// logRecorder is the handler that keeps those records, wrapped around the text handler the tests
-// that read lines use, so one logger feeds both and no test has to choose. It keeps what
-// WithAttrs and WithGroup give it rather than dropping them, which is the whole reason it exists:
-// the claim a machine's own logger carries (NewMachine) is an attribute of the logger, not of the
-// call site, and a handler that forgot it would answer "which claim" with nothing.
 type logRecorder struct {
 	slog.Handler
 	records *logRecords
@@ -990,9 +900,6 @@ func (h logRecorder) WithGroup(name string) slog.Handler {
 	return h
 }
 
-// qualify is an attribute's key as the groups open around it name it, so an attribute written
-// inside a group is read by the key the text handler printed it under rather than shadowing a
-// bare one of the same name.
 func qualify(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 {
 		return a
@@ -1016,10 +923,7 @@ type harness struct {
 	records *logRecords
 	deps    Deps
 	m       *Machine
-	// pace is the wake pacing the harness's machines are built with (pacedHarness), which a
-	// restart builds afresh, as a restarted daemon builds its pacer anew (restart); nil for a
-	// harness that set none, or set its own.
-	pace func(*Deps)
+	pace    func(*Deps)
 }
 
 func testLimits() Limits { return Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2} }
@@ -1046,7 +950,23 @@ func queuedClaim() Claim {
 	}
 }
 
-// rootClaim is the tree's root claim: the architect of the issue the tree is named for.
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+}
+
 func rootClaim() Claim {
 	return Claim{
 		Token:   rootToken,
@@ -1058,14 +978,11 @@ func rootClaim() Claim {
 	}
 }
 
-// newHarness is a machine over a queued claim the store already holds, as the spawn route would
-// leave it.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	return newHarnessOf(t, queuedClaim())
 }
 
-// newHarnessOf is newHarness over the queued claim c; the walks drive c's token.
 func newHarnessOf(t *testing.T, c Claim) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -1097,41 +1014,48 @@ func newBareHarness(t *testing.T) *harness {
 	}
 	h.rt.Now = h.clock.Now
 	h.deps = Deps{
-		Runtime: h.rt,
-		Conns:   h.conns,
-		Store:   h.store,
-		// The store's read of a launch's activity report, which a let-go records the background
-		// work it ended from (recordEnd); a test reports into it through reportActivity.
+		Runtime:       h.rt,
+		Conns:         h.conns,
+		Store:         h.store,
 		ClaimActivity: h.store.ClaimActivity,
 		Specs:         h.specs,
 		Clock:         h.clock,
-		// Both handlers over the one logger: the text buffer every test that reads lines uses,
-		// and the recorder a test that reads an attribute's own value asks (logRecords.of).
 		Log: slog.New(logRecorder{
 			Handler: slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
 			records: h.records,
 		}),
-		Limits:   testLimits(),
-		Timeouts: testTimeouts(),
-		// PluginContract matches the real daemon's (api.DaemonAPIVersion), which the register()
-		// helper below records for every claim it brings up: a test exercising plugin staleness
-		// overrides it (or posts a RequestRegister naming a different one) itself.
+		Limits:         testLimits(),
+		Timeouts:       testTimeouts(),
 		PluginContract: 24,
-		// The gate of a daemon that paces nothing, which grants every refresh: every Deps carries
-		// one and none is nil, and a test that wants the lane bounded builds its own
-		// (NewRefreshGate, gatedHarness).
-		RefreshGate: NewRefreshGate(0),
+		RefreshGate:    NewRefreshGate(0),
 	}
 	return h
 }
 
-// shutdown cancels the machine's own context, as a stopping daemon does: every internally-armed
-// timer's callback (arm, machine.go) calls Handle with this same context (NewMachine stores it as
-// m.ctx), so a timer that fires after shutdown sees it already canceled, exactly as the real
-// daemon's stop does.
 func (h *harness) shutdown() { h.cancel() }
 
-// start builds the machine over c, as a daemon does for a claim it created or loaded.
+func (h *harness) stopIn(method string) {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	h.store.stopIn, h.store.stop = method, h.shutdown
+}
+
+func wantStoreFailureLine(t *testing.T, h *harness, lines storeFailureLines, level slog.Level, stopped bool) {
+	t.Helper()
+	want, other := lines.failed, lines.stopped
+	if stopped {
+		want, other, level = lines.stopped, lines.failed, slog.LevelInfo
+	}
+	if got := h.records.of(want); len(got) != 1 || got[0].level != level {
+		t.Fatalf("lines %q = %+v, want one at %s; log:\n%s", want, got, level, h.logs.String())
+	}
+	if other != want {
+		if got := h.records.of(other); len(got) != 0 {
+			t.Fatalf("the failure was also logged under %q: %+v", other, got)
+		}
+	}
+}
+
 func (h *harness) start(c Claim) {
 	h.t.Helper()
 	m, err := NewMachine(h.ctx, h.deps, c)
@@ -1141,11 +1065,6 @@ func (h *harness) start(c Claim) {
 	h.m = m
 }
 
-// restart is a daemon restart: the machine is dropped with whatever it held in memory — its
-// timers die with it — and a new one is built from what the store read back. The wake pacer's
-// own timer dies with them, so the pacing the harness was built with is built anew (pace), as a
-// restarted daemon builds its own: the old pacer, its pending turn gone, lets nothing more out,
-// and no place a dropped machine held is ever let out to it.
 func (h *harness) restart() {
 	h.t.Helper()
 	h.settle(h.m)
@@ -1156,15 +1075,10 @@ func (h *harness) restart() {
 	h.start(h.store.load(h.token))
 }
 
-// handle posts one event and waits for the decision it starts, with the agent answering a turn's
-// end as Oh My Pi does: the prompt_result of the prompt whose turn it was, written right behind
-// that agent_end (resultAfterTurn).
 func (h *harness) handle(ev Event) error {
 	return h.post(ev, true)
 }
 
-// handleQuiet is handle for a turn that was not the pending prompt's — a role's own background
-// result waking a settled session — whose end no prompt_result follows.
 func (h *harness) handleQuiet(ev Event) error {
 	return h.post(ev, false)
 }
@@ -1177,28 +1091,18 @@ func (h *harness) post(ev Event, result bool) error {
 	err := h.m.Handle(h.ctx, ev)
 	h.settle(h.m)
 	if ran != "" {
-		// Oh My Pi writes the prompt's result right behind the agent_end of the turn that ran it.
 		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
 		h.settle(h.m)
 	}
 	return err
 }
 
-// helperBound is the real time each wait of the harness's helpers is given: settle, claimOf, and
-// the pod gate's waits (wantWaitsForPod, wantGrantedStart, wantStartOrder, postsReturned,
-// podDoor.at, receive). Every decision a harness waits on runs over its fake clock and its fake
-// runtime and ends in milliseconds, so a wait that has not ended in this much real time never will:
-// the test fails there, naming what it waited for, rather than holding the test binary to its
-// deadline, where every later wait of the binary would fail for that one.
 const helperBound = 30 * time.Second
 
-// helperWait is helperBound, or what is left of the test binary's deadline less a second where
-// that is sooner (testwait.Bounded), so a short -timeout still reports the wait.
 func helperWait(t *testing.T) time.Duration {
 	return testwait.Bounded(t, helperBound, time.Second)
 }
 
-// settle waits within helperWait for every decision of m in flight to end (Machine.Wait).
 func (h *harness) settle(m *Machine) {
 	h.t.Helper()
 	done := make(chan struct{})
@@ -1210,8 +1114,6 @@ func (h *harness) settle(m *Machine) {
 		"a decision of the machine has not ended", done)
 }
 
-// claimOf is m's claim as Machine.Claim reads it, which waits for the decision in flight, within
-// helperWait.
 func (h *harness) claimOf(m *Machine) Claim {
 	h.t.Helper()
 	read := make(chan Claim, 1)
@@ -1220,16 +1122,6 @@ func (h *harness) claimOf(m *Machine) Claim {
 		"a decision of the machine has not ended", read)
 }
 
-// promptInTurn is the delivery of the prompt the agent took and has not reported the end of: the
-// one whose work the turn now ending did. It is read before the end reaches the machine, so a
-// task that end re-sends is the next turn's prompt rather than this one's. A prompt the
-// connection refused reports nothing, and neither does one the agent has already answered with
-// no turn, a busy answer or a late refusal: Oh My Pi answers a prompt once, a failure or a result,
-// and the machine stops waiting for that prompt's result at exactly the moment it takes that
-// answer (Machine.outstanding). A prompt whose wait for its turn ran out is still outstanding, and
-// its turn, starting late, reports it only while it is the last prompt the connection accepted:
-// the fake connection keeps that one alone (fake.Conn's TakePromptResult), so a test whose task
-// was sent again since posts the first prompt's result itself.
 func (h *harness) promptInTurn() string {
 	conn, ok := h.conns.Conn(h.token)
 	if !ok {
@@ -1249,9 +1141,6 @@ func (h *harness) promptInTurn() string {
 	return delivery
 }
 
-// outstanding is the prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
-// goroutine may be handling its acknowledgement.
 func (h *harness) outstanding() []string {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()
@@ -1268,7 +1157,6 @@ func (h *harness) must(ev Event) {
 	}
 }
 
-// mustQuiet is must for a turn whose end no prompt_result follows (handleQuiet).
 func (h *harness) mustQuiet(ev Event) {
 	h.t.Helper()
 	if err := h.handleQuiet(ev); err != nil {
@@ -1276,8 +1164,6 @@ func (h *harness) mustQuiet(ev Event) {
 	}
 }
 
-// handleWithoutPanic is handle, failing the test where ev panics the machine instead of ending the
-// whole run.
 func (h *harness) handleWithoutPanic(ev Event) error {
 	h.t.Helper()
 	defer func() {
@@ -1356,12 +1242,6 @@ func (h *harness) wantBudgets(want Budgets) {
 	}
 }
 
-// wantFailure is the whole record a failure leaves on the claim: the cause word the site that
-// failed it chose, the sentence that site wrote for a person to read — matched on a fragment,
-// since several of them carry the error the runtime or the provider answered with — and the
-// moment of the failure, which lies between the clock reading the caller took before the step
-// that failed the claim and the clock now. It says nothing of the claim's state: a claim an
-// operator retired after it failed carries the same record.
 func (h *harness) wantFailure(cause FailureCause, detail string, since time.Time) {
 	h.t.Helper()
 	got := h.claim()
@@ -1373,8 +1253,6 @@ func (h *harness) wantFailure(cause FailureCause, detail string, since time.Time
 		got.FailureCause, got.Failure, got.FailedAt, cause, detail, since, h.clock.Now())
 }
 
-// wantNoFailure is a claim that carries no failure record at all, which is every claim but one
-// the daemon has failed and not launched again.
 func (h *harness) wantNoFailure() {
 	h.t.Helper()
 	if got := h.claim(); got.FailureCause != "" || got.Failure != "" || !got.FailedAt.IsZero() {
@@ -1394,23 +1272,18 @@ func (h *harness) wantCalls(method string, n int) []fake.Call {
 	return calls
 }
 
-// launch spawns the queued claim.
 func (h *harness) launch() {
 	h.t.Helper()
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantState(StateLaunching)
 }
 
-// connect is the shim's hello, with its connection in the directory.
 func (h *harness) connect() {
 	h.t.Helper()
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 }
 
-// register posts a registration naming the harness's own plugin contract, so every claim it brings
-// up is current from the start; a test of plugin staleness posts its own RequestRegister naming a
-// different one instead.
 func (h *harness) register() {
 	h.t.Helper()
 	h.must(RequestRegister{
@@ -1428,7 +1301,6 @@ func (h *harness) ready() {
 	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
 }
 
-// relaunched walks a claim the machine has just relaunched back to ready.
 func (h *harness) relaunched() {
 	h.t.Helper()
 	h.wantState(StateLaunching)
@@ -1437,9 +1309,6 @@ func (h *harness) relaunched() {
 	h.ready()
 }
 
-// reach walks the claim from where it is to state through the events that lead there. Working
-// and idle are reached through a delivered task, so they carry one: working holds it confirmed,
-// idle has retired it.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
@@ -1473,29 +1342,37 @@ func (h *harness) reach(state ClaimState) {
 	}
 }
 
-// gatedConn holds every prompt at the door until the test lets it through, so a test can land a
-// stream event while a send is still in flight.
 type gatedConn struct {
 	*fake.Conn
 	entered chan string
 	release chan struct{}
+	mu      sync.Mutex
+	sends   []runtime.Send
 }
 
 func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	g.entered <- deliveryID
+func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	g.mu.Lock()
+	g.sends = append(g.sends, send)
+	g.mu.Unlock()
+	g.entered <- send.Delivery
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
 }
 
-// gatedRuntime holds Suspend until the test lets it through.
+func (g *gatedConn) lastSend() runtime.Send {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sends[len(g.sends)-1]
+}
+
 type gatedRuntime struct {
 	*fake.Runtime
 	entered chan struct{}
@@ -1508,8 +1385,6 @@ func (g *gatedRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	return g.Runtime.Suspend(ctx, loc)
 }
 
-// gatedResume holds Resume until the test lets it through, as a Sandbox relaunch waits on the
-// cluster for its pods.
 type gatedResume struct {
 	*fake.Runtime
 	entered chan struct{}
@@ -1522,9 +1397,6 @@ func (g *gatedResume) Resume(ctx context.Context, prev *runtime.Locator, spec ru
 	return g.Runtime.Resume(ctx, prev, spec)
 }
 
-// gatedSpawn holds Spawn until the test lets it through or its context ends, as a Sandbox launch
-// waits on the cluster for its pod; a context that ends first is answered with its error, as the
-// runtime's waits answer.
 type gatedSpawn struct {
 	*fake.Runtime
 	entered chan struct{}
@@ -1554,29 +1426,18 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 
 var errBoom = errors.New("boom")
 
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+func promptRefusal(reason string) error {
+	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
 
-// fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,
-// mints ids, and fails what the test told it to. It verifies the pod token's expiry against now
-// as the broker does (enroll.Service.Create): an expired token is refused POD_TOKEN_EXPIRED and
-// one whose expiry cannot be read POD_IDENTITY_MISMATCH. carried is what Carried answers for each
-// session id it is asked (the broker's POST /v1/enrollments/carried), and asked every list of ids
-// it was asked, in order.
 type fakeEnroller struct {
 	mu          sync.Mutex
 	enrollments []PodEnrollment
 	revoked     []string
 	enrollErr   error
 	revokeErr   error
-	revokeFails int // Revoke fails this many times, then succeeds
-	calls       int // every Revoke call, failed or not
+	revokeFails int
+	calls       int
 	next        int
 	now         func() time.Time
 	carried     map[string][]CarriedEnrollment
@@ -1598,7 +1459,6 @@ func (f *fakeEnroller) Carried(_ context.Context, sessionIDs []string) ([]Carrie
 	return answer, nil
 }
 
-// carry makes Carried answer c for its session id.
 func (f *fakeEnroller) carry(c CarriedEnrollment) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1608,14 +1468,12 @@ func (f *fakeEnroller) carry(c CarriedEnrollment) {
 	f.carried[c.SessionID] = append(f.carried[c.SessionID], c)
 }
 
-// endCarry makes Carried answer nothing for sessionID, as once its carry ends.
 func (f *fakeEnroller) endCarry(sessionID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.carried, sessionID)
 }
 
-// askedCarried is every list of session ids Carried was asked, in order.
 func (f *fakeEnroller) askedCarried() [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1678,8 +1536,6 @@ type permanentErr struct{ msg string }
 func (e permanentErr) Error() string   { return e.msg }
 func (e permanentErr) Permanent() bool { return true }
 
-// podToken is a projected service-account token as the shim reads it from its mount, expiring at
-// expires: the broker verifies all of it, and nothing on the daemon's side reads more than its exp.
 func podToken(expires time.Time) string {
 	payload, err := json.Marshal(struct {
 		Exp int64 `json:"exp"`
@@ -1690,7 +1546,6 @@ func podToken(expires time.Time) string {
 	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
 }
 
-// tokenExpiry is the exp claim of a token podToken made, as the broker reads it once verified.
 func tokenExpiry(token string) (time.Time, bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -1709,11 +1564,8 @@ func tokenExpiry(token string) (time.Time, bool) {
 	return time.Unix(claims.Exp, 0), true
 }
 
-// testIdentity is a hello's identity whose token outlives every test that does not move the clock
-// an hour.
 var testIdentity = &AgentSecretsIdentity{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: podToken(epoch.Add(time.Hour))}
 
-// withSecrets gives the harness a broker; hello sends the identity with every hello from then on.
 func (h *harness) withSecrets() *fakeEnroller {
 	h.t.Helper()
 	f := &fakeEnroller{now: h.clock.Now}
@@ -1722,21 +1574,17 @@ func (h *harness) withSecrets() *fakeEnroller {
 	return f
 }
 
-// helloWithIdentity is the shim's hello2 carrying the pod's identity at the claim's generation,
-// with its connection in the directory, as connect (`:501`) registers it.
 func (h *harness) helloWithIdentity() {
 	h.t.Helper()
 	h.helloWithToken(testIdentity.PodToken)
 }
 
-// helloWithToken is helloWithIdentity with the projected token the shim read at this hello.
 func (h *harness) helloWithToken(token string) {
 	h.t.Helper()
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: testIdentity.Thumbprint, PodToken: token}})
 }
 
-// exit is the agent reporting its own end, fenced on the claim's generation and session.
 func (h *harness) exit() {
 	h.t.Helper()
 	h.must(RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"})

@@ -28,14 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// limitedGitHub is a GitHub REST API whose GET /repos/<owner>/<name> answers each repository named
-// names as "<GitHub's spelling>@<default branch>", as newNamedGitHub's does, unless refuse answers
-// the read itself: refuse is called with the repository, lowercased, and the read's number among
-// that repository's reads, from 1. Every other request is answered 404. It keeps when each read of
-// each named repository arrived.
 type limitedGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -66,15 +62,12 @@ func newLimitedGitHub(t *testing.T, named map[string]string, refuse func(w http.
 	return g
 }
 
-// readsOf is when each read of repo arrived, in order.
 func (g *limitedGitHub) readsOf(repo string) []time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.reads[repo])
 }
 
-// spentLimit answers a read with GitHub's 403 for a spent primary rate limit: none of the
-// installation's 15000 calls on the core budget left until reset, an epoch second.
 func spentLimit(w http.ResponseWriter, reset int64) {
 	w.Header().Set("X-RateLimit-Limit", "15000")
 	w.Header().Set("X-RateLimit-Remaining", "0")
@@ -84,8 +77,6 @@ func spentLimit(w http.ResponseWriter, reset int64) {
 	_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 7.","status":"403"}`)
 }
 
-// spendsOnce is a refuse for newLimitedGitHub that answers the first read of repo with spentLimit,
-// its reset ahead of that read, which it stores in reset, and lets every later read be answered.
 func spendsOnce(repo string, ahead time.Duration, reset *atomic.Int64) func(w http.ResponseWriter, repo string, read int) bool {
 	limited := repo
 	return func(w http.ResponseWriter, repo string, read int) bool {
@@ -98,17 +89,12 @@ func spendsOnce(repo string, ahead time.Duration, reset *atomic.Int64) func(w ht
 	}
 }
 
-// secondaryLimit answers a read with GitHub's 429 for its secondary rate limit, asking for a
-// second's wait.
 func secondaryLimit(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
 }
 
-// limitedRig is an option of repositoryRigWith that has the rig's runtime read each repository's
-// default branch from github and log to logs, as JSON, as the boot wires it (heldThroughLimit told
-// of each read answered from the branch held).
 func limitedRig(t *testing.T, github *limitedGitHub, logs *syncBuffer) func(*workflowRuntime) {
 	t.Helper()
 	return func(w *workflowRuntime) {
@@ -118,17 +104,13 @@ func limitedRig(t *testing.T, github *limitedGitHub, logs *syncBuffer) func(*wor
 	}
 }
 
-// doneOn is a done issue of project, recorded on repo at the default branch branch.
 func doneOn(key, project, repo, branch string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: project, Title: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done",
 		Rank: "V", Repo: repo, DefaultBranch: branch, GitHubRepo: repo}
 }
 
-// limitedBoth is the rig's two repositories as GitHub answers them once it answers: zeta/tools's
-// default branch is trunk, where the anchor on it holds main.
 var limitedBoth = map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@trunk"}
 
-// loggedAt is when the JSON log line line was written.
 func loggedAt(t *testing.T, line map[string]any) time.Time {
 	t.Helper()
 	stamp, _ := line["time"].(string)
@@ -139,15 +121,10 @@ func loggedAt(t *testing.T, line map[string]any) time.Time {
 	return at
 }
 
-// heldLine is the line a repository served on a default branch the daemon holds in place of a
-// rate-limited read logs (heldThroughLimit).
 const heldLine = "so the daemon serves it on the default branch it holds"
 
-// preparedLine is the line the refresher's first job logs once it has prepared the repositories
-// the records name (prepareAtStart).
 const preparedLine = "legion workflow prepared the repositories its records name"
 
-// linesFor is each of lines that names repo.
 func linesFor(lines []map[string]any, repo string) []map[string]any {
 	var named []map[string]any
 	for _, line := range lines {
@@ -158,9 +135,6 @@ func linesFor(lines []map[string]any, repo string) []map[string]any {
 	return named
 }
 
-// heldAdmission prepares an unrecorded todo of the rig's project handed to Legion on repo, as the
-// Dispatch consumer prepares one (prepareUnrecorded), and requires it prepared with no error: what
-// admission reads of the repository's default branch.
 func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 	t.Helper()
 	if _, err := w.prepareUnrecorded(context.Background(), intake.DispatchIssue{Key: "LEGION-2", Status: "todo", HandedOver: true, ResolvedRepo: repo}, false); err != nil {
@@ -168,19 +142,28 @@ func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 	}
 }
 
-// The refresher's first job, whose read of a repository's default branch GitHub refuses for a
-// spent rate limit, serves the repository at once on the default branch a record of the project
-// holds for it, and the boot waited for none of it: the limit says nothing about the repository,
-// and the record's branch is the one GitHub named when the issue was recorded. A read of the branch
-// and an admission's preparation inside the limit are answered from the held branch and ask GitHub
-// nothing, and the first read after the reset, the refresher's fifth job's, is the read the refused
-// one owed: here GitHub has renamed the default branch since, and that read serves the new name.
 func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset(t *testing.T) {
 	t.Parallel()
+	var advanced atomic.Pointer[time.Time]
+	now := func() time.Time {
+		if at := advanced.Load(); at != nil {
+			return *at
+		}
+		return time.Now()
+	}
 	var reset atomic.Int64
-	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 6*time.Second, &reset))
+	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", time.Minute, &reset))
 	logs := &syncBuffer{}
-	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
+	var armed atomic.Pointer[time.Time]
+	tick := make(chan time.Time, 1)
+	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs), func(w *workflowRuntime) {
+		w.recheckAfter = func(delay time.Duration) <-chan time.Time {
+			at := now().Add(delay)
+			armed.Store(&at)
+			return tick
+		}
+		w.defaultBranches.now = now
+	})
 	resetAt := time.Unix(reset.Load(), 0)
 
 	testwait.Eventually(t, "the first job's line", func() bool { return len(loggedLines(t, logs.String(), preparedLine)) == 1 })
@@ -204,30 +187,43 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		t.Fatalf("a read of zeta/tools inside the limit = %+v, %v; want the held main", got, err)
 	}
 	heldAdmission(t, w, "zeta/tools")
-	if !time.Now().Before(resetAt) {
+	if !now().Before(resetAt) {
 		t.Fatalf("the reads inside the limit ran past its reset at %s, so they prove nothing of it", resetAt)
 	}
 	if reads := github.readsOf("zeta/tools"); len(reads) != 1 {
 		t.Fatalf("GitHub was read for zeta/tools %d times by the reads inside the limit, want only the one it refused", len(reads))
 	}
 
+	deadline := testwait.Until(t, "the repository refresher to arm its rate-limit reset", func() (time.Time, bool) {
+		if at := armed.Load(); at != nil {
+			return *at, true
+		}
+		return time.Time{}, false
+	})
+	if due := w.heldDue(); deadline.Before(due) || deadline.Before(resetAt) || deadline.After(resetAt.Add(10*time.Second)) {
+		t.Fatalf("refresher armed at %s for a limit due at %s; want the reset at %s", deadline, due, resetAt)
+	}
+	releasedAt := time.Now()
+	advanced.Store(&deadline)
+	tick <- deadline
+
 	testwait.Eventually(t, "zeta/tools read from GitHub again after the limit's reset", func() bool {
 		kept, ok := w.defaultBranches.Kept("zeta/tools")
 		return ok && kept.DefaultBranch == "trunk"
 	})
-	if reads := github.readsOf("zeta/tools"); len(reads) != 2 || reads[1].Before(resetAt) || reads[1].After(resetAt.Add(10*time.Second)) {
-		t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more soon after the reset at %s", reads, resetAt)
+	reads := github.readsOf("zeta/tools")
+	if len(reads) != 2 {
+		t.Fatalf("GitHub was read for zeta/tools %d times; want the refused read and one more", len(reads))
+	}
+	latest := releasedAt.Add(resetAt.Add(10 * time.Second).Sub(deadline))
+	if reads[1].Before(releasedAt) || reads[1].After(latest) {
+		t.Fatalf("GitHub was read again at %s; want one read between %s and %s", reads[1], releasedAt, latest)
 	}
 	if !recordsOn(w, "zeta/tools") {
 		t.Fatal("zeta/tools is not recorded on after its read again")
 	}
 }
 
-// A preparation whose read of a repository's default branch GitHub refuses for a spent rate limit,
-// where no record holds a branch for the repository — the launch of an issue no record names —
-// keeps the limit as the repository's read error and refuses that launch alone for now, naming the
-// limit, rather than holding a branch nothing recorded (holdLimited answering none held). Nothing
-// is held, so the next launch reads GitHub once more and works the repository on its answer.
 func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnceMore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,11 +255,6 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 	}
 }
 
-// A repository GitHub still refuses for its secondary rate limit after the first wait is served on
-// the branch a record holds throughout, rather than left out: the refresher's fifth job reads it
-// again at each wait GitHub asks for, and each refusal holds the branch again and says so, naming
-// the Retry-After and the secondary budget. The other repository is served throughout, and once
-// GitHub answers, the read takes GitHub's branch, with no restart.
 func TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	var limiting atomic.Bool
@@ -301,10 +292,6 @@ func TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswe
 	})
 }
 
-// A read after a rate limit that GitHub does not answer at all — the connection closed with no
-// answer — refuses nothing: the repository stays recorded on at the branch its record holds, the
-// failure is logged naming it, and the next read asks GitHub again. GitHub said nothing about the
-// repository.
 func TestAReadAfterARateLimitThatGetsNoAnswerLeavesTheRepositoryServed(t *testing.T) {
 	t.Parallel()
 	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, read int) bool {
@@ -334,11 +321,6 @@ func TestAReadAfterARateLimitThatGetsNoAnswerLeavesTheRepositoryServed(t *testin
 	}
 }
 
-// GitHub's 403 naming its rate limit in the body alone, with thousands of calls left in its
-// headers, is the limit to the read of a default branch: the refresher's first job serves the
-// repository on the default branch a record holds, a read and an admission inside the minute
-// GitHub's documentation waits such a limit ask GitHub nothing, and the line names the headers as
-// GitHub sent them. Read as a refusal of the repository, the answer left it unrecorded on.
 func TestABootReadsARateLimitNamedOnlyByItsMessageAsARateLimit(t *testing.T) {
 	t.Parallel()
 	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, read int) bool {
@@ -371,11 +353,6 @@ func TestABootReadsARateLimitNamedOnlyByItsMessageAsARateLimit(t *testing.T) {
 	}
 }
 
-// A 404 for a repository's default branch is GitHub's answer about the repository, and a 500 is
-// GitHub's trouble; neither is a rate limit. The refresher's first job reads each once and keeps it
-// as the repository's read error, naming GitHub's answer, which legion state shows and the
-// refresher's second job reads again; it holds no branch for it, says no hold, and refuses no boot:
-// the other repository is recorded on.
 func TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
@@ -407,11 +384,6 @@ func TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError(t *testing.T)
 	}
 }
 
-// A record holds a branch only for the repository it names itself, in its own spelling, GitHub's:
-// a limited read of the name a record's repository moved to under a configured rename is not held
-// from that record, since neither the record nor the configured pair, which holds the pair's
-// spelling as configured, holds GitHub's spelling of it, and intake's subjects are case-sensitive.
-// It is kept as a read that did not answer, as any repository with nothing held is.
 func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -454,16 +426,6 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 	}
 }
 
-// The boot's backfill of records from before the record carried its repository leaves a record
-// whose read GitHub's rate limit refuses, or GitHub does not answer, as it is, saying so in one line
-// that names the issue, the repository and the cause, and the boot goes on (INFRA-4401 D11): it
-// waits on GitHub for no record. Every other record is filled. The refresher's second job then
-// tries the record again (backfillLater) and fills it once GitHub answers, and GitHub intake hears
-// the filled record's repository as it hears a new record's (hearOrPend), with the heard set left
-// pending for nothing, since nothing refused it; the read of the live records is asked for, so the
-// record joins the live set and the cache set. Control: with the fill heard by marking the heard
-// set pending, as before INFRA-4401's review, the heard set does not name zeta/tools and is left
-// pending.
 func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -551,17 +513,6 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 	}
 }
 
-// The refresher's first job reads the repositories the records name repositoryReads at a time:
-// here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch while the job could still send another beside it, never has more than
-// repositoryReads in flight, and every repository is recorded on.
-//
-// GitHub lets the held reads go once repositoryReads+1 are in flight; once repositoryReads are and
-// the job waits at its limit, its goroutine sending on errgroup's semaphore inside eachRepository,
-// which sends on nothing else; or once every repository's read is in flight or done (recorded on).
-// Without the limit the job never waits in Go and nothing is recorded on while every read is held,
-// so repositoryReads+1 reads are in flight together. The job's state is read rather than errgroup's
-// frame, which would have the test import errgroup.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -584,8 +535,6 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}
 	job := goroutineHeader()
 	free := func() bool {
-		// Recorded first: a read is recorded on only after it has left inFlight, so none is counted
-		// twice.
 		var recorded int64
 		for _, repo := range repos {
 			if recordsOn(w, repo) {
@@ -599,8 +548,8 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		if n != repositoryReads {
 			return false
 		}
-		state, in := goroutineIn(job, frameOf(eachRepository))
-		return in && state == "chan send"
+		status, frames, found := goroutineDump(job)
+		return found && strings.HasPrefix(status, "chan send") && strings.Contains(frames, frameOf(eachRepository))
 	}
 	end := time.Now().Add(testwait.Remaining(t))
 	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
@@ -625,8 +574,6 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}
 }
 
-// liveBootDispatch is a Dispatch for a daemon's boot whose project lists listed, answering every
-// other call every boot makes (servedBootCall).
 func liveBootDispatch(t *testing.T, project string, listed []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -650,17 +597,14 @@ func liveBootDispatch(t *testing.T, project string, listed []map[string]any) str
 	return server.URL
 }
 
-// listedAs is an unlabelled issue as Dispatch's listing shows it, in status on repo.
 func listedAs(key, status, repo string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "labels": []string{}, "resolved_repo": repo}
 }
 
-// recordBeforeBoot records issues in cfg's database, migrated first, as an earlier boot of the
-// project left them.
 func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -680,10 +624,6 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	}
 }
 
-// The daemon itself, with a record of an issue on its repository, boots through a spent rate limit
-// at once: GitHub refuses the refresher's first read of the repository's default branch with a 403
-// naming no call left until a reset half a minute away, and the daemon answers /healthz long
-// before it, serving the repository on the recorded branch once its first job has run.
 func TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -711,18 +651,12 @@ func TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit(t *testin
 	}
 }
 
-// A held branch outlives its own reset: the refresher's first job holds acme/widgets's recorded
-// branch through a limit that asks for a second's wait, and after that reset a read of the default
-// branch that GitHub's limit refuses again — an admission's, or the refresher's own — is answered
-// from the branch held, saying so again, where a refusal would leave the read with nothing.
 func TestAHeldDefaultBranchAnswersAReadAfterTheHoldsReset(t *testing.T) {
 	t.Parallel()
 	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, _ int) bool {
 		if repo != "acme/widgets" {
 			return false
 		}
-		// Every read of acme/widgets is refused, each asking for a second's wait: relative, so
-		// the hold always ends a second after its read, never at an epoch second already past.
 		secondaryLimit(w)
 		return true
 	})
@@ -748,11 +682,6 @@ func TestAHeldDefaultBranchAnswersAReadAfterTheHoldsReset(t *testing.T) {
 	}
 }
 
-// The daemon itself boots through a spent rate limit on the repository its record names: GitHub
-// refuses the refresher's first read of it with a 403 naming no call left until a reset three
-// seconds away, and then answers. The daemon comes up at once, holds the record's branch and reads
-// the repository once more soon after the reset, where before it exited after its appauth stage
-// with GitHub's refusal.
 func TestABootThroughASpentRateLimitComesUp(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -775,13 +704,6 @@ func TestABootThroughASpentRateLimitComesUp(t *testing.T) {
 	}
 }
 
-// An event's preparation whose read of a repository's default branch GitHub refuses for its rate
-// limit, the daemon holding no read of the repository, is delivered again after the wait GitHub
-// asked for (an intake.RetryLater), not a second later into the same limit, each delivery reading
-// GitHub again: a 429's Retry-After, and the minute a 403 naming the limit in its body alone waits.
-// The limit is kept in the one write of the repository's entry the preparation makes (prepareName),
-// as the refresher's and a launch's are, so the entry names it as its read error until a read
-// answers; Dispatch is asked nothing of its webhook App, since GitHub named no repository.
 func TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -822,9 +744,6 @@ func TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait(t *t
 	}
 }
 
-// A read of a default branch after the start keeps the wait GitHub names, whatever the start's
-// maximum (c-boot-mint-rate-limit case 10, the maximum shortened to 5 s): an event's preparation
-// whose read a 429 refuses, asking for 17 s, is delivered again after 17 s, not 5 s.
 func TestAnEventsDefaultBranchReadAfterTheStartStillWaitsTheRetryAfterGitHubNames(t *testing.T) {
 	t.Parallel()
 	calls := productionAppCalls()

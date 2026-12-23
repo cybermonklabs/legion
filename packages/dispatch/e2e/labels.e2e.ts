@@ -9,8 +9,7 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
-// @pr: A keyed write a person makes: labels edited from the multi-select, and the project list filtered by every one picked.
-test("edits issue labels from a searchable multi-select and filters project issues by every selected label @pr", async ({
+test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -90,10 +89,6 @@ test("edits issue labels from a searchable multi-select and filters project issu
   }
 });
 
-// The label controls' phone half: the header's Edit labels and its search box, and the project
-// list's Labels picker with its options and Clear, are what a finger presses, so each holds the
-// 44 px touch target and the filtered list fits the screen. What those controls do is the row
-// above, which holds at any width.
 test("the label controls keep touch-sized targets and the filtered list fits the screen @phone @phone-only", async ({
   browser,
 }) => {
@@ -138,9 +133,6 @@ test("the label controls keep touch-sized targets and the filtered list fits the
   }
 });
 
-// The header's labels are a group of at most ten, then "+N" that shows the rest in place
-// (dispatch://INFRA-5200, the layout rule's 3), and long labels wrap onto further lines inside
-// the header rather than scroll or widen the page.
 test("twelve thirty-character labels wrap in the header, ten then +2, without widening the page", async ({
   browser,
 }, testInfo) => {
@@ -166,14 +158,11 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       await patchIssue(issue.key, { labels });
       await page.reload();
       await expect(page.getByText(labels[9] ?? "", { exact: true })).toBeVisible();
-      // Ten labels, then the control that shows the other two.
       await expect(page.getByText(labels[10] ?? "", { exact: true })).toHaveCount(0);
       const more = page.getByRole("button", { name: "+2, show all 12 labels" });
       await expect(more).toHaveText("+2");
       expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
 
-      // The title box is untouched, the labels take more than one line, and nothing scrolls
-      // sideways: no box of the header, and not the document.
       expect(await title.boundingBox()).toEqual(titleBefore);
       const tops = await page
         .getByTestId("issue-labels")
@@ -198,7 +187,6 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       expect(pageWidths.scrollWidth).toBe(pageWidths.clientWidth);
       expect(pageWidths.clientWidth).toBeLessThanOrEqual(width);
 
-      // The control shows the other two in place, and folds them back.
       await more.click();
       await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Show fewer labels" }).click();

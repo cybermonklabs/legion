@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// goFlags is the race detector and the Go build tags a report's tests ran under.
 type goFlags struct {
 	Race bool     `json:"race"`
 	Tags []string `json:"tags"`
@@ -30,12 +29,8 @@ func goTags(value string) []string {
 	return slices.Compact(tags)
 }
 
-// goConfigOption is rules_go's race or tags build setting in Bazel's canonical form, as the
-// repository's --config=race and tag configurations expand to it.
 var goConfigOption = regexp.MustCompile(`^--@@?(?:rules_go|io_bazel_rules_go)\+?//go/config:(race|tags)=(.*)$`)
 
-// bepFlags reads the race detector and tags from the canonical command line of the invocation that
-// ran the result. An option that names them in another form is refused, not guessed.
 func bepFlags(stream *bep.Stream) (goFlags, error) {
 	if stream.Canonical == nil {
 		return goFlags{}, fmt.Errorf("BEP has no canonical command line")
@@ -60,7 +55,6 @@ func bepFlags(stream *bep.Stream) (goFlags, error) {
 	return f, nil
 }
 
-// testActions reads which actions each test of a validated report's events has.
 func testActions(name string) (map[string]map[string]bool, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -89,8 +83,6 @@ func testActions(name string) (map[string]map[string]bool, error) {
 	}
 }
 
-// suiteUnit names where one report's results ran: the suite is the caller job of ci.yaml, the
-// first part of the Actions job name; the job and its artifact name the unit within it.
 type suiteUnit struct {
 	Report   string      `json:"report"`
 	Suite    string      `json:"suite"`
@@ -103,17 +95,12 @@ type suiteUnit struct {
 	Native   *nativeStep `json:"native,omitempty"`
 }
 
-// nativeStep is a native report's declared go test command and the step of its job log that
-// printed it. The reader reads no race setting or tag from it: the consumer reads that step's
-// source at both commits.
 type nativeStep struct {
 	Command []string `json:"native_command"`
 	Step    string   `json:"step,omitempty"`
 	Problem string   `json:"problem,omitempty"`
 }
 
-// unit is the identity two runs of the same unit share: a Bazel unit's BEP artifact name, or a
-// native step's job name.
 func (u suiteUnit) unit() string {
 	if strings.HasPrefix(u.Artifact, "bazel-bep-") {
 		return u.Artifact
@@ -125,13 +112,11 @@ type sameSuiteReport struct {
 	unit    suiteUnit
 	side    string
 	pkg     string
-	flags   *goFlags // a Bazel unit's, read from its BEP canonical command line
-	key     string   // suite, and a Bazel unit's race setting and tags
+	flags   *goFlags
+	key     string
 	actions map[string]map[string]bool
 }
 
-// sameSuitePair is one suite that ran a moved test at the base: with one race setting and tag
-// set for Bazel units, or as native reports, whose flags the reader does not read.
 type sameSuitePair struct {
 	Suite       string      `json:"suite"`
 	Flags       *goFlags    `json:"flags,omitempty"`
@@ -140,9 +125,8 @@ type sameSuitePair struct {
 	Head        []suiteUnit `json:"head"`
 	HeadResult  string      `json:"head_result"`
 	UnitChanged bool        `json:"unit_changed"`
-	// Status is same or declared, which pass, or missing or no-step, which fail.
-	Status string `json:"status"`
-	key    string
+	Status      string      `json:"status"`
+	key         string
 }
 
 type sameSuiteMove struct {
@@ -151,10 +135,6 @@ type sameSuiteMove struct {
 	Pairs  []sameSuitePair `json:"pairs"`
 }
 
-// readSameSuiteReports gathers each report's suite, unit and test actions. The flags of a BEP
-// result come from its invocation's canonical command line, with the target package's BUILD file
-// at the report's own commit read for rule attributes that would override them. A native report
-// keeps its declared command and the step of its bound job log that printed it.
 func readSameSuiteReports(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]sameSuiteReport, error) {
 	var out []sameSuiteReport
 	checked := make(map[[2]string]bool)
@@ -201,9 +181,6 @@ func readSameSuiteReports(ctx context.Context, m *proofManifest, files *sourceFi
 	return out, nil
 }
 
-// declaredStep finds the job log bound for a native report's own job and the step in it that
-// printed the report's declared command. A missing log or step is the report's problem, which
-// fails its row.
 func declaredStep(files *sourceFiles, sources []sourceInput, p preparedReport) *nativeStep {
 	n := &nativeStep{Command: p.input.NativeCommand}
 	i := slices.IndexFunc(sources, func(s sourceInput) bool {
@@ -223,7 +200,6 @@ func declaredStep(files *sourceFiles, sources []sourceInput, p preparedReport) *
 	return n
 }
 
-// units names a pair's distinct units, in order.
 func units(us []suiteUnit) string {
 	return strings.Join(unitSet(us), "|")
 }
@@ -237,10 +213,6 @@ func unitSet(us []suiteUnit) []string {
 	return slices.Compact(names)
 }
 
-// sameSuite finds, for each moved test, each suite that ran it at the base and requires the test
-// to pass at the head in a report of that suite, in the test's new package. A Bazel unit's pair
-// also needs the same race setting and tags. A native pair needs each report's producing step: it
-// is DECLARED, never compared on flags. Either may run in another unit of the suite at the head.
 func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	var moves []sameSuiteMove
 	for _, mv := range m.Moves {
@@ -311,8 +283,6 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	return moves
 }
 
-// declaredLine is a native pair's DECLARED row: the declared command, unit and producing step of
-// its base reports and, where they differ, of its head reports.
 func declaredLine(move sameSuiteMove, pair sameSuitePair) string {
 	native := func(us []suiteUnit, field func(*nativeStep) string) string {
 		var values []string
@@ -339,8 +309,6 @@ func declaredLine(move sameSuiteMove, pair sameSuitePair) string {
 	return line + fmt.Sprintf(" base=%s head=%s", pair.Base[0].Commit, pair.Head[0].Commit)
 }
 
-// baseSteps names the producing step of each native base report of a failing pair, so a consumer
-// can read it.
 func baseSteps(pair sameSuitePair) string {
 	var s string
 	for _, u := range pair.Base {

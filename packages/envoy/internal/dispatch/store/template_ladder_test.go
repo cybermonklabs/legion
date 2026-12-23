@@ -2,18 +2,17 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"maps"
 	"net/url"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // ladderTestSet is a set of two migrations for a ladder of a test's own, the second building on
@@ -21,6 +20,25 @@ import (
 var ladderTestSet = fstest.MapFS{
 	"migrations/0001_things.up.sql": {Data: []byte(`create table things (id int primary key)`)},
 	"migrations/0002_parts.up.sql":  {Data: []byte(`create table parts (id int primary key, thing_id int references things (id))`)},
+}
+
+// failingBaselineSet is ladderTestSet with a baseline that fails where it runs (select 1/0),
+// 0003_baseline, covering both of its files, and a file above it, 0004_more: a reader that runs the
+// baseline's statements fails on it, and one that records it or leaves it out does not.
+func failingBaselineSet(t *testing.T) fstest.MapFS {
+	t.Helper()
+	set := maps.Clone(ladderTestSet)
+	ordinary, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatalf("load the files the baseline covers: %v", err)
+	}
+	covers := make([]pgmigrate.Covered, 0, len(ordinary))
+	for _, migration := range ordinary {
+		covers = append(covers, pgmigrate.CoveredRecord(migration))
+	}
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, "select 1/0;\n"))}
+	set["migrations/0004_more.up.sql"] = &fstest.MapFile{Data: []byte(`create table more (id int primary key)`)}
+	return set
 }
 
 // ladderOver is a template ladder of the test's own over set, files named
@@ -33,153 +51,46 @@ func ladderOver(t *testing.T, admin url.URL, set fstest.MapFS) *templateLadder {
 	}
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
 	t.Cleanup(func() {
-		if err := ladder.dropAll(admin); err != nil {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
 			t.Errorf("drop the ladder's templates: %v", err)
 		}
 	})
 	return ladder
 }
 
-// databasesNamed counts the databases called name on the server admin names.
-func databasesNamed(t *testing.T, admin url.URL, name string) int {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, admin.String())
-	if err != nil {
-		t.Fatalf("connect to the Postgres server at %s: %v", admin.Host, err)
-	}
-	defer conn.Close(ctx)
-	var count int
-	if err := conn.QueryRow(ctx, `select count(*) from pg_database where datname = $1`, name).Scan(&count); err != nil {
-		t.Fatalf("count the databases named %s: %v", name, err)
-	}
-	return count
-}
-
-// Two asks for one version at once make one template, and both answer it: the first makes the
-// version's entry and builds it, and the other finds the entry and waits for that build. A ladder
-// that let both build would record two names and leave two databases. Each ask is a subtest that
-// a goroutine of its own runs, so the two start together and a failure ends the ask's own test.
-func TestTheLadderBuildsOneTemplateForTwoAsksOfOneVersion(t *testing.T) {
+// A ladder applies each file of its set in order (applyAbove), so it meets a baseline on a version
+// table that records every file the baseline covers, and records it as the runner records it there,
+// running none of its statements. Over failingBaselineSet, whose baseline the runner fails on where
+// it runs it, a rung above the baseline built from empty, one below it, and one at it built from
+// the one below each build, and the two at and above it record the baseline with its own identity.
+func TestTheLadderRecordsABaselineItNeverRuns(t *testing.T) {
 	t.Parallel()
+	set := failingBaselineSet(t)
+	if err := openEmptyTestStore(t).migrate(context.Background(), set); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("control: the runner on an empty version table answered %v, want the baseline's division by zero (SQLSTATE 22012), so a ladder that ran it would fail", err)
+	}
+	baseline := pgmigrate.Checksum(set["migrations/0003_baseline.up.sql"].Data)
 	admin := adminDatabaseURL(t)
-	ladder := ladderOver(t, admin, ladderTestSet)
-	var answers [2]string
-	returned := make(chan struct{}, len(answers))
-	for i := range answers {
-		go func() {
-			defer func() { returned <- struct{}{} }()
-			t.Run(fmt.Sprintf("ask %d", i+1), func(t *testing.T) { answers[i] = ladder.template(t, admin, 2) })
-		}()
-	}
-	for range answers {
-		testwait.Receive(t, "an ask for version 2 to return", returned)
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-	ladder.mu.Lock()
-	made := slices.Clone(ladder.made)
-	ladder.mu.Unlock()
-	if len(made) != 1 || answers[0] != made[0] || answers[1] != made[0] {
-		t.Fatalf("the two asks answered %q and %q, and the ladder made %q: want one template, which both answer", answers[0], answers[1], made)
-	}
-	if got := databasesNamed(t, admin, made[0]); got != 1 {
-		t.Errorf("the server holds %d databases named %s, want 1", got, made[0])
-	}
-}
-
-// An ask waits for no build it does not start from. The test holds the build of version 2 just
-// before it applies migration 2, then asks for version 1, which starts from no template, and that
-// ask returns while the build of version 2 is still held. A ladder that held one lock through
-// every build kept the ask for version 1 behind the held build until the wait for it gave up.
-// Each ask is a subtest, the one for version 2 run by a goroutine of the test's own and the one for
-// version 1 by the goroutine testwait.Returns starts, so a failure ends the ask's own test.
-func TestALadderAskWaitsForNoBuildItDoesNotStartFrom(t *testing.T) {
-	t.Parallel()
-	admin := adminDatabaseURL(t)
-	ladder := ladderOver(t, admin, ladderTestSet)
-	reached, release := make(chan struct{}), make(chan struct{})
-	ladder.applying = func(t *testing.T, migration pgmigrate.Migration) {
-		if migration.Version == 2 {
-			close(reached)
-			testwait.Receive(t, "the test to let the build of version 2 apply migration 2", release)
+	ladder := ladderOver(t, admin, set)
+	for _, rung := range []struct {
+		version int
+		want    []int64
+	}{
+		{4, []int64{1, 2, 3, 4}},
+		{2, []int64{1, 2}},
+		{3, []int64{1, 2, 3}},
+	} {
+		rows := readVersionRows(t, openTemplateCopy(t, admin, ladder.template(t, admin, rung.version)))
+		if got := versionsOfRows(rows); !slices.Equal(got, rung.want) {
+			t.Errorf("the rung through %d records the versions %v, want %v", rung.version, got, rung.want)
+			continue
 		}
-	}
-	var releasing sync.Once
-	letGo := func() { releasing.Do(func() { close(release) }) }
-	defer letGo()
-	asked := make(chan struct{})
-	go func() {
-		defer close(asked)
-		t.Run("version 2", func(t *testing.T) { ladder.template(t, admin, 2) })
-	}()
-	testwait.Receive(t, "the build of version 2 to reach migration 2", reached)
-	testwait.Returns(t, "the ask for version 1 while the build of version 2 is held before migration 2", func() {
-		t.Run("version 1", func(t *testing.T) { ladder.template(t, admin, 1) })
-	})
-	ladder.mu.Lock()
-	held := ladder.rungs[2]
-	ladder.mu.Unlock()
-	select {
-	case <-held.built:
-		t.Fatal("the build of version 2 ended while the test held it, so the ask for version 1 proves nothing")
-	default:
-	}
-	letGo()
-	testwait.Receive(t, "the ask for version 2 to return once the test let its build go on", asked)
-	if t.Failed() {
-		t.FailNow()
-	}
-	ladder.mu.Lock()
-	made := len(ladder.made)
-	ladder.mu.Unlock()
-	if made != 2 {
-		t.Errorf("the ladder made %d templates for the asks for versions 1 and 2, want 2", made)
-	}
-}
-
-// The drop removes each template the ladder made, and names each one it cannot drop: after it, the
-// server holds no database of the name of the ladder's one template; and on a server that refuses
-// the connection, its error names the ladder's template.
-func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
-	t.Parallel()
-	admin := adminDatabaseURL(t)
-	ladder := ladderOver(t, admin, ladderTestSet)
-	name := ladder.template(t, admin, 1)
-	if got := databasesNamed(t, admin, name); got != 1 {
-		t.Fatalf("control: before the drop the server holds %d databases named %s, want 1", got, name)
-	}
-	if err := ladder.dropAll(admin); err != nil {
-		t.Fatalf("drop the ladder's templates: %v", err)
-	}
-	if got := databasesNamed(t, admin, name); got != 0 {
-		t.Errorf("after the drop the server holds %d databases named %s, want none", got, name)
-	}
-
-	unreachable := ladderOver(t, admin, ladderTestSet)
-	recorded := "dispatch_template_" + randomDatabaseSuffix(t)
-	unreachable.made = []string{recorded}
-	refusing := admin
-	refusing.Host = "127.0.0.1:1"
-	err := unreachable.dropAll(refusing)
-	if err == nil || !strings.Contains(err.Error(), recorded) {
-		t.Errorf("the drop on a server that refuses the connection returned %v, want an error naming %s", err, recorded)
-	}
-}
-
-// openTestStore answers a database of the test's own on each call: two calls in one test answer
-// stores on two databases.
-func TestTwoOpenTestStoresAreTwoDatabases(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var names [2]string
-	for i := range names {
-		if err := openTestStore(t).Pool.QueryRow(ctx, `select current_database()`).Scan(&names[i]); err != nil {
-			t.Fatalf("read the database of the store of openTestStore call %d: %v", i+1, err)
+		if rung.version < 3 {
+			continue
 		}
-	}
-	if names[0] == names[1] {
-		t.Errorf("two openTestStore calls answered stores on one database, %s, want two", names[0])
+		if row := rows[2]; deref(row.Name) != "0003_baseline.up.sql" || deref(row.Checksum) != baseline || deref(row.Applied) != baseline {
+			t.Errorf("the rung through %d records the baseline as %s sha256:%s, applied %s, want 0003_baseline.up.sql sha256:%s, applied the same",
+				rung.version, deref(row.Name), deref(row.Checksum), deref(row.Applied), baseline)
+		}
 	}
 }

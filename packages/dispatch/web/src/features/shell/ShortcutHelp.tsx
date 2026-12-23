@@ -14,8 +14,7 @@ import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
-/** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
-export const SCOPE_LABELS: Record<KeymapScope, string> = {
+const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",
   agents: "Agents",
   answers: "Answered by you",
@@ -31,17 +30,7 @@ export const SCOPE_LABELS: Record<KeymapScope, string> = {
   project: "Project",
 };
 
-/**
- * Section order in `?`: the ask card's keys first, since a card in hand is what the reader acts
- * on and its scope takes a key before any other; then the shell's own scope, then page scopes
- * outermost first, then dialogs. Registration order would do, except React runs child layout
- * effects first, so a page that mounts straight into its Board would list `board` above
- * `project`.
- *
- * A scope left out here is drawn nowhere, which no type catches: `ShortcutHelp.test.tsx` holds
- * this list to the scopes `SCOPE_LABELS` names.
- */
-export const SCOPE_ORDER: readonly KeymapScope[] = [
+const SCOPE_ORDER: readonly KeymapScope[] = [
   "ask",
   "global",
   "project",
@@ -57,26 +46,14 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "dialog",
 ];
 
-/** What the dialog's list of shortcuts is called while it runs past the dialog and scrolls. */
 export const SHORTCUT_LIST = "Shortcut list";
 
-/** A line of `?`: what it does, the keys that do it, and whether they apply right now. */
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
-/** The marks that open the reference picker's `door`. */
 function pickerKeys(door: RefPickerDoor): string[] {
   return REF_PICKER_TRIGGERS.filter((trigger) => trigger.door === door).map(({ chars }) => chars);
 }
 
-/**
- * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
- * under "Writing". Each row of Enter or Shift+Enter names the boxes it holds for, since Enter
- * sends in two boxes and adds a line in the others. They are no keymap bindings, since a binding
- * would take `Enter`, `Tab` or a typed mark from the box, so the registry never describes them
- * and they always apply. `Control` is written out because the exit is the Control key on a Mac
- * too, where `$mod` shows as Command. Each direction of the exit has a row of its own: both on one
- * row are wider than a phone's screen.
- */
 const WRITING_KEYS: readonly ShortcutRow[] = [
   {
     enabled: true,
@@ -169,17 +146,8 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
   },
 ];
 
-/** The heading of `WRITING_KEYS` in `?`, and the scope word the filter matches them by. */
 const WRITING_LABEL = "Writing";
 
-/**
- * Every registered shortcut, grouped by scope, then the keys that writing boxes and editors take
- * for themselves (`WRITING_KEYS`): the send and newline keys, the live view's `/` and `!`, the
- * reference picker's `@`, `#` and `[[`, then the list keys. All are live-filtered. `snapshot` is
- * the registry as it stood when `?` was pressed — with focus still on the row the user was on, so
- * per-row bindings report the right availability — and `null` while closed. Inactive rows are
- * greyed. A route change closes it, like the search palette.
- */
 export function ShortcutHelp({
   onClose,
   snapshot,
@@ -192,9 +160,6 @@ export function ShortcutHelp({
   const filterRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
   const list = useRef<HTMLDivElement>(null);
-  // The list of shortcuts holds words and no control, and Firefox makes a box that scrolls a Tab
-  // stop of its own, so the list's box is named for what it lists while it runs past the dialog.
-  // Watched while the dialog is open: closed, it draws no box.
   useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
 
@@ -205,7 +170,6 @@ export function ShortcutHelp({
   const needle = filter.trim().toLowerCase();
   const matches = (entry: ShortcutRow, scope: string) =>
     `${entry.label} ${entry.keys.join(" ")} ${scope}`.toLowerCase().includes(needle);
-  // A palette-only action has no keys; `?` is the list of keys, so it has nothing to show here.
   const keyed = snapshot.filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
   const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
@@ -267,7 +231,6 @@ export function ShortcutHelp({
   );
 }
 
-/** One heading of `?` and its lines. */
 function ShortcutSection({
   label,
   rows,
@@ -277,11 +240,7 @@ function ShortcutSection({
 }): ReactNode {
   return (
     <section aria-label={label} className="mb-4 last:mb-0">
-      <h3
-        className={`mb-1 px-2 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}
-      >
-        {label}
-      </h3>
+      <h3 className={`mb-1 px-2 text-xs font-semibold ${textMutedOnSurface}`}>{label}</h3>
       <ul>
         {rows.map((entry) => (
           <li
@@ -302,10 +261,6 @@ function ShortcutSection({
 
 const kbdClass = `rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`;
 
-/**
- * The keys that run a binding, as `?` and the palette both show them: `["1", …, "9"]` collapses
- * to `1 – 9`, other alternatives are listed with "or", and no keys renders nothing.
- */
 export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
   const first = keys[0];
   const last = keys[keys.length - 1];

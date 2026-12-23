@@ -1,0 +1,142 @@
+# multi-task-release.sh
+
+- `multi-task-release.sh`
+
+  a real Go daemon built from the release under test drives two trees of a scratch Dispatch to done on tmux, with real Oh My Pi agents on a model route and the real smoke repository, and the run judges each step through the daemon's state route, `legion claims list`, the scratch Dispatch's JSON API and GitHub's API:
+  an issue of four tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that closes at once.
+  Devbox, from the operator's own session, or Legion issue pod
+
+```sh
+git worktree add --detach <dir> <release tag or commit>     # the release under test; unset, this checkout
+MULTI_TASK_RELEASE_TREE=<dir> \
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> \
+LEGION_E2E_MODEL_BASE_URL=<gateway base URL> LEGION_E2E_MODEL=anthropic/<id the gateway serves> \
+  bash scripts/e2e/multi-task-release.sh     # → "multi-task release e2e: PASS", exit 0
+```
+
+**CI does not run this script.**
+It runs where [`claude-backend-tmux.sh`](./claude-backend-tmux.md#claude-backend-tmuxsh) runs, on the scratch deployment both share ([`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)):
+scratch Postgres and NATS, the listener and Dispatch, Legion's role Apps on the key route or the proxy route, the proof human, and the watcher that holds every pane's endpoints to the rig before it registers.
+That document says what each of those inputs means, and this run reads them the same way, but that every agent of this run is an Oh My Pi pane, so the model route has no Claude Code half:
+
+- `LEGION_E2E_MODEL_ROUTE=gateway`: the Hawk model gateway, with `LEGION_E2E_MODEL_GATEWAY_URL` and `hawk-token` on `PATH` ([`lib/install-model-gateway.sh`](./lib/install-model-gateway.md#libinstall-model-gatewaysh)).
+
+- `LEGION_E2E_MODEL_ROUTE=key-file`: `LEGION_E2E_ANTHROPIC_KEY_FILE`, a 0600 file holding the key of the endpoint `LEGION_E2E_MODEL_BASE_URL` names, Anthropic's own when unset ([`lib/install-key-file-model-route.sh`](./lib/install-key-file-model-route.md#libinstall-key-file-model-routesh)).
+  The file is read at each call, so a key the caller rewrites in place, such as a token it refreshes, reaches a pane at its next call after a refusal.
+  `LEGION_E2E_MODEL` (optional) names the one model every role runs, as `anthropic/<id>`, for an endpoint whose Claude ids are not Anthropic's.
+
+`MULTI_TASK_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `TMPDIR`.
+The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
+`prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
+
+## The release under test
+
+`MULTI_TASK_RELEASE_TREE` names a git checkout of the release under test: a published tag's commit or any other.
+Unset, it is this checkout.
+`prerequisites` refuses a tree that is no git checkout, one whose tracked files have changes, and one that holds no `.omp-pin`, no `scripts/e2e/lib/install-plugin-profile.sh` and no daemon, Dispatch or listener command.
+The run builds `legion`, the listener, Dispatch (with `-tags testhooks`) and `fixturebuckets` from that tree, packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh`, runs the Oh My Pi build its `.omp-pin` names, and notes the commit, every tag at it and the build stamps of `legion`, the listener and Dispatch ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)), which the evidence keeps as `release.txt`.
+This checkout's script and libraries drive it, so one harness judges every release by the same checks: main, the release before the one that carries a feature, and that release.
+Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it; a release that reads no such setting ignores it.
+
+## GitHub's deliveries: a stand-in
+
+The daemon learns that a pull request opened, moved its head, closed or merged from GitHub's webhook events, which GitHub delivers to Dispatch's GitHub App and the listener relays; no periodic pass of the daemon's makes up a missed merge event.
+The scratch rig has no public webhook endpoint, so GitHub delivers it nothing, and without a stand-in an issue whose pull request merged stays in `merging` for good.
+So the run's `github_relay` stands in for GitHub's delivery, and for nothing else:
+
+- it reads the smoke repository's pull requests from GitHub's API every 30 s, as the proof human, with the ETag of its last read whose every change it delivered, so an unchanged list costs no request of GitHub's rate limit;
+
+- it keeps only the run's own pull requests, those whose head branch starts `legion/<project>-`;
+
+- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened` for one it first sees open, `reopened` for one open again, `synchronize` for an open one's new head (with `before`, the head of the last change it sent, and `after`, the new head), and `closed` for one it first sees closed and for any change of a closed one, merged or not;
+
+- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action, and `before` and `after` on a synchronize.
+
+The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
+Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and `gh`'s error output for each read of GitHub that did not answer 200, an unchanged list's 304 among them, goes to `github-relay-errors.log`.
+The list only says which pull requests to read: each is judged, sent and recorded as its single read answers it, open or closed, its head and whether it merged, against the last of those the relay sent the listener, answered 2xx or not, so a merge after an unmerged close is a `closed` of its own, a reopen after a close the listener took but did not answer 2xx is a `reopened`, and a synchronize's `before` is the head last sent.
+A change whose read fails is posted at a later poll that still shows it, and one the listener does not answer 2xx is sent again under the same delivery id while the pull request still shows it, as GitHub redelivers an event.
+The relay marks each pull request seen once its own change is delivered, and keeps the list's ETag only once every change the list showed was delivered.
+
+## The issues
+
+The run's project is `MT<n>`, its default repository `sjawhar/legion-smoke`, whose `main` requires the `gate` check.
+Each issue's work is files under `multi-task/<its key>/`.
+The person files the four issues through Dispatch's API, then moves the two roots to `todo` and labels them `legion`, in that order.
+Each spec gives the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell a root's architect to register its issue's blocks as they stand, and a parent's architect to give each child its plan while the child stands in `backlog`, since a child's work starts the moment it leaves `backlog`, on the default steps where it holds no plan, so a child's own architect comes too late to plan it; they also say to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone the status of a child the parent's spec leaves to the person.
+Nothing else of any agent's work is scripted: each role does what its release's role text says.
+
+- M, the issue of four tasks:
+
+  - `early`: `implementer acceptance:owner`, with `merges`, so it merges by itself before the task that needs it starts.
+
+  - `left` and `right`: `implementer` each, needing nothing, so both run at once.
+
+  - `checks`: needs the three, and runs `tester+reviewer acceptance:owner`: the tester and the reviewer at one time, then the owner's acceptance; it merges the rest.
+    Its `needs` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put M's key there.
+
+- P, the parent, whose own plan is one task, `own` (`implementer tester acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer tester acceptance:owner`) the person files under P in `backlog`.
+  Each of those tasks has a tester step because a release that refuses a plan in which no step checks an implementation task refuses it without one, and a tester, not a reviewer: on the proxy route both roles act as the implement App, and GitHub refuses that App's approval of its own pull request; M's `early`, `left` and `right` are checked by `checks`, which needs them.
+  P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
+
+## The checks
+
+Each check prints `== <check>`, its notes indented, and one of:
+
+- `ok <check>`;
+
+- `FAIL <check>: <why>`;
+
+- `UNKNOWN <check>: it needs <check>, which did not pass`, where a check the check needs did not pass, so nothing was judged.
+
+A failed scenario check does not end the run: M and P are judged apart, and the person moves C2 to `todo` whatever the checks before it came to.
+The last line is `multi-task release e2e: PASS`, or `multi-task release e2e: FAIL (<check>:<outcome> …)` naming every check that did not pass, and the run exits 0 only on PASS.
+A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the run at once, and so does a guard that ends the run's panes: the watcher's, for a pane whose endpoints leave the rig, and the airlock guard's (below).
+
+| check | needs | what it holds | where it reads |
+| :--- | :--- | :--- | :--- |
+| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
+| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M, once the daemon's outbox has written them, give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
+| `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
+| `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |
+| `m-early-merges-first` | `m-plan-taken` | `early`'s pull request merged into `main` before `checks`' first step started | Dispatch's steps of M (early's merge run, checks' first start); the daemon's record of M (early's pull request number); GitHub's pull request |
+| `m-joined-test-and-review` | `m-plan-taken` | `checks`' tester and reviewer ran at one time on one head, and that head holds `early`'s merge commit and the final commits of `left` and `right` | Dispatch's steps of M; the daemon's record of M (early's pull request number); GitHub's pull request and its compare of each commit to the head |
+| `m-owner-accepts` | `m-joined-test-and-review` | once `checks`' acceptance has passed, the acceptance steps of `early` and `checks` passed in a session of M's architect | Dispatch's steps of M; M's architect's sessions |
+| `m-two-merges` | `m-plan-taken` | two pull requests of M merged into `main`, one of `early` and one of `checks` | Dispatch's steps of M (merge runs); the daemon's record of M (each task's pull request number); GitHub's pull requests |
+| `m-done` | `m-two-merges` | M stands `done`, and its last status change is the daemon's | M's issue and event log |
+| `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
+| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
+| `c2-done` | | C2, which the person started, stands `done` | C2's issue |
+| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
+| `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
+| `every-launch-endpoint-checked` | | the daemon launched a pane, and every pane it launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
+
+The gates each check waits on, where a release lacks them:
+
+- `m-plan-taken`: a release that refuses joined steps (`joinOff`) or a second merging task (`manyMerges`) refuses M's plan, and every check of M after it is `UNKNOWN`.
+
+- `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
+
+- `p-own-task-ends`: a release that gives a parent's admission slot back to wait on its children never merges P's own task before C2 starts, and fails it; `p-quiet-while-child-open` is then not judged.
+
+- `p-quiet-while-child-open`: a release that writes a parent's status from its own merge while a child is open fails it, where `p-own-task-ends` passed.
+
+- `p-done-once`: a release that writes P `done` more than once, or before its last child closed, fails it.
+
+- `p-tree-closes-at-once`: a release that keeps a closed root's tree for its linger fails it, naming `lingerUntil`.
+
+A run at a release that lacks a gate is the control of each check that gate decides and that the run judges: the check fails there for the reason it exists.
+A check that a release's earlier failure leaves unjudged has no control in that run.
+
+## The daemon's GitHub grant
+
+On the proxy route every GitHub call of the daemon's and its panes' goes through the airlock proxy of the daemon's own `agent-secrets` run, and works only while that run's grant lasts; past its end the airlock refuses each call, and the broker counts every refusal against the operator's session.
+The run reads the grant's end from the broker as soon as the daemon serves ([`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)'s `airlock_grant_end`), and notes it.
+Its airlock guard then ends the daemon and its tmux server five minutes before that end, or at the first `placeholder after the swap` refusal in the daemon's log, whichever comes first, and the run's next wait ends the run, naming why; a refusal that only a pane meets is not in that log.
+The leases the daemon takes from its token command end before the nested grant each names does ([`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)), so a run that ends well before its grant makes no refused call.
+
+## Evidence and teardown
+
+The evidence directory holds `transcript.log`, the run's own output; `release.txt`; `issues.txt`, the run's four keys; `outcomes.txt`, each check and what it came to; `checks/<check>/`, every read a check judged, as it read it; `github-deliveries.log` and `github-relay-errors.log`, the stand-in's deliveries and failed reads; `logs/`, the daemon's, Dispatch's, the listener's, Postgres's, NATS's and the builds'; `model-gateway/`, each model call's record; and `transcripts/`, every Oh My Pi session of the run's profile.
+The `EXIT` trap stops every process and container, sweeps the run's marked processes, copies the transcripts, closes the run's open pull requests on the smoke repository and deletes every branch of the run's project there.
+A merged pull request stays merged: its files are under `multi-task/<key>/` on the smoke repository's `main`, which no later run reads.

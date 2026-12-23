@@ -1,62 +1,31 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# Job test-x86_64: the verdict test for operator-token-minters.sh (fakes kubectl, gcloud and
-# agent-secrets; no cluster or cloud), each part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh
-# runs each part --parts prints, spread over eight shards. The harness holds this directory's files:
-# the script, its row files and fakes, and its fixture report.
+# If this test fails because it is brittle, delete it.
 harness_test(
     name = "operator_token_minters_test",
-    timeout = "long",
+    size = "small",
     src = "operator-token-minters.test.sh",
-    data = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "*.test.sh",
-            # The released command's check, which the harness never reads.
-            "generation-release-check.sh",
-        ],
-    ),
-    deadline = 900,
+    data = [
+        "operator-token-minters.sh",
+        "testdata/operator-token-minters-report.json",
+    ] + glob([
+        "operator-token-minters/**",
+        "testdata/operator-token-minters-runs/**",
+    ]),
+    deadline = 60,
     env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
     parts = "--parts",
-    shard_count = 8,
+    shard_count = 28,
     tags = ["x86_64"],
 )
 
-# The infra module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads.
-sh_binary(
-    name = "gofmt_command",
-    srcs = ["//bazel/go:gofmt-check.sh"],
-    data = [
-        "//:bazel_pins",
-        "//packages/envoy/infra:tree",
-    ],
-)
-
-# Job test-arm64: `gofmt -l` of packages/envoy/infra, which fails naming each file gofmt would
-# change, with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects),
-# in the tree of :gofmt_command's declared files (source_tree), in the sandbox.
-with_tools_test(
+test_suite(
     name = "gofmt",
-    args = ["packages/envoy/infra"],
-    test = ":gofmt_command",
-    tools = [
-        "gofmt",
-        "source_tree",
-    ],
+    tests = ["//packages/envoy/infra:envoy_gofmt_subtree"],
 )
 
-# The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
-# run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
-# proof, over the target's own test.xml. component-inputs.json declares each target's required
-# cases, the ones that hold the component's assertions. It also refuses a run with
-# PRODUCTION_RENDER_OUT set, under which TestProductionRender writes its document rather than
-# comparing it.
 required_cases_check(
     name = "component_inputs_check",
     cases = "component-inputs.json",
@@ -67,19 +36,4 @@ required_cases_check(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+all_files()

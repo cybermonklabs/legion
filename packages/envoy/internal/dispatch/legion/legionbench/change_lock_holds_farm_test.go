@@ -31,50 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestFarmChangeLockHolds is R7's measurement of the change log's lock (k27; spec Design, "How
-// R7's hold is measured"). It runs in the R7 Job only (r7.sh), built with the farm tag, against a
-// database legionbench loaded at INFRA's size with -first-read: no issue_facts row and no build in
-// issue_facts_computed. It starts the server built at this head on that database, which reads
-// INFRA's facts whole, about 10,920 rows whose changes the triggers put in the outbox and the drain
-// moves in batches of at most 250. Beside that read, and for LEGIONBENCH_AFTER (5 minutes) after
-// it, it writes through the delivery intake at LEGIONBENCH_RATE times the Design's rates:
-//
-//   - one day's volume of runs at ten times the stated run rate, 200 deploy runs of 8 jobs and 600
-//     pull-request runs of 40 jobs, spread evenly over 5 minutes, one deploy run in four: each
-//     run's row (delivery.UpsertRun) and then its jobs in one statement (delivery.UpsertRunJobs);
-//   - after each deploy run's jobs, its deploy (delivery.RecordProductionDeploys), the attribution
-//     to that deploy of the pull request the run ships (pull_request_deploys, which the
-//     reconcile's attribution step writes in production), and then the deployed write
-//     (delivery.RecordDeployedEvents), which marks that pull request: a merged pull request of the
-//     deploy repository naming an issue, written before the measurement with its merge between
-//     that deploy run's creation and the one before it, so each deploy run ships one;
-//   - one session-group write a second: a rename (delivery.UpdateSessionGroup, whose write is
-//     writeSessionGroup's) and, in place of every fifth, a delete (delivery.DeleteSessionGroup's
-//     batch), on groups created before the measurement.
-//
-// storetest.SampleAdvisoryHolds samples each hold of the lock (6900, 0) and sampleLockWaits each
-// wait for it. Each writer writes through a pool of its own, whose connections' backends it
-// records, so a hold or a wait is that writer's by its backend; a hold by another backend is the
-// drain's where its statement is delivery_changes_drain. The run row's write, which a run's jobs
-// need first, is recorded as a writer of its own (run), and its statements are intake statements
-// whose waits count, but R7 bounds the hold of four writers and it is not one of them.
-//
-// Before the measurement it marks the deployed write of every pull request the loaded history's
-// deploy runs shipped (RecordDeployedEvents, production's own state once each deploy was read), so
-// the window's writes are the window's runs' alone. After it, it deletes the pull requests it
-// wrote for deploy runs the window did not reach, so the next run of the Job finds none shipped by
-// its first deploy run.
-//
-// LEGIONBENCH_GATE says what the run is held to: `stated` (k27's run at the stated load: each of
-// the four writers' p99 hold at most 100 ms, the intake's median wait at most 20 ms, the drain at
-// least 40 holds and each other writer at least 150), `recorded` (the run at one and a half times
-// the load: recorded, not gated), or `sleep` (k27's negative control, a server whose drain sleeps
-// 150 ms after it takes the lock and before its transaction commits). The sleep arm is judged as a
-// control: its drain must miss R7's hold bound, a p99 hold above 100 ms, while it still takes the
-// lock at least 40 times, so the miss is the hold's alone. That miss is a RESULT line and passes
-// the test; a drain held within the bound, or taken fewer than 40 times, is a FAIL line, since the
-// measurement then cannot see the hold it bounds. Every measurement prints a RESULT line and every
-// miss a FAIL line, which fails the test.
 func TestFarmChangeLockHolds(t *testing.T) {
 	o := farmOptionsFromEnv(t)
 	ctx := t.Context()
@@ -86,7 +42,6 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	r := &farmReport{t: t, prefix: "r7 arm=" + o.arm}
 	r.result("gate=%s rate=%g after=%s server=%s", o.gate, o.rate, o.after, o.server)
 
-	// The read's precondition: the server that boots reads INFRA whole.
 	var rows, computed int64
 	if err := setup.Pool.QueryRow(ctx, `select (select count(*) from issue_facts), (select count(*) from issue_facts_computed)`).
 		Scan(&rows, &computed); err != nil {
@@ -145,8 +100,6 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	waits := stopWaits()
 	server.stop()
 	r.result("window seconds=%.1f (from the drive's start to %s after the read)", time.Since(plan.start).Seconds(), o.after)
-	// The drain's takes: each transaction that moved outbox rows into the log wrote them, so the
-	// moved rows' distinct inserting transactions since the measurement began are its takes.
 	var drainTakes int64
 	if err := setup.Pool.QueryRow(ctx, `
 		select count(distinct xmin::text) from delivery_changes
@@ -156,14 +109,11 @@ func TestFarmChangeLockHolds(t *testing.T) {
 	judgeFarmHolds(r, o, writers, holds, waits, drainTakes)
 }
 
-// The change log's lock: the two-key transaction advisory lock (6900, 0) (delivery's
-// lockChangesStatement).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0
 )
 
-// farmOptions is the run's environment.
 type farmOptions struct {
 	database, server, work, arm, gate string
 	port                              int
@@ -171,8 +121,6 @@ type farmOptions struct {
 	after, readTimeout                time.Duration
 }
 
-// farmOptionsFromEnv reads the run's environment, failing the test where a variable it needs is
-// unset rather than skipping it: a measurement that ran nothing is no evidence.
 func farmOptionsFromEnv(t *testing.T) farmOptions {
 	t.Helper()
 	o := farmOptions{
@@ -205,7 +153,6 @@ func farmOptionsFromEnv(t *testing.T) farmOptions {
 	return o
 }
 
-// farmReport prints the run's RESULT and FAIL lines; a FAIL line fails the test.
 type farmReport struct {
 	t      *testing.T
 	prefix string
@@ -225,8 +172,6 @@ func (r *farmReport) fail(format string, args ...any) {
 	r.t.Fail()
 }
 
-// farmWriter is one intake writer: a pool of its own, the backends its connections run on, how
-// many writes it made that take the change log's lock, and how many failed.
 type farmWriter struct {
 	name     string
 	pool     *store.Pool
@@ -236,7 +181,6 @@ type farmWriter struct {
 	failures atomic.Int64
 }
 
-// newFarmWriter opens a pool for one writer, named for it, which records each backend it connects.
 func newFarmWriter(t *testing.T, ctx context.Context, url, name string) *farmWriter {
 	t.Helper()
 	writer := &farmWriter{name: name, backends: map[uint32]bool{}}
@@ -261,15 +205,12 @@ func newFarmWriter(t *testing.T, ctx context.Context, url, name string) *farmWri
 	return writer
 }
 
-// owns is whether backend is one of the writer's connections.
 func (w *farmWriter) owns(backend uint32) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.backends[backend]
 }
 
-// The Design's intake rates: one day's runs at ten times the stated run rate, over 5 minutes, one
-// deploy run in four; and one session-group write a second, every fifth a delete.
 const (
 	farmDeployRuns    = 200
 	farmPRRuns        = 600
@@ -278,17 +219,10 @@ const (
 	farmGroupsASecond = 1.0
 	farmDeleteEvery   = 5
 	farmPRChecksJobs  = 40
-	// farmHeadroom is how long the plan allows the whole read to take beside the window after it:
-	// the session groups and the deploy runs' pull requests are written for that much more.
-	farmHeadroom = 10 * time.Minute
-	// farmRunAge is how long before its write a run was created: every job of it has finished by
-	// the write, as a run's jobs listing that intake writes complete has.
-	farmRunAge = 10 * time.Minute
+	farmHeadroom      = 10 * time.Minute
+	farmRunAge        = 10 * time.Minute
 )
 
-// farmPlan is the drive: the delivery settings, the moment it starts and the time between two runs,
-// the next run id, the pull requests the deploy runs ship, and the session groups the group writes
-// edit.
 type farmPlan struct {
 	settings        delivery.DeliverySettings
 	start           time.Time
@@ -301,10 +235,6 @@ type farmPlan struct {
 	renamed         map[string]bool
 }
 
-// planFarmDrive writes what the drive needs before any sample is taken: the deployed writes of the
-// pull requests the history's deploy runs shipped, the session groups, and a pull request for each
-// deploy run the drive may write, merged between that run's creation and the deploy run's before
-// it. It plans for the window after the read and farmHeadroom for the read.
 func planFarmDrive(ctx context.Context, r *farmReport, pool *store.Pool, o farmOptions) (*farmPlan, error) {
 	settings, err := delivery.GetSettings(ctx, pool)
 	if err != nil {
@@ -393,15 +323,10 @@ func planFarmDrive(ctx context.Context, r *farmReport, pool *store.Pool, o farmO
 	return plan, nil
 }
 
-// created is when GitHub created run index of the drive: its place in the drive's schedule,
-// farmRunAge before it.
 func (p *farmPlan) created(index int64) time.Time {
 	return p.start.Add(time.Duration(index)*p.interval - farmRunAge).UTC().Truncate(time.Millisecond)
 }
 
-// removeUnshipped deletes the pull requests planFarmDrive wrote that no deploy run of the window
-// shipped, once the measurement is over, with any attribution of theirs: the next run's pull
-// requests take the numbers after the highest left, so they take these numbers again.
 func (p *farmPlan) removeUnshipped(r *farmReport, pool *store.Pool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -420,8 +345,6 @@ func (p *farmPlan) removeUnshipped(r *farmReport, pool *store.Pool) {
 	r.result("teardown deploy_prs_unshipped_deleted=%d", removed)
 }
 
-// driveRuns writes a run each interval from the plan's start until ctx ends, one in four a deploy
-// run, each on a goroutine of its own, so a run that waits for the lock delays none after it.
 func (p *farmPlan) driveRuns(ctx context.Context, r *farmReport, writers map[string]*farmWriter) {
 	var inFlight sync.WaitGroup
 	defer inFlight.Wait()
@@ -435,9 +358,6 @@ func (p *farmPlan) driveRuns(ctx context.Context, r *farmReport, writers map[str
 	}
 }
 
-// writeRun writes run index of the drive: its row, its jobs in one statement and, for a deploy run,
-// its deployed write, each counted as its writer's. It writes on a context of its own, so the
-// drive's end lets a run in flight land.
 func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -451,8 +371,6 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	var names []string
 	if deploy {
 		run.Kind, run.HeadBranch, run.Event = delivery.DeliveryRunKindDeploy, new("main"), new("push")
-		// A deploy run's eight jobs are the loaded history's (deployStages), its production job the
-		// settings' first.
 		names = make([]string, len(deployStages))
 		for i, stage := range deployStages {
 			names[i] = stage.name
@@ -492,11 +410,7 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	if !deploy {
 		return
 	}
-	// The deploy the run's production job made, as the intake records it after the run's envelope,
-	// and the attribution of the pull request planFarmDrive merged for the run, between the deploy
-	// run before it and this one, which the reconcile's attribution step makes in production: the
-	// deployed write marks a pull request only once a deploy is attributed to it.
-	if _, err := delivery.RecordProductionDeploys(ctx, writers["deployed"].pool, p.settings); err != nil {
+	if _, err := delivery.RecordProductionDeploys(ctx, writers["deployed"].pool, p.broker, p.settings); err != nil {
 		writers["deployed"].failures.Add(1)
 		r.fail("the deploy of run %d: %v", runID, err)
 		return
@@ -519,9 +433,6 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	writers["deployed"].writes.Add(int64(written))
 }
 
-// driveGroups writes a session group each 1/groupsPerSecond seconds from the plan's start until ctx
-// ends, one after another as the route's transactions take the session groups' lock: a rename, and
-// in place of every fifth a delete of the oldest group left.
 func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmWriter) {
 	interval := time.Duration(float64(time.Second) / p.groupsPerSecond)
 	for index := 0; ; index++ {
@@ -570,20 +481,12 @@ func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmW
 	}
 }
 
-// lockWait is one wait for the change log's lock the samples saw: the backend, when its wait
-// began, and the longest a sample saw it wait.
 type lockWait struct {
 	backend uint32
 	since   time.Time
 	waited  time.Duration
 }
 
-// sampleLockWaits starts reading, every millisecond on a connection of its own, each backend that
-// waits for the two-key transaction advisory lock (key1, key2) in pool's database, with when its
-// wait began (pg_locks.waitstart) and how long it has waited by the database's clock, and answers
-// stop, which ends the reading and answers each wait once, with the longest wait a sample saw. A
-// wait shorter than a sample's interval may be seen by none; the caller counts such a statement's
-// wait as none.
 func sampleLockWaits(t *testing.T, pool *store.Pool, key1, key2 int32) (stop func() []lockWait) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -637,9 +540,6 @@ func sampleLockWaits(t *testing.T, pool *store.Pool, key1, key2 int32) (stop fun
 			}
 		}
 	}()
-	// The sampler's goroutine and connection end once, whichever of stop and the test's cleanup
-	// comes first: a test that fails before it calls stop leaves neither running past its end,
-	// and a stop called again ends nothing more.
 	var once sync.Once
 	end := func() {
 		cancel()
@@ -661,7 +561,6 @@ func sampleLockWaits(t *testing.T, pool *store.Pool, key1, key2 int32) (stop fun
 	}
 }
 
-// farmServer is the server the run boots on the loaded database.
 type farmServer struct {
 	cmd     *exec.Cmd
 	url     string
@@ -671,9 +570,6 @@ type farmServer struct {
 	once    sync.Once
 }
 
-// startFarmServer starts the server built at this head with R7's environment (r7.sh says why):
-// NATS off, so the server starts no Legion state intake and reads no daemon, no GitHub App, the
-// header identity and an agent token, its output in a log under the work directory.
 func startFarmServer(o farmOptions) (*farmServer, error) {
 	home := filepath.Join(o.work, "home-"+o.arm)
 	web := filepath.Join(o.work, "web")
@@ -691,8 +587,6 @@ func startFarmServer(o farmOptions) (*farmServer, error) {
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		// The server refuses to start without an agent token, and nothing here sends one: a value
-		// drawn for this run is enough, and no fixed one is written down.
 		"DATABASE_URL=" + o.database, "DISPATCH_AGENT_TOKEN=" + rand.Text(), "DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(o.port),
 		"DISPATCH_WEB_DIST=" + web, "DISPATCH_NATS_DISABLED=1",
@@ -712,8 +606,6 @@ func startFarmServer(o farmOptions) (*farmServer, error) {
 	return server, nil
 }
 
-// waitHealthy waits until /healthz answers, and answers the commit it names, the build the
-// consumer records against the project it reads whole.
 func (s *farmServer) waitHealthy(ctx context.Context, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -737,7 +629,6 @@ func (s *farmServer) waitHealthy(ctx context.Context, timeout time.Duration) (st
 	}
 }
 
-// stop stops the server with SIGTERM and waits for it to exit.
 func (s *farmServer) stop() {
 	s.once.Do(func() {
 		_ = s.cmd.Process.Signal(syscall.SIGTERM)
@@ -750,10 +641,6 @@ func (s *farmServer) stop() {
 	})
 }
 
-// waitWholeRead waits until server has read INFRA whole under build and drained every change the
-// read put in the outbox, and answers when it saw that and how many rows the read wrote. It fails
-// at once for an empty build, the build of a server that did not serve, and once the server has
-// exited, so a server that cannot make the read fails the arm then rather than at timeout.
 func waitWholeRead(ctx context.Context, pool *store.Pool, server *farmServer, build string, timeout time.Duration) (time.Time, int64, error) {
 	if build == "" {
 		return time.Time{}, 0, errors.New("the server named no build, so no read is its whole read")
@@ -784,16 +671,12 @@ func waitWholeRead(ctx context.Context, pool *store.Pool, server *farmServer, bu
 		case <-ctx.Done():
 			return time.Time{}, 0, ctx.Err()
 		case <-server.done:
-			// One more read after the exit, so a read the server finished just before it is still its
-			// whole read.
 			exited = true
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }
 
-// R7's bounds: each gated writer's p99 hold and the intake's median wait; and the fewest holds the
-// drain and each other gated writer must take for its p99 to be read.
 const (
 	farmHoldBound   = 100 * time.Millisecond
 	farmWaitBound   = 20 * time.Millisecond
@@ -801,14 +684,11 @@ const (
 	farmWriterFloor = 150
 )
 
-// gatedWriters are the four writers R7 bounds; intakeWriters the writers whose statements wait.
 var (
 	gatedWriters  = []string{"drain", "session-group", "run-jobs", "deployed"}
 	intakeWriters = []string{"run", "run-jobs", "deployed", "session-group"}
 )
 
-// judgeFarmHolds classifies each hold and each wait by its writer, and prints and judges them by
-// the run's gate.
 func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter, holds []storetest.AdvisoryHold, waits []lockWait, drainTakes int64) {
 	writerOf := func(backend uint32) string {
 		for name, writer := range writers {
@@ -832,10 +712,6 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 		}
 		byWriter[name] = append(byWriter[name], hold.Held())
 	}
-	// How many times each writer took the lock: an intake writer once for each write it committed,
-	// and the drain once for each transaction that moved rows (drainTakes). A take no sample saw held
-	// the lock less than a sample's interval; the p99 judged is the sampled holds' alone, which those
-	// would only lower.
 	takes := map[string]int64{"drain": drainTakes}
 	for _, name := range intakeWriters {
 		takes[name] = writers[name].writes.Load()
@@ -855,8 +731,6 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 	deployRuns := (writers["run-jobs"].writes.Load() + farmDeployEvery - 1) / farmDeployEvery
 	r.result("deploy_runs_about=%d deployed_writes=%d", deployRuns, writers["deployed"].writes.Load())
 
-	// Each intake write takes the lock once; a write no sample saw wait waited less than a sample's
-	// interval, and counts as no wait.
 	var waited []time.Duration
 	seen := map[string]int{}
 	for _, wait := range waits {
@@ -900,8 +774,6 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 			r.fail("the intake's median wait %.1f ms is above %s", ms(waitMedian), farmWaitBound)
 		}
 	case "sleep":
-		// The control works when the drain, which sleeps under the lock, misses the bound the stated
-		// run is held to, and takes the lock as often as that run must for its p99 to be read.
 		held := byWriter["drain"]
 		p99 := durationPercentile(held, 0.99)
 		r.result("control drain takes=%d holds_seen=%d p99_ms=%.1f bound_ms=%.0f floor=%d", takes["drain"], len(held), ms(p99),
@@ -923,7 +795,6 @@ func judgeFarmHolds(r *farmReport, o farmOptions, writers map[string]*farmWriter
 	}
 }
 
-// durationPercentile is the nearest-rank p-th percentile of values, 0 for none.
 func durationPercentile(values []time.Duration, p float64) time.Duration {
 	if len(values) == 0 {
 		return 0
@@ -933,10 +804,8 @@ func durationPercentile(values []time.Duration, p float64) time.Duration {
 	return sorted[min(max(rank, 0), len(sorted)-1)]
 }
 
-// ms is d in milliseconds.
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
-// oneLineQuery is a statement on one line, cut to 160 bytes.
 func oneLineQuery(query string) string {
 	text := strings.Join(strings.Fields(query), " ")
 	if len(text) > 160 {

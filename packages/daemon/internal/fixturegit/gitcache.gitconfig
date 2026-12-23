@@ -1,0 +1,30 @@
+# The git cache's settings that decide what its upload-pack serves a reader: the [uploadpack],
+# [uploadpackfilter] and [transfer] sections of lattice's gitcache/image/gitconfig, the system git
+# configuration of the cache's image, at b6b70590c6c1a2c98db35389a707366326292b27 on branch
+# INFRA-4651-git-cache (lattice#207). GitCache's http-backend reads this copy
+# (GIT_CONFIG_SYSTEM). TestTheGitCacheFixtureServesTheCachesUploadPackSettings holds it to that
+# commit (gitCacheConfigPin) and to the branch's head, so a cache that moves reads FAIL or
+# UNKNOWN, never PASS.
+#
+# uploadpack.allowRefInWant is unset here because the cache turned it off in 411cf676: with it on,
+# upload-pack sends wanted-refs before shallow-info, and every shallow fetch of a branch died with
+# "expected 'packfile', received 'shallow-info'".
+
+[uploadpack]
+	allowFilter = true
+	allowAnySHA1InWant = true
+[uploadpackfilter]
+	allow = false
+[uploadpackfilter "blob:none"]
+	allow = true
+[uploadpackfilter "blob:limit"]
+	allow = true
+[uploadpackfilter "tree"]
+	allow = true
+	maxDepth = 0
+[transfer]
+	advertiseObjectInfo = true
+[uploadpack]
+	hideRefs = refs/keep
+[transfer]
+	hideRefs = refs/keep
