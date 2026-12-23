@@ -1,44 +1,5 @@
 //go:build twobuild
 
-// The delivery half of the two-build suite: what each build does with the other build's
-// deliveries while both serve one Postgres and one NATS, which is what a rolling release runs
-// (dispatch://INFRA-7343, R3: two builds lose and double no delivery). twobuild_harness_test.go
-// holds the harness both rows start their builds with, and the previous release is the earlier
-// build, as the dispatch-two-builds CI job runs it.
-//
-// The rows include both directions a release crosses:
-//
-//   TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain - this build commits a mention,
-//     a message and a broadcast while the previous build's process holds the outbox's publisher
-//     hold. The previous build's keyed repeat of each write and its maintenance sweep send
-//     nothing: a delivery this build committed is its intent's, and the previous build knows no
-//     intent, nor can it take an attempt whose claim that write holds. Its Retry of the mention
-//     and of the message opens an attempt of its own and does send - the release before this one
-//     has no other way to retry - under the post's one key, which the stream holds to one copy.
-//     This build then takes the hold and relays each intent, and every key is stored exactly
-//     once: no delivery is lost and none is doubled (R3). A previous build that knows intents -
-//     the same-build pairing (dispatch_twobuild_same_test), or a release that carries them - is a
-//     relay as this build is: holding the hold, it relays each intent this build committed, and
-//     every key is again stored exactly once.
-//
-//   TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce - the previous build commits a
-//     mention and a targeted message and is SIGKILLed while the listener holds its sends, so each
-//     attempt is left pending under that process's claim with no intent beside it. This build's
-//     relay adopts each and sends it once.
-//
-//   TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses - the previous binary holds the
-//     publisher hold past a real claim lapse, sends a new build's mention, and is killed after
-//     JetStream stores it but before its outcome is recorded. The new binary sends the same key
-//     after the old claim lapses, and the real stream keeps one copy. A different-key injection
-//     demonstrates that the stream-copy oracle rejects two copies.
-//
-// The first two rows deliver through one listener stand-in (intentListener): it answers every registry
-// read as a live session that takes every mode, and records every send it answers under its
-// idempotency key, which is the intent's dedupe id and begins with the id of the post it
-// delivers. A send whose caller went away while the stand-in held it - the previous build's, at
-// the SIGKILL - is answered and recorded by nothing: a message a dead process asked for reached
-// no session.
-
 package main
 
 import (
@@ -63,53 +24,28 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The two sessions the rows deliver to. Every session the stand-in is asked about is live, so
-// these are names, not registrations.
 const (
 	intentSessionOne = "twobuild-intents-one"
 	intentSessionTwo = "twobuild-intents-two"
 )
 
-// intentSweep is the maintenance loop's period for the previous build's process
-// (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL), in place of the minute a deployment runs it at, so
-// its delivery sweep makes several passes over the attempts this build committed inside the row's
-// own window.
 const intentSweep = 2 * time.Second
 
-// intentRelayWait is how long a row waits for the build that holds the outbox hold to relay what
-// it owes: the standby takes a hold its holder released within a second or two (outbox/lease.go),
-// and the intent pass follows.
 const intentRelayWait = 120 * time.Second
 
-// intentSend is one send the stand-in answered: its key, its recipient, and whether the stand-in
-// answered it as a repeat of a send it had already taken under that key, which stores nothing
-// new, as the real listener answers a repeat inside contracts.DeliveryDuplicateWindow.
 type intentSend struct {
 	key       string
 	recipient string
 	duplicate bool
 }
 
-// post is the id of the comment or message the send delivers: the dedupe id its key is begins
-// with that id (model.CommentMentionIdempotencyKey, and "<message id>:<delivery>").
 func (s intentSend) post() string {
 	id, _, _ := strings.Cut(s.key, ":")
 	return id
 }
 
-// intentListener is the Envoy listener both builds deliver through (ENVOY_URL): an httptest
-// server in the test process that knows every session asked about, serves the three routes a
-// delivery calls (the registry read, the live list and the send), and records every send it
-// answers. A send whose key and recipient it has already answered is answered as a duplicate and
-// recorded as one, as the real listener answers a repeat: the stream holds the copy it already
-// took and stores nothing new, which is what keeps one key to one delivery across two builds.
-// While a hold stands no send is answered, and a held send whose caller goes away is never
-// answered and never recorded.
 type intentListener struct {
-	url string
-	// arrived carries every send that reached the listener, held or not, so a row can wait for a
-	// send to be in flight before it kills the process that made it, and then for that caller to
-	// have gone away.
+	url     string
 	arrived chan heldSend
 
 	mu       sync.Mutex
@@ -117,8 +53,6 @@ type intentListener struct {
 	hold     chan struct{}
 }
 
-// heldSend is one send that reached the listener: its key, and the channel its caller's own
-// going away closes.
 type heldSend struct {
 	key  string
 	gone <-chan struct{}
@@ -136,13 +70,10 @@ func startIntentListener(t *testing.T) *intentListener {
 	return l
 }
 
-// env is what a process delivering through this listener is started with.
 func (l *intentListener) env() map[string]string {
 	return map[string]string{"ENVOY_URL": l.url}
 }
 
-// quickSweepEnv is env with the maintenance sweep's period shortened, for the process whose
-// delivery sweep a row runs over the other build's writes.
 func (l *intentListener) quickSweepEnv() map[string]string {
 	env := l.env()
 	env["DISPATCH_TEST_HOOKS"] = "1"
@@ -150,7 +81,6 @@ func (l *intentListener) quickSweepEnv() map[string]string {
 	return env
 }
 
-// holdSends keeps every send from now on unanswered until letSendsAnswer.
 func (l *intentListener) holdSends() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -168,14 +98,12 @@ func (l *intentListener) letSendsAnswer() {
 	}
 }
 
-// sends is every send the listener has answered, in that order.
 func (l *intentListener) sends() []intentSend {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]intentSend(nil), l.answered...)
 }
 
-// sendsOf is every send the listener answered for the post id, by its key.
 func (l *intentListener) sendsOf(id string) []intentSend {
 	var of []intentSend
 	for _, send := range l.sends() {
@@ -186,8 +114,6 @@ func (l *intentListener) sendsOf(id string) []intentSend {
 	return of
 }
 
-// storedOf is every send of the post id the listener stored: the ones it did not answer as a
-// repeat of a key it had already taken. One of them is one delivery.
 func (l *intentListener) storedOf(id string) []intentSend {
 	var stored []intentSend
 	for _, send := range l.sendsOf(id) {
@@ -198,8 +124,6 @@ func (l *intentListener) storedOf(id string) []intentSend {
 	return stored
 }
 
-// awaitSends waits for count sends to have reached the listener, held or answered, and answers
-// them; it fails the test when they do not arrive within within.
 func (l *intentListener) awaitSends(t *testing.T, count int, within time.Duration, what string) []heldSend {
 	t.Helper()
 	deadline := time.After(within)
@@ -215,9 +139,6 @@ func (l *intentListener) awaitSends(t *testing.T, count int, within time.Duratio
 	return arrived
 }
 
-// requireSendCallersGone waits up to ten seconds for each held send's caller to have gone away, as
-// every request a killed process made has, so nothing answers them: a send the listener answered
-// to a dead process would be one the row did not mean to land.
 func requireSendCallersGone(t *testing.T, held ...heldSend) {
 	t.Helper()
 	for _, send := range held {
@@ -230,8 +151,6 @@ func requireSendCallersGone(t *testing.T, held ...heldSend) {
 }
 
 func (l *intentListener) serve(w http.ResponseWriter, r *http.Request) {
-	// The whole body is read before anything waits, so the server sees the request end and
-	// notices its caller going away while a send is held.
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -281,8 +200,6 @@ func (l *intentListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// await keeps r unanswered while a hold stands, and reports whether it is still to be answered:
-// false when its caller went away first.
 func (l *intentListener) await(r *http.Request) bool {
 	l.mu.Lock()
 	hold := l.hold
@@ -298,21 +215,13 @@ func (l *intentListener) await(r *http.Request) bool {
 	}
 }
 
-// ───── this build's deliveries, the previous build holding the hold ─────────
-
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	// Whether the previous build knows delivery intents, as a database its own migrations alone
-	// prepared holds them (TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses reads it so).
 	knowsIntents := hasTable(t, soloDatabase(t, build.executable()), "delivery_intents")
-	// Two processes of this row serve at once, so both slots are reserved before the first start.
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuildsOf(t, build)
 	listener := startIntentListener(t)
-	// The previous build starts first, so it takes the outbox's publisher hold and this build is
-	// its standby, relaying nothing while that stands - the arrangement of a rollout's first
-	// minutes.
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	current := builds.startCurrent(t, listener.env())
 
@@ -327,7 +236,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		t.Fatalf("create the issue: %v: %s", err, created)
 	}
 
-	// This build's three writes, each under an Idempotency-Key the previous build repeats below.
 	var comment struct {
 		ID string `json:"id"`
 	}
@@ -385,12 +293,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		owed[recipient.Message.ID] = "the broadcast's copy for " + recipient.SessionID
 	}
 
-	// The previous build's keyed repeat of each write, which its key answers from the recovery
-	// point, and several passes of its delivery sweep beside them. On a previous build before
-	// intents neither sends anything: a repeat opens no attempt, and the sweep's selection is the
-	// attempts no sender holds, which the claim this build's writers took keeps it off.
-	// TestAnOldBuildSendsNoIntentOfANewBuildAgain (internal/dispatch/api) drives that selection
-	// against an intent past the claim's lease.
 	for _, repeat := range []struct {
 		what, path, body, key string
 	}{
@@ -412,8 +314,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		}
 	}
 	if knowsIntents {
-		// A previous build that knows intents relays the ones this build committed, as the holder
-		// of the publisher hold does; the rows below hold each key to one stored delivery.
 		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
 			stored := 0
 			for id := range owed {
@@ -432,12 +332,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		}
 	}
 
-	// A Retry of the mention and of the message on the previous build. Neither takes the attempt
-	// this build's write opened, whose claim stands: that build's Retry opens an attempt of its
-	// own instead and sends it (claimCommentDeliveryAttempt's last branch, at the previous
-	// release). Such a send carries the post's one key, so the stream drops it as a repeat of
-	// whichever send of that key landed first, and the key still stands for one delivery - which
-	// is what the rows below hold.
 	for _, retry := range []struct {
 		what, path, body string
 	}{
@@ -456,9 +350,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		}
 	}
 
-	// The previous build leaves, as a rollout's last step: this build takes the hold and relays
-	// each intent its own writes committed. Every key is then stored exactly once, whichever
-	// build's send landed first.
 	stop(t, previous)
 	testwait.Until(t, "this build to relay every delivery it committed", func() ([]intentSend, bool) {
 		sends := listener.sends()
@@ -468,7 +359,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		}
 		return sends, stored >= len(owed)
 	})
-	// A second pass of the relay, and of this build's own sweep, store nothing more.
 	testwait.Span(t, 3*intentSweep, "No test state can show that this build stores no second copy: its "+
 		"relay and its sweep run in its own process, outside synctest, and a second store would show only "+
 		"at the listener. The span is three of the maintenance loop's passes (intentSweep), which give the "+
@@ -484,12 +374,8 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 }
 
-// ───── the previous build's pending deliveries, finished by this build ──────
-
 func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	t.Parallel()
-	// The previous build's process and this build's, though they never serve at once here: the
-	// lane's database is migrated by a process of each before the row starts either.
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	listener := startIntentListener(t)
@@ -506,14 +392,10 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 		t.Fatalf("create the issue: %v: %s", err, created)
 	}
 
-	// Every send the previous build makes from here is held at the listener, so its own sender
-	// settles neither attempt: the process is killed with both in flight.
 	listener.holdSends()
 	commentID := previous.mention(t, issue.Key, "The mention the release before left.", "session:"+intentSessionOne)
 	messageSent := make(chan httpAnswer, 1)
 	go func() {
-		// The previous build's message create sends inside the request, so this call returns only
-		// once the send is answered, which the hold and then the kill see to.
 		answer, _ := previous.trySend(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 			jsonBody(t, map[string]any{
 				"body": "The message the release before left.", "delivery": "aside",
@@ -523,10 +405,6 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}()
 	held := listener.awaitSends(t, 2, 60*time.Second, "the previous build's mention and message")
 
-	// The machine goes: no shutdown, no settle, both attempts left pending under the claim that
-	// process took. The hold is released only once both held sends have lost their caller, so
-	// neither is answered: a send the listener answered to a dead process would be a delivery
-	// this row did not mean to land.
 	if err := previous.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL the %s: %v", builds.previousName(), err)
 	}
@@ -539,15 +417,8 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 	messageID := pendingMessageOfIssue(t, builds, issue.Key)
 
-	// An attempt a dead process left is owed only once it is older than the lease on it
-	// (model.DeliveryClaimLapse, a minute of wall clock that no setting shortens): the sweep's
-	// reading, which the relay's adoption takes, is of an attempt both opened and claimed longer
-	// ago than that (model.OwedMentionAttemptSQL, api's owedMessageAttempt). This row is about
-	// which build finishes such an attempt, so both times are put back here rather than waited
-	// out; they stay well inside the duplicate window the same readings bound them by.
 	ageOwedDeliveryAttempts(t, builds)
 
-	// This build arrives, takes the hold nothing holds, and finishes each attempt once.
 	current := builds.startCurrent(t, listener.env())
 	owed := map[string]string{commentID: "the mention", messageID: "the message"}
 	testwait.Until(t, "this build to finish the deliveries the previous release left", func() ([]intentSend, bool) {
@@ -571,8 +442,6 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 }
 
-// pendingMessageOfIssue is the one targeted message of the issue, read from the database: the
-// create that wrote it never answered, since the process was killed inside its send.
 func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key string) string {
 	t.Helper()
 	var id string
@@ -583,34 +452,22 @@ func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key string) string {
 	return id
 }
 
-// ageOwedDeliveryAttempts puts every pending attempt and the claim on it five minutes back, past
-// model.DeliveryClaimLapse, so the attempts the killed process left read as owed now rather than
-// a minute from now. Five minutes is well inside contracts.DeliveryDuplicateWindow, past which
-// neither reading owes an attempt at all.
+const owedDeliveryAge = 5 * time.Minute
+
 func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
 		if _, err := builds.database.Pool.Exec(context.Background(), `
 			update `+table+`
-			set created_at = created_at - interval '5 minutes',
-			    claimed_at = claimed_at - interval '5 minutes'
+			set created_at = created_at - $1::interval,
+			    claimed_at = claimed_at - $1::interval
 			where state = 'pending'
-		`); err != nil {
+		`, owedDeliveryAge); err != nil {
 			t.Fatalf("age the pending attempts of %s: %v", table, err)
 		}
 	}
 }
 
-// TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses uses the previous build's actual
-// executable, not the predicate model in internal/dispatch/outbox. The previous server holds the
-// publisher hold while the current server commits a mention, and its sweep sends the attempt only
-// after the real one-minute claim lease. The listener bridge publishes that send to real
-// JetStream, then withholds its answer until the previous process is killed. The current server takes the
-// hold and sends after the old sweep's real claim lapses. JetStream decides the duplicate and the
-// test reads its stored subject, not the bridge's record of responses.
-//
-// A same-build pairing or a newer previous release that already has delivery intents is not an
-// old sender. A database migrated by the previous binary alone decides that capability.
 func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -646,8 +503,6 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldPublishing, oldErr, newPublishing, newErr),
 			oldErr == nil && newErr == nil && oldPublishing && !newPublishing
 	})
-	// The health read can beat the took log by a moment. Wait for the log before capturing the
-	// period; after SIGKILL the complete output proves no release or retake split this period.
 	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]storedTwoBuildHold, bool) {
 		periods := storedTwoBuildHoldPeriods(t, previous)
 		return periods, len(periods) > 0 && periods[len(periods)-1].open
@@ -661,11 +516,12 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	const body = "The new build's mention waits through the old publisher's hold."
 	target := "session:" + session
 	comment := current.mention(t, issue, body, target)
+	ctx := testwait.Context(t)
 	oldKey := comment + ":" + target + ":steer"
 
 	var intentID, intentKey, intentState, attemptState string
 	var intentClaim, attemptClaim *time.Time
-	if err := builds.database.Pool.QueryRow(t.Context(), `
+	if err := builds.database.Pool.QueryRow(ctx, `
 		select i.id::text, i.dedupe_id, i.state, i.claimed_at, d.state, d.claimed_at
 		from delivery_intents i
 		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
@@ -679,62 +535,131 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 			intentID, intentKey, intentState, intentClaim, attemptState, attemptClaim, oldKey)
 	}
 
-	first := listener.nextSend(t, "the previous sweep to send after the new claim lapses")
-	if first.err != nil || first.key != oldKey || first.recipient != session {
-		t.Fatalf("the old sweep's send = %+v, want %s to %s, accepted by JetStream", first, oldKey, session)
+	sweepLease := fmt.Sprintf("suggestion-outcomes/%d", intentSweep.Nanoseconds())
+	testwait.Until(t, "the previous sweep to finish a pass over the live claim", func() (bool, bool) {
+		listener.requireNoSend(t, "while the new build's claim is live")
+		var swept bool
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select exists (
+				select 1 from duty_passes
+				where lease = $1 and period_ns = $2 and boundary > $3
+			)
+		`, sweepLease, intentSweep.Nanoseconds(), *attemptClaim).Scan(&swept); err != nil {
+			t.Fatalf("read the previous sweep's completed period: %v", err)
+		}
+		return swept, swept
+	})
+	listener.requireNoSend(t, "while the new build's claim is live")
+
+	var agedClaim, agedAt time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		update comment_deliveries
+		set created_at = created_at - $4::interval, claimed_at = claimed_at - $4::interval
+		where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'
+		  and claimed_at = $3 and claimed_at + $5::interval > clock_timestamp()
+		returning claimed_at, clock_timestamp()
+	`, comment, target, *attemptClaim, owedDeliveryAge, model.DeliveryClaimLapse).Scan(&agedClaim, &agedAt); err != nil {
+		t.Fatalf("age the new build's still-live attempt: %v", err)
+	}
+
+	first := listener.nextSend(t, ctx, "the previous sweep to send after the new claim lapses")
+	if first.err != nil || first.key != oldKey || first.recipient != session || first.duplicate ||
+		first.databaseAt.Before(agedAt) || first.databaseAt.Sub(agedClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("the old sweep's send = %+v, want %s to %s stored after the aged claim %s lapsed",
+			first, oldKey, session, agedClaim)
 	}
 	var holdID string
 	var holdLive bool
-	var now, sweptClaim time.Time
-	if err := builds.database.Pool.QueryRow(t.Context(), `
-		select h.holder::text, h.expires_at > now(), clock_timestamp(), d.claimed_at
+	var sweptClaim time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select h.holder::text, h.expires_at > now(), d.claimed_at
 		from duty_holds h cross join comment_deliveries d
 		where h.name = 'dispatch-outbox' and d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, comment, target).Scan(&holdID, &holdLive, &now, &sweptClaim); err != nil {
+	`, comment, target).Scan(&holdID, &holdLive, &sweptClaim); err != nil {
 		t.Fatalf("read the old hold and the sweep's claim: %v", err)
 	}
-	if !holdLive || holdID != startPeriod.instance || now.Sub(*intentClaim) <= model.DeliveryClaimLapse ||
-		sweptClaim.Sub(*intentClaim) <= model.DeliveryClaimLapse {
-		t.Fatalf("old hold=%s live=%v; original claim age=%s; swept claim=%s; want live hold %s and the sweep claim more than a minute after the original",
-			holdID, holdLive, now.Sub(*intentClaim), sweptClaim, startPeriod.instance)
+	if !holdLive || holdID != startPeriod.instance || sweptClaim.Sub(agedClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("old hold=%s live=%v; aged claim=%s; swept claim=%s; want live hold %s and a fresh sweep claim",
+			holdID, holdLive, agedClaim, sweptClaim, startPeriod.instance)
 	}
 
-	// The bridge published the old send before reporting it, but has not answered the HTTP request.
-	// Kill that sender while the attempt is still pending, leaving the new relay to repeat it.
 	if err := previous.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL the %s after JetStream stored its send: %v", builds.previousName(), err)
 	}
 	previous.WaitExit(t, "SIGKILL after the old sweep's send")
+	tag, err := builds.database.Pool.Exec(ctx, `
+		with lapsed as (
+			update duty_holds set expires_at = now()
+			where name = 'dispatch-outbox' and holder = $1
+			returning name
+		)
+		select pg_notify('dispatch_duty_holds', name) from lapsed
+	`, holdID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire the dead publisher's hold: %d rows (%v), want one", tag.RowsAffected(), err)
+	}
 	requireSendCallersGone(t, heldSend{key: first.key, gone: first.callerGone})
 	periods := storedTwoBuildHoldPeriods(t, previous)
 	if len(periods) != len(startPeriods) || !periods[len(periods)-1].open ||
 		periods[len(periods)-1].instance != startPeriod.instance ||
-		first.at.Sub(startPeriod.from) <= model.DeliveryClaimLapse {
-		t.Fatalf("the old publisher's periods = %+v, first send at %s; want the initial period open for over a minute", periods, first.at)
+		first.at.Before(startPeriod.from) {
+		t.Fatalf("the old publisher's periods = %+v, first send at %s; want the initial period open through the send", periods, first.at)
 	}
 	var pendingState string
-	if err := builds.database.Pool.QueryRow(t.Context(), `
+	if err := builds.database.Pool.QueryRow(ctx, `
 		select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
 	`, comment, target).Scan(&pendingState); err != nil || pendingState != "pending" {
 		t.Fatalf("after the old process died the attempt is %q (%v), want pending", pendingState, err)
 	}
-	// Prove the copy oracle on its own subject before using it to judge the two builds.
 	controlStoredTwoBuildCopies(t, js, first.sequence, session, oldKey)
 
 	testwait.Until(t, "the current server to take the publisher hold", func() (string, bool) {
 		publishing, err := storedTwoBuildPublishing(current)
 		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
 	})
-	second := listener.nextSend(t, "the current relay to send after the old sweep's claim lapses")
+	sweepLapsesAt := sweptClaim.Add(model.DeliveryClaimLapse)
+	testwait.Until(t, "the current relay to defer the intent under the sweep's live claim", func() (*time.Time, bool) {
+		listener.requireNoSend(t, "while the old sweep's claim is live")
+		var next *time.Time
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select next_attempt_at from delivery_intents where id = $1 and state = 'pending'
+		`, intentID).Scan(&next); err != nil {
+			t.Fatalf("read the current relay's deferred intent: %v", err)
+		}
+		return next, next != nil && next.Equal(sweepLapsesAt)
+	})
+	listener.requireNoSend(t, "while the old sweep's claim is live")
+
+	var agedSweepClaim, sweepAgedAt time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		with aged as (
+			update comment_deliveries set claimed_at = claimed_at - $4::interval
+			where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'
+			  and claimed_at = $3 and $5::timestamptz > clock_timestamp()
+			returning claimed_at
+		), due as (
+			update delivery_intents i set next_attempt_at = next_attempt_at - $4::interval
+			from aged where i.id = $6 and i.state = 'pending' and i.next_attempt_at = $5
+			returning aged.claimed_at
+		), wake as (
+			select claimed_at, pg_notify('dispatch_delivery_intents', '') from due
+		)
+		select claimed_at, clock_timestamp() from wake
+	`, comment, target, sweptClaim, owedDeliveryAge, sweepLapsesAt, intentID).Scan(&agedSweepClaim, &sweepAgedAt); err != nil {
+		t.Fatalf("age the old sweep's still-live claim and bring its intent due: %v", err)
+	}
+
+	second := listener.nextSend(t, ctx, "the current relay to send after the old sweep's claim lapses")
 	if second.err != nil || second.key != oldKey || second.recipient != session || !second.duplicate ||
-		second.sequence != first.sequence || second.databaseAt.Sub(sweptClaim) <= model.DeliveryClaimLapse {
-		t.Fatalf("new relay send = %+v, old sweep send = %+v, sweep claim=%s; want same key, duplicate of the same sequence, after the real claim lapse",
-			second, first, sweptClaim)
+		second.sequence != first.sequence || second.databaseAt.Before(sweepAgedAt) ||
+		second.databaseAt.Sub(agedSweepClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("new relay send = %+v, old sweep send = %+v, aged sweep claim=%s; want same key and duplicate of the same sequence after the aged claim lapsed",
+			second, first, agedSweepClaim)
 	}
 	testwait.Until(t, "the current relay to settle the attempt and its intent", func() (string, bool) {
 		var intent, attempt string
 		var duplicate bool
-		err := builds.database.Pool.QueryRow(t.Context(), `
+		err := builds.database.Pool.QueryRow(ctx, `
 			select i.state, d.state, d.duplicate from delivery_intents i
 			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 			where i.id = $1
@@ -766,9 +691,6 @@ type storedTwoBuildSend struct {
 	err            error
 }
 
-// storedTwoBuildListener implements only the listener's HTTP boundary. It uses the production
-// envelope builder and a real JetStream publish with the listener's keyed-send message ID. Its
-// first send is stored but unanswered; the old process's death cancels that request.
 type storedTwoBuildListener struct {
 	url      string
 	registry *intentListener
@@ -847,13 +769,24 @@ func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (l *storedTwoBuildListener) nextSend(t *testing.T, what string) storedTwoBuildSend {
+func (l *storedTwoBuildListener) requireNoSend(t *testing.T, when string) {
 	t.Helper()
 	select {
 	case send := <-l.arrived:
+		t.Fatalf("unexpected send %s: %+v", when, send)
+	default:
+	}
+}
+
+func (l *storedTwoBuildListener) nextSend(t *testing.T, parent context.Context, what string) storedTwoBuildSend {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	select {
+	case send := <-l.arrived:
 		return send
-	case <-time.After(2*model.DeliveryClaimLapse + 30*time.Second):
-		t.Fatalf("%s: no send reached the listener after two claim lapses", what)
+	case <-ctx.Done():
+		t.Fatalf("%s: no send reached the listener: %v", what, ctx.Err())
 		return storedTwoBuildSend{}
 	}
 }
@@ -886,7 +819,6 @@ func storedTwoBuildOneCopy(count uint64, stored *natsgo.RawStreamMsg, subject, s
 	return nil
 }
 
-// storedTwoBuildPublishing reads the process's own health response, including on a 503.
 func storedTwoBuildPublishing(process *dispatchProcess) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -917,8 +849,6 @@ type storedTwoBuildHold struct {
 	open     bool
 }
 
-// storedTwoBuildHoldPeriods reads the previous process's actual take, release and loss log lines.
-// A partial last line is ignored until a later read, as the process may still be writing it.
 func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
 	t.Helper()
 	var periods []storedTwoBuildHold
@@ -945,9 +875,6 @@ func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedT
 	return periods
 }
 
-// controlStoredTwoBuildCopies puts the actual old send's envelope on a separate subject, then
-// injects a second copy of that same envelope under a different key. The oracle must accept the
-// one-copy state and reject the two-copy state before it judges the real recipient's subject.
 func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, sequence uint64, session, key string) {
 	t.Helper()
 	original, err := js.GetMsg(bus.Stream, sequence)
