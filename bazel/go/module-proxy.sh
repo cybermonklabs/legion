@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Downloads the Go modules a tree names and keeps them as a GOPROXY=file:// tree, holding every
 # module to the tree's own checked-in sums. The one downloader of this repository: go_module_proxy
-# (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and dispatch_release_source
-# (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
+# (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and over the go.sum files
+# whose versions a move map's module_merge or the native clock test reads, and
+# dispatch_release_source (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
 #
 #   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode>]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
-# paths from the repository's root, or in sums mode go.sum and go.work.sum files at any path; the
-# workspace and released downloads run there, and the caller may delete it after.
+# paths from the repository's root; the workspace and released downloads run there, and the caller
+# may delete it after. In sums mode it is any directory holding go.sum and go.work.sum files at any
+# path, which the script only reads.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
 # The workspace and released modes download the workspace's modules at the root: a build of the
@@ -78,13 +80,18 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
 
 cd "$tree"
 if [ "$mode" = sums ]; then
+  # Each line's first two fields become a module@version argument of go: a line that is no go.sum
+  # line, such as one whose first field starts with -, is refused here, and -- ends go's options.
+  awk -v who="$who" 'NF && (NF != 3 || $1 ~ /^-/ || $2 !~ /^v/ || $3 !~ /^h1:/) {
+    print who ": a sums file holds a line that is no go.sum line (<module> <version>[/go.mod] h1:<hash>): " $0 > "/dev/stderr"; bad = 1
+  } END { exit bad }' "$work/sums" || exit 1
   mkdir -p "$work/sums-module"
   printf 'module sums\n' > "$work/sums-module/go.mod"
   cp "$work/sums" "$work/sums-module/go.sum"
-  awk 'NF >= 3 && $2 !~ /\/go\.mod$/ { print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/zip-versions"
-  awk 'NF >= 3 && $2 ~ /\/go\.mod$/ { sub("/go.mod$", "", $2); print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/mod-versions"
-  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download < "$work/zip-versions")
-  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json < "$work/mod-versions" > /dev/null)
+  awk 'NF && $2 !~ /\/go\.mod$/ { print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/zip-versions"
+  awk 'NF && $2 ~ /\/go\.mod$/ { sub("/go.mod$", "", $2); print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/mod-versions"
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download -- < "$work/zip-versions")
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json -- < "$work/mod-versions" > /dev/null)
 else
   # A build of this tree runs in the workspace the tree carries, and the workspace's own version
   # choice can be higher than any one module's requirements, so both downloads run in these modes:
@@ -115,11 +122,8 @@ if ! diff "$work/files-before" "$work/files-after" >&2; then
 fi
 
 download=$GOMODCACHE/cache/download
-mkdir -p "$download"
 (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
-  :
-elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
   :
 elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
   echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
@@ -141,7 +145,7 @@ cd "$download"
 # alone: the proxy's also carries a time and the module's VCS origin, which no checksum covers and
 # no build reads.
 find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 -r cp --parents -t "$out"
+  xargs -0 cp --parents -t "$out"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
