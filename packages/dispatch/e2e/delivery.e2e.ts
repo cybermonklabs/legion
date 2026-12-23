@@ -18,6 +18,7 @@ import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scrol
 import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
+import { watchTableChunk } from "./traffic";
 import { asUser } from "./users";
 
 /** Where the chart draws a run's shape: its series' name, its column on the x axis (the deploys
@@ -209,6 +210,25 @@ test("the Delivery sidebar nav entry opens the delivery timeline", async ({ brow
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 
   await context.close();
+});
+
+test("Delivery fetches the table only after opening List", async ({ browser }) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const tableChunk = watchTableChunk(page);
+  try {
+    await openTimeline(page);
+    expect(tableChunk.requests, "Timeline requests for the table chunk").toEqual([]);
+
+    await tableChunk.clickList(page.getByRole("button", { name: "List", exact: true }));
+    await expect(
+      page.getByTestId("delivery-pr-list").getByText("feat: a shipped widget", { exact: true })
+    ).toBeVisible();
+    await tableChunk.expectAfterListClick();
+  } finally {
+    await context.close();
+  }
 });
 
 test("a facet lists each value with its count and narrows the PRs, kept in the URL", async ({

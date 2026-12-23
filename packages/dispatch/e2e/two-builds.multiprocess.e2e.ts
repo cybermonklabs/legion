@@ -724,6 +724,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/delivery?${deliveryWindow}`,
     },
     {
+      route: "/delivery",
+      shows: (page) => [page.getByTestId("delivery-pr-list")],
+      url: `/delivery?${deliveryWindow}&mode=list`,
+    },
+    {
       // The Pipeline page's old address, which this tree's router answers with its not-found page
       // (`*`) now that the page is each project's Pipeline tab. A build from before the move
       // (`pipelinePageChunk`) still draws the Pipeline page there, and this is the one visit
