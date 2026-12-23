@@ -429,9 +429,12 @@ class ReportTest(unittest.TestCase):
                         for i, e in enumerate(records)))
             worker = Thread(target=gateway.serve_forever, daemon=True)
             worker.start()
+            # Without page labels, the finish reads no review-batch receipts, even where the
+            # environment names a missing receipt store.
             environment = {**os.environ, 'ANALYSIS_GATEWAY_URL': f'http://127.0.0.1:{gateway.server_port}',
                            'ANALYSIS_GATEWAY_IDENTITY_URL': '', 'ANALYSIS_GATEWAY_TOKEN_FILE': '',
                            'ANALYSIS_GATEWAY_TOKEN': 'fixture', 'ANALYSIS_PAGE_LABELS': '',
+                           'ANALYSIS_REVIEW_BATCHES': str(path / 'missing-review-batches'),
                            'ANALYSIS_ADJUDICATOR_MODEL': 'openai/review-fixture',
                            'ANALYSIS_AUDIT_MODEL': 'openai/audit-fixture', 'NO_PROXY': '127.0.0.1'}
             command = [sys.executable, '-B', str(Path(__file__).with_name('instruction_analysis.py')),

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // recordedPrincipalsFile is what enroll's recorder wrote on the commit named in it: every
@@ -417,6 +418,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuers:  issuers,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
+		WaitArm:  testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)

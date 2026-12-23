@@ -37,8 +37,8 @@ bun_test(
     ) + [
         # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
         "//:.omp-pin",
-        # Tests of shfmt fetch failure and daemon-go-job's NATS release fetch serve fixtures
-        # from file:// URLs; they run the real fetch helper without reaching the network.
+        # Tests of shfmt fetch failure serve fixtures from file:// URLs; they run the real fetch
+        # helper without reaching the network.
         "//.github/scripts:fetch_ci_tool",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_name_lists.py",
@@ -95,6 +95,8 @@ bun_test(
         "rig.sh",
         "row-waits.ts",
         "script-functions.ts",
+        # The EXIT sweep fixture runs this from the sandbox copy. //scripts:e2e_files does not cross into this package.
+        "subreaper.py",
         "unread-proc-fixture.ts",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/pi-legion:reads_scripts_e2e_lib",

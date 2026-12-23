@@ -58,23 +58,21 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
-      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_PREPUSH_STRACE)
+      refuse "runner-owned name: ${pair%%=*}" ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
-# the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
-# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
-# REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
-# ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
-# and checkout with this function.
+# the reader of the bucket's shared copies, the port reporter the runner sources, and
+# daemon-go-job-envoy.py with the name lists, build tags, Bazel patterns and database skips it
+# reads, in their layout from the root. The Job runs these from the tar and not from REF, which may
+# hold older copies or none.
+# lib/daemon-go-job.test.ts stages its runner and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
-    .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh \
-    -C "${2:-$root}" .github/ci-tools.yaml
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
+    -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -122,7 +120,9 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
+  # Pin selection, hashing and upload must read the same patch bytes.
+  cp -- "$patch" "$work/change.patch"
+  patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
 step_json='[]'
@@ -130,7 +130,15 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
-  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
+  IFS=/ read -r -a components <<<"$dir"
+  dir=''
+  for component in "${components[@]}"; do
+    case "$component" in
+      ''|.) ;;
+      *) dir="${dir:+$dir/}$component" ;;
+    esac
+  done
+  dir=${dir:-.}
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -241,7 +249,7 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
 # those inputs alone, so every project's client reads the same one, outside the project's prefix.
-prepush_strace=null nats_server=null jj=null
+prepush_strace=null nats_server=null jj_tool=null
 # Snapshot and module cache lifetimes follow reuse, but the bytes a Job gets must stay pinned.
 daemon_go_shared() {
   local object=$1 file=$2 policy=$3 info gen sha attempt custom_time tries=1
@@ -285,6 +293,12 @@ daemon_go_recent_generation() {
   requested_seconds=$(date -u -d "$3" +%s) || return 1
   [ "$stamp_seconds" -ge "$requested_seconds" ]
 }
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_fetch_jj() {
+  # shellcheck disable=SC2016 # The nested shell expands $0 and $1.
+  CI_TOOLS_MANIFEST="$1" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$2"
+}
+
 # daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
 # and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
 # the walks are joined with && to keep a failed first walk from packing a snapshot without its files.
@@ -321,14 +335,22 @@ daemon_go_modules() {
   done
   tar -C "$work/gomod/cache" -cf "$1" download
 }
+# daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
+# of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
+# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
+# shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_nats_copy() {
+  [ "${1##*/}" = nats-server ] || return 1
+  (cd "$nats_tree" && bash -c '. "$1" && daemon_go_nats_build "$2"' _ "$here/lib/daemon-go-job-run.sh" "${1%/*}")
+}
 if [ "$dry" = false ]; then
   # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
-  # ci-tools.sh reads the jj and nats-server rows of .github/ci-tools.yaml with PyYAML.
+  # ci-tools.sh reads the jj row of .github/ci-tools.yaml with PyYAML.
   python3 -c 'import yaml' 2>/dev/null ||
-    refuse 'reading the jj and nats-server rows of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
+    refuse 'reading the jj row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
@@ -365,28 +387,41 @@ if [ "$dry" = false ]; then
   # build nodes are x86_64, so the row is jj on any client.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
     refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
-  jj_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest jj' "$root/.github/scripts/ci-tools.sh") ||
-    refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
-  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  ci_tools="$root/.github/scripts/ci-tools.sh"
+  manifest="$work/tested/.github/ci-tools.yaml"
+  jj_digest=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_digest jj' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu digest'
+  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse 'the tested tree has no valid CI Jujutsu digest'
+  jj_version=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_field jj version' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu version'
+  [ -n "$jj_version" ] || refuse 'the tested tree has no CI Jujutsu version'
   jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
-  # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
-  daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
-  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_jj) ||
-    refuse "no copy of jj at $jj_object"
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_fetch_jj "$manifest") ||
+    refuse "could not stage the tested tree's CI-pinned Jujutsu executable"
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
-  jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
-  # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
-  # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
+  jj_tool=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_digest" --arg version "$jj_version" \
+    '{object:$object,generation:$generation,sha256:$sha256,version:$version}')
+  # The Job's nats-server is the build of the nats-server the tested tree's packages/envoy/go.mod
+  # names, made here by daemon_go_nats_copy with lib/daemon-go-job-run.sh's daemon_go_nats_build,
+  # which the Job runs itself where it has no copy. The client runs on x86_64 Linux, as the build
+  # nodes do, and the build uses no cgo, so the binary runs on the worker image whatever its C
+  # library. The bucket keeps one copy per build, and the key hashes all that shapes it: the text
+  # of the two functions, the Go release the build selects in that tree (`go env GOVERSION` there
+  # with no workspace, as the build runs, so go.mod's toolchain line and this machine's Go both
+  # count), and that go.mod and go.sum.
   if [ "$nats" = true ]; then
-    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
-    # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
-    # functions stay out of this one.
-    nats_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
-      refuse '.github/ci-tools.yaml names no nats-server digest'
-    [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
-    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would build another nats-server"
+    nats_tree=$work/nats-tree
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- packages/envoy/go.mod packages/envoy/go.sum ||
+      refuse 'the tree the Job tests holds no packages/envoy/go.mod and go.sum to build its nats-server from'
+    nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
+      refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
+    nats_go=$(GOWORK=off go -C "$nats_tree/packages/envoy" env GOVERSION) ||
+      refuse "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -413,7 +448,7 @@ if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
 settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
 print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
   refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
@@ -471,7 +506,7 @@ if [ "$dry" = false ]; then
     daemon_go_gcloud "$gcloud_timeout" storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  daemon_go_tools_tar "$work/tools.tar" "$work/tested"
+  daemon_go_tools_tar "$work/tools.tar"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   daemon_go_gcloud "$gcloud_transfer_timeout" storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(daemon_go_gcloud "$gcloud_timeout" storage objects describe "$input/tools.tar" --format='value(generation)')
@@ -612,6 +647,15 @@ check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
+# Use the patched test index, not the staged checker's presence or the report's absence.
+if [ -n "$check_steps" ]; then
+  checker=packages/envoy/scripts/database-skips.sh
+  tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3
+  if [ -z "$tested_checker" ]; then
+    printf 'The tested tree has no %s; the Envoy database skip rule is not applied.\n' "$checker"
+    check_steps=''
+  fi
+fi
 while IFS= read -r step; do
   [ -n "$step" ] || continue
   number=$(jq -er '.index + 1' <<<"$step") || exit 3

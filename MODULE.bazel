@@ -45,6 +45,9 @@ single_version_override(
 # below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
+# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+bazel_dep(name = "tar.bzl", version = "0.7.0")
+
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
 oci.pull(
@@ -107,7 +110,7 @@ oci.pull(
 )
 
 # The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# start, and the base of the nats-hub image (//bazel/images/nats-hub).
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -190,24 +193,8 @@ use_repo(
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
 # its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
-# is the row's version. The real-hub topology test runs the nats-server rows' server too.
+# is the row's version.
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
-
-ci_tools_archive(
-    name = "nats_server_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
 
 ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
@@ -223,6 +210,21 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server-2.10.29-aarch64",
     strip_prefix = "nats-server-v{version}-linux-arm64",
+)
+
+# The exporter used by the clustered NATS hub live tests.
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
 )
 
 ci_tools_archive(
@@ -506,6 +508,39 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+# Apalache is architecture-independent; the JVM used by the model comes from the matching host.
+ci_tools_archive(
+    name = "apalache_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "apalache_linux_arm64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
 ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',
@@ -717,6 +752,8 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
@@ -749,6 +786,17 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# The module lists of the root workspace, the worker image's workspace and each module alone,
+# plus the go.mod files sync and tidy read over the workspace's import skeleton.
+# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    srcs = ["@@//:go_work"],
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -775,14 +823,6 @@ go_deps.gazelle_override(
 go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
     path = "github.com/pulumi/appdash",
-)
-
-# Export the Storage module's two upstream signing fixtures without replacing its generated Go
-# rules. go_deps still takes the module version and checksum from go.work's modules.
-go_deps.module_override(
-    patch_strip = 1,
-    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
-    path = "cloud.google.com/go/storage",
 )
 
 # pg_query_go's root package holds libpg_query's generated parse-tree types,
@@ -867,6 +907,27 @@ http_archive(
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+# The nats-server of the nats-hub image (//bazel/images/nats-hub), one archive for each CPU type:
+# the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server 9e6ca93e), built
+# with go1.27.5, -trimpath and CGO_ENABLED=0, which announces version 2.15.4 and git commit 9e6ca93.
+# Each sha256 is the one the release's SHA256SUMS gives for its archive. The commit is the one
+# packages/envoy/go.mod's nats-server replace pins, and the image's test holds the two together.
+http_archive(
+    name = "nats_hub_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
 )
 
 # Zig supplies CC for tests that run cgo inside a Bazel test.
@@ -1015,6 +1076,12 @@ alpine_tools(
 alpine_tools(
     name = "alpine_tools_linux_arm64",
     arch = "aarch64",
+)
+
+deb_package(
+    name = "zsh",
+    executables = {"zsh": "bin/zsh"},
+    package = "zsh",
 )
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as

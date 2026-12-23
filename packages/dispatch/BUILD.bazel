@@ -780,6 +780,7 @@ filegroup(
         "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
+        "//packages/design:contrast_inputs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
@@ -1800,6 +1801,15 @@ exports_files(
         "package.json",
     ],
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "browser_target_rows_reader",
+    srcs = [
+        "e2e/leg-rows.ts",
+        "e2e/tools/dispatch-browser-target-rows.ts",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

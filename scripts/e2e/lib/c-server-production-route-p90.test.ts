@@ -67,9 +67,9 @@ function entry(index: number, keys: Record<string, number | string>): string {
 const every = { elapsed_ms: 50, db_ms: 1, db_wait_ms: 0, db_calls: 1 };
 
 // The interpreter python3 reports as sys.executable, resolved once with the caller's environment
-// and run directly, as held-port.test.ts runs it: the first python3 on PATH can be a version
-// manager's shim, which runs the script with a PATH of its own, without the stand-in gcloud. Without
-// python3 a row fails naming it (requireHostTools).
+// and run directly: the first python3 on PATH can be a version manager's shim, which runs the
+// script with a PATH of its own, without the stand-in gcloud. Without python3 a row fails naming it
+// (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
   if (resolvedPython !== undefined) return resolvedPython;
