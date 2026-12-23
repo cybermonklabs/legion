@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Envoy's test and development servers use upstream nats-server 2.15.4, the release the clustered hub runs. The release no longer builds or publishes a separate hub image. The WebSocket rollout fixture renews its session registrations as the client does after reconnecting.
+time: 2026-12-23T08:47:03Z
+custom:
+  Issue: INFRA-3663
