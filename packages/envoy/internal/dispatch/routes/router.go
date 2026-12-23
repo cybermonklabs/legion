@@ -226,6 +226,10 @@ type AppContextOptions struct {
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
+	// GitHubConditional is the process's one store of the answers its GitHub clients keep for
+	// their conditional reads (cmd/dispatch makes it once, for every client the process builds);
+	// see api.DepsInput.
+	GitHubConditional *githubapp.ConditionalReads
 	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme; nil where no broker is configured. cmd/dispatch builds it
 	// (brokerTokenVerifier). See api.DepsInput.
@@ -434,6 +438,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,
+		GitHubConditional:        opts.GitHubConditional,
 		OIDC:                     opts.OIDC,
 		BrokerTokens:             opts.BrokerTokens,
 		AgentStream:              opts.AgentStream,

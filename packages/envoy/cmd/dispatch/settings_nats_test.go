@@ -74,7 +74,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
 		// every process shares, so each needs the database that holds them.
 		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil, nil)
 		if err != nil {
 			t.Fatalf("build the webhook sweeper: %v", err)
 		}

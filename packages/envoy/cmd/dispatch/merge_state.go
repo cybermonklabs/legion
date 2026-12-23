@@ -25,17 +25,22 @@ const mergeStateCaller = "merge_state"
 // mergeStateLoop builds the loop of Dispatch's half of the merge-state path (internal/mergestate):
 // the read of GitHub's `mergeable` for each pull request whose record in the merge-state bucket
 // owes one, as the App whose key Dispatch holds, under the GitHub rate limits every process shares
-// and on counted, the process's one count of its calls to GitHub, under mergeStateCaller. It
-// returns nil when it cannot run: no NATS to read the records from, or no App private key. A pass
-// while NATS is not connected reads nothing and says so; mergestate.Bound opens the bucket again on
-// each new connection, so a bus that is down at boot does not stop the boot. The reads need no
-// lease: each record is claimed for its read (mergestate.Record.Take), so two processes never read
-// one pull request at once.
-func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
+// and on counted, the process's one count of its calls to GitHub, under mergeStateCaller. Its
+// client keeps its answers in conditional, the process's one store of conditional reads
+// (githubapp.ConditionalReads), since it lists the App's installations and their repositories
+// afresh for each discovery pass; nil gives the client a store of its own. It returns nil when it
+// cannot run: no NATS to read the records from, or no App private key. A pass while NATS is not
+// connected reads nothing and says so; mergestate.Bound opens the bucket again on each new
+// connection, so a bus that is down at boot does not stop the boot. The reads need no lease: each
+// record is claimed for its read (mergestate.Record.Take), so two processes never read one pull
+// request at once.
+func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter,
+	conditional *githubapp.ConditionalReads) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}

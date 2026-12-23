@@ -254,6 +254,10 @@ func (h *harness) proofRequestObserver(number string) *nats.Subscription {
 	return sub
 }
 
+// requireProofReads counts the reads of the proof's evidence GitHub received. A conditional head
+// read is one GitHub answers too, 304 only where the answer its ETag names still stands
+// (githubapp's ConditionalReads), so the evidence is what GitHub held at each read; the named
+// pull read sends no ETag at all.
 func (h *harness) requireProofReads(whole, pulls int) {
 	h.t.Helper()
 	for path, want := range map[string]int{checkRunsPath: whole, checkSuitesPath: whole, namedPullPath: pulls} {
@@ -262,7 +266,7 @@ func (h *harness) requireProofReads(whole, pulls int) {
 		}
 	}
 	for _, request := range h.github.received() {
-		if request.ifNoneMatch != "" {
+		if request.route == pullRoute && request.ifNoneMatch != "" {
 			h.t.Errorf("proof evidence was read conditionally: %+v", request)
 		}
 	}
