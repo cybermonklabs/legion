@@ -555,8 +555,6 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			check: hasList("jobs")},
 		{name: "a run's artifacts", class: "GET /repos/{owner}/{repo}/actions/runs/{run}/artifacts", method: "GET", path: "/repos/acme/widgets/actions/runs/77/artifacts?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("artifacts")},
-		{name: "a repository's artifacts of a name", class: "GET /repos/{owner}/{repo}/actions/artifacts", method: "GET", path: "/repos/acme/widgets/actions/artifacts?name=spec-report&per_page=100&page=1", token: "installation", status: 200,
-			check: hasList("artifacts")},
 		{name: "an artifact's download, of an artifact the fake holds none of", class: "GET /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", method: "GET", path: "/repos/acme/widgets/actions/artifacts/5/zip", token: "installation", status: 404},
 		{name: "a run's force-cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
 	}

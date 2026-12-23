@@ -298,7 +298,6 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
 	// The fake lists no artifact, so the download of one is of an artifact it does not hold.
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts", answer: emptyListOf("artifacts")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
