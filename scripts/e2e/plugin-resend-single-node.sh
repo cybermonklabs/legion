@@ -461,8 +461,9 @@ EOF
 }
 
 # ---- the scenario's reads ---------------------------------------------------------------------------
-# marker TASK: the line of a task's prompt that names its task, whatever its phase word.
-marker() { printf 'Task: %s. Step 1 of 1: implementer.' "$1"; }
+# marker TASK: the words of a task's prompt that name its task, whatever its phase word and whether
+# its step has a key (`implementer.` or `implementer:d.`).
+marker() { printf 'Task: %s. Step 1 of 1: implementer' "$1"; }
 # claim_of ISSUE TASK: the newest claim that works TASK.
 claim_of() {
   db "select token from claims where issue='$1' and (session_agent like 'step:%:$2' or start_plan_task='$2') order by updated_at desc nulls last, token desc limit 1" 2>/dev/null ||
