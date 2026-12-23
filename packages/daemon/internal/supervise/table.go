@@ -4373,8 +4373,8 @@ func stopRetired(m *Machine, ctx context.Context, ev Event) error {
 	}
 	var stamped bool
 	if err := m.write(ctx, func(ctx context.Context) error {
-		var err error
-		stamped, err = m.deps.Store.StampStop(ctx, m.claim.Token)
+		s, err := m.deps.Store.StampStop(ctx, m.claim.Token)
+		stamped = stamped || s
 		return err
 	}); err != nil {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
