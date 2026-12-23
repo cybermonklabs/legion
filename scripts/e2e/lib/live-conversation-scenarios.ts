@@ -57,7 +57,6 @@ const piPersonId = (row: TranscriptRow) => {
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
-// The old mod stamps its user row when it receives the append, not with the journal time.
 const oldClaudePersonId = (row: TranscriptRow, at: unknown) =>
   typeof at === "number" && typeof row.uuid === "string" ? `u${at}:${row.uuid}` : "";
 export const envoySource = "Envoy message from conversation-driver";
@@ -176,8 +175,6 @@ const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join
 const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
 export const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
 
-/** What a slash command printed without the tag Claude Code wraps it in, or `undefined` where the
- *  row is no command's output. The row is `system` (`local_command`) or `user`, by command. */
 function commandOutputBody(row: TranscriptRow): string[] | undefined {
   const output = /^<(local-command-(?:stdout|stderr))>([\s\S]*)<\/\1>$/.exec(
     customBody(row).join("\n")
@@ -213,18 +210,12 @@ function claudeAttachment(kind: string, operation: string, source: string, type:
   };
 }
 
-/** The task reminder case's row (`taskReminder`), and where it took it from. */
 export type TaskReminderTaken = {
   row: TranscriptRow;
   taken: "the queued turn's" | "the phase's first";
   queuedTurn: { bashResult?: number; queuedInput?: number };
 };
 
-/**
- * A `task_reminder` attachment of the phase's rows `rows`: the first written after line `after` and
- * before line `before` (the queued turn's Bash result and its queued input) where there is one,
- * and else the phase's first, since Claude Code writes a task reminder at a cadence of its own.
- */
 export function taskReminder(
   rows: readonly TranscriptRow[],
   after: number | undefined,
@@ -240,7 +231,6 @@ export function taskReminder(
   return first === undefined ? undefined : { row: first, taken: "the phase's first", queuedTurn };
 }
 
-/** The row of what the slash command `command` printed, which Claude Code writes after its echo. */
 function commandOutput(operation: string, command: string): Check {
   return {
     baseline: "missing",
@@ -446,8 +436,6 @@ export async function post(
   return fields(await answer.json());
 }
 
-/** A direct Envoy send to `runtime` from the driver's own agent, through the listener:
- *  `Reply <marker>-ACK. Do not call tools.` The listener answers the delivery's event id. */
 export function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: AbortSignal) {
   return post(
     rig.listener,
@@ -462,9 +450,6 @@ export function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: Ab
   );
 }
 
-/** `envoySend` to an idle session, then the row the session wrote of it, which `seen` finds, and
- *  the turn it started settled. Answers the delivery's event id, or "" where the listener named
- *  none. */
 export async function deliverEnvoy(
   rig: Rig,
   runtime: Runtime,
@@ -497,25 +482,17 @@ function piDirectCard(operation: string, marker: string): Check {
   };
 }
 
-/** Whether a row holds the Envoy card of delivery `eventId`: a text block with the card's own
- *  `  id: <eventId>` line, read a line at a time. */
 export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   return blocks(fields(row.message).content).some((part) =>
     text(part.text).split("\n").includes(`  id: ${eventId}`)
   );
 }
 
-/** Send `message` to `runtime` as a `prompt` once it is idle, and wait for its `prompt_result`. */
 export async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
   await waitIdle(runtime, signal);
   await sendRpc(runtime, { message, type: "prompt" }, "prompt_result", signal);
 }
 
-/**
- * `promptWhenIdle` for a padding command. A turn can start between the idle read and the prompt,
- * and the runtime then refuses the prompt busy (`session_busy`) without taking it: the prompt
- * waits for idle again and is sent once more, and a second refusal fails with its own words.
- */
 export async function padWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
   try {
     await promptWhenIdle(runtime, message, signal);
@@ -525,8 +502,6 @@ export async function padWhenIdle(runtime: Runtime, message: string, signal: Abo
   }
 }
 
-/** A wait of up to 60000 ms, under `label`, for the first row of a read of `journal`, kept by
- *  `scope`, that `predicate` selects. */
 export function scopedSeen(
   journal: Journal,
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
@@ -536,17 +511,11 @@ export function scopedSeen(
     waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
 }
 
-/** The inputs Oh My Pi holds for its running turn in its steering queue, as `get_state` says. */
 export function steeringQueue(state: Fields): string[] {
   const queue = fields(state.queuedMessages).steering;
   return Array.isArray(queue) ? queue.map(text) : [];
 }
 
-/**
- * A FIFO `name` in `directory`, open on the driver's side: a foreground Bash call that reads a line
- * from it (`read -r _ < ./<name>`) is held until the driver writes one to `handle`. Unlink `path`
- * before closing `handle`, so a read already open sees end of file and a later one finds no FIFO.
- */
 export async function holdGate(
   directory: string,
   name: string
@@ -742,7 +711,6 @@ function piModeChecks(log: TranscriptRow[], session: string): Check[] {
       nativeOrder: admission?.line,
       operation,
       select: (rows) => {
-        // Equal-text Vibe admissions are paired with distinct append IDs in occurrence order.
         const row = rows.filter(
           (item) =>
             item.type === "custom" && custom(piModeEntry)(item) && fields(item.data).kind === kind
@@ -758,8 +726,6 @@ function piModeChecks(log: TranscriptRow[], session: string): Check[] {
   });
 }
 
-/** The rows `/conversation-custom-events` gives the session: one per recorded custom kind, each
- *  under its sender with its words, and the instruction-section notice, which no reader sees. */
 function piCustomChecks(customOperation: string): Check[] {
   return [
     ...piCustomKinds.map((kind) => {
@@ -816,8 +782,6 @@ function piCustomChecks(customOperation: string): Check[] {
   ];
 }
 
-/** Record that `operation` of `phase` failed, and say so, unless the run itself was stopped,
- *  which `signal` then throws. Answers the status it recorded. */
 export function recordFailure(
   failures: Map<string, string>,
   phase: string,
@@ -832,11 +796,6 @@ export function recordFailure(
   return status;
 }
 
-/**
- * c-shown-local's regular cases, on the stack's Oh My Pi session and Claude Code pane. With
- * `reference`, `main`'s own drawing of the same plugins, each case is judged against that drawing
- * rather than its baseline expectation.
- */
 export async function scenarios(
   view: ConversationPage,
   rig: Rig,
@@ -965,7 +924,6 @@ export async function scenarios(
   await attempt("Pi /conversation-roster", async () => {
     const state = await rpc(rig.pi, { type: "get_state" });
     const model = fields(state.model);
-    // The host sends roster notices after a prefix-binding model has used its current roster.
     await rpc(rig.pi, {
       modelId: "claude-fable-5-1",
       provider: "anthropic",
@@ -1004,7 +962,6 @@ export async function scenarios(
       return false;
     }
     const completed = `Background job ${backgroundJob} (${piBgCommand}) has completed. Resume your work using the result below.`;
-    // The pinned Bash tool reports wall time in the body only at one second or more.
     const notice = text(row.content).replace(
       /\n\nWall time: \d+\.\d{2} seconds(?=\n<\/system-notice>$)/u,
       ""
@@ -1065,7 +1022,6 @@ export async function scenarios(
       if ((await journal.read()).some(piBgResult)) {
         throw new Error("The matching Bash result arrived before FIFO release");
       }
-      // prompt_result is the first turn's yield. The session itself cannot settle until the job exits.
       await gate.writeFile("release\n", { signal });
       const result = await seen(
         "the exact native Bash result after FIFO release",
@@ -1136,7 +1092,6 @@ export async function scenarios(
     {
       ...words("reply to background result", piBg, "assistant", piBgReply),
       exactPart: piBgReply,
-      // A reply before the journal's result can repeat the instruction without answering it.
       select: (rows) => {
         const result = rows.find(piBgResult);
         return result && rows.find((row) => row.line > result.line && exactPiReply(row, piBgReply));
@@ -1278,8 +1233,6 @@ export async function scenarios(
   const heldOperation = "Dispatch Send during a running Pi turn";
   const heldMarker = "CONVERSATION-PI-BUSY-SEND";
   const heldReply = `${heldMarker}-ACK`;
-  // One paragraph taller than the live view's viewport, so the reader can stand inside the
-  // pending Send while rows are drawn above it.
   const heldContext = Array.from(
     { length: 96 },
     (_, index) =>
@@ -1303,17 +1256,13 @@ export async function scenarios(
     if (typeof interruptMode !== "string" || typeof steeringMode !== "string") {
       throw new Error("Pi did not report its interrupt and steering modes");
     }
-    // In the default mode a queued steer moves a foreground Bash call to the background at once.
-    // A run copies the mode when it starts.
     await rpc(rig.pi, { mode: "wait", type: "set_interrupt_mode" });
     const heldPaths = heldFifos.map((fifo) => join(rig.pi.home, "cwd", fifo));
     const gates: FileHandle[] = [];
     let prompt: Promise<Fields> | undefined;
     let stored: StoredSend | undefined;
-    // The operation's own failure first, then each cleanup step's. The first one is thrown.
     const errors: unknown[] = [];
     try {
-      // One queued input per tool-batch boundary, so the Send waits behind the steer.
       if (steeringMode !== "one-at-a-time") {
         await rpc(rig.pi, { mode: "one-at-a-time", type: "set_steering_mode" });
       }
@@ -1329,7 +1278,6 @@ export async function scenarios(
         },
         "prompt_result"
       );
-      // Awaited at the end, or in the cleanup after an earlier failure.
       void prompt.catch(() => undefined);
       const call = await seen(
         "the held first Bash call",
@@ -1343,7 +1291,6 @@ export async function scenarios(
       ) {
         throw new Error("The first Bash call was not held in a running turn");
       }
-      // Read the journal after the state, so the state saw the first Bash call still running.
       const queued = (what: string, want: string[]) =>
         waitFor(
           what,
@@ -1374,12 +1321,8 @@ export async function scenarios(
       if (!held.streaming || (await journal.read()).some((row) => firstDone(row) || tagged(row))) {
         throw new Error("The session took the Send before the first Bash call ended");
       }
-      // The head's place for the pending Send, which neither the baseline's viewer nor a web
-      // older than event rows, which keeps its own place for a Send, is held to.
       const placesSend = !baseline && !view.olderDispatch;
       if (placesSend) {
-        // Released only once the reader stands inside the pending Send after Dispatch accepted
-        // it, so the rows the release draws come in above a reader inside the Send.
         await waitFor(
           "the reader's place inside the pending Send after Dispatch accepted it",
           async () => ((await view.readSendWatch()).afterLand ? true : undefined),
@@ -1436,7 +1379,6 @@ export async function scenarios(
     } catch (error) {
       errors.push(error);
     }
-    // Every cleanup step runs even when the operation or an earlier step failed.
     const cleanup = async (step: () => Promise<unknown>) => {
       try {
         await step();
@@ -1447,8 +1389,6 @@ export async function scenarios(
     await cleanup(async () => {
       if (stored) sends.set(heldMarker, { ...stored, watch: await view.endSendWatch() });
     });
-    // Unlink before the close: a read already open sees end of file once its only writer closes,
-    // and a later `< ./local-held-*` finds no FIFO rather than waiting for a writer.
     for (const path of heldPaths) await cleanup(() => rm(path, { force: true }));
     for (const gate of gates) await cleanup(() => gate.close());
     await prompt?.catch(() => undefined);
@@ -1465,7 +1405,6 @@ export async function scenarios(
   });
   const heldSend = dispatchSend(heldOperation, heldMarker);
   await check([
-    // The pinned baseline draws this Send out of journal order.
     { ...heldSend, baseline: "wrong order", heldTurn: held },
     {
       ...words("steer during a held Bash call", heldOperation, "user", heldSecondOutput, (row) =>
@@ -1798,7 +1737,6 @@ export async function scenarios(
           type
         )
       ),
-      // The bridge seeds a fresh session with `/rename` before its first prompt.
       commandOutput("Claude Code bridge seeded /rename", "/rename"),
     ],
     "replay"
@@ -1839,8 +1777,6 @@ export async function scenarios(
   const busyCommand = "sleep 15; printf CONVERSATION-CLAUDE-BUSY";
   let queued: Check["queue"];
   await attempt(ccQueued, async () => {
-    // Settle before starting the competing operations, then let both run under the same
-    // cancellation signal. A ctl failure must not leave an unhandled prompt rejection.
     await idle(rig.cc);
     const operation = async () => {
       const call = await seen(
@@ -1857,8 +1793,6 @@ export async function scenarios(
       const bridgeLogLine = await waitFor(
         "that Envoy event to queue in the Claude Code bridge",
         async (budget) => {
-          // Read the journal after the bridge log, so a completed Bash cannot qualify
-          // just because the bridge still has an assistant step open.
           const log = await readFile(rig.cc.stderr, { encoding: "utf8", signal: budget.signal });
           const lines = log.split("\n");
           const index = lines.indexOf(
@@ -1940,9 +1874,6 @@ export async function scenarios(
       nonempty(/^<summary>([\s\S]*?)<\/summary>\r?$/m.exec(text(fields(row.message).content))?.[1]),
     claudeSource
   );
-  // The task reminder case keeps the queued operation, whose failure invalidates it and which keys
-  // main's drawing of it in a reference report, though its row need not be the queued turn's: its
-  // report records which row its select took, and from where.
   const reminderKind = "model-facing attachment (task reminder)";
   let reminder: TaskReminderTaken | undefined;
   await check([
@@ -1955,7 +1886,6 @@ export async function scenarios(
         "cc",
         (row) => typeof row.uuid === "string" && row.isMeta !== true
       ),
-      // The old person bubble renders Markdown, so its inline code has no delimiters.
       personText: ccFgInput.replaceAll("`", ""),
     },
     picture("Claude Code image input", ccImage),
@@ -2091,7 +2021,6 @@ export async function scenarios(
         "total_tokens_reminder"
       ),
       select: (rows) => {
-        // The tool runtime also sends reminders for other requests in this phase.
         const input = rows.find(textFrom("user", ccReasoningInput));
         return (
           input &&
@@ -2159,8 +2088,6 @@ export async function scenarios(
     if (!storedIssueMessageId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
       return false;
     }
-    // The pane bridge can store the card across two native text blocks. Join them as the bridge
-    // does for its delivery ACK, then match the stored Dispatch message, not a quoted body.
     const card = messageBody(row).join("\n");
     if (!card.startsWith("envoy:\n")) return false;
     let decoded: unknown;
@@ -2185,8 +2112,6 @@ export async function scenarios(
     );
   };
   await attempt(ccFollowed, async () => {
-    // The conversation fixtures skip the rig's setup_prompt. Use the same native tool and
-    // verify that the listener recorded the follow before the person posts.
     const topic = legacyDispatchIssueSubject(rig.issue, ">");
     await promptWhenIdle(
       rig.cc,
@@ -2259,14 +2184,11 @@ export async function scenarios(
   return reports;
 }
 
-/** The texts of the row Claude Code writes for a person's interrupt, measured in the 2.1.310
- *  bundle. */
 const claudeInterrupts = [
   "[Request interrupted by user for tool use]",
   "[Request interrupted by user]",
 ];
 
-/** A user row of Claude Code's own that holds one of its interrupt texts and nothing else. */
 function claudeInterrupt(row: TranscriptRow): boolean {
   return (
     row.type === "user" &&
@@ -2277,11 +2199,6 @@ function claudeInterrupt(row: TranscriptRow): boolean {
   );
 }
 
-/**
- * The live view's own Stop, pressed while a Claude Code turn runs a foreground Bash call, and the
- * interrupt row Claude Code writes for it: under Claude Code with its words, after the stopped call
- * and before the next reply, live and after a reload.
- */
 export async function claudeStopScenario(
   view: ConversationPage,
   rig: Rig,
@@ -2304,7 +2221,6 @@ export async function claudeStopScenario(
     only("cc", rows, runtime.id).filter((row) => row.line > floor);
   const failures = new Map<string, string>();
   try {
-    // Both run under the view's signal, so a Stop that fails leaves no prompt rejection unhandled.
     const results = await Promise.allSettled([
       sendRpc(
         runtime,
@@ -2356,7 +2272,6 @@ export async function claudeStopScenario(
           claudeMessageBody,
           claudeSource
         ),
-        // `main` draws the row as the person's own message, with Claude Code's words.
         baseline: "wrong source",
         baselinePersonId: oldClaudePersonId,
       },
@@ -2375,12 +2290,6 @@ export async function claudeStopScenario(
   return reports;
 }
 
-/**
- * Claude Code's command-output rows of what Dispatch sends: a person's Send whose whole text is a
- * command-output block, the person's own row with its Dispatch tag, and the `/model` the live
- * view's model picker sends, whose output Claude Code writes as its own row. Both are checked live
- * and after a reload. The pick comes last, so no turn runs on the model it picked.
- */
 export async function claudeCommandScenario(
   view: ConversationPage,
   rig: Rig,
@@ -2408,7 +2317,6 @@ export async function claudeCommandScenario(
     try {
       await seen("Claude Code's row of the Send", (row) => exactUserText(row, shapedBody));
     } finally {
-      // This Send checks no reader's place, so its watch is only ended.
       await view.endSendWatch();
     }
     await waitIdle(runtime, signal);
@@ -2418,7 +2326,6 @@ export async function claudeCommandScenario(
   const modelOutput = commandOutput(pickOperation, "/model");
   try {
     if (!(await view.pickModel())) {
-      // The page offers no other model: send what its picker sends (`switchMessageInput`).
       pickOperation = "Dispatch /model as the live view's model picker sends it";
       await post(
         rig.url,
@@ -2447,8 +2354,6 @@ export async function claudeCommandScenario(
     view,
     cases: [
       {
-        // `main` drops the row, a command-output shape on the `command` door, so the session draws
-        // nothing of the Send; its page still draws Dispatch's own copy, which this does not count.
         baseline: "missing",
         ...(shaped === undefined ? {} : { dispatch: shaped }),
         kind: "Send in a command-output shape",
@@ -2469,20 +2374,8 @@ export async function claudeCommandScenario(
   return reports;
 }
 
-/** The most presses of "Load earlier turns" one observation of an earlier-turns phase takes. */
 export const earlierPresses = 8;
 
-/**
- * Event rows older than the replay window, which the live view draws only once the person presses
- * its "Load earlier turns". After its targets each phase writes more rows the view draws than the
- * replay keeps messages, none of them a model turn, so the session's ring keeps none of the
- * targets and the page that draws each reads the session's transcript: an Oh My Pi session's
- * Python execution and custom events sit behind visible Envoy cards, a Claude Code pane's hook
- * context and Envoy card behind local `/effort` commands, and a Claude Code terminal's `!` output
- * behind more `!` commands. Each session is opened only after its rows, so each row must be
- * absent from the opening replay, then drawn from a history page under its sender with its words,
- * once, above every row the replay drew and in journal order, and again after a reload.
- */
 export async function historyPageScenario(
   view: ConversationPage,
   rig: Rig,
@@ -2499,7 +2392,6 @@ export async function historyPageScenario(
       recordFailure(failures, phase, operation, error, signal);
     }
   };
-  // An operation that failed leaves its own rows unproved, and a failed padding every row.
   const judged = (phaseReports: Report[], padding: string, written: Report["padding"]) => {
     for (const report of phaseReports) {
       if (report.kind === "earlier turns") report.padding = written;
@@ -2527,7 +2419,6 @@ export async function historyPageScenario(
     await promptWhenIdle(pi, customInput, signal);
     await waitIdle(pi, signal);
   });
-  // One card more than the replay keeps messages, so the session's ring holds none of the rows.
   const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
   const cardMarker = "CONVERSATION-PI-HISTORY-CARD";
   const cardOperation = `Pi ${cards} visible Envoy cards with no turn`;
@@ -2607,24 +2498,17 @@ export async function historyPageScenario(
     paneCardEvent = await deliverEnvoy(rig, pane, paneCardMarker, paneSeen, signal);
     if (!paneCardEvent) throw new Error("The listener did not return a delivery event ID");
   });
-  // The head's pane inbox writes a card to an idle pane as a prompt of two text blocks, the card's
-  // text split at its last line (`paneCardText` in packages/claude-envoy/src/legion-inbox.ts);
-  // `main`'s writes it as one. Either way the row holds the card's own `id:` line.
   const paneCard = (row: TranscriptRow) =>
     paneCardEvent !== "" &&
     textFrom("user", paneCardMarker)(row) &&
     blocks(fields(row.message).content).every((part) => part.type === "text") &&
     holdsCard(row, paneCardEvent);
-  // One command more than the replay keeps messages. Each writes the echo of its line, which
-  // `main`'s view draws too, and its output, which the head's view draws beside it; neither is a
-  // turn.
   const paneCommands = AGENT_STREAM_LIMITS.historyMessages + 1;
   const panePadOperation = `Claude Code pane ${paneCommands} /effort commands`;
   let panePadding: Report["padding"];
   await attempt(panePhase, panePadOperation, async () => {
     await waitIdle(pane, signal);
     const padFloor = (await paneJournal.read()).length;
-    // Each command moves the level, so none leaves it where it was.
     for (let index = 1; index <= paneCommands; index++) {
       await promptWhenIdle(pane, `/effort ${index % 2 === 0 ? "medium" : "high"}`, signal);
     }
@@ -2638,7 +2522,6 @@ export async function historyPageScenario(
       60000,
       signal
     );
-    // A command's output row names its echo as its parent (`commandOutput`).
     const echoes = new Set(rows.filter(echo).map((row) => text(row.uuid)));
     const written = rows.filter(
       (row) => echoes.has(text(row.uuid)) || echoes.has(text(row.parentUuid))
@@ -2681,8 +2564,6 @@ export async function historyPageScenario(
             select: (rows) => answerTo(rows, paneInput, paneReply),
           },
           {
-            // `main` has no pane card: it draws the row as the person's own message, live and in
-            // a page, and a baseline case with a sender expects the person's row with its words.
             ...words("pane Envoy card", paneCardOperation, "user", paneCardMarker, paneCard),
             source: envoySource,
             id: claudeSource,
@@ -2724,14 +2605,11 @@ export async function historyPageScenario(
         row.type === "user" && messageBody(row).join("\n").startsWith(`<bash-stdout>${words}`);
       const bashOperation = "Claude Code terminal ! command";
       const bashWords = "CONVERSATION-CLAUDE-HISTORY-BASH";
-      // The command line spells the words another way, so only the output row holds them.
       const bashOutput = (row: TranscriptRow) => printed(row, `${bashWords}</bash-stdout>`);
       await attempt(terminalPhase, bashOperation, async () => {
         await session.submit("!printf 'CONVERSATION-CLAUDE-HISTORY-%s' BASH");
         await seen("the ! command's output row", bashOutput);
       });
-      // Each `!` command writes two rows the view draws, the person's line and what it printed:
-      // half as many commands as one row more than the replay keeps messages.
       const { historyMessages } = AGENT_STREAM_LIMITS;
       const terminalCommands = Math.ceil((historyMessages + 1) / 2);
       const terminalPadOperation = `Claude Code terminal ${terminalCommands} ! commands`;
@@ -2783,8 +2661,6 @@ export async function historyPageScenario(
                   baseline ? claudeMessageBody : () => [bashWords],
                   claudeSource
                 ),
-                // `main` draws the output as the person's own message, in Claude Code's tags, and
-                // its history page names that message by the person's `u:` and the row's UUID.
                 baseline: "wrong source",
                 baselinePersonId: (row) => `u:${text(row.uuid)}`,
               },

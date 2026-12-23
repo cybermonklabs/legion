@@ -405,6 +405,10 @@ func (r *idleWakeRig) assertLeftForOperator(release api.ProjectReleaseResponse, 
 	}
 }
 
+// These cases use the daemon's normal stop grace, not the idle rig's longer
+// grace for testing a role process that outlives a wake retry.
+const releaseTestStopGrace = 10 * time.Second
+
 // The release deletes the controller's pod, cutting a turn at the bound
 // at the latest. The controller's stop is asked once every issue pod has ended, and a controller
 // in a turn then is stopped at the turn's end, which can come later than the stop timeout after
@@ -414,7 +418,10 @@ func (r *idleWakeRig) assertLeftForOperator(release api.ProjectReleaseResponse, 
 func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
-		configure:      func(cfg *config.Config) { cfg.ControllerLaunch = config.ControllerLaunchDaemon },
+		configure: func(cfg *config.Config) {
+			cfg.ControllerLaunch = config.ControllerLaunchDaemon
+			cfg.WorkerStopTimeout = releaseTestStopGrace
+		},
 		controllerPlan: &idleRigPlan{StayInTurn: true},
 	}, idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}})
 	clean := rig.issue("clean")
@@ -535,7 +542,9 @@ func (r *idleWakeRig) refuseReleaseStops(token claim.Token) {
 // its disk, its line naming how the store holds the claim, and holds the claim for an operator.
 func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, "refused")
+	rig := newIdleWakeRigWith(t, idleRigOptions{configure: func(cfg *config.Config) {
+		cfg.WorkerStopTimeout = releaseTestStopGrace
+	}}, nil, "refused")
 	refused := rig.issue("refused")
 	rig.refuseReleaseStops(rig.token(refused))
 
@@ -555,7 +564,7 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 // takes both claims out of their round.
 func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
 	t.Helper()
-	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second},
+	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")
 	rig.launchAll()

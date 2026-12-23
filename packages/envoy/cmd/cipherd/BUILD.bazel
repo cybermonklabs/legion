@@ -1,10 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
 
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "activation.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -12,6 +14,7 @@ go_library(
         "logs.go",
         "main.go",
         "natscallout_boot.go",
+        "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
         "profilescheck.go",
@@ -19,6 +22,7 @@ go_library(
         "rdsauth.go",
         "result_entry.go",
         "revoke_dispatch_signins.go",
+        "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
@@ -90,19 +94,13 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The broker with the test-only time unit, whose tag adds test_time_unit.go: Gazelle reads the tag
-# as false, so cipherd_lib holds no such file. The tests that run it take it from
-# ENVOY_TEST_BINARIES.
 # keep
 go_binary(
     name = "cipherd_test_time_unit",
-    srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
 )
 
-# The broker whose BROKER_UPPERCASE_NAMES default is off, set at link time in config's
-# uppercaseNamesDefault: policyconfig_test.go's buildBrokerWithUppercaseDefault(t, "off").
 # keep
 go_binary(
     name = "cipherd_test_uppercase_off",
@@ -110,8 +108,6 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
-# The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
-# command its tests name (cmdtest.Command's Name), with the flags they build it with.
 _CIPHERD_BINARIES = [
     {
         "binaries": [{
@@ -160,8 +156,10 @@ _CIPHERD_BINARIES = [
 
 go_test(
     name = "cipherd_test",
+    size = "medium",  # keep
     srcs = [
         "account_powers_test.go",
+        "activation_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
@@ -199,7 +197,6 @@ go_test(
         "named_issuers_backfill_test.go",
         "named_issuers_fixture_test.go",
         "named_issuers_hang_routes_test.go",
-        "named_issuers_hang_test.go",
         "named_issuers_test.go",
         "nats_hold_test.go",
         "natscallout_issuers_test.go",
@@ -258,7 +255,6 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
@@ -271,11 +267,9 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    # cmdtest takes the broker and agent-secrets from these binaries rather than building them with
-    # the host go.
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    shards = 8,  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
@@ -422,19 +416,12 @@ go_test(
     }),
 )
 
-# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
-# cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
-# on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
-# after them as after cipherd_test. Its uncached run took at most 117 s on CI's runners
-# (.github/ci/test-times.json, group runs 50592398535 and 50601219288), so 300 s, the moderate
-# category's ceiling, holds it with room. A deadline above 300 s makes it long or eternal
-# (bazel/sh/defs.bzl's deadline_timeout), and no pull-request run starts such a test
-# (.github/scripts/ci-targets/targets.py's pull_request_left_out).
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
+    shards = 2,
     tag = "multiprocess",
 )

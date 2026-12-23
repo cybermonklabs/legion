@@ -1773,7 +1773,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	t.Run("the paired v11 plugins cannot replace the incumbent", func(t *testing.T) {
-		const beforeSilentStart = 397
+		const beforeSilentStart = 403
 		const incumbent = "incumbent-controller"
 		d := newControllerDaemon(t)
 		ctx := context.Background()

@@ -902,8 +902,8 @@ export default function legionExtension(pi: PiApi): void {
        * boot measured once and never again. The architect measures first at the sixth tick as
        * every other role of `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in
        * `LEGION_ROLES`); its extra readies make its waiting notices due at once, which is the same
-       * release a relaunched architect's ready already makes. A role of the deployment, outside
-       * `LEGION_ROLES`, measures first at the twelfth tick. The schedule counts its ticks in 5 s
+       * release a relaunched architect's ready already makes. A role outside `LEGION_ROLES`, such
+       * as one an issue's plan defines, measures first at the twelfth tick. The schedule counts its ticks in 5 s
        * steps (`CAPABILITY_TICK_MS`), so its interval keeps that period whatever period the
        * readings above run on.
        *

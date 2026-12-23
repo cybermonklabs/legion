@@ -12,13 +12,18 @@
 export function customEntries(entries: readonly unknown[], customType: string): unknown[] {
   const found: unknown[] = [];
   for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== customType) continue;
-    if (!("data" in entry)) continue;
-    found.push(entry.data);
+    const data = customData(entry, customType);
+    if (data !== undefined) found.push(data);
   }
   return found;
+}
+
+/** The data of `entry` when it is a `customType` entry that holds data, else undefined. */
+export function customData(entry: unknown, customType: string): unknown {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (!("type" in entry) || entry.type !== "custom") return undefined;
+  if (!("customType" in entry) || entry.customType !== customType) return undefined;
+  return "data" in entry ? entry.data : undefined;
 }
 
 /**

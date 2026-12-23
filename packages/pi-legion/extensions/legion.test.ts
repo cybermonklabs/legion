@@ -1635,8 +1635,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       tree: "REPO-42",
       issue: "REPO-43",
     });
-    // A role of the deployment (the deployment roles' contract entry) or of the issue's plan,
-    // `checker`, works a step as a phase worker does.
+    // A role of the issue's plan, `checker`, works a step as a phase worker does.
     const checker = classifySession({
       LEGION_ROLE: "checker",
       LEGION_TREE: "REPO-42",
@@ -1656,7 +1655,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
   // A name outside the role grammar, `^[a-z][a-z0-9-]{0,31}$`, is no role: `explorer` would be a
-  // role of the deployment or of the plan, a phase worker.
+  // role of the plan, a phase worker.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
     expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "Explorer" is not an issue role'
@@ -5344,9 +5343,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(1);
     });
 
-    // A role of the deployment (the deployment roles' contract entry) comes due after the six, at
-    // the twelfth tick, so a pod's roles still start their attempts on ticks of their own.
-    test("a role of the deployment comes due after the six, at the twelfth tick", async () => {
+    // A role of an issue's plan comes due after the six, at the twelfth tick, so a pod's roles
+    // still start their attempts on ticks of their own.
+    test("a role of an issue's plan comes due after the six, at the twelfth tick", async () => {
       const due = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length;
       expect(due).toBe(12);
       const session = await capabilitySession({

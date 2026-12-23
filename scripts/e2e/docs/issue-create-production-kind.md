@@ -44,7 +44,7 @@ The check, `v-issue-create-production`, has six parts, each printed as `ISSUE-CR
 
 - `controller-issue-actor`: the actor of that issue's `issue.created` event is the session the daemon's controller claim records, and Dispatch records that actor as proven, since the session's own broker token proves it;
 
-- `architect-whoami` and `controller-whoami`: each session's own `whoami` names the project `ICPROBE`, the architect's with no scope and the controller's with `issue-create` alone.
+- `architect-whoami` and `controller-whoami`: each `whoami` answer must name the daemon's recorded session and project `ICPROBE`, the architect's with no scope and the controller's with `issue-create` alone.
 
 Each arm also reads the architect's and the controller's pods by the locators their claims record, while both run: two pods of the arm's namespace, each running as `legion-worker`, the controller's named `legion-icprobe-controller`.
 

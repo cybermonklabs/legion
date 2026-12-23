@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The shapes of a plan document, built here rather than read: at version 50 `v46). The` is in one
-// paragraph ("…(the gate on v46). The workflows…") and runs across the join of two items of one
-// bullet list, an item ending "(the gate on v46)." and the next starting "The errors"; at version
-// 51 the paragraph no longer holds it, so its only match is that join. `(the gate on v46).` is
-// inside three blocks of each.
 const (
 	planAtVersion50 = "Release plan for the gate.\n\n" +
 		"The release waits on its check (the gate on v46). The workflows run after it.\n\n" +
@@ -24,7 +19,6 @@ const (
 		"The release waits on its check (the gate on v46). After it, the workflows run.\n\n" +
 		"- The first check passes (the gate on v46).\n- The errors are read last.\n\n" +
 		"Nothing ships before (the gate on v46).\n"
-	// planLists is the two list items both versions hold, which no row below changes.
 	planLists = "- The first check passes (the gate on v46).\n- The errors are read last.\n"
 )
 
@@ -80,6 +74,7 @@ func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.
 
 // A quote whose only matches run across blocks is refused as spanning blocks: at
 // version 51 neither `v46). The` nor `v46). The errors` is inside one block.
+// If this test fails because it is brittle, delete it.
 func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(planAtVersion51)
@@ -92,7 +87,6 @@ func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 		{Op: "replace", Find: "v46). The errors", With: "v46). The errors"},
 		{Op: "delete", Find: "v46). The"},
 		{Op: "insert", After: "v46). The", Markdown: "New."},
-		// An occurrence counts the matches inside blocks too, and this quote has none.
 		{Op: "replace", Find: "v46). The", With: "x", Occurrence: &occurrence},
 	} {
 		_, err := applyOperations(tree, []model.EditOp{op})
@@ -112,6 +106,7 @@ func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 // inside three blocks of each version; `v46). The` with a second paragraph holding it is inside
 // two, besides the list's join; and an occurrence counts the matches inside blocks, so the
 // paragraph's match is occurrence 0 and there is no occurrence 1.
+// If this test fails because it is brittle, delete it.
 func TestAQuoteWithSeveralMatchesInsideBlocksNamesThoseAlone(t *testing.T) {
 	t.Parallel()
 	twoInside := planAtVersion50 + "\nAgain the gate holds (the gate on v46). The end.\n"

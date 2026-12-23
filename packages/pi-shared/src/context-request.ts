@@ -4,6 +4,9 @@
  * all. Pi-envoy uses this for the Dispatch-first instructions and recent Dispatch answers.
  */
 
+import { grownWalk } from "./grown-fold";
+import { readOnce } from "./read-once";
+
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
 export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
@@ -183,7 +186,8 @@ export type BranchPosition =
   | { readonly at: "last"; readonly tip: string }
   | { readonly at: "absent" };
 
-/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. */
+/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. Its
+ *  role and stop reason stay in memory on an older entry; its content is read once per reply. */
 function failedCalls(message: {
   readonly role?: unknown;
   readonly stopReason?: unknown;
@@ -195,7 +199,12 @@ function failedCalls(message: {
   ) {
     return [];
   }
-  return (Array.isArray(message.content) ? message.content : []).flatMap((block: unknown) =>
+  return replyCallsOnce(message) ?? [];
+}
+
+const replyCallsOnce = readOnce((message: object) => {
+  const content = "content" in message ? message.content : undefined;
+  return (Array.isArray(content) ? content : []).flatMap((block: unknown) =>
     typeof block === "object" &&
     block !== null &&
     "type" in block &&
@@ -204,7 +213,15 @@ function failedCalls(message: {
       ? [String(block.id)]
       : []
   );
-}
+});
+
+/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
+const failedCallsOf = grownWalk((entry) => {
+  const message = entryMessage(entry);
+  if (message === undefined) return undefined;
+  const calls = failedCalls(message);
+  return calls.length === 0 ? undefined : calls;
+});
 
 /**
  * Where the request's last message sits on the session's branch, matched by role and timestamp.
@@ -223,12 +240,7 @@ export function branchPosition(
   if (typeof last !== "object" || last === null || !("timestamp" in last) || !("role" in last)) {
     return { at: "absent" };
   }
-  const dropped = new Set(
-    entries.flatMap((entry) => {
-      const message = entryMessage(entry);
-      return message === undefined ? [] : failedCalls(message);
-    })
-  );
+  const dropped = new Set(failedCallsOf(entries).flat());
   let later = false;
   let tip: string | undefined;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
