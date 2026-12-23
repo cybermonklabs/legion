@@ -31,6 +31,7 @@ single_version_override(
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
+        "//bazel/patches:rules_go-test-binary.patch",
     ],
     version = "0.65.0",
 )
@@ -42,6 +43,7 @@ single_version_override(
     patches = [
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
+        "//bazel/patches:rules_itest-service-test-binary.patch",
     ],
 )
 
@@ -463,6 +465,10 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
+
+workspace_packages_repository(name = "legion_workspace_packages")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

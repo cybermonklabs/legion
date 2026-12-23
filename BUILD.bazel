@@ -1,6 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
@@ -140,6 +141,13 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "go_sleeps_tree",
+    kind = "sleeps",
+)
 
 filegroup(
     name = "testing_guides",

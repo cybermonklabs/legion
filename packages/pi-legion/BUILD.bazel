@@ -1,6 +1,7 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
@@ -470,6 +471,13 @@ with_tools_test(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "context_tree",
+    kind = "context",
+)
 
 exports_files(
     ["ARCHITECTURE.md"],

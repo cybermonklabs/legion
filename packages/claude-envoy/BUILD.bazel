@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -337,6 +338,8 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 exports_files(
     ["ARCHITECTURE.md"],

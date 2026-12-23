@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
@@ -316,3 +317,5 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")

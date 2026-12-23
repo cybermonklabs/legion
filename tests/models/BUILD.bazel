@@ -1,5 +1,6 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 ci_tools_excerpt(
@@ -132,6 +133,8 @@ exports_files(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 # keep
 filegroup(
