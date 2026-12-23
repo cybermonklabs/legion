@@ -4,8 +4,16 @@ tar=$1 packages=$3
 read -r -a tops <<<"$2"
 shift 3
 
-listing=$("$tar" --format=mtree --options='!all,!use-set,type,mode,uid,gid,link,size,cksum' -cf - "@$packages")
-differ=$(printf '%s\n' "$listing" | awk -v tops="${tops[*]}" '
+warnings=$(mktemp)
+trap 'rm -f "$warnings"' EXIT
+listing=$("$tar" --format=mtree --options='!all,!use-set,type,mode,uid,gid,link,size,cksum' -cf - "@$packages" 2>"$warnings")
+if [ -s "$warnings" ]; then
+  echo "merged-usr-check.sh: listing $packages warned, so members may be missing from it:" >&2
+  cat "$warnings" >&2
+  exit 1
+fi
+differ=$(printf '%s\n' "$listing" | awk -v tops="${tops[*]}" -v packages="$packages" '
+  function hardlink(line) { return line ~ / type=file/ && line !~ / cksum=/ }
   BEGIN { split(tops, names, " "); for (i in names) top[names[i]] = 1 }
   /^\.\// { name = $1; $1 = ""; entry[name] = $0 }
   END {
@@ -15,17 +23,18 @@ differ=$(printf '%s\n' "$listing" | awk -v tops="${tops[*]}" '
       sub(/\/.*/, "", first)
       if (!(first in top) || (rest == first && entry[name] ~ / type=link( |$)/)) continue
       twin = "./usr/" rest
-      if (!(twin in entry) || entry[twin] == entry[name]) continue
-      how = entry[name] ~ / type=file/ && entry[name] !~ / cksum=/ || entry[twin] ~ / type=file/ && entry[twin] !~ / cksum=/ ? "one of them a hard link" : "which differ"
-      print rest " and usr/" rest ", " how ":" entry[name] " |" entry[twin]
+      if (!(twin in entry)) continue
+      if (hardlink(entry[name]) || hardlink(entry[twin])) how = "one of them a hard link"
+      else if (entry[twin] == entry[name]) continue
+      else how = "which differ"
+      print "merged-usr-check.sh: " packages " ships " rest " and usr/" rest ", " how ":" entry[name] " |" entry[twin]
     }
   }' | sort)
 status=0
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  echo "merged-usr-check.sh: $packages ships $line" >&2
+if [ -n "$differ" ]; then
+  printf '%s\n' "$differ" >&2
   status=1
-done <<<"$differ"
+fi
 
 pattern="^(\./)?($(IFS='|' && echo "${tops[*]}"))(/|$)"
 for layer in "$@"; do
