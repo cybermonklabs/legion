@@ -80,10 +80,8 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	return nil
 }
 
-// ReviewAssignmentOf reads issue's assignment, nil where it holds none, where the issue left the
-// generation or its tree the run the assignment was authorized at, and where a record names its
-// pull request, an issue's own (pull_requests) or an issue's link (pull_request_links): that pull
-// request's review is its issue's, as the assignment route refuses it when it writes.
+// ReviewAssignmentOf reads issue's assignment, nil where it holds none or where the issue or its
+// tree has left the generation or run that the architect assigned it in.
 func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	assigned := ReviewAssignment{Issue: issue}
 	var generation, treeGeneration int64
@@ -91,9 +89,7 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 		from review_assignments a
 		join issues i on i.key = a.issue and i.generation = a.generation
 		join issues r on r.key = i.tree and r.tree_generation = a.tree_generation
-		where a.issue = $1
-			and not exists (select 1 from pull_requests p where lower(p.repo) = lower(a.repo) and p.number = a.number)
-			and not exists (select 1 from pull_request_links l where lower(l.repo) = lower(a.repo) and l.number = a.number)`, issue).
+		where a.issue = $1`, issue).
 		Scan(&generation, &treeGeneration, &assigned.OwnPullRequest, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

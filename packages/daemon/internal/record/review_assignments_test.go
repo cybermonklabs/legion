@@ -218,21 +218,17 @@ func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
 	})
 }
 
-// An assignment of a pull request that a record names once it was written, another issue's own
-// (pull_requests) or a link of another issue (pull_request_links), reads none: that pull request's
-// review is its issue's. The control, a record of another number, leaves the assignment read.
-func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
+func TestAReviewAssignmentSurvivesARecordOfItsPullRequest(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
 		name   string
 		number int
 		link   bool
-		names  bool
 	}{
-		{name: "control: another issue's pull request of another number", number: 99},
-		{name: "another issue's own pull request", number: 42, names: true},
-		{name: "a pull request another issue links", number: 42, link: true, names: true},
+		{name: "another issue's pull request of another number", number: 99},
+		{name: "another issue's own pull request", number: 42},
+		{name: "a pull request another issue links", number: 42, link: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -253,11 +249,9 @@ func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				got := readReviewAssignment(t, records, tx, issue.Key)
-				if tc.names && got != nil {
-					t.Fatalf("the assignment of %s once %s records acme/widgets#42 = %+v, want none", issue.Key, other.Key, got)
-				}
-				if !tc.names && (got == nil || !reflect.DeepEqual(*got, assigned)) {
-					t.Fatalf("control: the assignment of %s = %+v, want %+v", issue.Key, got, assigned)
+				if got == nil || !reflect.DeepEqual(*got, assigned) {
+					t.Fatalf("the assignment of %s after %s records acme/widgets#%d = %+v, want %+v",
+						issue.Key, other.Key, tc.number, got, assigned)
 				}
 			})
 		})

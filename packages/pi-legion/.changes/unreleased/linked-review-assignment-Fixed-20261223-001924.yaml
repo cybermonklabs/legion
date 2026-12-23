@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The `assign_review` tool description explains that an issue can link a pull request without dropping its review assignment.
+time: 2026-12-23T00:19:24Z
+custom:
+  Issue: INFRA-3570

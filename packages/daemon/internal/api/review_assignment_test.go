@@ -140,11 +140,9 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 }
 
 // An architect of the reviewer's tree assigns the reviewer a pull request of the issue's
-// repository at a head GitHub answers for it, and a second assignment replaces the first. The
-// reviewer's own grant and an architect of another tree are refused, and so is a pull request a
-// record names, a head that is no full commit ID or that GitHub does not answer, a pull request
-// GitHub does not know, another repository, and a request that names no pull request: each refusal
-// records nothing, so the assignment standing is the last one taken.
+// repository at a head GitHub answers for it, and a second assignment replaces the first.
+// An issue's record or link does not prevent an assignment. Refusals of unauthorized grants,
+// invalid targets and invalid heads leave the last accepted assignment in place.
 func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -191,8 +189,6 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	}{
 		{name: "the reviewer's own grant", grant: func() string { return reviewer.grant(t) }, status: http.StatusForbidden, code: "ARCHITECT_REQUIRED"},
 		{name: "an architect of another tree", grant: func() string { return foreign.grant(t) }, status: http.StatusForbidden, code: "ISSUE_OUTSIDE_TREE"},
-		{name: "a pull request an issue records", body: map[string]any{"pullRequest": 50}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
-		{name: "a pull request an issue links", body: map[string]any{"pullRequest": 51}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
 		{name: "a short head", body: map[string]any{"head": sideHead[:12]}, status: http.StatusBadRequest, code: "INVALID_HEAD"},
 		{name: "a head GitHub does not answer", body: map[string]any{"head": movedOnHead}, status: http.StatusConflict, code: "HEAD_NOT_CURRENT"},
 		{name: "a pull request GitHub does not know", body: map[string]any{"pullRequest": 77}, status: http.StatusNotFound, code: "PULL_REQUEST_NOT_FOUND"},
@@ -212,6 +208,15 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 				t.Fatalf("LEGION-209's assignment after the refusal of %s = %+v, want the one standing, %+v", tc.name, got, standing)
 			}
 		})
+	}
+
+	for _, number := range []int{50, 51} {
+		if recorder := assign(architect.grant(t), map[string]any{"pullRequest": number}); recorder.Code != http.StatusOK {
+			t.Fatalf("assign the recorded or linked pull request #%d = %d %s, want 200", number, recorder.Code, recorder.Body)
+		}
+		if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != number || got.Head != sideHead {
+			t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#%d at %s", got, number, sideHead)
+		}
 	}
 }
 
@@ -303,20 +308,18 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 	}
 }
 
-// A record that lands while the route reads GitHub refuses the assignment as one standing before
-// would, and nothing is recorded: LEGION-208 linking acme/widgets#42 (PULL_REQUEST_RECORDED), and
-// LEGION-209 opening its own pull request (OWN_PULL_REQUEST_OPEN). The control is
-// TestAnAssignmentRacingANextChangeIsRefused's, which records with nothing landing.
-func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
+// Linking the assigned pull request while the route reads GitHub does not prevent the assignment.
+// The reviewing issue opening its own pull request in the same interval still refuses it.
+func TestAnAssignmentRacingAPullRequestLinkIsRecordedUnlessTheIssuesOwnPullRequestOpens(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		write func(ctx context.Context, tx pgx.Tx, records record.Store) error
-		code  string
+		name     string
+		write    func(ctx context.Context, tx pgx.Tx, records record.Store) error
+		opensOwn bool
 	}{
-		{name: "LEGION-208 links the pull request", code: "PULL_REQUEST_RECORDED", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		{name: "LEGION-208 links the pull request", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}})
 		}},
-		{name: "LEGION-209 opens its own pull request", code: "OWN_PULL_REQUEST_OPEN", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		{name: "LEGION-209 opens its own pull request", opensOwn: true, write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets",
 				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}})
 		}},
@@ -326,11 +329,18 @@ func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
-			if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
-				t.Fatalf("after %s inside the route (answered %d %s), LEGION-209 holds the assignment %+v",
-					tc.name, recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
+			got := reviewAssignmentOf(t, h, "LEGION-209")
+			if tc.opensOwn {
+				refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
+				if got != nil {
+					t.Fatalf("the refused assignment is still visible: %+v", got)
+				}
+				return
 			}
-			refused(t, recorder, http.StatusConflict, tc.code)
+			if recorder.Code != http.StatusOK || got == nil || got.Number != 42 || got.Head != sideHead {
+				t.Fatalf("assignment during link = %d %s, stored %+v; want 200 and acme/widgets#42 at %s",
+					recorder.Code, recorder.Body, got, sideHead)
+			}
 		})
 	}
 }

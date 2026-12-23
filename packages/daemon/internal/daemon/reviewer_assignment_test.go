@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -39,7 +43,7 @@ func assignedPullsGitHub(t *testing.T, head42 string) string {
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
-			fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, head42, assignedBase)
+			fmt.Fprintf(w, `{"number":42,"state":"open","head":{"ref":"side-review","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/widgets"}}}`, head42, assignedBase)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/43":
 			fmt.Fprintf(w, `{"number":43,"head":{"sha":%q},"base":{"sha":%q}}`, reassignedHead, reassignedBase)
 		default:
@@ -223,6 +227,54 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the reviewer was launched anew %d times, want once in all", len(spawns))
+	}
+}
+
+func TestAReviewAssignmentSurvivesLinkingThePullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unlinkFirst bool
+	}{
+		{name: "assign while another issue links the pull request"},
+		{name: "unlink before assigning and then relink", unlinkFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := assignedPullsGitHub(t, assignedHead)
+			rig := newAssignedReviewerRig(t, github)
+			links := []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}}
+			seedLinks(t, rig.pool, "CAPTURE-2", links)
+			if tc.unlinkFirst {
+				seedLinks(t, rig.pool, "CAPTURE-2", nil)
+			}
+
+			sup, _ := newOutboxSupervisor(t, "capture", t.TempDir())
+			grants := credential.New(nil)
+			architect := noticeGrant(t, t.Context(), sup, grants, linkedIssue(t, rig.pool, "CAPTURE-1"), claim.RoleArchitect)
+			handler := api.NewServer("127.0.0.1", 0, api.Options{
+				Supervisor: sup, Project: "capture", DispatchProject: "CAPTURE", Pool: rig.pool,
+				Record: record.NewStore(), Grants: grants, Tokens: outboxTokens{}, GitHubAPI: github, Log: quietLogger(),
+			}).Handler
+			body, err := json.Marshal(api.ReviewAssignRequest{
+				GrantID: architect, Issue: "CAPTURE-1", Repo: "acme/widgets", PullRequest: 42, Head: assignedHead,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/reviews/assign", bytes.NewReader(body)))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("assign review = %d %s, want 200", recorder.Code, recorder.Body)
+			}
+
+			seedLinks(t, rig.pool, "CAPTURE-1", links)
+			rig.handle(supervise.RequestSpawn{Claim: rig.token})
+			spawns := rig.rt.CallsOf("Spawn")
+			if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
+				t.Fatalf("reviewer's launches = %+v, want one for %s..%s; last launch failure: %q",
+					spawns, assignedBase, assignedHead, rig.machine.Claim().LastStartFailure)
+			}
+		})
 	}
 }
 

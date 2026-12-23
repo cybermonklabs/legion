@@ -1264,9 +1264,10 @@ export function createLegionTool(deps: {
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
         "again once the daemon is back. A later assign_review of the issue replaces it, and a next change of the issue " +
-        "drops it. The daemon refuses, recording nothing, among others an issue whose own " +
-        "pull request is open (OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request an issue records or links " +
-        "(PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
+        "drops it. An issue can record or link the assigned pull request without changing the assignment. " +
+        "The daemon refuses, recording nothing, among others an issue whose own pull request is open " +
+        "(OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request GitHub does not know " +
+        "(PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
         "or that GitHub answers at another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository " +
         "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
         "(GITHUB_UNREAD: assign it again), and an issue that started another generation, or whose tree was re-admitted, " +
