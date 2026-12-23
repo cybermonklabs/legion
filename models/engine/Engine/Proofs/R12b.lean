@@ -2,3 +2,12 @@ import Engine.Proofs.R12b.Quiet
 import Engine.Proofs.R12b.ReplayLaunch
 import Engine.Proofs.R12b.ReplayCut
 import Engine.Proofs.R12b.EarlyAnswer
+import Engine.Proofs.R12b.Admission
+import Engine.Proofs.R12b.AttachedMode
+import Engine.Proofs.R12b.BootWitness
+import Engine.Proofs.R12b.GitControl
+import Engine.Proofs.R12b.Heartbeat
+import Engine.Proofs.R12b.ParentFork
+import Engine.Proofs.R12b.ReportFork
+import Engine.Proofs.R12b.RetryCut
+import Engine.Proofs.R12b.Violations
