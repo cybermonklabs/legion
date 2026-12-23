@@ -24,7 +24,7 @@ import {
   cliTranspilerCacheVariable,
   openCliTranspilerCache,
 } from "../cli-transpiler-cache";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const directories = temporaryDirectories("cli-transpiler-cache");
 /** The command's own directory, which holds the `dispatch.ts` Bun runs: a module path, so it is
@@ -132,5 +132,5 @@ test(
     expect(runEnv[cliTranspilerCacheVariable]).toBeUndefined();
     expect(cliTranspilerCacheEnv(runEnv)).toEqual({});
   },
-  rowLimit("short", "short")
+  150_000
 );

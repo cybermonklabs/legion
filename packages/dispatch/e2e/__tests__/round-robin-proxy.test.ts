@@ -11,7 +11,7 @@ import type { Server, Subprocess } from "bun";
 
 import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
 import type { CapturedAnswers, ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
-import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
+import { eventually, runBounded } from "./bounded-subprocess";
 
 // The proxy runs as the harness runs it, a `bun` process of its own, and this file answers as the
 // two Dispatch processes it proxies and opens its websockets with `ws`'s client. This lane loads no
@@ -498,7 +498,7 @@ describe("round-robin proxy", () => {
     },
     // The one wait this row ends at a bound itself: the proxy's log marking the pinned socket
     // closed, which the short bound of `eventually` ends.
-    rowLimit("short")
+    90_000
   );
 
   test("streams an event stream from its pinned process as it is written", async () => {
@@ -579,7 +579,7 @@ describe("round-robin proxy", () => {
         process: "a",
       });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -609,7 +609,7 @@ describe("round-robin proxy", () => {
         waiting: [],
       });
     },
-    rowLimit("short")
+    90_000
   );
 
   test("with no capture armed the proxy lists no answers, and streams each as it arrives", async () => {
@@ -781,7 +781,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         expect((await importPorts({ DISPATCH_E2E_PROCESSES: value })).code).toBe(0);
       }
     },
-    rowLimit(...[...refusedProcesses, ...acceptedProcesses].map(() => "short" as const))
+    450_000
   );
 
   test(
@@ -869,7 +869,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         rmSync(directory, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 
   test(
@@ -906,7 +906,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         await dists({ DISPATCH_E2E_WEB_DIST: "/bazel/web_dist", DISPATCH_E2E_WEB_DIST_B: "/b/web" })
       ).toEqual({ a: "/bazel/web_dist", b: "/b/web" });
     },
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 
   test(
@@ -926,6 +926,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       );
       expect((await run(resolve, clash)).code).toBe(0);
     },
-    rowLimit("short", "short")
+    150_000
   );
 });

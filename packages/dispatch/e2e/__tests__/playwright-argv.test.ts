@@ -19,7 +19,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { optionValueClasses } from "../playwright-argv";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -82,5 +82,5 @@ test(
     expect(spellings("optional")).toEqual([...optionValueClasses.optional].sort());
     expect(spellings("variadic")).toEqual([...optionValueClasses.variadic].sort());
   },
-  rowLimit("short")
+  90_000
 );

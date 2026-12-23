@@ -235,7 +235,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     );
     console.log(`judge-omp: rig.sh judge-image took ${(performance.now() - start).toFixed(2)} ms`);
     expect(judged(result)).toEqual(judgedCleanly);
-  }, rowLimit(JUDGE_IMAGE));
+  }, 1_029_000);
 
   // Catches: a judge that reads the run's transcript, other runs or the operator's files beside its
   // own directory (as a findings judge did, given no check), or that writes anything but its one

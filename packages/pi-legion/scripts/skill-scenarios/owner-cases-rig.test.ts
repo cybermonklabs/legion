@@ -39,7 +39,7 @@ import { StagedCase } from "./rebuild-case";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
 import { OwnerCasesLaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
-import { RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+import { RIG_STEP, onScenarioClock, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const SCENARIO_ROW_GUARD_MS = 300_000;
 
@@ -512,7 +512,7 @@ describe("run_owner_cases", () => {
 // read of the owner's issue meets uncaptured.
 test(
   "a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     // A child's owner, INFRA-4117, under the root INFRA-3570, as run (b)'s INFRA-6452 is.
     const kase = OWNER_CASES.find((each) => each.case === "infra6498");
     if (kase === undefined) throw new Error("the tests' case list holds no infra6498");
@@ -567,7 +567,7 @@ test(
     } finally {
       server.stop(true);
     }
-  }, SCRIPT_RUN)
+  }, SCRIPT_RUN), 185_000
 );
 
 describe("owner_cases_session", () => {

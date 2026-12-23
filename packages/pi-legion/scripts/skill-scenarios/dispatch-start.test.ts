@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { RIG_STEP, rowLimit } from "./test-limit";
+import { RIG_STEP } from "./test-limit";
 
 const root = path.resolve(import.meta.dir, "../../../..");
 const rig = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
@@ -96,5 +96,5 @@ test(
     );
     expect(existsSync(path.join(run, "logs"))).toBe(false);
   },
-  rowLimit(RIG_STEP)
+  305_000
 );

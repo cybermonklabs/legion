@@ -42,7 +42,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
   accessLogRead,
@@ -377,7 +377,7 @@ for (const [unset, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -418,7 +418,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -438,7 +438,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, compares: 0, logReads: 0 });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, production, wanted] of [
@@ -484,7 +484,7 @@ for (const [label, production, wanted] of [
         logReads: 0,
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -529,7 +529,7 @@ for (const [label, inputs, nanoseconds, since, ends] of [
         logReads: [announcementRead],
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -552,7 +552,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -579,7 +579,7 @@ test(
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 /** What the read of the fleet's announcement answers where it does not say when the fleet began
@@ -625,7 +625,7 @@ for (const [label, announcement] of silentAnnouncements) {
         }
       );
     },
-    rowLimit("short", "short")
+    150_000
   );
 }
 
@@ -643,7 +643,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -660,7 +660,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -752,7 +752,7 @@ test(
       logReads,
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -789,7 +789,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -827,7 +827,7 @@ test(
       verdict: "the summary: p90 60 ms over 200 reads, at most 200 ms",
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -853,7 +853,7 @@ test(
       reads: 200,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -882,7 +882,7 @@ test(
       reads: 21,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -905,7 +905,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -928,7 +928,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -985,7 +985,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -1005,7 +1005,7 @@ test(
       last: `read again at or after 2026-11-25T14:00:00Z with FLEET_SINCE=2026-11-25T11:00:00Z FLEET_COMMIT=${fleetSha} and no PROBE_ID`,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1031,7 +1031,7 @@ test(
       last: "the summary: stopped after 21 reads, 0 of them over 200 ms on the server",
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1076,7 +1076,7 @@ test(
       logReads: [logRead("2026-11-23T20:00:00Z", "2026-11-23T23:00:00Z")],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1093,7 +1093,7 @@ test(
       reads: 0,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1115,7 +1115,7 @@ test(
       last: "read again at or after 2026-11-24T02:00:00Z with WINDOW_START=2026-11-23T23:00:00Z",
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1143,7 +1143,7 @@ test(
       tested: 0,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1166,7 +1166,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, reads: 1, logReads: 2 });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, status, wanted] of [
@@ -1201,7 +1201,7 @@ for (const [label, status, wanted] of [
         reads: 0,
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -1219,5 +1219,5 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, verdict: [], reads: 0 });
   },
-  rowLimit("short")
+  90_000
 );

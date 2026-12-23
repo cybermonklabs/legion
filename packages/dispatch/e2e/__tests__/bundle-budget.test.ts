@@ -7,7 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { budgetBreaks, RAISE_ADVICE, routeCounts } from "../../web/scripts/bundle-budget";
 import type { ManifestChunk } from "../../web/scripts/route-chunks";
 import { ROUTES as APP_ROUTES, type RouteEntry } from "../../web/src/route-data";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { ANSWERS, ANSWERS_SRC, chunk, INBOX, ISSUE, lookup, WEB } from "./route-chunk-fixtures";
 
 const SCRIPT = fileURLToPath(new URL("../../web/scripts/bundle-budget.ts", import.meta.url));
@@ -283,7 +283,7 @@ test(
     expect(usage.stderr).toStartWith("usage: bun web/scripts/bundle-budget.ts");
     expect(usage.code).toBe(2);
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 test(
@@ -295,7 +295,7 @@ test(
     expect(stdout).toContain("route=other bytes=456 budget=");
     expect(code).toBe(0);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -312,5 +312,5 @@ test(
     expect(stderr).toContain(`route ${lost.id}: no chunk that the HTML entry chunk reaches`);
     expect(stderr).toContain(`route entry is over its budget: ${ENTRY_BUDGET + 1} bytes`);
   },
-  rowLimit("short")
+  90_000
 );

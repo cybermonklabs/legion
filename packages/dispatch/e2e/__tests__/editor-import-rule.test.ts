@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // The web app reaches the editor stack - ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown,
 // Hocuspocus - only through `@legion/proof-editor`, and `bun run lint` in packages/dispatch holds
@@ -142,7 +142,7 @@ test(
       });
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -175,7 +175,7 @@ test(
     }
     expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -189,7 +189,7 @@ test(
     expect({ output, status }).toMatchObject({ status: 0 });
     expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
   },
-  rowLimit("short")
+  90_000
 );
 
 // Biome 2.5.15's rule reads no import type node and passes a CommonJS `require`, so these forms
@@ -208,7 +208,7 @@ for (const [path, text] of [
       expect(output).toContain(`web/src/${path}:1:`);
       expect(output).toContain('editor-import-rule: forbidden import "yjs"');
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -225,7 +225,7 @@ test(
     expect(status).not.toBe(0);
     expect(planted.filter((path) => !output.includes(`web/src/${path}:1:`))).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 /** Whether `name` is one of the editor stack's packages. */

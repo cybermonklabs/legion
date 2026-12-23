@@ -6,7 +6,6 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { readModuleTimingRecords } from "../tools/module-timing-records";
-import { rowLimit } from "./bounded-subprocess";
 import { block, type FixtureRun, fixtureRuns, reportedRows } from "./module-timing-fixtures";
 import { framedLines, readWire } from "./module-timing-wire";
 
@@ -53,7 +52,7 @@ describe("a passing run", () => {
         env: { MODULE_TIMING_OBSERVER_FAULT: "worker-completion" },
       });
     },
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 
   test(
@@ -64,7 +63,7 @@ describe("a passing run", () => {
       expect(outcome(observed)).toEqual(outcome(unobserved));
       expect(block(observed).records.length).toBeGreaterThan(0);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -79,7 +78,7 @@ describe("a passing run", () => {
       expect(wire.contexts.map((item) => item.role)).toEqual(["runner"]);
       expect(wire.observations.some((item) => item.event === "worker-fork")).toBe(true);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -89,7 +88,7 @@ describe("a passing run", () => {
       const reason = refusal(unreadableLedger);
       expect(reason).toContain("observer failure: worker ledger 1.jsonl: EISDIR");
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -99,7 +98,7 @@ describe("a passing run", () => {
       const reason = refusal(workerCompletion);
       expect(reason).toMatch(/worker \d+ ledger completion failed: .*ledger completion: EISDIR/);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -115,7 +114,7 @@ describe("a run whose worker cannot import its test file", () => {
         env: { MODULE_TIMING_BROKEN: "1", MODULE_TIMING_OBSERVER_FAULT: "directory" },
       });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -126,7 +125,7 @@ describe("a run whose worker cannot import its test file", () => {
       expect(outcome(noDirectory)).toEqual(outcome(unobserved));
       expect(refusal(noDirectory)).toContain("observer failure: worker ledgers: ENOTDIR");
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -142,7 +141,7 @@ describe("a run whose global setup throws synchronously", () => {
         env: { MODULE_TIMING_SETUP_THROW: "1", MODULE_TIMING_OBSERVER_FAULT: "ledger-entry" },
       });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -160,6 +159,6 @@ describe("a run whose global setup throws synchronously", () => {
       );
       expect(setup.map((item) => item.outcome)).toEqual(["failed"]);
     },
-    rowLimit()
+    30_000
   );
 });

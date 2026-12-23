@@ -28561,8 +28561,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
       })
     );
 
-    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
-    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
+    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000);
+    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), 310_000);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
       useRowGuard(60_000);

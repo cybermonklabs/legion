@@ -11,7 +11,6 @@ import {
   staleExemptions,
   unexplainedRows,
 } from "../no-browser-rows";
-import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
 // Unlike e2e/__tests__/row-configurations.test.ts, this file imports no Playwright config: it
@@ -176,7 +175,7 @@ test(
       );
     }
   },
-  rowLimit({ atOnce: ["listing", "listing", "listing", "listing"] })
+  390_000
 );
 
 test("a planted row that drives no browser is named, and one that drives a browser is not", () => {

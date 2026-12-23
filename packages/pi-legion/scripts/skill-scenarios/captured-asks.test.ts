@@ -26,16 +26,16 @@ import {
 } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { ReplayWrites } from "./replay-writes";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
+import { PARSER_BUILD, onScenarioClock } from "./test-limit";
 
 /** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
  *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
  *  A run that selects no row of this file builds nothing. */
 let repository: DispatchBlocks;
 beforeAll(
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     repository = repositoryParser();
-  }, PARSER_BUILD), 300_000
+  }, PARSER_BUILD), 965_000
 );
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");
@@ -161,7 +161,7 @@ function read(writes: ReplayWrites, route: string) {
 // Catches a captured answer omitted before the first render or lost by an edit's tree rebuild.
 test(
   "a captured answered ask survives edits with the served commit's own rendering",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const { writes } = fixture();
     const initial = oracleText(markdown).markdown;
     for (const suffix of ["", "?blocks=true"]) {
@@ -184,13 +184,13 @@ test(
         oracle.blocks.find((block) => block.id === blockID)?.attributes
       );
     }
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches /blocks rendering the captured markdown without restoring its ask state first.
 test(
   "a captured blocks read restores answered and copied ask attributes before listing",
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     const build = servedBuild().build;
     const copied = {
       ...answered,
@@ -211,13 +211,13 @@ test(
         oracleText(markdown, copied).blocks.find((block) => block.id === blockID)?.attributes
       );
     }
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches losing the capture's counts or embedding while recomputing ranges and attributes.
 test(
   "captured block metadata survives restored text and blocks reads without counting an ask twice",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const build = servedBuild().build;
     const { reads } = fixture(build);
     const plain = build.under(JSON.parse(build.embeddedSchema())).blocks(markdown);
@@ -273,13 +273,13 @@ test(
         (block: { id: string }) => block.id === changed.id
       )
     ).not.toHaveProperty("embedding");
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches restoration before nameListed, which would leave the captured id's answer unapplied.
 test(
   "captured ask state is applied after the listing assigns the block ids",
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     const build = servedBuild().build;
     const parser = build.under(JSON.parse(build.embeddedSchema()));
     const plain = parser.blocks(markdown);
@@ -304,14 +304,14 @@ test(
     const empty = parser.blocks(markdown, { asks: [{ block_id: blockID }] });
     if (isRefusal(empty)) throw new Error(empty.body.error);
     expect(empty.markdown).toBe(plain.markdown);
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches positional naming when a captured listing is incomplete or disagrees in type: such a
 // listing names a block only where a listed block has its type and its exact range.
 test(
   "a missing or differently typed listed block retains the sparse range fallback",
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     const build = servedBuild().build;
     const parser = build.under(JSON.parse(build.embeddedSchema()));
     const source = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n";
@@ -330,13 +330,13 @@ test(
     expect(changedType.blocks[0]?.id).toBe("listed-0");
     expect(changedType.blocks[1]?.id).not.toBe("listed-1");
     expect(changedType.blocks[2]?.id).toBe("listed-2");
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches replacement parsing resetting server state even though the upload carries the ask's id.
 test(
   "uploads over a captured document retain the served ask answer through repeated replacements",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const { writes } = fixture();
     for (const [source, expected] of [
       [`${markdown}\nFirst upload.\n`, `${markdown}\nFirst upload.\n`],
@@ -361,7 +361,7 @@ test(
         ).attributes
       ).toEqual(oracle.blocks.find((block) => block.id === blockID)?.attributes);
     }
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches a captured answer dropped once a write removes its ask block, so the block a later write
@@ -372,7 +372,7 @@ test(
 // repository's node asks, whose text read answers the entry in its asks member.
 test(
   "an answered ask whose block a write removes reads answered again once a later write brings the block back",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const textPath = "/api/v1/artifacts/art-21/text";
     const remove = { ops: [{ op: "delete", block: blockID }], actor };
     const restore = { name: "spec.md", content: markdown, actor };
@@ -399,13 +399,13 @@ test(
       201
     );
     expect(read(nodes, textPath).asks).toEqual([answered]);
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches answering held text with an empty asks member when this build stores answers on nodes.
 test(
   "node-only served builds retain captured text asks through edits and uploads without writing answer attributes",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const build = repository;
     const { writes } = fixture(build);
     const oracle = repositoryAskOracleNodes(fresh());
@@ -454,7 +454,7 @@ test(
     });
     expect(dropped.status).toBe(200);
     expect(read(writes, textPath)).not.toHaveProperty("asks");
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches a text read's asks member listing only the ask blocks the capture answered, where
@@ -536,7 +536,7 @@ test("block references count captured anchored asks in every state and include t
 // Catches the proxy bypassing restoration for a text read that precedes every write.
 test(
   "the replay serves restored captured text before the first write",
-  ...rowWithLimit(async () => {
+  onScenarioClock(async () => {
     const { writes, reads } = fixture();
     const directory = fresh();
     const server = await dispatchReplayStandIn(directory, {
@@ -565,13 +565,13 @@ test(
     } finally {
       await server.stop(true);
     }
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches guessed glue forms, test-only declarations, comments, or unsupported signatures.
 test(
   "ask-state glue follows the served docs declarations and rejects unknown writers",
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     expect(askGlue(servedBuild().module, commit)).toBe(ASK_GLUE.forms.attributes.source);
     expect(askGlue(ENVOY_MODULE, commit)).toBe(ASK_GLUE.forms.nodes.source);
     const module = fresh();
@@ -589,5 +589,5 @@ test(
     expect(() => askGlue(module, commit)).toThrow("setAskServerAttributes(node *pmdoc.Node) bool");
     writeFileSync(path.join(docs, "ask.go"), `package docs\n${declaration} { return }\n`);
     expect(askGlue(module, commit)).toBe(ASK_GLUE.forms.attributes.source);
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );

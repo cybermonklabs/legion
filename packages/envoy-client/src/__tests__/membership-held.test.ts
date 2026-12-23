@@ -15,7 +15,6 @@ import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { brokerCredential, forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
@@ -24,19 +23,19 @@ import { readEnvoyConfig } from "../envoy-config";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
-afterEach(forgetBrokerClients);
+afterEach(forgetBrokerClients, 120_000);
 
 // A fake clock left behind stops the timers of every file the same worker runs after this one.
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 120_000);
 
 const servers: { stop: (closeActive?: boolean) => void }[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-});
+}, 120_000);
 
 const tempDir = temporaryDirectories("membership-held");
 

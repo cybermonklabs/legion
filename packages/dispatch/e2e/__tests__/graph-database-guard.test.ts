@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const directories = temporaryDirectories("graph-database-guard");
@@ -101,7 +101,7 @@ for (const driver of drivers) {
         const run = await drive(driver, databaseUrl);
         expect(run.started, run.stderr).toBe(true);
       },
-      rowLimit("short")
+      90_000
     );
   }
 
@@ -117,7 +117,7 @@ for (const driver of drivers) {
         expect(run.stderr).toContain("DATABASE_URL");
         expect(run.stderr).toContain("loopback");
       },
-      rowLimit("short")
+      90_000
     );
   }
 }

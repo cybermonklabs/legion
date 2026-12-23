@@ -9,28 +9,8 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit } from "./bounded-subprocess";
 import { blankFreeScratch, rowsOf, verdictsOf } from "./outside-agent-fixture";
-import {
-  fullLogin,
-  holderSelf,
-  inviteUrl,
-  legBound,
-  linkToken,
-  liveStandInDispatches,
-  type PreparedStandIn,
-  passingControls,
-  prepareStandIn,
-  proxyRepository,
-  runPreparedLeg,
-  type StandInRun,
-  type StandIns,
-  serviceEnrollment,
-  serviceGrant,
-  unlistedPerson,
-  workflowInputs,
-  workflowRepository,
-} from "./outside-agent-tailnet-stand-ins";
+import { fullLogin, holderSelf, inviteUrl, linkToken, liveStandInDispatches, type PreparedStandIn, passingControls, prepareStandIn, proxyRepository, runPreparedLeg, type StandInRun, type StandIns, serviceEnrollment, serviceGrant, unlistedPerson, workflowInputs, workflowRepository } from "./outside-agent-tailnet-stand-ins";
 
 // Prefer tmpfs where it has room. Then this file's directories and its legs' own work do not wait
 // on a shared disk. Up to eight concurrent runs may share the host. Each run holds this scratch once.
@@ -145,11 +125,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(rowsOf(refused.stdout).get("T1")?.got).toContain("only the public leg approves");
       },
-      rowLimit(
-        { atOnce: [legBound, legBound] },
-        { atOnce: [legBound, legBound] },
-        { atOnce: [legBound, legBound] }
-      )
+      1_650_000
     );
 
     test(
@@ -171,7 +147,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(liveStandInDispatches()).toBe(before);
       },
       // The one run, a bounded child under the leg's bound; the failed preparation runs no leg.
-      rowLimit(legBound)
+      570_000
     );
 
     test(
@@ -188,7 +164,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         // The leg read the long TMPDIR and made its directory under /tmp, which it says.
         expect(run.stderr).toContain("the scratch directory goes under /tmp");
       },
-      rowLimit("short")
+      90_000
     );
   }
 );
@@ -294,7 +270,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
       },
       // Two preparations, then the control run and the browser run one after another, each a
       // bounded child under the leg's bound.
-      rowLimit(legBound, legBound)
+      1_110_000
     );
 
     test(
@@ -357,7 +333,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(rowsOf(local.stdout).get("public")?.got).toContain("OUTSIDE_PUBLIC_COMMAND");
         expect(existsSync(join(local.state, "workflow-args"))).toBe(false);
       },
-      rowLimit({ atOnce: [legBound, legBound] }, { atOnce: [legBound, legBound] })
+      1_110_000
     );
 
     test.each([
@@ -391,7 +367,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      rowLimit(legBound)
+      570_000
     );
 
     const unsafeHolderReads = [
@@ -449,7 +425,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
           );
         }
       },
-      rowLimit({ atOnce: [legBound, legBound] })
+      570_000
     );
 
     test.each([
@@ -495,7 +471,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         expect(probeOf(run)).toBe(serviceGrant);
         expect(readFileSync(join(run.state, "self-reads"), "utf8")).toBe(holderReadsAround);
       },
-      rowLimit(legBound)
+      570_000
     );
 
     test(
@@ -553,7 +529,7 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
         );
         expect(existsSync(join(neither.state, "workflow-args"))).toBe(false);
       },
-      rowLimit({ atOnce: [legBound, legBound] }, legBound)
+      1_110_000
     );
   }
 );

@@ -25,7 +25,7 @@ import {
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { dispatchPackage, type Printed, printed, said } from "./production-look-fixture";
 
 const script = join(dispatchPackage, "e2e/acceptance/priority-page-lab.sh");
@@ -131,7 +131,7 @@ test(
       sent: 0,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, module] of [
@@ -153,7 +153,7 @@ for (const [label, module] of [
       ).toEqual({ code: 2, reason: true, lines: [], started: [] });
       expect(looked.stderr).toContain("bun printed");
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -168,7 +168,7 @@ test(
       started: [],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -182,7 +182,7 @@ test(
       started: [],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 /** Exercise the driver's real verdict on the table while the whole read is held
@@ -225,7 +225,7 @@ test(
     expect(looked.stderr).toContain("cannot measure");
     expect(looked.stderr).toContain("held no whole read");
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -236,7 +236,7 @@ test(
     expect(looked.stdout).toContain("an earlier check failed");
     expect(looked.stderr).not.toContain("cannot measure");
   },
-  rowLimit("short")
+  90_000
 );
 
 /** Runs `body` in bash with the driver's lib.sh sourced, `most_rows` 200, `work` a directory of
@@ -283,7 +283,7 @@ test(
       "paged: 20 of 20 loads sent no first-page read with a limit of at most 200 that answered 200",
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 // A first-page read the server refused is no first page: the whole read draws the rows, and the
@@ -314,7 +314,7 @@ test(
       "first=1 refused=0",
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 // A read the browser cut before the server answered it is logged as closed by its client, 499
@@ -348,7 +348,7 @@ test(
       `read 0 499 ${first}`,
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 /** A request the stand-in Dispatch of `standInDispatch` answered. */
@@ -506,7 +506,7 @@ test(
       await server.stop(true);
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -521,7 +521,7 @@ test(
       await server.stop(true);
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -548,5 +548,5 @@ test(
       await server.stop(true);
     }
   },
-  rowLimit("short")
+  90_000
 );

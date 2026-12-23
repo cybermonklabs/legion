@@ -21,7 +21,7 @@ import {
   startProcess,
   stopProcess,
 } from "../process-control";
-import { eventually, rowLimit, watch } from "./bounded-subprocess";
+import { eventually, watch } from "./bounded-subprocess";
 
 // Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
 // `e2e/process-control.ts`) over the real round-robin proxy and two small stand-in listeners on
@@ -272,7 +272,7 @@ test(
       }
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -329,7 +329,7 @@ test(
       await harness.stop();
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -371,7 +371,7 @@ test(
     expect(after.port).toBe(before.port);
     expect(after.pid).not.toBe(before.pid);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -402,7 +402,7 @@ test(
       console.error = originalError;
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -430,7 +430,7 @@ test(
       console.error = originalError;
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -462,7 +462,7 @@ test(
     expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
     expect((await infoFrom(proxyPort, "b")).pid).toBe(restoredB.pid);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -496,7 +496,7 @@ test(
     await restoreProcesses();
     expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -516,7 +516,7 @@ test(
     expect(processAlive(restartedA.pid)).toBe(false);
     expect(processAlive(runningB.pid)).toBe(false);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -593,5 +593,5 @@ test(
     delete process.env.DISPATCH_E2E_REUSE_SERVERS;
     await expect(stopProcess("a")).rejects.toThrow("one-process mode");
   },
-  rowLimit("short")
+  90_000
 );

@@ -12,7 +12,6 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { DATABASE_PART } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   cli,
   cloudFlags,
@@ -152,7 +151,7 @@ test(
     });
     expect(JSON.stringify(structured)).not.toContain("secret-example");
   },
-  rowLimit({ atOnce: ["short", "short", "short"] })
+  90_000
 );
 
 test(
@@ -194,7 +193,7 @@ globalThis.fetch = (url) => {
       stderr: "The request and listener log file changed during the report.\n",
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -226,7 +225,7 @@ test(
       })
     );
   },
-  rowLimit({ atOnce: ["short", "short", "short"] })
+  90_000
 );
 
 test(
@@ -316,7 +315,7 @@ globalThis.fetch = async (url, options) => {
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -457,7 +456,7 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     expect(capped.stderr).toContain("A listener Send read reached 100 rows.");
     expect(capped.stdout).toBe("");
   },
-  rowLimit({ atOnce: ["short", "short"] }, "short")
+  150_000
 );
 
 test(
@@ -526,7 +525,7 @@ if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--vie
     expect(run.stdout).not.toContain("secret-example");
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -842,13 +841,7 @@ globalThis.fetch = async (url, options) => {
       expect(run.stdout).toBe("");
     }
   },
-  rowLimit(
-    { atOnce: ["short", "short"] },
-    { atOnce: ["short", "short", "short"] },
-    "short",
-    "short",
-    "short"
-  )
+  330_000
 );
 
 test(
@@ -886,5 +879,5 @@ console.log("[]");
       });
     }
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );

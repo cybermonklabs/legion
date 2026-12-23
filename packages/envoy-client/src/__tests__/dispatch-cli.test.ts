@@ -31,7 +31,6 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
@@ -1449,7 +1448,7 @@ describe("the dispatch CLI", () => {
         Array(4).fill("/api/v1/agents/ses-1/answers")
       );
     },
-    TEST_MAIN_GUARD_MS
+    45_000
   );
 
   test("an unknown flag is refused in command syntax, with an example", async () => {

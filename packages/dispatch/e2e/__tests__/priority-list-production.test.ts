@@ -29,7 +29,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
   announcedMsgEscaped,
@@ -315,7 +315,7 @@ for (const [unset, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -352,7 +352,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -401,7 +401,7 @@ for (const [label, production, inputs, wanted] of [
         compares: production.fleetCommit === null ? [] : [fleetCompare],
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -434,7 +434,7 @@ test(
       said(run)
     ).toEqual({ code: 3, fleet: fleetSha, sinceIsNow: true, reads: 0 });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -463,7 +463,7 @@ test(
       firstLogRead: announcementRead,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, inputs, nanoseconds, since] of [
@@ -493,7 +493,7 @@ for (const [label, inputs, nanoseconds, since] of [
         logReads: [announcementRead],
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -578,7 +578,7 @@ for (const [label, entries] of silentAnnouncements) {
         logReads: [announcementRead],
       });
     },
-    rowLimit("short", "short")
+    150_000
   );
 }
 
@@ -605,7 +605,7 @@ for (const [label, announcement, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, lines: [], reads: 0, logReads: [announcementRead] });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -682,7 +682,7 @@ test(
       compares: fleetCompare,
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -715,7 +715,7 @@ test(
       scriptProcesses: 1,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -744,7 +744,7 @@ test(
       requests: [],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -784,7 +784,7 @@ test(
       reads: [...times(200, "page"), ...times(21, "open")],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -822,7 +822,7 @@ test(
       anHourOn: true,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -876,7 +876,7 @@ test(
       requests: before.requests.length,
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -905,7 +905,7 @@ test(
       requests: [],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, compare, inputs] of [
@@ -936,7 +936,7 @@ for (const [label, compare, inputs] of [
         reads: 0,
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -961,7 +961,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, reads: ["page"], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -983,7 +983,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1029,7 +1029,7 @@ test(
       sleeps: times(20, "30"),
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1056,7 +1056,7 @@ test(
       said(run)
     ).toEqual({ code: 3, lost: true, anHourOn: true });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1080,7 +1080,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, logReads: 21, sleeps: 20 });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1102,7 +1102,7 @@ test(
       said(run)
     ).toEqual({ code: 0, grepped: [true, true, true], logReads: 3, sleeps: ["30", "30"] });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1130,7 +1130,7 @@ test(
       last: "the whole list: not read",
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // A replay of a probe whose form stopped where the server was not slow owes a new probe, an hour
@@ -1152,5 +1152,5 @@ test(
     expect(run.stderr).toContain("date -u +%s answered not-a-clock, not a count of seconds");
     expect(run.lines.filter((text) => text.startsWith("read again"))).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );

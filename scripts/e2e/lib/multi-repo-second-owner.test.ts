@@ -23,7 +23,6 @@ import {
   useScratchDirectory,
 } from "./multi-repo-acceptance-harness";
 import { type FakeProcTreeOptions, fakeProcTree } from "./multi-repo-proc-tree";
-import { libRowBoundMs } from "./row-waits";
 
 // These guards cover credential isolation,
 // including the refusal of MULTIREPO_GITHUB_URL without the test-seam marker,
@@ -31,7 +30,7 @@ import { libRowBoundMs } from "./row-waits";
 // and keep the agent's prompts, environment values and tokens out of the evidence.
 
 useScratchDirectory();
-setDefaultTimeout(libRowBoundMs);
+setDefaultTimeout(60_000);
 
 afterEach(() => {
   closeServers();

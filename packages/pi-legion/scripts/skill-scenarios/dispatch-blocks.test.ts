@@ -39,7 +39,7 @@ import {
 } from "./dispatch-blocks-glue";
 import { checkoutParser, parserCheckoutKey, repositoryParser } from "./dispatch-fixtures";
 import { REPOSITORY_BUILD } from "./served-checkout";
-import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
+import { PARSER_BUILD, onScenarioClock, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
@@ -128,7 +128,7 @@ const WITH_REQUEST =
 // (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     const module = apiModule(WITH_REQUEST);
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
@@ -158,7 +158,7 @@ test(
       "writeHandlerError(w, r, err)",
       "SeedRendering and ReplacementRendering",
     ]);
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 965_000
 );
 
 // Catches: the test's own build of the tests' parser (repositoryParser where the run names no

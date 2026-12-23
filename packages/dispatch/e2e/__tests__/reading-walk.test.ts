@@ -6,7 +6,6 @@ import { DISPATCH_READING_SURFACES, type DispatchReadingProof } from "@legion/co
 import * as ts from "typescript";
 
 import { type ListedRow, rowsOfListing } from "../configurations";
-import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
 /**
@@ -94,7 +93,7 @@ test(
   async () => {
     expect((await drivers).length).toBeGreaterThan(0);
   },
-  rowLimit("listing")
+  390_000
 );
 
 test.each(DRIVEN_IDS.map((driven) => [driven] as const))(
@@ -109,7 +108,7 @@ test.each(DRIVEN_IDS.map((driven) => [driven] as const))(
         : `${driven} has ${files.length} drivers in the reading specs: ${files.join(", ") || "none"}`
     ).toBe(driven);
   },
-  rowLimit("listing")
+  390_000
 );
 
 test(
@@ -120,7 +119,7 @@ test(
       .map((driver) => `${driver.file}: ${driver.title}`);
     expect(stray).toEqual([]);
   },
-  rowLimit("listing")
+  390_000
 );
 
 test(
@@ -133,7 +132,7 @@ test(
       .map((driver) => `${driver.file}: ${driver.title} (expected ${driver.expectedStatus})`);
     expect(unrun).toEqual([]);
   },
-  rowLimit("listing")
+  390_000
 );
 
 test("every row the list does not render says why", () => {

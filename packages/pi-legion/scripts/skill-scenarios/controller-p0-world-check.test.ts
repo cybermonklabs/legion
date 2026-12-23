@@ -7,7 +7,8 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN } from "./test-limit";
 
-setDefaultTimeout(fileRowLimit(SCRIPT_RUN));
+fileRowLimit(SCRIPT_RUN);
+setDefaultTimeout(60_000);
 
 const script = path.join(import.meta.dir, "controller-p0-world-check.ts");
 const freshDir = temporaryDirectories("controller-p0-world-check");
@@ -277,7 +278,7 @@ describe("settings FIFO", () => {
       expect(fifo.exitCode).toBe(0);
       w.check("the settings file under the pane's HOME is not a regular file");
     },
-    limit
+    425_000
   );
 });
 
@@ -368,7 +369,7 @@ describe("T47: a failing world check prints no home, client path or settings tex
     (_, plant) => {
       expect(settingsFailure("pane", plant)).not.toBe(settingsFailure("passwd", plant));
     },
-    limit
+    425_000
   );
 
   // The diagnostic gives the entry number, not the path, which can lie under the pane's HOME.
@@ -405,6 +406,6 @@ describe("T47: a failing world check prints no home, client path or settings tex
         expect(output).not.toContain(planted);
       }
     },
-    limit
+    425_000
   );
 });

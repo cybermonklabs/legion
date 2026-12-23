@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // `e2e/acceptance/page-weight-rum.sh` over the saved answers of `page-weight-rum.fixture/`, which
 // it reads in place of `pup rum aggregate` under FIXTURE. Each case is one view group, /settings:
@@ -54,7 +54,7 @@ test(
     expect(code).toBe(2);
     expect(lines.at(-1)).toBe("UNKNOWN: the read resources-1 came back unfinished or cut short");
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -65,7 +65,7 @@ test(
       lines: ["page-weight-rum view=/settings views=30 events=0 bytes=0 p90=0 files=-"],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -78,7 +78,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -92,7 +92,7 @@ test(
       "UNKNOWN: a group has fewer than 20 views, so it cannot show that no load fetched ^Margin-",
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -102,7 +102,7 @@ test(
     expect(code).toBe(2);
     expect(lines.at(-1)).toBe("UNKNOWN: no view of /settings between 1d and now");
   },
-  rowLimit("short")
+  90_000
 );
 
 // RUM drops the rarest groups first when it cuts an answer, and those are the stale files
@@ -115,5 +115,5 @@ test(
     expect(code).toBe(2);
     expect(lines.at(-1)).toBe("UNKNOWN: the read resources-1 came back unfinished or cut short");
   },
-  rowLimit("short")
+  90_000
 );

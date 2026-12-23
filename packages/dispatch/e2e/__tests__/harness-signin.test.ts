@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import type { HarnessListener } from "../harness-listeners";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
 
@@ -64,7 +64,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
         expect((await importPorts(env)).code).toBe(0);
       }
     },
-    rowLimit(...[...refusedSignins, ...acceptedSignins].map(() => "short" as const))
+    450_000
   );
 
   // Each value is one import of its own, so the row's limit is read from the list.
@@ -81,7 +81,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
         expect(stderr).toContain("DISPATCH_E2E_SIGNIN=oidc needs DISPATCH_E2E_PROCESSES=2");
       }
     },
-    rowLimit(...fewerProcesses.map(() => "short" as const))
+    150_000
   );
 
   test(
@@ -114,7 +114,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       expect(b.DISPATCH_E2E_SIGNING_KEY).toEqual(a.DISPATCH_E2E_SIGNING_KEY);
       expect(a.DISPATCH_E2E_SIGNING_KEY).not.toEqual(issuerEnv.DISPATCH_E2E_SIGNIN_CLIENT_SECRET);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -132,7 +132,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
         expect(env).not.toHaveProperty("DISPATCH_E2E_SIGNIN_CLIENT_SECRET");
       }
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -151,7 +151,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       );
       expect((await run(resolve, { ...clash, ...twoProcesses })).code).toBe(0);
     },
-    rowLimit("short", "short")
+    150_000
   );
 });
 
@@ -173,6 +173,6 @@ describe("DISPATCH_E2E_BINARY_B", () => {
         expect(ids.filter((id) => id.startsWith("dispatch-"))).toEqual(order);
       }
     },
-    rowLimit("short", "short")
+    150_000
   );
 });

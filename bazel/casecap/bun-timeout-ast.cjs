@@ -61,6 +61,12 @@ function scan(file, text) {
           if (simple(item.propertyName ?? item.name) === "caseHookTimeout") aliases.set(symbol(item.name), "caseHookTimeout");
         }
       }
+      if (name === "./test-limit" && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+        for (const item of node.importClause.namedBindings.elements) {
+          const builtin = simple(item.propertyName ?? item.name);
+          if (builtin === "rowWithLimit" || builtin === "onScenarioClock") aliases.set(symbol(item.name), builtin);
+        }
+      }
       if (name === "bun:test" && !node.importClause?.isTypeOnly) {
         const binding = node.importClause?.namedBindings;
         if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
@@ -138,17 +144,26 @@ function scan(file, text) {
     if (!roots.has(root) || (modifier && /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) && !ts.isCallExpression(node.expression))) {
       return ts.forEachChild(node, (child) => inspect(child, scopes));
     }
-    const [title, body] = node.arguments;
+    const [title, body, third] = node.arguments;
+    const isFunction = (argument) => argument && (
+      ts.isArrowFunction(argument) || ts.isFunctionExpression(argument) ||
+      ts.isIdentifier(argument) && types.getSignaturesOfType(types.getTypeAtLocation(argument), ts.SignatureKind.Call).length > 0
+    );
+    const callbackSlot = isFunction(title) ? 0 : !isFunction(body) && isFunction(third) ? 2 : 1;
+    const optionsSlot = callbackSlot === 2 ? 1 : callbackSlot + 1;
     const label = title && (ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)) ? title.text : title?.getText(source) ?? "";
-    if (root === "describe") {
-      node.arguments.forEach((arg, index) => inspect(arg, index === 1 ? [...scopes, label] : scopes));
-      return;
-    }
-    const kind = hooks.has(root) ? "hook" : root === "setDefaultTimeout" || api === "jest.setTimeout" ? "default" : root === "test" || root === "it" ? "row" : null;
+    const kind = hooks.has(root) ? "hook" : root === "setDefaultTimeout" || api === "jest.setTimeout" ? "default" :
+      root === "test" || root === "it" ? "row" : root === "describe" ? "describe" : null;
     if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes));
-    const slot = kind === "hook" ? 1 : kind === "row" ? 2 : 0;
+    const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
     let operand = node.arguments[slot];
-    if (kind === "row" && operand && ts.isObjectLiteralExpression(operand)) {
+    const spread = node.arguments.find(ts.isSpreadElement);
+    const spreadCall = spread && ts.isCallExpression(spread.expression) && callee(spread.expression.expression) === "rowWithLimit"
+      ? spread.expression : undefined;
+    const spreadRaw = spreadCall
+      ? `rowWithLimit(${spreadCall.arguments.slice(1).map((wait) => wait.getText(source)).join(", ")})`
+      : spread?.getText(source);
+    if (operand && ts.isObjectLiteralExpression(operand)) {
       let found;
       for (const prop of operand.properties) {
         const key = simple(prop.name);
@@ -161,15 +176,27 @@ function scan(file, text) {
       }
       operand = found;
     }
+    if (kind === "describe") {
+      if (operand) problems.push(`${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`);
+      node.arguments.forEach((arg, index) => inspect(arg, index === callbackSlot ? [...scopes, label] : scopes));
+      return;
+    }
     if (api.split(".").includes("unknown")) problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
-    const bodyHash = kind === "hook" ? crypto.createHash("sha256").update(clean(title?.getText(source) ?? "")).digest("hex").slice(0, 16) : "";
+    let hookBody = title;
+    if (hooks.has(root)) {
+      if (spreadCall) hookBody = spreadCall.arguments[0];
+      else if (title && ts.isCallExpression(title) && callee(title.expression) === "onScenarioClock") {
+        hookBody = title.arguments[0];
+      }
+    }
+    const bodyHash = kind === "hook" ? crypto.createHash("sha256").update(clean(hookBody?.getText(source) ?? "")).digest("hex").slice(0, 16) : "";
     const identity = kind === "hook" ? [...scopes, root, bodyHash] : kind === "default" ? [...scopes, root] : [...scopes, label];
     const key = JSON.stringify([kind, ...identity]);
     const ordinal = (occurrence.get(key) ?? 0) + 1;
     occurrence.set(key, ordinal);
-    const raw = operand?.getText(source) ?? null;
-    const literal = literalOf(operand);
-    const resolved = resolvedOf(operand);
+    const raw = spreadRaw ?? operand?.getText(source) ?? null;
+    const literal = spreadRaw === undefined ? literalOf(operand) : null;
+    const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
     calls.push({ kind, key: JSON.stringify([...identity, ordinal]), id: [file, ...scopes, label], raw, literal, resolved,
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node), start: operand?.getStart(source) ?? null, end: operand?.end ?? null,

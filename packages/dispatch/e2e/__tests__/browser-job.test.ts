@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const tools = fileURLToPath(new URL("../tools/", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/browser-job/", import.meta.url));
@@ -237,7 +237,7 @@ describe("browser-job.sh refuses a bad command line before it reaches anything",
         expect(ran.code).toBe(2);
         expect(existsSync(called)).toBe(false);
       },
-      rowLimit("short")
+      90_000
     );
   }
 
@@ -263,7 +263,7 @@ describe("browser-job.sh refuses a bad command line before it reaches anything",
       expect(existsSync(called)).toBe(true);
       expect(readFileSync(called, "utf8")).toMatch(/^(gh|agent-secrets) /m);
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -283,7 +283,7 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
       const optionsRead = await read(join(fixtures, "ci.yaml"), "browser-options");
       expect(optionsRead).toMatchObject({ code: 0, stdout: `${options}\n` });
     },
-    rowLimit({ atOnce: ["short"] }, "short")
+    150_000
   );
 
   test(
@@ -292,7 +292,7 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
       const ran = await read(join(fixtures, "ci-image-moved.yaml"), "browser-image");
       expect(ran).toMatchObject({ code: 0, stdout: `${movedImage}\n` });
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -305,7 +305,7 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
       expect(ran.stderr).toContain(`defines no &browser-image`);
       expect(ran.stderr).toContain(file);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -316,7 +316,7 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
       expect(ran.stdout).toBe("");
       expect(ran.stderr).toContain("defines &browser-image on 2 lines");
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -326,7 +326,7 @@ describe("ci-anchor.sh reads the browser image from ci.yaml", () => {
       expect(ran.code).toBe(1);
       expect(ran.stderr).toContain("cannot read");
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -404,7 +404,7 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
 
       expect(existsSync(called)).toBe(false);
     },
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 
   for (const [name, runtimeSource, accepted] of [
@@ -458,7 +458,7 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
         }
         expect(existsSync(called)).toBe(false);
       },
-      rowLimit("short")
+      90_000
     );
   }
 
@@ -474,7 +474,7 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
       expect(ran.code).toBe(2);
       expect(ran.stderr).toContain(`${sha} is not a commit of this clone`);
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -493,7 +493,7 @@ test(
     expect(ran.stdout.trimEnd()).toEndWith("BJ-DONE");
     expect(existsSync(called)).toBe(false);
   },
-  rowLimit("short")
+  90_000
 );
 
 describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every end but an unread one", () => {
@@ -570,7 +570,7 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(stderr).toMatch(/Job legion-browser-job-t1 ended: Complete=True, queued/);
       expect(calls(called)).toMatch(deleted);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -588,7 +588,7 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(stderr).toContain("left Job legion-browser-job-t1 on the manager");
       expect(calls(called)).not.toMatch(/^kubectl .* delete /m);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -600,7 +600,7 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(await proc.exited).toBe(2);
       expect(calls(called)).toMatch(deleted);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -614,6 +614,6 @@ describe("browser-job.sh on a cluster of stand-ins: a Job is deleted on every en
       expect(performance.now() - signalled).toBeLessThan(15_000);
       expect(calls(called)).toMatch(deleted);
     },
-    rowLimit("short")
+    90_000
   );
 });

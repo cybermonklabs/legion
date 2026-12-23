@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
 // The `names` group of the structure census, run as `bun run census:structure --group names` runs
@@ -102,7 +102,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // `dpop` is imported twice, once for a type and once for a value, so a count of the files or of
@@ -136,7 +136,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -160,7 +160,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -178,7 +178,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The test-named file, and the module of `__tests__` that imports its neighbour, are not read.
@@ -204,7 +204,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 /** An MDX page with its frontmatter, then `body`. */
@@ -230,7 +230,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // Each script runs `bun -e` from its package's directory, one above its own, as a script that
@@ -256,7 +256,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The relative script writes its specifier between escaped quotes, as a string inside a string
@@ -282,5 +282,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );

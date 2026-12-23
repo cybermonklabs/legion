@@ -1378,7 +1378,7 @@ test(
       await close()
     }
   },
-  OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000,
+  16_000,
 )
 
 test("a session holding no claim reports nothing", async () => {

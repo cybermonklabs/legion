@@ -116,7 +116,7 @@ function test(name: string, body: () => Promise<void>, timeout?: number): void {
       current.settled = run.catch(() => {})
       return run
     },
-    timeout,
+    60_000,
   )
 }
 

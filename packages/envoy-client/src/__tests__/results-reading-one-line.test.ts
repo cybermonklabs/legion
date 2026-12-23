@@ -8,7 +8,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // Each row starts the real entry once, a start a loaded machine stretches: one took 9.97 s at a
 // load of 568 on 288 CPUs, past Bun's 5 s default. A row gets 60 s for its start, and the margin
 // the row clock keeps before the row's end.
-setDefaultTimeout(fileLimit(60_000 + ROW_MARGIN_MS));
+fileLimit(60_000 + ROW_MARGIN_MS);
+setDefaultTimeout(60_000);
 
 // `dispatch results --issue` is the read the reviewer's gate decides by, under each check's own
 // line saying whether a pass stands (packages/daemon/internal/prompts/roles/reviewer.md). A role's
@@ -23,7 +24,7 @@ const SHA = "0123456789abcdef0123456789abcdef01234567";
 const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 let answer: () => Response = () => Response.json({}, { status: 500 });
 const dispatch = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => answer() });
-afterAll(() => dispatch.stop(true));
+afterAll(() => dispatch.stop(true), 65_000);
 
 /** A fresh home for each read, which the fixture removes after the test that made it. */
 const makeHome = temporaryDirectories("results-reading-one-line");

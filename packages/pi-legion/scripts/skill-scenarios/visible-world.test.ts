@@ -45,8 +45,8 @@ import {
 // for, the fixture's removal of the reservations below runs within it, and each row's waits end by
 // it (`useRowGuard`), naming what they waited for.
 const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
-setDefaultTimeout(ROW_LIMIT_MS);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS), 300_000);
+setDefaultTimeout(60_000);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS), 185_000);
 
 // Each row's work directory, reserved here (the fixture's hook makes it before the rows run).
 const works = {

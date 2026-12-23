@@ -20,7 +20,6 @@ import {
   type ReportRow,
 } from "../../scripts/expert-path/expert-path-schema";
 import { NAMED_PRESS_NAMES, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
   cli,
@@ -506,5 +505,5 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );

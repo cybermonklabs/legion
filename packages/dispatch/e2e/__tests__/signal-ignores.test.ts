@@ -6,7 +6,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // What e2e/signal-ignores.ts reads of the signals this process was started with ignored, and
 // which stop listeners the harness arms from it (`armsStopListener`). Each process row runs a
@@ -90,7 +90,7 @@ describe.skipIf(withoutMasks)("where the mask can be read", () => {
         SIGTERM: not(true),
       });
     },
-    rowLimit("short")
+    90_000
   );
 
   // A non-interactive shell's `&` job is started with SIGINT and SIGQUIT ignored, as
@@ -100,7 +100,7 @@ describe.skipIf(withoutMasks)("where the mask can be read", () => {
     async () => {
       expect((await readIn("INT")).SIGINT).toEqual({ ignored: true, armed: false });
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -113,7 +113,7 @@ describe.skipIf(withoutMasks)("where the mask can be read", () => {
         SIGTERM: not(true),
       });
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -131,5 +131,5 @@ test(
       SIGTERM: unknown(true),
     });
   },
-  rowLimit("short")
+  90_000
 );

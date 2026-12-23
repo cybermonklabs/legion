@@ -121,7 +121,7 @@ test(
       "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
     )
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 // A Codex server's start can wait on its connection: the startup flush is asked again through every
@@ -165,7 +165,7 @@ test(
     expect(run.sessions).toEqual([])
     await waitFor(async () => broker.liveConnections === 0, "no connection left open", state)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test(
@@ -200,7 +200,7 @@ test(
     expect(run.sessions).toEqual([])
     expect(broker.connections).toBe(0)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 // A stop that lands while the start's first registration is out lets the start finish, and the
@@ -248,5 +248,5 @@ test(
       broker.unsubscribed.filter((subject) => subject === CONTROL || subject === relay)[0],
     ).toBe(CONTROL)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )

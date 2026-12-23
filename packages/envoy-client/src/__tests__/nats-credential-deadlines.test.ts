@@ -491,7 +491,7 @@ describe("followNatsCredential", () => {
       expect(credential.needsReconnect()).toBe(false);
       expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
     },
-    TEST_MAIN_GUARD_MS
+    45_000
   );
 
   test("a reconnect returns once its CONNECT presented the new session's token", async () => {

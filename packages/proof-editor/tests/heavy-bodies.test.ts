@@ -33,12 +33,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import {
-  type CostShape,
-  measuredRowCeilingMs,
-  parsedWithinCostBounds,
-  refusalWithinCostBounds,
-} from "./cpu-time";
+import { type CostShape, parsedWithinCostBounds, refusalWithinCostBounds } from "./cpu-time";
 
 /** The longest comment, message or broadcast body a caller may write, in characters. */
 const bodyCap = 32_000;
@@ -205,7 +200,7 @@ for (const shape of shapes) {
       );
       shape.expectDoc(doc);
     },
-    measuredRowCeilingMs
+    300_000
   );
 
   if (refused === undefined) {
@@ -220,7 +215,7 @@ for (const shape of shapes) {
         );
         shape.expectDoc(doc);
       },
-      measuredRowCeilingMs
+      300_000
     );
   } else {
     test(
@@ -234,7 +229,7 @@ for (const shape of shapes) {
           refused
         );
       },
-      measuredRowCeilingMs
+      300_000
     );
   }
 }

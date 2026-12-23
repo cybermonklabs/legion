@@ -11,7 +11,6 @@ import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { rowLimit } from "./bounded-subprocess";
 import {
   baselineFile,
   censusCommand,
@@ -43,7 +42,7 @@ test.skipIf(withoutGit)(
     const itself = await census(repo, ["--base", second]);
     expect(itself.out).not.toContain("added entry");
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short", "short")
+  510_000
 );
 
 test.skipIf(withoutGit)(
@@ -103,18 +102,5 @@ test.skipIf(withoutGit)(
     expect(asPullRequest.out).toContain("added entry");
     expect(asPullRequest.code).toBe(1);
   },
-  rowLimit(
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short",
-    "short"
-  )
+  750_000
 );

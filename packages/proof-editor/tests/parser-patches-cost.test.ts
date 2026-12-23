@@ -22,12 +22,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
-import {
-  costGrewTooFast,
-  linearSlack,
-  measuredRowCeilingMs,
-  parsedWithinCostBoundsAtThreeSizes,
-} from "./cpu-time";
+import { costGrewTooFast, linearSlack, parsedWithinCostBoundsAtThreeSizes } from "./cpu-time";
 
 /** The three sizes a cost row reads its shape at: the largest is 16 times the smallest. */
 const SIZES = [1_000, 4_000, 16_000] as const;
@@ -72,7 +67,7 @@ test(
     expect(doc.textContent.length).toBe(2 * n);
     expect(outline(doc)).toBe(`doc(paragraph(${JSON.stringify(brackets(n))}))`);
   },
-  measuredRowCeilingMs
+  300_000
 );
 
 test(
@@ -93,7 +88,7 @@ test(
       `doc(footnote_definition[1](paragraph("note")), paragraph(${JSON.stringify(brackets(n))}))`
     );
   },
-  measuredRowCeilingMs
+  300_000
 );
 
 test("micromark-extension-gfm-footnote: footnote calls before and after unmatched brackets still resolve accurately", async () => {
@@ -190,7 +185,7 @@ test(
       list?.children?.every((item) => item.type === "listItem" && mdastText(item) === "x")
     ).toBe(true);
   },
-  measuredRowCeilingMs
+  300_000
 );
 
 test("mdast-util-from-markdown: nested lists preserve exact item exit ordering", async () => {

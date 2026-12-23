@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { buildStallLibrary } from "../disk-stall";
-import { rowLimit } from "./bounded-subprocess";
 
 // The build makes its directory readable by every user and a container mounts all of it, so a
 // directory holding a developer's own files is refused before anything changes in it: its mode
@@ -25,5 +24,5 @@ test(
       rmSync(own, { force: true, recursive: true });
     }
   },
-  rowLimit()
+  30_000
 );

@@ -1426,7 +1426,7 @@ test(
     expect(spent).toEqual([stub.loginTokens[1] as string]);
     expect((await readDeviceLogin(path)).accessToken).toBe(stub.loginTokens[1] as string);
   },
-  2 * TRADE_ATTEMPT_MS
+  60_000
 );
 
 test("a trade refused for its session or its projects is not refreshed and traded again", async () => {

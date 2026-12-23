@@ -5,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { DAY, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   count,
   deploymentExamples,
@@ -100,7 +99,7 @@ test(
       window.to,
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -137,7 +136,7 @@ test(
     ]);
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -210,7 +209,7 @@ test(
       checkRecord(run.stdout);
     }
   },
-  rowLimit({ atOnce: ["short", "short"] })
+  90_000
 );
 
 test(
@@ -271,7 +270,7 @@ test(
     expect(unmerged.stderr).toContain(merge);
     expect(unmerged.stderr).not.toContain(servers[0]);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test(
@@ -293,7 +292,7 @@ test(
       stderr: `Cannot check whether server build ${servers[1]} contains merge ${merge}. The runner needs both commits locally.\n`,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -325,7 +324,7 @@ test(
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -356,7 +355,7 @@ test(
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -392,5 +391,5 @@ test(
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );

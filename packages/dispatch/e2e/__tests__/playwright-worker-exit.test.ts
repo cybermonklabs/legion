@@ -33,7 +33,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const config = fileURLToPath(new URL("./fixtures/worker-exit.config.ts", import.meta.url));
@@ -86,7 +86,7 @@ test(
     // The removal ran in the background and the run waited for it before it ended.
     expect(run.left).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -101,5 +101,5 @@ test(
     );
     expect(run.code).not.toBe(0);
   },
-  rowLimit("short")
+  90_000
 );

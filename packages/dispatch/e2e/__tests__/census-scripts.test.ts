@@ -30,7 +30,7 @@ import {
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const groupFile = fileURLToPath(
@@ -138,7 +138,7 @@ test.skipIf(withoutGit)(
     expect(result.hits).toEqual([]);
     expect(result.counts).toEqual({ items: 3, placed: 3, unplaced: 0 });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 test.skipIf(withoutGit)(
@@ -167,7 +167,7 @@ test.skipIf(withoutGit)(
     // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 test.skipIf(withoutGit)(
@@ -236,7 +236,7 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
     );
     expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
@@ -281,7 +281,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 6, placed: 5, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // A self-test that was a target's `before` hook is placed by no step: the group reads a target's
@@ -322,7 +322,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 3, placed: 2, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
@@ -368,7 +368,7 @@ test.skipIf(withoutGit)(
     ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // The group reads a target's command from literals alone, so a target whose command is written
@@ -402,7 +402,7 @@ test.skipIf(withoutGit)(
       ],
     });
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
@@ -434,5 +434,5 @@ test.skipIf(withoutGit)(
       });
     expect(unplaced, `${named} exited ${code}:\n${stdout}\n${stderr}`).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );

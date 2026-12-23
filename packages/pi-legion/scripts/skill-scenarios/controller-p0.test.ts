@@ -36,9 +36,10 @@ import {
   RunRow,
   runPass,
 } from "./scored-runs-contracts";
-import { fileRowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, onScenarioClock, SCRIPT_RUN } from "./test-limit";
 
-setDefaultTimeout(fileRowLimit(SCRIPT_RUN, SCRIPT_RUN, SCRIPT_RUN));
+fileRowLimit(SCRIPT_RUN, SCRIPT_RUN, SCRIPT_RUN);
+setDefaultTimeout(60_000);
 const fresh = temporaryDirectories("skill-scenarios-controller-p0");
 const at = "2026-12-01T18:00:00Z";
 const project = "W012345678";
@@ -298,7 +299,7 @@ function batchedEach<Entry extends readonly unknown[]>(
 }
 
 beforeAll(
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     const runs = factories.map((factory, index) => {
       plantingRoot = path.join(batchRoot, `${index}`);
       try {
@@ -314,7 +315,7 @@ beforeAll(
       stderr: command.stderr,
       lines: stdoutLines(command.stdout),
     };
-  }, SCRIPT_RUN), 300_000
+  }, SCRIPT_RUN), 185_000
 );
 
 function check(id: string, options: Planted) {

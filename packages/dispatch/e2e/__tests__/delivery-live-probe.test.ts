@@ -36,16 +36,7 @@ import {
   type ProbeOpenLine,
   reconnectWaitMs,
 } from "../delivery-live-probe";
-import {
-  beforeDeadline,
-  bounds,
-  named,
-  pastDeadline,
-  rowLimit,
-  runBounded,
-  watch,
-  whether,
-} from "./bounded-subprocess";
+import { beforeDeadline, bounds, named, pastDeadline, runBounded, watch, whether } from "./bounded-subprocess";
 
 // The probe runs as an agent runs it, a process of its own, against a stand-in for Dispatch that
 // replays the frames Dispatch's own diff writes (packages/contracts/fixtures/live): a
@@ -421,7 +412,7 @@ test(
     ]);
   },
   // The wait for the error line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -472,7 +463,7 @@ test(
     ]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 const legionView: DeliveryLiveView = { kind: "legion", project: "ACME" };
@@ -539,7 +530,7 @@ test(
     ).toEqual([{ equal: true, measures: { differ: [], equal: true }, prs: null, runs: null }]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -558,7 +549,7 @@ test(
     ]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 /** The probe's `MAX_TIMER_DELAY_MS`, the longest wait a timer keeps, 2^31-1 ms or about 24.8
@@ -621,7 +612,7 @@ for (const [code, reason, what] of [[4001, "max age", "rotation"]] as const) {
       ]);
     },
     // The wait for the second subscribe, then the wait for the exit after SIGINT.
-    rowLimit("short", "short")
+    150_000
   );
 }
 
@@ -662,7 +653,7 @@ test(
     expect(closes(run.lines)[0].wait_ms).toBeWithin(0, 50);
   },
   // The wait for the second subscribe, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 // The two steps that decide a reconnect's wait, which this row holds on every run: the
@@ -692,7 +683,7 @@ test(
     ]);
   },
   // The wait for the second close line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -713,7 +704,7 @@ test(
       { code: 1006, reason: "", type: "close", wait_ms: null },
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -741,7 +732,7 @@ test(
       "the probe wrote an end line when Dispatch refused its view"
     ).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 // `--minutes` counts from the first open, and the row reads the probe's own `open` and `end` lines.
@@ -764,7 +755,7 @@ test(
     ).toBeGreaterThanOrEqual(600);
     expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
   },
-  rowLimit("short")
+  90_000
 );
 
 /** A Dispatch on a loopback port of its own that holds each `/ws/live` upgrade for `holdMs`,
@@ -826,7 +817,7 @@ test(
     ).toBeGreaterThanOrEqual(600);
     expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
   },
-  rowLimit("short")
+  90_000
 );
 
 // The other half of counting `--minutes` from the first open: a watch whose socket never opens
@@ -916,7 +907,7 @@ test(
       silent.stop(true);
     }
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -928,7 +919,7 @@ test(
     expect(run.stderr).toContain("--minutes is required");
     expect(dispatch.upgrades).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 /** A Dispatch on a loopback port of its own that sends each subscribe the fixture snapshot and
@@ -987,7 +978,7 @@ test(
     expect(stderr).toContain("received nothing for 1 s (--read-within)");
   },
   // The wait for the snapshot line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
+  150_000
 );
 
 // A body that arrives in 16 pieces, 0.25 s apart, is read whole and compared. The read gets the
@@ -1030,7 +1021,7 @@ test(
   // The wait for the snapshot line, then the wait for the exit after SIGINT, which covers the
   // read: about 4 s of pieces, in which any silence fails the probe by name at its 30 s
   // `--read-within`, inside the short bound.
-  rowLimit("short", "short")
+  150_000
 );
 
 // A delay longer than 2^31-1 ms does not fit `setTimeout`'s 32-bit field, and bun sets it to
@@ -1052,7 +1043,7 @@ for (const [flag, value, refusal] of [
       expect(run.stderr).toContain(refusal);
       expect(dispatch.upgrades).toEqual([]);
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -1073,7 +1064,7 @@ test(
     expect(run.stderr).toContain("--reconnect-spread-ms");
     expect(dispatch.upgrades).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -1092,7 +1083,7 @@ test(
     expect(run.stderr).toContain("--reconnect-spread-ms");
     expect(dispatch.upgrades).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 // What the probe's own `reconnectWaitMs` promises for whatever spread it is handed and for a later

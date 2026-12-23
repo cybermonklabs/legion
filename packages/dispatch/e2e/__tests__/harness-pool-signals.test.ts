@@ -7,7 +7,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
+import { runBounded, watch, whether } from "./bounded-subprocess";
 
 // What e2e/harness-pool.ts does with a signal no Playwright runner handles, once its stack is up:
 // a SIGTERM, a closing terminal's SIGHUP, or its quit key's SIGQUIT. Each stops the stack, once,
@@ -169,7 +169,7 @@ for (const row of [
         128 + constants.signals[row.up]
       );
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -244,6 +244,6 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
         if (!ended()) run.kill("SIGKILL");
       }
     },
-    rowLimit("short", "short")
+    150_000
   );
 }

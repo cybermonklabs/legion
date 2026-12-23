@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { connect, nkeys } from "nats";
 import {
@@ -17,7 +16,7 @@ import type { NatsCredential } from "../nats-credential";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 interface TestKeyPair {
   getSeed(): Uint8Array;
@@ -81,11 +80,11 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("natsAuthOptions against a real 
   beforeAll(async () => {
     const deadline = natsHookDeadline(NATS_START_HOOK_MS);
     await settleAll([open.start(deadline), authorized.start(deadline)]);
-  }, NATS_START_HOOK_MS);
+  }, 510_000);
   afterAll(async () => {
     const deadline = natsHookDeadline(NATS_STOP_HOOK_MS);
     await settleAll([open.stop(deadline), authorized.stop(deadline)]);
-  }, NATS_STOP_HOOK_MS);
+  }, 310_000);
 
   test("with no seed, connects to a server that asks for no credential", async () => {
     const connection = await connectWith(open.url, {});

@@ -304,7 +304,7 @@ describe("Supervisor.stop", () => {
     // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
     // in its file, the held leader's pid in its file, the quiet process's exit, the stop's
     // return, then the leader's group leaving the process table.
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 
   test(
@@ -326,7 +326,7 @@ describe("Supervisor.stop", () => {
       }
     },
     // The wait for the stop's return, which the short bound of `eventually` ends.
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -356,7 +356,7 @@ describe("Supervisor.stop", () => {
     },
     // Two waits the short bound of `eventually` ends, one after the other: the step's pid in its
     // file, then the stop's return.
-    rowLimit("short", "short")
+    150_000
   );
 });
 
@@ -432,7 +432,7 @@ describe("shellQuote", () => {
       if (code !== 0) throw new Error(`${named} exited ${code}: ${stderr}`);
       expect(stdout).toBe(row.word);
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -548,7 +548,7 @@ describe("agentViewRefusal", () => {
         },
       ]);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -568,7 +568,7 @@ describe("agentViewRefusal", () => {
       expect(refusal).toContain("SESSION_ID_INPUT");
       expect(refusal).toContain("session_id must be a session uuid");
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -579,7 +579,7 @@ describe("agentViewRefusal", () => {
         "the live socket closed first (1011 internal error)"
       );
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -593,7 +593,7 @@ describe("agentViewRefusal", () => {
         "the live socket could not be opened (Failed to connect)"
       );
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -621,7 +621,7 @@ describe("agentViewRefusal", () => {
       expect(refusal).toBe(boundRefusal(`the socket received 1 other frame, the last ${other}`));
       expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -634,7 +634,7 @@ describe("agentViewRefusal", () => {
       expect(refusal).toBe(boundRefusal("the socket received nothing"));
       expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
-    rowLimit("short")
+    90_000
   );
 });
 

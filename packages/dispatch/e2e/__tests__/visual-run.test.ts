@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // Run the whole script with `bun` and `docker` stand-ins to check the failed-run status, results
 // directory, image selection and mounts. Check the option lists against the pinned Playwright.
@@ -101,7 +101,7 @@ test(
     expect(existsSync(join(dir, "docker-args"))).toBe(false);
     expect(existsSync(join(dir, "stack-pid"))).toBe(false);
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 /** A tree of its own holding the script and the library source it builds, with its root's
@@ -173,7 +173,7 @@ test(
     expect(localArgs.filter((arg) => arg.includes(".bun"))).toEqual([]);
     expect(localArgs.some((arg) => arg.startsWith(`${stubs}/dispatch-visual-seed.`))).toBe(true);
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 /** The line a failed run ends with, naming `directory` as the run prints it: from the repository
@@ -188,7 +188,7 @@ test(
     expect(run.code).toBe(1);
     expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
   },
-  rowLimit("short")
+  90_000
 );
 
 /** The option names of one of visual-run.sh's two lists, sorted. */
@@ -224,5 +224,5 @@ test(
     expect(listed(script, "playwright_value_options")).toEqual(required.sort());
     expect(listed(script, "playwright_optional_options")).toEqual(optional.sort());
   },
-  rowLimit("short")
+  90_000
 );

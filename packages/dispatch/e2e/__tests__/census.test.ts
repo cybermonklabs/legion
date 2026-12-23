@@ -13,7 +13,6 @@ import { join } from "node:path";
 
 import { compareRule, updateRuleBaseline } from "../tools/census/items";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
-import { rowLimit } from "./bounded-subprocess";
 import {
   baselineFile,
   censusCommand,
@@ -64,7 +63,7 @@ test.skipIf(withoutGit)(
     expect(out).not.toContain("support.ts: @stack");
     expect(code, out).toBe(0);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -76,7 +75,7 @@ test.skipIf(withoutGit)(
     expect(out).toContain(`spec-choices: new item: ${noDeclarationItem}`);
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -88,7 +87,7 @@ test.skipIf(withoutGit)(
     expect(out).toContain(`spec-choices: new item: ${noBehaviourItem}`);
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -104,7 +103,7 @@ test.skipIf(withoutGit)(
     expect(out).not.toContain("new item");
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -121,7 +120,7 @@ test.skipIf(withoutGit)(
     );
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -139,7 +138,7 @@ test.skipIf(withoutGit)(
     expect(update.code, update.out).toBe(0);
     expect(baselineLines(repo)).toEqual([]);
   },
-  rowLimit("short", "short", "short", "short", "short", "short")
+  390_000
 );
 
 test.skipIf(withoutGit)(
@@ -158,7 +157,7 @@ test.skipIf(withoutGit)(
     expect(noSpec.out).toContain("UNKNOWN: spec-choices read no file");
     expect(noSpec.code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short", "short")
+  390_000
 );
 
 test.skipIf(withoutGit)(
@@ -174,7 +173,7 @@ test.skipIf(withoutGit)(
     expect(out).not.toContain("error:");
     expect(code, out).toBe(0);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -193,7 +192,7 @@ test.skipIf(withoutGit)(
     expect(after.out).not.toContain("new item");
     expect(after.code, after.out).toBe(0);
   },
-  rowLimit("short", "short", "short", "short", "short", "short")
+  390_000
 );
 
 test("a first baseline cannot add stale entries or more copies than the base holds", () => {
@@ -235,7 +234,7 @@ test.skipIf(withoutGit)(
     expect(checked.out).toContain("added entry:");
     expect(checked.code, checked.out).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -248,7 +247,7 @@ test.skipIf(withoutGit)(
     expect(updated.code, updated.out).toBe(1);
     expect(baselineLines(repo)).toEqual([]);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -264,7 +263,7 @@ test.skipIf(withoutGit)(
     expect(updated.code, updated.out).toBe(1);
     expect(readFileSync(join(repo.root, baselineFile), "utf8")).toBe(line);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 for (const basePath of ["other.txt", "packages/dispatch/e2e/support.ts"]) {
@@ -280,7 +279,7 @@ for (const basePath of ["other.txt", "packages/dispatch/e2e/support.ts"]) {
       expect(checked.out).toContain("UNKNOWN:");
       expect(checked.code, checked.out).toBe(1);
     },
-    rowLimit("short", "short", "short", "short", "short")
+    330_000
   );
 }
 
@@ -308,7 +307,7 @@ test.skipIf(withoutGit)(
     );
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -323,7 +322,7 @@ test.skipIf(withoutGit)(
     expect(out).not.toContain("shell.e2e.ts/inner.ts");
     expect(code, out).toBe(0);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -338,7 +337,7 @@ test.skipIf(withoutGit)(
     expect(out).toContain(`/${plantedSpec} is a path git lists and is no regular file`);
     expect(code, out).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -352,7 +351,7 @@ test.skipIf(withoutGit)(
     expect(out.indexOf(`${cleanSpec}: @stack`)).toBeLessThan(out.indexOf("--base <rev>"));
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short")
+  330_000
 );
 
 test.skipIf(withoutGit)(
@@ -374,7 +373,7 @@ test.skipIf(withoutGit)(
     expect(out).toContain(`spec-choices: new item: ${noDeclarationItem}`);
     expect(code).toBe(1);
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
+  570_000
 );
 
 test("an item cannot insert a tab or a line break into the baseline format", () => {

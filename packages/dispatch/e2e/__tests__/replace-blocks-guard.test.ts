@@ -294,7 +294,7 @@ for (const { label, shape, databaseUrl, secret } of [
       await expectRefusal(label, databaseUrl, reason, [secret]);
     },
     // The driver, a bounded child under the short bound.
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -386,7 +386,7 @@ test(
       reason: true,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const name of ["DATABASE_URL", "LEGION_TEST_PG_DSN"] as const) {
@@ -409,7 +409,7 @@ for (const name of ["DATABASE_URL", "LEGION_TEST_PG_DSN"] as const) {
         driverSaid(run)
       ).toEqual({ code: 2, reason: true, printed: false, calls: 0, started: false });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -423,7 +423,7 @@ test(
       driverSaid(run)
     ).toEqual([`--dbname=${keyword}`]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test.skipIf(withoutPsql)(
@@ -435,7 +435,7 @@ test.skipIf(withoutPsql)(
     await expectRefusal("unparseable", `postgres://${afterScheme}`, unreadReason, [afterScheme]);
   },
   // The driver, a bounded child under the short bound.
-  rowLimit("short")
+  90_000
 );
 
 databaseTest(

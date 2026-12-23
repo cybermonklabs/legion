@@ -688,7 +688,7 @@ test(
 
     expect(run.stderr()).not.toContain(LIVE_VIEW_READ_FAILED)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test(
@@ -726,5 +726,5 @@ test(
 
     expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )

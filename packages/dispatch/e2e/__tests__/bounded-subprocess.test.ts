@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { masked, named, rowLimit, runBounded } from "./bounded-subprocess";
+import { masked, named, runBounded } from "./bounded-subprocess";
 
 // A child that is still sleeping when its own bound passes must say what it had written and which
 // processes were live, rather than leave a later reader with only its command and elapsed time.
@@ -44,7 +44,7 @@ test(
       /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
     );
   },
-  rowLimit("stuckOnPurpose")
+  35_000
 );
 
 test("a child's name hides each password libpq reads and keeps the rest", () => {

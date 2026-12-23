@@ -13,7 +13,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Subprocess } from "bun"
 import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
-import { ROW_GUARD_MS } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const require = createRequire(import.meta.url)
@@ -26,14 +25,14 @@ const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 // guard far above any real duration (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). Fixed limits of
 // 20 s and 30 s stood here before, and each row overran its own with its file on one CPU that 200
 // busy loops share, where the rows take what they take.
-setDefaultTimeout(ROW_GUARD_MS)
+setDefaultTimeout(60_000)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
-}, 150_000)
+}, 120_000)
 const moduleDirectory = temporaryDirectories("claude-envoy-dial-hold", { root: bunModuleRoot() })
 
 /** A NATS server that refuses every client: the INFO asking for a credential, then nats-server's
@@ -408,5 +407,5 @@ test(
   async () => {
     await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
   },
-  DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
+  131_000,
 )

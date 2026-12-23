@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { matchAbsentLines, matchOwedLines } from "../tools/excerpt-log-lines";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const COMMENT_EVENT = "dispatch: a graph excerpt's cut holds the task form's empty comment";
 const MISS_EVENT =
@@ -339,7 +339,7 @@ describe("body excerpt request attribution", () => {
         ).toEqual(bodyLines.map((line, index) => [{ line, lineNumber: index + 1 }]));
       }
     },
-    rowLimit("short")
+    90_000
   );
 
   const first = bodyEvidence.owed_log.reads[0];
@@ -494,7 +494,7 @@ describe("body excerpt request attribution", () => {
         expect<readonly string[]>(result.stored.owed.flatMap(({ lines }) => lines)).toEqual(lines);
       }
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -532,7 +532,7 @@ describe("body excerpt request attribution", () => {
         },
       ]);
     },
-    rowLimit("short")
+    90_000
   );
 
   test("a body read's node logs an absent event nowhere in the run that no read owes it", () => {
@@ -563,6 +563,6 @@ describe("body excerpt request attribution", () => {
       expect(result.code, result.stderr + result.stdout).toBe(1);
       expect(result.stored.absent.flatMap(({ lines }) => lines)).toEqual([miss]);
     },
-    rowLimit("short")
+    90_000
   );
 });

@@ -45,7 +45,7 @@ const { startRecordsController } = createRecordsFixture({
 });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
 const refusedReadDirectories = useDispatchCliDirectories();
@@ -141,7 +141,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(answered.value.at(-1)).toBe("done");
     await answerUntilWordsReachTheModel(session, answered.next, words);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // Dispatch answers 503 to the read of a person's stored message for the first three deliveries of
@@ -204,7 +204,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(answered.value).toEqual(["nak", "nak", "nak", "done"]);
     await answerUntilWordsReachTheModel(session, answered.next, words);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // Dispatch refuses the re-read's reads of the labelled issues from the controller's start on, and
@@ -277,7 +277,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       (await session.state()).isSettled ? true : undefined
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // An RPC abort stops the daemon's start turn. The startup card that reached the session while its
@@ -322,7 +322,7 @@ test.skipIf(skip)(
     );
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The operator's controller already listens during startup, before the start command runs. A card
@@ -369,7 +369,7 @@ test.skipIf(skip)(
     );
     expect(delivered).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If no start prompt is sent, the operator still owns the first turn.
@@ -413,7 +413,7 @@ for (const variant of ["the start claim never answers", "the start command never
       await settledOn(session, "Typed message answered.");
       expect(session.turns).toHaveLength(1);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }
 
@@ -556,5 +556,5 @@ test.skipIf(skip)(
       expect(conversation(request)).not.toContain(afterMention.summary);
     }
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

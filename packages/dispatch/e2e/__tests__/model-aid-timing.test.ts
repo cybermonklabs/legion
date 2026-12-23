@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // `e2e/acceptance/model-aid-timing.sh` over the saved answers of `model-aid-timing.fixture/`, which
 // it reads in place of the network under FIXTURE. Each figure below is worked out by hand from the
@@ -74,7 +74,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -91,7 +91,7 @@ test(
       `rewrite after ${SERVER.after}: failed 6, not_applied 1, rewritten 10; failed share 41.2%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values); queued: not recorded`
     );
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -106,7 +106,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -119,7 +119,7 @@ test(
       "rewrite: the after window is not ready: 0 shown of the 10 it needs; read again in a day",
     ]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -133,7 +133,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -150,7 +150,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -172,7 +172,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -185,7 +185,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -198,7 +198,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -217,5 +217,5 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );

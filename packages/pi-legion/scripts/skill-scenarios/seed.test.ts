@@ -32,7 +32,7 @@ repositoryParser();
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for, set before the hooks below.
 const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+setDefaultTimeout(60_000);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
@@ -70,7 +70,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-}, 300_000);
+}, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {
   const dir = path.join(work, `${name}-${++dirs}`);
@@ -603,11 +603,11 @@ beforeEach(() => {
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
-}, 300_000);
+}, 65_000);
 afterEach(() => {
   fetchSpy.mockRestore();
   logSpy.mockRestore();
-}, 300_000);
+}, 65_000);
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
 /** A run directory whose transcript header names the run's session, `ses-run`. */

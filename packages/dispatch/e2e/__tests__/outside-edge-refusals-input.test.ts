@@ -8,7 +8,6 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { rowLimit } from "./bounded-subprocess";
 import {
   edgeFixtures,
   passVerdict,
@@ -257,7 +256,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
         }
       },
       // The script, a bounded child under the short bound: it stops before any probe.
-      rowLimit("short")
+      90_000
     );
   }
 
@@ -281,7 +280,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       expect(run.code, said(run)).toBe(2);
     },
     // The script, a bounded child under the short bound: it stops before any probe.
-    rowLimit("short")
+    90_000
   );
 
   // curl 8.4.0 is the oldest the script takes: before it, `--max-filesize` does not bound a body
@@ -336,7 +335,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
       },
       // The script, a bounded child under the bound of a run that probes: a curl it takes is
       // probed with.
-      rowLimit("edgeRun")
+      570_000
     );
   }
 
@@ -353,7 +352,7 @@ describe(`${scriptName}: the inputs it refuses`, () => {
         expect(run.code, said(run)).toBe(2);
       },
       // The script, a bounded child under the short bound: it stops at its first lines.
-      rowLimit("short")
+      90_000
     );
   }
 });

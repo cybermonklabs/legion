@@ -13,7 +13,6 @@ import {
   type ModuleTimingRecord,
   readModuleTimingRecords,
 } from "../tools/module-timing-records";
-import { rowLimit } from "./bounded-subprocess";
 import { block, type FixtureRun, fixtureRuns } from "./module-timing-fixtures";
 import {
   encodeBlock,
@@ -57,7 +56,7 @@ describe("evidence of one real run", () => {
     run = await standard();
     observed = block(run);
     wire = readWire(run.stderr);
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "reader rejects unknown frame references",
@@ -80,7 +79,7 @@ describe("evidence of one real run", () => {
       refuse({ ...wire, manifests: [] }, "unresolved cache manifest");
       refuse({ ...wire, contexts: wire.contexts.slice(1) }, "unknown context reference");
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -120,7 +119,7 @@ describe("evidence of one real run", () => {
         refuse({ ...wire, contexts: replaceFirst(wire.contexts, match, change) }, reason);
       refuse({ ...wire, header: { ...wire.header, version: 2 } }, "version");
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -167,7 +166,7 @@ describe("evidence of one real run", () => {
         readModuleTimingRecords(evidence(observed, observed.records.slice(1)))
       ).toThrow();
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -215,7 +214,7 @@ describe("evidence of one real run", () => {
         else expect(() => readModuleTimingRecords(log)).toThrow("decreasing CPU counters");
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -342,7 +341,7 @@ describe("evidence of one real run", () => {
         )
       ).toThrow("span entryResources");
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -367,7 +366,7 @@ describe("evidence of one real run", () => {
       expect(localBlock[0]?.provenance).toBe("local");
       expect(localBlock[0]?.ci).toEqual(ci);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -424,7 +423,7 @@ describe("evidence of one real run", () => {
         "nested/row double charge"
       );
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -462,7 +461,7 @@ describe("evidence of one real run", () => {
         ).toThrow("unknown structured line");
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -502,7 +501,7 @@ describe("evidence of one real run", () => {
           expect(() => readModuleTimingRecords(marked(changed))).toThrow("sha256 mismatch");
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -523,7 +522,7 @@ describe("evidence of one real run", () => {
         observed,
       ]);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -535,7 +534,7 @@ describe("a job log of two invocations", () => {
       first = await standard();
       second = await runs.run("second");
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -562,6 +561,6 @@ describe("a job log of two invocations", () => {
       expect(refused.code).not.toBe(0);
       expect(refused.stderr).toContain("sha256 mismatch");
     },
-    rowLimit("short", "short")
+    150_000
   );
 });

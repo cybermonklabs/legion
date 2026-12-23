@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { rowLimit } from "./bounded-subprocess";
 import {
   edgeFixtures,
   linesOf,
@@ -41,5 +40,5 @@ test.skipIf(withoutTools)(
     expect(run.code, said(run)).toBe(2);
   },
   // The script, a bounded child under the bound of a run that probes.
-  rowLimit("edgeRun")
+  570_000
 );

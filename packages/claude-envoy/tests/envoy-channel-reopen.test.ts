@@ -166,7 +166,7 @@ test(
     ).toBe(1)
     expect(notices("Envoy inbound unavailable")).toHaveLength(1)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test(
@@ -204,7 +204,7 @@ test(
     expect(stderr()).not.toContain("Claude Envoy channel server failed")
     expect(stderr()).not.toContain("gave up opening a new NATS connection")
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test("a reopen refused for good under an nkey seed is dialed again at the next heartbeat, and the relay reopens once the hub admits", async () => {
@@ -350,7 +350,7 @@ test(
       "no CONNECT after the /clear presents the token traded for it",
     )
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test(
@@ -382,5 +382,5 @@ test(
     expect(broker.liveConnections).toBe(1)
     expect(run.deliveries[run.sessions.lastIndexOf(next)]).toMatchObject({ consumer: true })
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )

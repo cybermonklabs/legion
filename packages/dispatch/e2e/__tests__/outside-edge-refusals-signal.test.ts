@@ -9,7 +9,6 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { rowLimit } from "./bounded-subprocess";
 import {
   canaryBody,
   edgeFixtures,
@@ -110,7 +109,7 @@ describe(`${scriptName}: a signal`, () => {
       },
       // The wrapper, a bounded child under the short bound, which runs the script inside it: the
       // script stops before any probe.
-      rowLimit("short")
+      90_000
     );
   }
 
@@ -170,7 +169,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    570_000
   );
 
   // An answer is evidence whatever came after it: a signal that stops the run after a refusal line
@@ -203,7 +202,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    570_000
   );
 
   // The same holds in the moment between a REACHED line being recorded and being printed: bash runs
@@ -245,7 +244,7 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The copy of the script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    570_000
   );
 
   // From the first line of a verdict on, through the exit's cleanup, a signal is ignored: a second
@@ -282,6 +281,6 @@ describe(`${scriptName}: a signal`, () => {
       }
     },
     // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
+    570_000
   );
 });

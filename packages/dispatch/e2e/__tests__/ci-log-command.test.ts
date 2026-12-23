@@ -7,7 +7,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const packageDirectory = fileURLToPath(new URL("../..", import.meta.url));
 const writer = resolve(packageDirectory, "../../.github/scripts/ci-log-command");
@@ -71,7 +71,7 @@ test(
       expect(done[stream === "stdout" ? "stderr" : "stdout"]).toBe("");
     }
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -87,7 +87,7 @@ test(
     );
     expect(existsSync(join(dir, "continued"))).toBe(true);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -104,7 +104,7 @@ test(
       expect(existsSync(join(dir, "continued"))).toBe(false);
     }
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 test(
@@ -125,7 +125,7 @@ test(
       expect(existsSync(join(dir, "continued"))).toBe(false);
     }
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -160,5 +160,5 @@ test(
       `\n::${token}::\n${escaped}::stop-commands::${token}\n`
     );
   },
-  rowLimit("short")
+  90_000
 );

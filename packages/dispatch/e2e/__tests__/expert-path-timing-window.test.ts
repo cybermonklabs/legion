@@ -5,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { DAY, projectMark, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { rowLimit } from "./bounded-subprocess";
 import { postRollFixture, twoDeployments } from "./expert-path-timing-deployment-fixtures";
 import {
   allSteps,
@@ -102,7 +101,7 @@ test(
     ).toContain(`| ${span} | 64 |`);
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -134,7 +133,7 @@ test(
       });
     }
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 test("Draw estimates never grow a completed Whole step window, while a run at the bound counts toward its threshold", () => {

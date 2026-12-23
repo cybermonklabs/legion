@@ -7,7 +7,8 @@ import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // The CLI row runs run-names.ts as a bun process of its own, a start a loaded machine stretches:
 // each test gets the limit test-limit.ts computes from the bounds of what it waits for.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" }));
+fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" });
+setDefaultTimeout(60_000);
 
 // Catches: a reader of run names that knows some scenarios' cases and not others', or that reads a
 // label with a hyphen as two fields.

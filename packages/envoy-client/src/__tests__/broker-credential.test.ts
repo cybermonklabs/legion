@@ -27,7 +27,6 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
 } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { brokerCredential, brokerTokenFor, forgetBrokerSession } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
@@ -39,7 +38,7 @@ import { brokerStandIns } from "./broker-stand-ins";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const { noFile, podEnvironment, projectedToken, servers, stubBroker, stubDispatch, tempDir } =
   brokerStandIns("broker-credential");

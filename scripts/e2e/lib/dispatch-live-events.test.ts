@@ -2,13 +2,12 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { Server } from "bun";
 import { fixtureSecret } from "../../../packages/test-fixtures/src/fixture-secret";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const probe = join(import.meta.dir, "dispatch-live-events.ts");
 const servers: Server<undefined>[] = [];
@@ -18,7 +17,7 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
   for (const directory of scratchDirectories.splice(0))
     rmSync(directory, { force: true, recursive: true });
-}, 200_000);
+}, 120_000);
 
 function scratch(): string {
   const directory = mkdtempSync(join(tmpdir(), "dispatch-live-events-"));

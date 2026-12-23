@@ -483,7 +483,7 @@ test(
       await rm(stateDirectory, { recursive: true, force: true })
     }
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 // The dial's warnings name what the start waits on while it dials; the broker token's keeper warns
