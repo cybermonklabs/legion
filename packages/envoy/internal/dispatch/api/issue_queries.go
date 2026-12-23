@@ -2514,6 +2514,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	storedRead := false
 	if parts.referencedByCount && !atCut {
 		definition, storedRead = s.backlinkDefinition()
+		storedRead = storedRead && parts.countForm != backlinkCountDefault
 	}
 
 	first := &pgx.Batch{}
