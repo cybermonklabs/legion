@@ -7,18 +7,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// WorkflowJobs is what a GitHub Actions workflow says of its jobs: Jobs, the id of each, and
-// Awaited, the jobs that its citations job needs. The citations job can read the report of an
-// awaited job only, since only those have ended when it starts.
 type WorkflowJobs struct {
 	Jobs    map[string]bool
 	Awaited map[string]bool
 }
 
-// ReadWorkflowJobs reads the jobs of workflowYAML and the needs of its job citationsJob, which a
-// workflow writes as one job id or a list of them. A workflow that is no YAML, that has no jobs or
-// no job citationsJob, or whose needs are in another form, is an error: what the citations job
-// waits for is then unknown, and never a set of no job.
 func ReadWorkflowJobs(workflowYAML []byte, citationsJob string) (WorkflowJobs, error) {
 	var workflow struct {
 		Jobs map[string]struct {

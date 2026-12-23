@@ -310,7 +310,6 @@ func TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate(t *testing.T) {
 	if out := f.publish(titled, changed); out.Created != 2 || !out.Complete {
 		t.Fatalf("first runs: %+v", out)
 	}
-	// Half of the hour, written ten minutes ago, so the minute's bound has room.
 	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
 		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
 	titled.Title = "Updated output"
@@ -374,7 +373,6 @@ func TestAnOrdinaryPatchNeverReservesAboveTheHalf(t *testing.T) {
 	if out := f.publish(post); out.Created != 1 || !out.Complete {
 		t.Fatalf("first run: %+v", out)
 	}
-	// half spends the half of the hour, ten minutes ago, so the minute's bound has room.
 	half := func() {
 		f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
 			f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
@@ -408,7 +406,6 @@ func TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot(t *testing.T) {
 	if out := f.publish(post); out.Created != 1 || !out.Complete {
 		t.Fatalf("first run: %+v", out)
 	}
-	// spend spends n attempts of the hour, ten minutes ago, so the minute's bound has room.
 	spend := func(n int) {
 		f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
 			f.Clock.Now().Add(-10*time.Minute), n)
@@ -431,9 +428,6 @@ func TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot(t *testing.T) {
 	}
 }
 
-// stalePatches posts a success's run at one head and, ten minutes later, a failure's run at
-// another, gives both a new title, and leaves one attempt of the half ten minutes on. It answers
-// the two posts, the older first.
 func stalePatches(f publisherFixture) (older, newer mergewindow.HeadPost) {
 	f.t.Helper()
 	older = f.post("success")
@@ -447,7 +441,6 @@ func stalePatches(f publisherFixture) (older, newer mergewindow.HeadPost) {
 		f.t.Fatalf("the newer run: %+v", out)
 	}
 	f.Clock.Advance(10 * time.Minute)
-	// The two creates and the rest of the half but one, written ten minutes ago.
 	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
 		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
 	older.Title, newer.Title = "Updated output", "Updated output"
@@ -492,7 +485,6 @@ func TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour(t *testing.T) {
 	if out := f.publish(post); out.Created != 1 || !out.Complete {
 		t.Fatalf("first run: %+v", out)
 	}
-	// With the create, half of the hour, three attempts of it in the last minute.
 	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
 		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
 	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,2)`,

@@ -24,7 +24,6 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 		body := legionStateOf(test.project, "")
 		daemon.read(t, rig.database, strings.TrimSuffix(body, "}")+fmt.Sprintf(`,"admission":%s}`, test.block))
 	}
-	// A project whose setting was removed can still have observations, but it is not listed.
 	seedExec(t, rig.database, "remove the obsolete Legion setting", `delete from legion_settings where project = 'UNSET'`)
 	rig.makePrivate(t)
 

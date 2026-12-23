@@ -223,9 +223,6 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	// A conclusion update and a live group's patch keep the whole bound, so they go before the
-	// output-only patches, whose refusal at the half bound ends the pass; those go the run posted
-	// longest ago first (writeOrder).
 	slices.SortStableFunc(pass.patches, func(a, b change) int {
 		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
 	})

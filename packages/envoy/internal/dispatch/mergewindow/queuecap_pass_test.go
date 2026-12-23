@@ -130,8 +130,6 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	h.Pass()
 	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
 		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
-	// half spends the half of the hour in another repository, ten minutes ago, so the minute's
-	// bound has room; from, the first of its heads, keeps each batch's heads its own.
 	half := func(from int) {
 		t.Helper()
 		if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
@@ -144,8 +142,6 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	group := h.Enqueue(2)
 	h.Pass()
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
-	// Each pass an hour on finds the repository read again meanwhile, as the server's reads keep
-	// it, so the window still judges.
 	readNow := func() {
 		t.Helper()
 		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {

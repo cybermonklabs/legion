@@ -14,18 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// oneHolder and twoHolders are the titles of H's hold before and after B joins it.
 const (
 	oneHolder  = "Held by #7439"
 	twoHolders = "Held by #7439, #7464"
 )
 
-// heldTwice is the harness with H, #1, an ACME issue at board rank M whose change edits s.txt and
-// t.txt; A, #7439, at board rank A, whose change edits s.txt; and B, #7464, at board rank B, whose
-// change edits t.txt. A and B are above H on the board. Each is opened on main with its checks
-// settled clean, and H and A are approved, so A holds H; B is not approved yet, so it holds
-// nothing. A's and B's changes share no file, so neither holds the other once both are ready. The
-// first pass has posted H's hold, run, and A's pass.
 type heldTwice struct {
 	h          *mergewindowtest.Harness
 	w          *writes
@@ -58,8 +51,6 @@ func newHeldTwice(t *testing.T) *heldTwice {
 	return x
 }
 
-// joinHold approves B, so B holds H beside A, runs a pass, and answers the patch of H's run and
-// B's new run, failing the test unless those are the pass's only writes.
 func (x *heldTwice) joinHold(t *testing.T) (patched, created mergewindowtest.PostedCheckRun) {
 	t.Helper()
 	x.h.Approve(7464, x.b)
@@ -68,18 +59,14 @@ func (x *heldTwice) joinHold(t *testing.T) (patched, created mergewindowtest.Pos
 	return postedAt(got, x.held), postedAt(got, x.b)
 }
 
-// postedAt is the write of posted at head.
 func postedAt(posted []mergewindowtest.PostedCheckRun, head string) mergewindowtest.PostedCheckRun {
 	return posted[slices.IndexFunc(posted, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == head })]
 }
 
-// createdLine is the line the window logs for a new run at head, run, made for reason.
 func createdLine(head, reason string, run int64) string {
 	return fmt.Sprintf("%s %s %d", head, reason, run)
 }
 
-// requireCreatedLines fails the test unless the lines logged for new runs are exactly want, in any
-// order, each as createdLine renders it.
 func requireCreatedLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	t.Helper()
 	var got []string
@@ -95,14 +82,6 @@ func requireCreatedLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	}
 }
 
-// A holder joining a hold changes the held head's title, which names every holder, and leaves its
-// conclusion: the window patches the run posted there with the new title and summary and makes no
-// new run, so the head's CI record keeps its run. Only a changed conclusion, a posted run that is
-// not confirmed, or no posted run makes a new run, and the window logs each one with its reason.
-// After the patch, the window's row of the posted verdict holds the patched title and summary, so
-// a pass that judges the same verdicts again posts nothing.
-// Negative controls: making a new run where the title alone differs fails the holder-change row,
-// and keeping the row's old title on a patch fails the next-pass row.
 func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -128,8 +107,6 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 	t.Run("unconfirmed", func(t *testing.T) {
 		t.Parallel()
 		x := newHeldTwice(t)
-		// A create whose answer never came leaves the head's row so (beginPublication): GitHub
-		// may hold a newer run there than the row names.
 		x.h.Exec(`update merge_window_verdicts set confirmed = false where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.held)
 		logged := logJSON(x.h.Evaluator)
 		x.h.Approve(7464, x.b)
@@ -154,9 +131,6 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 			t.Errorf("H's posted verdict after the patch = run %d %q summary %s confirmed %t; want run %d %q, the patch's summary %x, confirmed",
 				id, title, summary, confirmed, x.run.ID, twoHolders, sum)
 		}
-		// A completed input stands only for the build that completed it, so another build's pass
-		// judges the same verdicts again and compares them with the row, whatever the check above
-		// found.
 		next := replica(x.h.Evaluator)
 		next.Build = "legion@" + strings.Repeat("c", 40)
 		logged := logJSON(next)
@@ -179,17 +153,11 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 	})
 }
 
-// A patch whose answer was lost may have set its run's title and summary or not, and it is the same
-// run either way: where GitHub's run holds the title the patch sent and the row the title before
-// it, the window patches that run again and makes no new one. Negative control: reading the title
-// GitHub holds and the row does not as a run not confirmed makes a new run, and the test fails.
 func TestALostTitlePatchPatchesTheSameRunAgain(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newHeldTwice(t)
 	x.joinHold(t)
-	// The row and the patch's attempt as a lost answer leaves them: the row as before the patch,
-	// and the attempt unresolved (beginPublication), while GitHub holds the patched run.
 	x.h.Exec(`update merge_window_verdicts set title = $3, summary_sha256 = $4 where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, x.held, oneHolder, fmt.Sprintf("%x", sha256.Sum256([]byte(x.run.Summary))))
 	if tag := x.h.Exec(`update merge_window_post_attempts set unresolved = true, observe_after = null

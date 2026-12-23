@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A name a key held is that key's alone: in a later version where a step with no key, or another
-// key, would take it, the key keeps its name and the other agent gets a name of its own, the role
-// with the first free number from 2 (record.NameAgents). The version is taken, and version 1's
-// rows, with their names, stand.
 func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -57,8 +53,6 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 	}
 }
 
-// A version that gives a task again names its keys from the rows read before it replaces the
-// task's steps, so a key keeps the name it had, even where its first step is now of another role.
 func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -76,11 +70,6 @@ func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 	}
 }
 
-// A name a key held stays that key's after a later version drops the key: version 1 names key k
-// tester, version 2 drops k and its step, which writes over the rows that showed k's name, and
-// version 3's tester step has no key. Version 3 is taken, and its tester gets a name of its own,
-// tester-2, read from the lasting record of the names keys held (record.KeyNames, plan_key_names),
-// since no plan_steps row shows k's name any more: the name tester stays key k's.
 func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -111,12 +100,6 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	}
 }
 
-// The project's default steps are named from the earlier rows and the lasting record of the names
-// keys held, but they cannot be refused as an owner's version is: a default step whose agent would
-// take a name a key held gets a name of its own instead, the role with the first free number from 2.
-// Here key k held tester at generation 2, a record no row shows any more, so generation 3's default
-// tester is named tester-2. The control: with no record, the tester is named tester; and the steps
-// of a key in the default steps share one name.
 func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()
@@ -151,13 +134,6 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 	}
 }
 
-// A task a version keeps keeps its stored steps with the names they hold, a default step named for
-// its role with a free number among them, so only a task the version writes anew can be refused for
-// a name. The owner gives `implementer:a tester reviewer` at generation 0, which records key a's
-// name implementer; the issue is drawn into a group that runs the project's default steps, so its
-// first step passes that plan over and stores the default implementer as implementer-2, since key a
-// holds implementer. The one version that group takes, a new text for its running task default, is
-// taken all the same, and so is that version given again, as the version in force.
 func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -184,10 +160,6 @@ func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing
 	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))
 }
 
-// The version in force given again is taken and names nothing, whatever names its rows hold: its
-// give writes nothing but its giver. Version 1's tester row here holds no name and key k holds the
-// name tester, as rows a version kept over default steps that left an agent with no name do (the
-// test above). The fault: the given version's steps named again, and the give refused.
 func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -210,9 +182,6 @@ func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T
 	}
 }
 
-// numberedImplementerAtTesting follows a legal one-task revision: key a reserves implementer,
-// the owner stops the task, and version 2 gives its unkeyed implementation step implementer-2.
-// That claim completes normally, leaving its stored run ended while the tester works.
 func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, record.Run, record.Run) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
