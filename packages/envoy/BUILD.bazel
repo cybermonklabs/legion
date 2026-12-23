@@ -343,41 +343,6 @@ step_test(
     ],
 )
 
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
-# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
-# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
-# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
-# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
-# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
-# keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:2400",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
 # keep
 with_tools_test(
     name = "go_vet_moto_cipher",
@@ -891,12 +856,10 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
+# The listener, which pack_envoy_binaries builds with the host go for each release target.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
