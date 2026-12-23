@@ -40,7 +40,7 @@ def _bun_toolchain_impl(rctx):
         allow_fail = True,
     )
     if cached.success:
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
 
     package = row["npm_package"]
@@ -71,11 +71,16 @@ def _bun_toolchain_impl(rctx):
         rctx.delete("archive")
         if not held.success:
             fail("bun_toolchain: %s holds no %s whose sha256 is %s, the digest of the row %s of .github/ci-tools.yaml" % (source.url, source.member, digest, name))
-        rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+        _export_bun(rctx)
         return
     fail("bun_toolchain: neither source of the row %s could be downloaded: %s" % (name, ", ".join(failures)))
 
-_TOOLCHAIN_BUILD = """exports_files(["bun"], visibility = ["//visibility:public"])
+def _export_bun(rctx):
+    # Bun selects its package runner when invoked under the name bunx.
+    rctx.symlink("bun", "bunx")
+    rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
+
+_TOOLCHAIN_BUILD = """exports_files(["bun", "bunx"], visibility = ["//visibility:public"])
 """
 
 bun_toolchain = repository_rule(
@@ -115,17 +120,18 @@ def copy_bun_install_inputs(rctx, package_json, prefix = ""):
 def _bun_install_impl(rctx):
     workspaces = copy_bun_install_inputs(rctx, rctx.attr.package_json)
 
-    cache = rctx.path(".bun-cache")
+    shared_cache = rctx.getenv("BUN_INSTALL_CACHE_DIR")
     home = rctx.path(".home")
+    environment = {
+        "BUN_INSTALL_CACHE_DIR": shared_cache or str(rctx.path(".bun-cache")),
+        "DO_NOT_TRACK": "1",
+        "HOME": str(home),
+    }
     result = rctx.execute(
         [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
         timeout = 1800,
         quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-        },
+        environment = environment,
     )
     if result.return_code != 0:
         fail("bun install failed:\n" + result.stdout + result.stderr)
@@ -134,15 +140,12 @@ def _bun_install_impl(rctx):
         [rctx.path(rctx.attr.bun), rctx.path(rctx.attr._cyclic_bin_finalizer), str(rctx.path("."))],
         timeout = 180,
         quiet = False,
-        environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
-            "DO_NOT_TRACK": "1",
-            "HOME": str(home),
-        },
+        environment = environment,
     )
     if result.return_code != 0:
         fail("bun cyclic-bin finalization failed:\n" + result.stdout + result.stderr)
-    rctx.delete(cache)
+    if not shared_cache:
+        rctx.delete(".bun-cache")
     rctx.delete(home)
 
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
@@ -165,5 +168,6 @@ bun_install = repository_rule(
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
+    environ = ["BUN_INSTALL_CACHE_DIR"],
     doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",
 )

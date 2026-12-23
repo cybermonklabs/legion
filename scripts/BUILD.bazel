@@ -206,11 +206,17 @@ bun_script_test(
         "semantic-line-breaks*.ts",
     ]),
     directory = "",
+    tools = ["node"],
 )
 
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+exports_files(
+    ["e2e/dispatch-live-stop.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

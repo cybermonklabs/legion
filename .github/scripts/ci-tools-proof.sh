@@ -867,9 +867,8 @@ write_stand_in() {
 #!/usr/bin/env bash
 # Written by the shorten-ladder verb of .github/scripts/ci-tools-proof.sh, which states what
 # this claims and what it leaves untouched.
-# It is deliberately not the two-line stand-in .github/scripts/ci-tools.test.sh and
-# .github/scripts/mirror-ci-tools.test.sh each write. Those two shorten every fetch, because no
-# case of theirs needs a real ladder. This one shortens only a fetch the job arranged to fail,
+# The stand-in in .github/scripts/ci-tools.test.sh shortens every fetch.
+# This one shortens only a fetch the job arranged to fail,
 # so that the pinned ladder still rides out a flap of npm, PyPI, get.pulumi.com or the local
 # origin, each of which this job reaches through the fault proxy and none of which it faults.
 #

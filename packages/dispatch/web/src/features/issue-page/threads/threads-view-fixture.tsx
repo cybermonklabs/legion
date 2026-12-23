@@ -2,7 +2,7 @@ import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
@@ -112,29 +112,43 @@ function capturedCommentBody(id: string): string | undefined {
   return undefined;
 }
 
+/** What the router holds as a case reads it: its own navigation, which a case moves the address
+ *  with as the app does, and the address it holds now; and the issue's close, which a case makes
+ *  as another session's does. */
 interface Held {
+  close?: () => void;
   navigate?: NavigateFunction;
   pathname?: string;
 }
 
+/** Threads at the address the router holds, as the stage draws it, with the router's navigation
+ *  and address handed out in `held`. The stage hands Threads the issue as its read holds it, so a
+ *  close made in another session reaches Threads as a closed issue. */
 function AtAddress({ held }: { held: Held }): ReactNode {
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
+  const [issue, setIssue] = useState(ISSUE);
+  held.close = () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" });
   held.navigate = useNavigate();
   held.pathname = pathname;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
+  return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
 }
 
 interface DrawnThreads {
   address(): string | undefined;
   back(): void;
   client: QueryClient;
+  /** Closes the issue, as another session's close reaches the page once its read answers. */
+  closeIssue(): void;
   go(to: string): void;
   view: RenderResult;
   done(): void;
 }
 
+/** Threads drawn at `path`, signed in as the reader the fixtures were read for, with `published`
+ *  the names the page published of what the texts cite. The shell puts this view in `main`.
+ */
 export function drawThreads(
   path: string,
   {
@@ -152,7 +166,9 @@ export function drawThreads(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <AtAddress held={held} />
+          <main>
+            <AtAddress held={held} />
+          </main>
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>
@@ -167,6 +183,9 @@ export function drawThreads(
       });
     },
     client,
+    closeIssue(): void {
+      act(() => held.close?.());
+    },
     go(to: string): void {
       act(() => {
         void held.navigate?.(to);

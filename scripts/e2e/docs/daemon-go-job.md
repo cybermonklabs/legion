@@ -73,6 +73,24 @@ It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
+Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
+It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
+The Job passes `--config=race` to Bazel for a `--race` Job.
+It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
+If the Job cannot supply a fixture, it still runs the tests.
+It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
+For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
+A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
+The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
+It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
+The Job provides the `postgres` and `postgres_pg_stat` services.
+It also provides the ordinary NATS services unless you pass `--no-nats`.
+It does not provide `postgres_bun`, `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+On the current Bazel targets, all tests in `packages/daemon/internal/answer` and `packages/envoy/internal/dispatch/files` are CI only because those targets require `postgres_bun` and `seaweedfs`, respectively.
+This includes pure tests when their only target declares one of those services.
+Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
+The client prints `CI only, not run here` with the test name and what the Job lacks.
+If selection fails for a step, the Job names that step in the client output and runs all its requested tests.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -169,7 +187,7 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
-The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
+The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
 The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
@@ -189,18 +207,20 @@ The client prints `UNVERIFIED SKIP` for those tests and returns the skip verdict
 The Job records one disposition per skip in `run.json` under `database_skip_checks` and saves the checker's usual output in the step's stderr log.
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
-Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.
+Otherwise a skip verdict names the tests and subtests that skipped: `VERDICT skip tests=<comma-separated names>`.
+If CI-only tests did not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
 
 When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
 The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
 
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
-A name that emitted no result is missing.
-A whole-package step requires one terminal result per inventoried test from Go's own package import path.
+A name with no terminal event is missing unless it was CI-only.
+`verdict.tsv` records CI-only names as `NOT_RUN`.
+A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
-The package list names the packages that emitted a result for that name.
+The package list names the packages that emitted a result, or the packages that did not run a CI-only test.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 The client waits for the Job to complete before it reports the final failed-pod count.
 The client prints the final failed-pod count and records it in `run.json`.

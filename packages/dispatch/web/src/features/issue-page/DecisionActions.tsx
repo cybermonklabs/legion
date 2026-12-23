@@ -40,6 +40,7 @@ import {
   changeWrite,
   decisionBlockId,
 } from "../decision-card/change-anchor";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
   fieldAfterChangeError,
   useChangeField,
@@ -96,6 +97,16 @@ function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
   return `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
 }
 
+/**
+ * Moves the focus off `control` onto its decision's own row, where `control` holds it, before
+ * the press takes `control` away: Keep goes once its Keep lands, the Change form once its change
+ * lands, and a kept Change's Discard at once, with the line of the write it drops. Keep and the
+ * form are not disabled while their write is out (`heldPress`), but a focused control that goes
+ * drops the focus to the document body, which loses a keyboard reader's place on the page, and
+ * the tree then closes the body the focus held (`IssueTree.tsx`), taking Change with it. On the
+ * row the focus has not left the tree, so the body stays open. The row is `NodeRow`'s
+ * `data-node-row`, and the move takes no scroll: the reader is already looking at it.
+ */
 function keepFocusOnRow(control: HTMLElement): void {
   if (!control.contains(document.activeElement)) return;
   control.closest<HTMLElement>("[data-node-row]")?.focus({ preventScroll: true });
@@ -247,6 +258,14 @@ function DecisionControls({
         </p>
       )}
       {kept !== undefined ? (
+        // One sentence, as every answer of the page is (R22): not sent, with Retry, which sends
+        // what never went out; or not confirmed, with Send, a new comment, since the first may
+        // have been posted; or, where Dispatch refused that Retry, Dispatch's words of why
+        // (`KeptSurfaceWrite.refused`), with the same Retry, which makes it again under a new key.
+        // A line a reader acts on, as the open form is, so its controls take the tab order while
+        // it is drawn. Its Retry and Send are held while any write of the decision is out, and its
+        // Discard is disabled then, so a kept Change never goes out beside another write of the
+        // decision, and this line never drops one whose replacement is about to go out.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
@@ -261,8 +280,7 @@ function DecisionControls({
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={kept.retry}
+              {...heldPress(pending, kept.retry)}
               type="button"
               {...pageChrome}
             >
@@ -271,8 +289,7 @@ function DecisionControls({
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={() => {
+              {...heldPress(pending, () => {
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -287,17 +304,20 @@ function DecisionControls({
                     replacing: kept,
                   }
                 );
-              }}
+              })}
               type="button"
               {...pageChrome}
             >
-              {CONTROL_LABELS.send_change}
+              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
             </button>
           )}
           <button
             className={lineButton}
             disabled={pending}
-            onClick={kept.discard}
+            onClick={(event) => {
+              keepFocusOnRow(event.currentTarget);
+              kept.discard();
+            }}
             type="button"
             {...pageChrome}
           >
@@ -409,7 +429,10 @@ function ChangeComposer({
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
-        {}
+        {/* Send is held while a Send of the decision reads the document or a Change of the
+            decision is out (`pending`), and a submit sends nothing then. An accepted submit puts
+            focus on the decision row before starting the write (`keepFocusOnRow`). Only an empty
+            field, which has nothing to send, disables this button. */}
         <button
           aria-disabled={pending || undefined}
           className={lineButtonOf(tones)}

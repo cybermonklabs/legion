@@ -162,9 +162,12 @@ go_test(
     embed = [":leakguard"],
     shards = 3,  # keep
     tags = ["x86_64"],
-    # git: the blobless-clone and promisor reads run the pinned git; a runner's older host git
-    # lacks the fetch options they read with.
-    tools = ["git"],  # keep
+    # The older host Git lacks the fetch options the promisor reads need.
+    tools = [
+        "gh",
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -229,6 +232,7 @@ go_test_part(
     # in place of a value the runner's environment had to supply.
     tools = [
         "git",
+        "jj",
         "prepush_strace",
     ],
 )

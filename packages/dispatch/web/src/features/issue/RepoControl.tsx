@@ -521,9 +521,9 @@ function RepositoryBox({
                         }
                   }
                   onClick={() => {
-                    if (page !== null) {
-                      box.current?.focus();
-                    }
+                    // A keyboard press moves into the box before the optimistic clear removes
+                    // this button. A pointer press leaves focus in the box (`onMouseDown`).
+                    box.current?.focus();
                     restore();
                     write.submit(null);
                     setOpened(false);

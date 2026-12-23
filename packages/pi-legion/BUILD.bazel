@@ -305,7 +305,7 @@ bun_test(
         "postgres_bun",
     ],
     tags = ["x86_64"],
-    tools = _GO_TOOLS,
+    tools = _GO_TOOLS + ["postgresql"],
 )
 
 bun_test(
@@ -377,6 +377,7 @@ bun_script_test(
         "//packages/pi-shared:srcs",
     ],
     tags = ["resources:memory:1800"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -387,6 +388,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS + ["scripts/pack-check.sh"],
+    tools = ["tar"],
 )
 
 filegroup(

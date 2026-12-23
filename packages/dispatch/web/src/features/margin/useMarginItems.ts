@@ -604,6 +604,8 @@ export function useMarginItems(
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
     commentsError: comments.isError,
+    /** Whether the comments read is out, as a Retry of its failure waits on it. */
+    commentsFetching: comments.isFetching,
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     decisions,
